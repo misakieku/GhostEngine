@@ -189,7 +189,7 @@ void PSMain(VisibilityPixelInput input, uint primitiveID : SV_PrimitiveID)
         if (alphaClip != 0u)
         {
             float alphaClipThreshold = asfloat(matBuf.Load(input.materialBufferIndex + 20u));
-            VBUFFER_STRATEGY strategy = VBUFFER_STRATEGY::Create();
+            ALPHA_STRATEGY strategy = ALPHA_STRATEGY::Create();
             float coverage = strategy.GetAlphaCoverage(input.materialBufferIndex, input.uv);
             if (coverage < alphaClipThreshold)
             {
