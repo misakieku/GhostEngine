@@ -120,14 +120,6 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     } = DirectLightingMode.Standard;
 
     /// <summary>
-    /// Total number of 128KB physical page slots available in the GPU Page Pool.
-    /// </summary>
-    public uint GetPagePoolSlotCount()
-    {
-        return MeshletStreamingPoolSizeMB * 1024u * 1024u / 131072u;
-    }
-
-    /// <summary>
     /// Enable Adaptive Volumetric Blended Order-Independent Transparency (AVBOIT).
     /// </summary>
     public bool EnableOit { get; set; } = true;
@@ -161,6 +153,14 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     /// Sample bias (in physical slices) applied when evaluating transmittance along the depth volume.
     /// </summary>
     public float OitSampleBias { get; set; } = -2.0f;
+
+    /// <summary>
+    /// Total number of 128KB physical page slots available in the GPU Page Pool.
+    /// </summary>
+    public uint GetPagePoolSlotCount()
+    {
+        return MeshletStreamingPoolSizeMB * 1024u * 1024u / 131072u;
+    }
 
     public IRenderPipeline CreatePipeline(RenderEngine renderEngine, AssetManager assetManager, JobScheduler jobScheduler)
     {

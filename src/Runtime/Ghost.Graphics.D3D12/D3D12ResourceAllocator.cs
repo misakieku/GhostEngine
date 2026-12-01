@@ -1,4 +1,5 @@
 using Ghost.Core;
+using Ghost.Core.Graphics;
 using Ghost.Graphics.D3D12.Utilities;
 using Ghost.Graphics.RHI;
 using Misaki.HighPerformance.LowLevel;
@@ -84,7 +85,8 @@ internal sealed unsafe partial class D3D12ResourceAllocator : IResourceAllocator
         }
     }
 
-    private HRESULT CreateResource(D3D12MA_ALLOCATION_DESC* pAllocationDesc, D3D12_RESOURCE_DESC1* pResourceDesc, D3D12_BARRIER_LAYOUT initialLayout, CreationOptions options, uint numCapatableFormats, DXGI_FORMAT* pCastableFormats, Guid* riid, void** ppv)
+    private HRESULT CreateResource(D3D12MA_ALLOCATION_DESC* pAllocationDesc, D3D12_RESOURCE_DESC1* pResourceDesc, D3D12_BARRIER_LAYOUT initialLayout, CreationOptions options, Color128 clearColor,
+        uint numCapatableFormats, DXGI_FORMAT* pCastableFormats, Guid* riid, void** ppv)
     {
         HRESULT hr;
 
@@ -103,8 +105,7 @@ internal sealed unsafe partial class D3D12ResourceAllocator : IResourceAllocator
 
             if (pResourceDesc->Flags.HasFlag(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET))
             {
-                var color = stackalloc float[4] { 0.0f, 0.0f, 0.0f, 1.0f };
-                clearValue = new D3D12_CLEAR_VALUE(pResourceDesc->Format, color);
+                clearValue = new D3D12_CLEAR_VALUE(pResourceDesc->Format, (float*)&clearColor);
                 pClearValue = &clearValue;
             }
 
@@ -196,13 +197,13 @@ internal sealed unsafe partial class D3D12ResourceAllocator : IResourceAllocator
 
         if (isSubAllocation)
         {
-            hr = CreateResource(&allocationDesc, &resourceDesc, D3D12_BARRIER_LAYOUT_COMMON, options,
+            hr = CreateResource(&allocationDesc, &resourceDesc, D3D12_BARRIER_LAYOUT_COMMON, options, desc.ClearColor,
                 (uint)additionalDesc.CastableFormat.Length, pCastableFormats,
                 __uuidof(pResource), (void**)&pResource);
         }
         else
         {
-            hr = CreateResource(&allocationDesc, &resourceDesc, D3D12_BARRIER_LAYOUT_COMMON, options,
+            hr = CreateResource(&allocationDesc, &resourceDesc, D3D12_BARRIER_LAYOUT_COMMON, options, desc.ClearColor,
                 (uint)additionalDesc.CastableFormat.Length, pCastableFormats,
                 __uuidof(pAllocation), (void**)&pAllocation);
 
@@ -250,13 +251,13 @@ internal sealed unsafe partial class D3D12ResourceAllocator : IResourceAllocator
 
         if (isSubAllocation)
         {
-            hr = CreateResource(&allocationDesc, &resourceDesc, D3D12_BARRIER_LAYOUT_UNDEFINED, options,
+            hr = CreateResource(&allocationDesc, &resourceDesc, D3D12_BARRIER_LAYOUT_UNDEFINED, options, default,
                 0u, null,
                 __uuidof(pResource), (void**)&pResource);
         }
         else
         {
-            hr = CreateResource(&allocationDesc, &resourceDesc, D3D12_BARRIER_LAYOUT_UNDEFINED, options,
+            hr = CreateResource(&allocationDesc, &resourceDesc, D3D12_BARRIER_LAYOUT_UNDEFINED, options, default,
                 0u, null,
                 __uuidof(pAllocation), (void**)&pAllocation);
 

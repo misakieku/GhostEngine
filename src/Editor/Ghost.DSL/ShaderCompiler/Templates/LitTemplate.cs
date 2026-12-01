@@ -107,7 +107,6 @@ internal sealed class LitTemplate : IShaderTemplate
             {
                 new() { templateFile = "Lit/Lit_DeferredLighting.template.hlsl", entryPoint = "CSMain", stage = ShaderStage.ComputeShader },
             },
-            // TODO: Implement transparent colored shadows (directional transmittance map + COLORED_SHADOW KeywordDef toggle on DeferredLighting and TransparentForward).
             keywordGroups = new()
             {
                 new KeywordGroupDef
@@ -119,7 +118,31 @@ internal sealed class LitTemplate : IShaderTemplate
                 {
                     Name = "SHADOW_MODE",
                     Keywords = new[] { "_SHADOW_SHADOWMAP_LOW", "_SHADOW_RAYTRACED" }
+                },
+                new KeywordDef
+                {
+                    Name = "ColoredShadow",
+                    Keyword = "COLORED_SHADOW"
                 }
+            }
+        },
+        new TemplatePassDef
+        {
+            name = "TransparentShadow",
+            semantic = PassSemantic.TransparentShadow,
+            strategy = "TRANSPARENCY_STRATEGY",
+            pipeline = new PipelineSemantic
+            {
+                zTest = ZTest.Disabled,
+                zWrite = ZWrite.Off,
+                cull = Cull.Off,
+                blend = Blend.PureAdditive,
+                colorMask = ColorWriteMask.All
+            },
+            stages = new List<TemplateStage>
+            {
+                new() { templateFile = "Common/TransparentShadow.template.hlsl", entryPoint = "MSMain", stage = ShaderStage.MeshShader },
+                new() { templateFile = "Common/TransparentShadow.template.hlsl", entryPoint = "PSMain", stage = ShaderStage.PixelShader },
             }
         },
         new TemplatePassDef
@@ -159,7 +182,7 @@ internal sealed class LitTemplate : IShaderTemplate
                 new() { templateFile = "Lit/Lit_TransparentForward.template.hlsl", entryPoint = "MSMain", stage = ShaderStage.MeshShader },
                 new() { templateFile = "Lit/Lit_TransparentForward.template.hlsl", entryPoint = "PSMain", stage = ShaderStage.PixelShader },
             },
-            // TODO: Implement transparent colored shadows (directional transmittance map + COLORED_SHADOW KeywordDef toggle on DeferredLighting and TransparentForward).
+            // Option A 2D colored shadow skips TransparentForward to avoid front-surface self-darkening on glass receivers.
             keywordGroups = new()
             {
                 new KeywordGroupDef

@@ -71,4 +71,18 @@ internal partial class GhostRenderPipeline
         public float contactShadowTolerance;
         public uint _pad0;
     }
+
+    [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl")]
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TransparentShadowShaderProperties
+    {
+        public uint visibleMeshletsBufferIndex;
+        public uint binOffsetsBufferIndex;
+        public uint shadowViewsBufferSrv;
+        public uint directionalShadowAtlasSrv;
+        public uint binIndex;
+        public uint opaqueAtlasResolution;
+        public uint transAtlasResolution;
+        public uint _pad0;
+    }
 }

@@ -303,6 +303,11 @@ internal unsafe partial class GhostRenderPipeline
         public uint enableContactShadows;
         public float contactShadowDistance;
         public float contactShadowTolerance;
+        public uint directionalTransmittanceAtlasSrv;
+        public uint coloredShadowCascadeCount;
+        public float coloredShadowAtlasTexelSize;
+        public uint _padShadow0;
+        public uint _padShadow1;
     }
 
     [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl")]
@@ -356,8 +361,11 @@ internal unsafe partial class GhostRenderPipeline
         public uint shadowViewsBufferSrv;
         public uint shadowIndicesBufferSrv;
         public Identifier<RGTexture> directionalShadowAtlas;
+        public Identifier<RGTexture> directionalTransmittanceAtlas;
         public uint directionalShadowViewsBufferSrv;
         public uint cascadeCount;
+        public uint coloredShadowCascadeCount;
+        public float coloredShadowAtlasTexelSize;
         public float maxShadowDistance;
         public float shadowFadeRange;
         public float4 cascadeSplits;
@@ -389,8 +397,11 @@ internal unsafe partial class GhostRenderPipeline
         var shadowViewsBufferSrv = hasShadowMap ? shadowMap.shadowViewsBufferSrv : RHIUtility.INVALID_BINDLESS_INDEX;
         var shadowIndicesBufferSrv = hasShadowMap ? shadowMap.shadowIndicesBufferSrv : RHIUtility.INVALID_BINDLESS_INDEX;
         var directionalShadowAtlas = hasShadowMap ? shadowMap.directionalShadowAtlas : Identifier<RGTexture>.Invalid;
+        var directionalTransmittanceAtlas = hasShadowMap ? shadowMap.directionalTransmittanceAtlas : Identifier<RGTexture>.Invalid;
         var directionalShadowViewsBufferSrv = hasShadowMap ? shadowMap.directionalShadowViewsBufferSrv : RHIUtility.INVALID_BINDLESS_INDEX;
         var cascadeCount = hasShadowMap ? shadowMap.cascadeCount : 0u;
+        var coloredShadowCascadeCount = hasShadowMap ? shadowMap.coloredShadowCascadeCount : 0u;
+        var coloredShadowAtlasTexelSize = hasShadowMap ? shadowMap.coloredShadowAtlasTexelSize : 0.0f;
         var maxShadowDistance = hasShadowMap ? shadowMap.maxShadowDistance : 0f;
         var shadowFadeRange = hasShadowMap ? shadowMap.shadowFadeRange : 0f;
         var cascadeSplits = hasShadowMap ? shadowMap.cascadeSplits : default;
@@ -430,6 +441,10 @@ internal unsafe partial class GhostRenderPipeline
         {
             builder.UseTexture(directionalShadowAtlas, AccessFlags.Read);
         }
+        if (directionalTransmittanceAtlas.IsValid)
+        {
+            builder.UseTexture(directionalTransmittanceAtlas, AccessFlags.Read);
+        }
         builder.UseTexture(risResolvedDiffuse, AccessFlags.Read);
         builder.UseTexture(risResolvedSpecular, AccessFlags.Read);
         builder.UseTexture(skyContext.skyboxTexture, AccessFlags.Read);
@@ -457,8 +472,11 @@ internal unsafe partial class GhostRenderPipeline
             shadowViewsBufferSrv = shadowViewsBufferSrv,
             shadowIndicesBufferSrv = shadowIndicesBufferSrv,
             directionalShadowAtlas = directionalShadowAtlas,
+            directionalTransmittanceAtlas = directionalTransmittanceAtlas,
             directionalShadowViewsBufferSrv = directionalShadowViewsBufferSrv,
             cascadeCount = cascadeCount,
+            coloredShadowCascadeCount = coloredShadowCascadeCount,
+            coloredShadowAtlasTexelSize = coloredShadowAtlasTexelSize,
             maxShadowDistance = maxShadowDistance,
             shadowFadeRange = shadowFadeRange,
             cascadeSplits = cascadeSplits,
@@ -488,6 +506,9 @@ internal unsafe partial class GhostRenderPipeline
             var shadowAtlasSrv = computeCtx.GetActualBindlessIndex(passData.shadowAtlas, BindlessAccess.ShaderResource);
             var directionalShadowAtlasSrv = passData.directionalShadowAtlas.IsValid
                 ? computeCtx.GetActualBindlessIndex(passData.directionalShadowAtlas, BindlessAccess.ShaderResource)
+                : RHIUtility.INVALID_BINDLESS_INDEX;
+            var directionalTransmittanceAtlasSrv = passData.directionalTransmittanceAtlas.IsValid
+                ? computeCtx.GetActualBindlessIndex(passData.directionalTransmittanceAtlas, BindlessAccess.ShaderResource)
                 : RHIUtility.INVALID_BINDLESS_INDEX;
             var tileShadingModelMaskSrv = computeCtx.GetActualBindlessIndex(passData.tileShadingModelMaskBuffer, BindlessAccess.ShaderResource);
             var skyboxSrv = computeCtx.GetActualBindlessIndex(passData.skyContext.skyboxTexture, BindlessAccess.ShaderResource);
@@ -548,6 +569,9 @@ internal unsafe partial class GhostRenderPipeline
                     enableContactShadows = passData.enableContactShadows ? 1u : 0u,
                     contactShadowDistance = passData.contactShadowDistance,
                     contactShadowTolerance = passData.contactShadowTolerance,
+                    directionalTransmittanceAtlasSrv = directionalTransmittanceAtlasSrv,
+                    coloredShadowCascadeCount = passData.coloredShadowCascadeCount,
+                    coloredShadowAtlasTexelSize = passData.coloredShadowAtlasTexelSize,
                     skyboxMipCount = passData.skyContext.skyboxMipCount,
                     skyboxTintAndIntensity = passData.skyContext.skyTintAndIntensity,
                     skyboxRotationSinCos = passData.skyContext.skyRotationSinCos,

@@ -105,6 +105,13 @@ shader ""Custom/CarPaint"" : ""Lit""
         var tpPass = descriptorResult.Value.Passes.First(p => p.semantic == Ghost.Core.Graphics.PassSemantic.TransparentPrepass);
         StringAssert.Contains(tpPass.pixelShaderCode.code, "StandardLitTransparency");
 
+        var tsPass = descriptorResult.Value.Passes.First(p => p.semantic == Ghost.Core.Graphics.PassSemantic.TransparentShadow);
+        Assert.AreEqual(Ghost.Core.Graphics.Blend.PureAdditive, tsPass.localPipeline.Blend);
+        StringAssert.Contains(tsPass.pixelShaderCode.code, "StandardLitTransparency");
+
+        var dlPass = descriptorResult.Value.Passes.First(p => p.semantic == Ghost.Core.Graphics.PassSemantic.DeferredLighting);
+        Assert.IsTrue(dlPass.keywordGroups.Any(g => g.Keywords.Contains("COLORED_SHADOW")));
+
         var tfPass = descriptorResult.Value.Passes.First(p => p.semantic == Ghost.Core.Graphics.PassSemantic.TransparentForward);
         Assert.AreEqual(Ghost.Core.Graphics.Blend.PureAdditive, tfPass.localPipeline.Blend);
         StringAssert.Contains(tfPass.pixelShaderCode.code, "StandardLitTransparency");
