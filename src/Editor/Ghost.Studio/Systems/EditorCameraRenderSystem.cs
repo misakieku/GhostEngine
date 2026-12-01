@@ -21,6 +21,7 @@ internal sealed class EditorCameraRenderSystem : SystemBase
 {
     private readonly SceneViewportTarget _viewportTarget;
     private RenderEngine _renderEngine = null!;
+    private EditorViewportInputState? _inputState;
     private Identifier<EntityQuery> _volumeQueryID;
 
     public EditorCameraRenderSystem(SceneViewportTarget viewportTarget)
@@ -31,6 +32,10 @@ internal sealed class EditorCameraRenderSystem : SystemBase
     protected override void OnInitialize(scoped in SystemAPI systemAPI)
     {
         _renderEngine = systemAPI.World.GetService<RenderEngine>();
+        if (systemAPI.World.TryGetService<EditorViewportInputState>(out var inputState))
+        {
+            _inputState = inputState;
+        }
 
         _volumeQueryID = QueryBuilder.New()
             .WithAll<RenderVolume, RenderVolumeDataContainer>()
@@ -90,5 +95,6 @@ internal sealed class EditorCameraRenderSystem : SystemBase
         };
 
         payload.AddRenderRequest(in request);
+        _inputState?.PickingCoordinator.SubmitPendingForView(payload, editorCam.viewId);
     }
 }

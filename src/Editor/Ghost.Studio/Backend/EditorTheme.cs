@@ -340,7 +340,8 @@ internal static class EditorIcons
     public const string ENTITY = "\uEA91";
     public const string CUBE = "\uF1B2";
     public const string CAMERA = "\uE722";
-    public const string LIGHT = "\uE706";
+    public const string DIRECTIONAL_LIGHT = "\udb81\udda8";
+    public const string PUNCTUAL_LIGHT = "\udb81\udee8";
     public const string SCENE = "\uEBD2";
 
     // Folders & Assets

@@ -43,7 +43,8 @@ public enum PassSemantic : byte
     TransparentPrepass = 7,
     TransparentForward = 8,
     TransparentShadow = 9,
-    Count = 10
+    TransparentPicking = 10,
+    Count = 11
 }
 
 public static class PassSemanticExtensions
@@ -61,6 +62,7 @@ public static class PassSemanticExtensions
             "TransparentPrepass" => PassSemantic.TransparentPrepass,
             "TransparentForward" => PassSemantic.TransparentForward,
             "TransparentShadow" => PassSemantic.TransparentShadow,
+            "TransparentPicking" => PassSemantic.TransparentPicking,
             _ => PassSemantic.Custom,
         };
     }

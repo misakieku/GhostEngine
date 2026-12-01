@@ -42,14 +42,17 @@ internal class UpdateGPUInstanceSystem : SystemBase
             var ltws = chunk.GetComponentData<LocalToWorld>();
             var meshs = chunk.GetComponentData<MeshInstance>();
             var gpuInstances = chunk.GetComponentData<GPUInstanceRef>();
+            var entities = chunk.GetEntities();
 
             for (var i = 0; i < chunk.EntityCount; i++)
             {
                 ref readonly var ltw = ref ltws.GetElementUnsafe(i);
                 ref readonly var mesh = ref meshs.GetElementUnsafe(i);
                 ref readonly var instance = ref gpuInstances.GetElementUnsafe(i);
+                var entity = entities.GetElementUnsafe(i);
+                var pickingEntityId = entity.ID >= 0 ? (uint)entity.ID + 1u : 0u;
 
-                playload.UpdateInstance(instance.gpuInstanceIndex, ltw.matrix, in mesh);
+                playload.UpdateInstance(instance.gpuInstanceIndex, ltw.matrix, in mesh, pickingEntityId);
             }
         }
     }

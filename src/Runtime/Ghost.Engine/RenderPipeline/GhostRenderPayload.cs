@@ -10,13 +10,16 @@ using System.Runtime.CompilerServices;
 
 namespace Ghost.Engine.RenderPipeline;
 
-public sealed unsafe class GhostRenderPayload : IRenderPayload
+public sealed unsafe partial class GhostRenderPayload : IRenderPayload
 {
     public struct UpdateInstanceRequest
     {
         public MeshInstance meshInstance;
         public float4x4 localToWorld;
         public uint instanceId;
+#if GHOST_EDITOR
+        public uint pickingEntityId;
+#endif
     }
 
     public struct RemoveInstanceRequest
@@ -159,11 +162,19 @@ public sealed unsafe class GhostRenderPayload : IRenderPayload
     /// <param name="ltw">The local to world transformation matrix for the instance.</param>
     /// <param name="meshInstance">The mesh instance data for the new instance.</param>
     /// <returns></returns>
-    public uint AddInstance(float4x4 ltw, scoped in MeshInstance meshInstance)
+    public uint AddInstance(float4x4 ltw, scoped in MeshInstance meshInstance, uint pickingEntityId = 0)
     {
         var index = _renderPipeline.GPUScene.AddInstance();
 
-        _updateRequestProducer.Enqueue(new UpdateInstanceRequest { instanceId = index, localToWorld = ltw, meshInstance = meshInstance });
+        _updateRequestProducer.Enqueue(new UpdateInstanceRequest
+        {
+            instanceId = index,
+            localToWorld = ltw,
+            meshInstance = meshInstance,
+#if GHOST_EDITOR
+            pickingEntityId = pickingEntityId
+#endif
+        });
         return index;
     }
 
@@ -176,9 +187,18 @@ public sealed unsafe class GhostRenderPayload : IRenderPayload
     /// <param name="instanceId">The ID of the instance to be updated.</param>
     /// <param name="ltw">The new local to world transformation matrix for the instance.</param>
     /// <param name="meshInstance">The new mesh instance data for the instance.</param>
-    public void UpdateInstance(uint instanceId, float4x4 ltw, scoped in MeshInstance meshInstance)
+    /// <param name="pickingEntityId">Optional 1-based editor picking entity ID.</param>
+    public void UpdateInstance(uint instanceId, float4x4 ltw, scoped in MeshInstance meshInstance, uint pickingEntityId = 0)
     {
-        _updateRequestProducer.Enqueue(new UpdateInstanceRequest { instanceId = instanceId, localToWorld = ltw, meshInstance = meshInstance });
+        _updateRequestProducer.Enqueue(new UpdateInstanceRequest
+        {
+            instanceId = instanceId,
+            localToWorld = ltw,
+            meshInstance = meshInstance,
+#if GHOST_EDITOR
+            pickingEntityId = pickingEntityId
+#endif
+        });
     }
 
     /// <summary>
@@ -344,6 +364,10 @@ public sealed unsafe class GhostRenderPayload : IRenderPayload
             _renderPipeline.GPUViewManager.ReleaseView(_viewsToRelease[i]);
         }
         _viewsToRelease.Clear();
+
+#if GHOST_EDITOR
+        ResetPickingRequests();
+#endif
     }
 
     private bool _disposed;
@@ -371,5 +395,9 @@ public sealed unsafe class GhostRenderPayload : IRenderPayload
         MemoryUtility.Free(_pPunctualLights);
         MemoryUtility.Free(_pUpdateRequest);
         MemoryUtility.Free(_pRemoveRequest);
+
+#if GHOST_EDITOR
+        DisposePickingRequests();
+#endif
     }
 }

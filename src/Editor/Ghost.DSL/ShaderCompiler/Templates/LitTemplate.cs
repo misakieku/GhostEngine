@@ -166,6 +166,25 @@ internal sealed class LitTemplate : IShaderTemplate
         },
         new TemplatePassDef
         {
+            name = "TransparentPicking",
+            semantic = PassSemantic.TransparentPicking,
+            strategy = "TRANSPARENCY_STRATEGY",
+            pipeline = new PipelineSemantic
+            {
+                zTest = ZTest.GreaterEqual,
+                zWrite = ZWrite.On,
+                cull = Cull.Off,
+                blend = Blend.Opaque,
+                colorMask = ColorWriteMask.All
+            },
+            stages = new List<TemplateStage>
+            {
+                new() { templateFile = "Common/TransparentPicking.template.hlsl", entryPoint = "MSMain", stage = ShaderStage.MeshShader },
+                new() { templateFile = "Common/TransparentPicking.template.hlsl", entryPoint = "PSMain", stage = ShaderStage.PixelShader },
+            }
+        },
+        new TemplatePassDef
+        {
             name = "TransparentForward",
             semantic = PassSemantic.TransparentForward,
             strategies = new List<string> { "TRANSPARENCY_STRATEGY", "DEFERREDTEXTURING_STRATEGY", "DEFERREDLIGHTING_STRATEGY" },

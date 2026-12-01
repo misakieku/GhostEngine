@@ -98,11 +98,11 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
 
     public void OnEngineInitialized(EngineCore engine)
     {
-        const int entityCapacity = 1;
+        const int entityCapacity = 10;
         const float size = 1.0f;
         const float baseScale = 1.0f;
         const float lightSize = size * 1.0f;
-        const int lightCount = 0;
+        const int lightCount = 10;
 
         _world = World.Create(engine.JobScheduler, entityCapacity);
 
@@ -133,7 +133,7 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
         _prefab = engine.AssetManager.ResolveAsset("Meshes/dragon");
         _floorPrefab = engine.AssetManager.ResolveAsset("Meshes/cube");
 
-        PrefabUtility.Instantiate(_world, _floorPrefab, new float3(0.0f, -3.0f, 0.0f), quaternion.identity, new float3(20.0f, 0.25f, 20.0f));
+        //PrefabUtility.Instantiate(_world, _floorPrefab, new float3(0.0f, -3.0f, 0.0f), quaternion.identity, new float3(20.0f, 0.25f, 20.0f));
 
         var mat = engine.AssetManager.ResolveAsset("Meshes/dragon#Materials/Material_0");
 
@@ -154,7 +154,7 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
 
             engine.RenderEngine.ResourceManager.SetMaterialProperty(matHandle, new GhostStandardLitShaderProperties
             {
-                baseColor = new float3(0.95f, 0.2f, 0.2f),
+                baseColor = float3.one, // new float3(0.95f, 0.2f, 0.2f),
                 roughness = 0.08f,
                 metallic = 0.0f,
                 opacity = 0.75f,

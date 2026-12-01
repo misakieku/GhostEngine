@@ -1,0 +1,43 @@
+compute "Internal/PickingResolvePixel"
+{
+    properties
+    {
+        uint pickingIdSrv;
+        uint resultBufferUav;
+        uint pixelX;
+        uint pixelY;
+        uint requestToken;
+        uint _pad0;
+        uint _pad1;
+        uint _pad2;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+    }
+
+    hlsl
+    {
+        struct PickingGpuResult
+        {
+            uint entityId;
+            uint requestToken;
+        };
+
+        [numthreads(1, 1, 1)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint2 px = uint2(g_Properties.pixelX, g_Properties.pixelY);
+            Texture2D<uint> pickingTex = GET_TEXTURE2D(g_Properties.pickingIdSrv);
+            RWStructuredBuffer<PickingGpuResult> resultBuffer = GET_BUFFER(g_Properties.resultBufferUav);
+
+            PickingGpuResult result;
+            result.entityId = pickingTex[px];
+            result.requestToken = g_Properties.requestToken;
+            resultBuffer[0] = result;
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

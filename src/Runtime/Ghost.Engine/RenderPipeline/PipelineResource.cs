@@ -224,3 +224,14 @@ internal partial class OitPipelineResource : IPipelineResource
     [ResolveAsset("EngineResources/Shaders/Oit/OitResolve")]
     public Handle<ComputeShader> resolveShader;
 }
+
+#if GHOST_EDITOR
+internal partial class EditorPickingPipelineResource : IPipelineResource
+{
+    [ResolveAsset("EngineResources/Shaders/MaterialPipeline/PickingSeed")]
+    public Handle<ComputeShader> pickingSeedShader;
+
+    [ResolveAsset("EngineResources/Shaders/MaterialPipeline/PickingResolvePixel")]
+    public Handle<ComputeShader> pickingResolvePixelShader;
+}
+#endif

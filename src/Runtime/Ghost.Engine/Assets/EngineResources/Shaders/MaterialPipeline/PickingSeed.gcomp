@@ -1,0 +1,61 @@
+compute "Internal/PickingSeed"
+{
+    properties
+    {
+        uint visBufferIndex;
+        uint visibleMeshletsPass1;
+        uint visibleMeshletsPass2;
+        uint pickingIdUav;
+        uint pixelX;
+        uint pixelY;
+        uint renderWidth;
+        uint renderHeight;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Utilities/CullCommon.hlsl";
+        "EngineResources/Shaders/MaterialPipeline/VisibilityBufferEncoding.hlsl";
+    }
+
+    hlsl
+    {
+        [numthreads(1, 1, 1)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            if (g_Properties.pixelX >= g_Properties.renderWidth || g_Properties.pixelY >= g_Properties.renderHeight)
+            {
+                return;
+            }
+
+            uint2 px = uint2(g_Properties.pixelX, g_Properties.pixelY);
+            Texture2D<uint2> visBuffer = GET_TEXTURE2D(g_Properties.visBufferIndex);
+            RWTexture2D<uint> pickingTex = GET_TEXTURE2D(g_Properties.pickingIdUav);
+
+            uint2 raw = visBuffer[px];
+            float depth;
+            uint visibleMeshletIndex;
+            uint primitiveID;
+            UnpackVisibility2(raw, depth, visibleMeshletIndex, primitiveID);
+
+            uint pickingId = 0u;
+            if (depth > 0.0f)
+            {
+                uint passBit = (visibleMeshletIndex >> 23u) & 1u;
+                uint rawMeshletIndex = visibleMeshletIndex & 0x7FFFFFu;
+                uint visibleBufferIndex = (passBit == 0u) ? g_Properties.visibleMeshletsPass1 : g_Properties.visibleMeshletsPass2;
+
+                StructuredBuffer<VisibleMeshletEntry> visibleMeshlets = GET_BUFFER(visibleBufferIndex);
+                VisibleMeshletEntry visible = visibleMeshlets[rawMeshletIndex];
+
+                InstanceData instanceData = LoadData<InstanceData>(g_FrameData.sceneBuffer, visible.instanceIndex);
+                pickingId = instanceData.pickingEntityId;
+            }
+
+            pickingTex[px] = pickingId;
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

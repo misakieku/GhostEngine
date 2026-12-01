@@ -63,7 +63,7 @@ struct InstanceData
     float4x4 localToWorld;
     BYTE_ADDRESS_BUFFER meshBuffer;
     uint materialPaletteIndex;  // index into PaletteOffsetBuffer
-    uint pad0;
+    uint pickingEntityId;       // 1-based Entity.ID for editor picking (0 in shipping builds)
     uint pad1;
 };
 
