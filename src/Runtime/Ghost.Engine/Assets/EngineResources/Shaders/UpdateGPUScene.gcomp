@@ -31,6 +31,7 @@ compute "Internal/UpdateGPUScene"
                 instance.localToWorld = updateData.localToWorld;
                 instance.meshBuffer = updateData.meshBuffer;
                 instance.materialPaletteIndex = updateData.materialPaletteIndex;
+                instance.pickingEntityId = updateData.pickingEntityId;
 
                 gpuSceneBuffer.Store<InstanceData>(updateData.instanceID * sizeof(InstanceData), instance);
             }

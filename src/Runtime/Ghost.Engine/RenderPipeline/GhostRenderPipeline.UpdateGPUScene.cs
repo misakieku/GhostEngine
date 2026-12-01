@@ -24,7 +24,7 @@ internal partial class GhostRenderPipeline
         public uint materialPaletteIndex;
         public uint renderingLayerMask;
         public uint shadowCastingMode;
-        public uint pad0;
+        public uint pickingEntityId;
         public uint pad1;
         public uint pad2;
     }
@@ -72,7 +72,10 @@ internal partial class GhostRenderPipeline
                     meshBuffer = resourceDatabase.GetBindlessIndex(mesh.Get().MeshDataBuffer.AsResource()),
                     materialPaletteIndex = (uint)addRequest.meshInstance.materialPalette.Value,
                     renderingLayerMask = addRequest.meshInstance.renderingLayerMask,
-                    shadowCastingMode = (uint)addRequest.meshInstance.shadowCastingMode
+                    shadowCastingMode = (uint)addRequest.meshInstance.shadowCastingMode,
+#if GHOST_EDITOR
+                    pickingEntityId = addRequest.pickingEntityId,
+#endif
                 };
 
                 _rayTracingManager.OnInstanceUpdated(addRequest.instanceId, in addRequest.localToWorld, addRequest.meshInstance.mesh);

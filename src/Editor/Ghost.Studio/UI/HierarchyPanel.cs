@@ -218,7 +218,8 @@ internal sealed class HierarchyPanel : EditorWindow
         else
         {
             var isSelected = EditorSelection.Instance.SelectedObjects.Contains(node) || ReferenceEquals(EditorSelection.Instance.ActiveObject, node);
-            var visual = HierarchyVisualRegistry.Resolve(node, in tokens);
+            var hierarchyTheme = new HierarchyThemeColors(tokens.TextPrimary, tokens.TextSecondary, tokens.Accent, tokens.AccentHovered, tokens.SemanticWarning, tokens.SemanticSuccess);
+            var visual = HierarchyVisualRegistry.Default.Resolve(node, in hierarchyTheme);
             var displayLabel = node is SceneNode sceneNode
                 ? $"{sceneNode.Name}{(sceneNode.IsDirty ? "*" : string.Empty)}{(_sceneCount > 1 && sceneNode.SceneId == EditorSyncBridge.Instance.ActiveSceneId ? " (Active)" : string.Empty)}"
                 : node.Name;

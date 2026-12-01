@@ -97,6 +97,9 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         InitializeClassification(renderEngine, assetManager);
         InitializeDeferredTexturing(renderEngine);
         InitializeOit();
+#if GHOST_EDITOR
+        InitializePicking(assetManager);
+#endif
     }
 
     private HardwareFeatureSettings ValidateRequiredGPUFeatures(IRenderDevice renderDevice)
@@ -403,6 +406,9 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             var viewKeywords = BuildViewKeywords(shadowSettings, enableColoredShadow);
             var viewContext = _gpuViewManager.GetView(request.viewId);
             viewContext.Initialize(viewPort.Size);
+#if GHOST_EDITOR
+            PollCompletedPickingForView(viewContext, request.viewId, frameIndex);
+#endif
 
             if (viewContext.prevViewProjMatrix.Equals(float4x4.zero))
             {
@@ -438,6 +444,9 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             // Geometry & Visibility passes
             var depthTexture = AddCullingAndVbufferPasses(renderGraph, hzbHistory, viewPort.Size, ghostPayload.InstanceCount, historyHzb, _gpuScene.SceneBufferSrvIndex);
             AddTransparentCullingPasses(renderGraph, hzbHistory, viewPort.Size, ghostPayload.InstanceCount, historyHzb);
+#if GHOST_EDITOR
+            AddPickingPassesIfRequested(renderGraph, viewContext, ghostPayload, request.viewId, frameIndex, _renderEngine.MaxFrameLatency, depthTexture, viewPort.Size);
+#endif
 
             // Tile Classification & Deferred Texturing
             AddTileClassificationPass(renderGraph, viewPort.Size);
@@ -522,6 +531,9 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         DisposeClassification();
         DisposeDeferredTexturing();
         DisposeOit();
+#if GHOST_EDITOR
+        DisposePicking();
+#endif
 
         _gpuSceneResource.Dispose();
         _meshPipelineResource.Dispose();

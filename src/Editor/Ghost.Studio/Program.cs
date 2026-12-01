@@ -146,6 +146,7 @@ internal sealed class StudioLaunchProfile : IEngineLaunchProfile, IInputHandler
         _editorWorld.AddService(engine.RenderEngine);
         _editorWorld.AddService(engine.AssetManager);
         _editorWorld.AddService(EditorSyncBridge.Instance.DirtyTracker);
+        _editorWorld.AddService(_viewportInputState!);
         EditorSyncBridge.Instance.World = _editorWorld;
         EditorSyncBridge.Instance.AssetManager = engine.AssetManager;
         EditorSyncBridge.Instance.ResourceManager = engine.RenderEngine.ResourceManager;

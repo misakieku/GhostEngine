@@ -4,10 +4,12 @@ using System.Numerics;
 namespace Ghost.Studio.Rendering;
 
 /// <summary>
-/// Shared per-frame Scene Viewport UI interaction state used to arbitrate camera navigation and gizmo input.
+/// Shared per-frame Scene Viewport UI interaction state used to arbitrate camera navigation, gizmos, and picking.
 /// </summary>
 internal sealed class EditorViewportInputState
 {
+    private readonly HashSet<string> _hiddenGizmoCategories = new(StringComparer.OrdinalIgnoreCase);
+
     public bool IsHovered { get; set; }
     public bool IsFocused { get; set; }
     public bool IsGizmoBlocking { get; set; }
@@ -23,5 +25,26 @@ internal sealed class EditorViewportInputState
     public float RotateSnap { get; set; } = 15.0f;
     public float ScaleSnap { get; set; } = 0.25f;
 
+    public bool AllowTranslucentPicking { get; set; } = true;
+    public bool ShowGizmos { get; set; } = true;
+    public EditorPickingCoordinator PickingCoordinator { get; } = new();
+
     public bool CanControlCamera => !IsGizmoBlocking && (IsHovered || IsNavigating);
+
+    public bool IsGizmoCategoryVisible(string category)
+    {
+        return !_hiddenGizmoCategories.Contains(category);
+    }
+
+    public void SetGizmoCategoryVisible(string category, bool visible)
+    {
+        if (visible)
+        {
+            _hiddenGizmoCategories.Remove(category);
+        }
+        else
+        {
+            _hiddenGizmoCategories.Add(category);
+        }
+    }
 }

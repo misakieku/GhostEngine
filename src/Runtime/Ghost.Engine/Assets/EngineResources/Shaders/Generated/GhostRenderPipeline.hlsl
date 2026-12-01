@@ -177,6 +177,39 @@ struct TransparentShadowShaderProperties
 };
 
 
+struct TransparentPickingShaderProperties
+{
+    uint visibleMeshletsBufferIndex;
+    uint binOffsetsBufferIndex;
+    uint binIndex;
+    float alphaThreshold;
+};
+
+struct PickingSeedShaderProperties
+{
+    uint visBufferIndex;
+    uint visibleMeshletsPass1;
+    uint visibleMeshletsPass2;
+    uint pickingIdUav;
+    uint pixelX;
+    uint pixelY;
+    uint renderWidth;
+    uint renderHeight;
+};
+
+struct PickingResolveShaderProperties
+{
+    uint pickingIdSrv;
+    uint resultBufferUav;
+    uint pixelX;
+    uint pixelY;
+    uint requestToken;
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
+};
+
+
 struct UpdateInstanceData
 {
     float4x4 localToWorld;
@@ -185,7 +218,7 @@ struct UpdateInstanceData
     uint materialPaletteIndex;
     uint renderingLayerMask;
     uint shadowCastingMode;
-    uint pad0;
+    uint pickingEntityId;
     uint pad1;
     uint pad2;
 };

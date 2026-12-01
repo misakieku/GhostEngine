@@ -59,7 +59,8 @@ internal sealed class EditorUpdateGPUInstanceSystem : SystemBase
             ref readonly var mesh = ref em.GetComponent<MeshInstance>(entity);
             ref readonly var instance = ref em.GetComponent<GPUInstanceRef>(entity);
 
-            payload.UpdateInstance(instance.gpuInstanceIndex, ltw.matrix, in mesh);
+            var pickingEntityId = entity.ID >= 0 ? (uint)entity.ID + 1u : 0u;
+            payload.UpdateInstance(instance.gpuInstanceIndex, ltw.matrix, in mesh, pickingEntityId);
         }
 
         _pendingGpuInstances.Clear();

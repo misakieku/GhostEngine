@@ -1,6 +1,7 @@
 using Ghost.AssetForge.Core.Models;
 using Ghost.Core;
 using Ghost.Editor.Core.Commands;
+using Ghost.Editor.Core.Gizmos;
 using Ghost.Editor.Core.Selection;
 using Ghost.Editor.Core.Sync;
 using Ghost.Engine.Components;
@@ -9,6 +10,7 @@ using Ghost.Entities;
 using Ghost.Graphics;
 using Ghost.Graphics.Core;
 using Ghost.Studio.Backend;
+using Ghost.Studio.Gizmos;
 using Ghost.Studio.Rendering;
 using Ghost.Studio.Services;
 using Hexa.NET.ImGui;
@@ -38,6 +40,10 @@ internal sealed unsafe class SceneViewportPanel : EditorWindow
     private PropertyNode? _dragRotProp;
     private PropertyNode? _dragScaleProp;
     private PropertyNode? _dragLtwMatrixProp;
+
+    private readonly EditorGizmoContext _gizmoContext = new();
+    private bool _isPendingViewportClick;
+    private Vector2 _mouseDownScreenPos;
 
     public EntityManager? CurrentEntityManager { get; set; }
 
@@ -93,6 +99,8 @@ internal sealed unsafe class SceneViewportPanel : EditorWindow
             return;
         }
 
+        _inputState.PickingCoordinator.PollCompletedResults(CurrentRenderEngine, em);
+
         _inputState.IsHovered = ImGui.IsWindowHovered(ImGuiHoveredFlags.AllowWhenBlockedByActiveItem);
         _inputState.IsFocused = ImGui.IsWindowFocused();
 
@@ -130,7 +138,6 @@ internal sealed unsafe class SceneViewportPanel : EditorWindow
 
         HandleToolShortcuts();
 
-        var isToolbarHovered = DrawGizmoToolbar(contextManager, cursorScreen);
         var isViewCubeHovered = false;
         var isGizmoInteracting = false;
 
@@ -138,6 +145,19 @@ internal sealed unsafe class SceneViewportPanel : EditorWindow
         {
             ref var editorCam = ref em.GetOrCreateSingleton(EditorCamera.Default);
             BuildCameraMatrices(in editorCam, displaySize.X, displaySize.Y, out var viewMtx, out var projMtx);
+
+            if (_inputState.ShowGizmos)
+            {
+                var drawList = ImGui.GetWindowDrawList();
+                drawList.PushClipRect(cursorScreen, cursorScreen + displaySize, true);
+                _gizmoContext.BeginFrame(drawList, cursorScreen, displaySize, in viewMtx, in projMtx, contextManager.DpiScale);
+
+                var selectedEntity = EditorSelection.Instance.ActiveEntity?.EcsEntity ?? Entity.Invalid;
+                ref readonly var studioTokens = ref contextManager.Tokens;
+                var gizmoTokens = new GizmoThemeColors(studioTokens.Accent, studioTokens.AccentHovered, studioTokens.BorderSubtle, studioTokens.HeaderBar, studioTokens.SemanticWarning, studioTokens.TextPrimary);
+                EditorGizmoRegistry.Default.DrawForEntities(em, EditorSyncBridge.Instance.Entities, _inputState.IsGizmoCategoryVisible, selectedEntity, _gizmoContext, in gizmoTokens);
+                drawList.PopClipRect();
+            }
 
             ImGuizmo.SetOrthographic(false);
             ImGuizmo.SetDrawlist();
@@ -147,7 +167,11 @@ internal sealed unsafe class SceneViewportPanel : EditorWindow
             isViewCubeHovered = DrawViewCube(contextManager, ref editorCam, cursorScreen, displaySize);
         }
 
+        var isToolbarHovered = DrawGizmoToolbar(contextManager, cursorScreen);
+
         _inputState.IsGizmoBlocking = isToolbarHovered || isGizmoInteracting || isViewCubeHovered || ImGuizmo.IsUsing();
+
+        HandleViewportPickingClick(em, cursorScreen, displaySize);
 
         DrawOverlayHud(contextManager, em, cursorScreen, avail);
     }
@@ -291,12 +315,113 @@ internal sealed unsafe class SceneViewportPanel : EditorWindow
             _inputState.SnapEnabled = !_inputState.SnapEnabled;
         }
 
-        var hovered = ImGui.IsWindowHovered(ImGuiHoveredFlags.AllowWhenBlockedByActiveItem | ImGuiHoveredFlags.ChildWindows);
+        ImGui.SameLine();
+        if (ImGuiWidgets.ToggleButton("Translucent##pickTrans", _inputState.AllowTranslucentPicking, in tokens))
+        {
+            _inputState.AllowTranslucentPicking = !_inputState.AllowTranslucentPicking;
+        }
+
+        ImGui.SameLine();
+        if (ImGuiWidgets.ToggleButton("Gizmos##showGizmos", _inputState.ShowGizmos, in tokens))
+        {
+            _inputState.ShowGizmos = !_inputState.ShowGizmos;
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("...##gizmoCategories"))
+        {
+            ImGui.OpenPopup("##GizmoCategoriesPopup");
+        }
+
+        var popupOpen = false;
+        if (ImGui.BeginPopup("##GizmoCategoriesPopup"))
+        {
+            popupOpen = true;
+            var categories = EditorGizmoRegistry.Default.GetCategories();
+            for (var i = 0; i < categories.Count; i++)
+            {
+                var category = categories[i];
+                var enabled = _inputState.IsGizmoCategoryVisible(category);
+                if (ImGui.Checkbox(category, ref enabled))
+                {
+                    _inputState.SetGizmoCategoryVisible(category, enabled);
+                }
+            }
+            ImGui.EndPopup();
+        }
+
+        var hovered = popupOpen || ImGui.IsWindowHovered(ImGuiHoveredFlags.AllowWhenBlockedByActiveItem | ImGuiHoveredFlags.ChildWindows);
         ImGui.EndChild();
         ImGui.PopStyleVar(2);
         ImGui.PopStyleColor();
 
         return hovered;
+    }
+
+    private void HandleViewportPickingClick(EntityManager em, Vector2 viewportOrigin, Vector2 displaySize)
+    {
+        var mouse = ImGui.GetMousePos();
+        var insideViewport = mouse.X >= viewportOrigin.X && mouse.X <= viewportOrigin.X + displaySize.X &&
+                             mouse.Y >= viewportOrigin.Y && mouse.Y <= viewportOrigin.Y + displaySize.Y;
+
+        if (ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+        {
+            if (_inputState.IsHovered && insideViewport && !_inputState.IsGizmoBlocking && !_inputState.IsNavigating && !ImGui.GetIO().KeyAlt)
+            {
+                _isPendingViewportClick = true;
+                _mouseDownScreenPos = mouse;
+            }
+            else
+            {
+                _isPendingViewportClick = false;
+            }
+        }
+
+        if (!_isPendingViewportClick)
+        {
+            return;
+        }
+
+        if (_inputState.IsGizmoBlocking || _inputState.IsNavigating)
+        {
+            _isPendingViewportClick = false;
+            return;
+        }
+
+        if (ImGui.IsMouseReleased(ImGuiMouseButton.Left))
+        {
+            _isPendingViewportClick = false;
+
+            var dragDelta = mouse - _mouseDownScreenPos;
+            if (dragDelta.LengthSquared() > 16.0f || !insideViewport)
+            {
+                return;
+            }
+
+            var io = ImGui.GetIO();
+            var additive = io.KeyCtrl || io.KeyShift;
+
+            if (_inputState.ShowGizmos && _gizmoContext.TryHitTestIcon(mouse, out var hitIconEntity))
+            {
+                EditorPickingCoordinator.ApplyDirectEntitySelection(em, hitIconEntity, additive);
+                return;
+            }
+
+            if (_viewportTarget.IsReady(CurrentFrameIndex) && displaySize.X >= 1.0f && displaySize.Y >= 1.0f)
+            {
+                var relX = (mouse.X - viewportOrigin.X) / displaySize.X;
+                var relY = (mouse.Y - viewportOrigin.Y) / displaySize.Y;
+                var texWidth = _viewportTarget.GetWidth(CurrentFrameIndex);
+                var texHeight = _viewportTarget.GetHeight(CurrentFrameIndex);
+
+                if (texWidth > 0 && texHeight > 0)
+                {
+                    var px = (uint)Math.Clamp((int)(relX * texWidth), 0, (int)texWidth - 1);
+                    var py = (uint)Math.Clamp((int)(relY * texHeight), 0, (int)texHeight - 1);
+                    _inputState.PickingCoordinator.QueueGpuPick(new uint2(px, py), _inputState.AllowTranslucentPicking, additive);
+                }
+            }
+        }
     }
 
     private bool DrawSelectedEntityGizmo(EntityManager em, in float4x4 viewMtx, in float4x4 projMtx)
