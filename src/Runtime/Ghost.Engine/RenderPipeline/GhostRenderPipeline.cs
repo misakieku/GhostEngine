@@ -34,6 +34,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
     private static readonly PipelineKeyword s_kwDirectLightingStochastic = PipelineKeywordRegistry.GetOrRegister("_DIRECTLIGHTING_STOCHASTIC");
     private static readonly PipelineKeyword s_kwShadowShadowMapLow = PipelineKeywordRegistry.GetOrRegister("_SHADOW_SHADOWMAP_LOW");
     private static readonly PipelineKeyword s_kwShadowRayTraced = PipelineKeywordRegistry.GetOrRegister("_SHADOW_RAYTRACED");
+    private static readonly PipelineKeyword s_kwColoredShadow = PipelineKeywordRegistry.GetOrRegister("COLORED_SHADOW");
 
     private readonly RenderEngine _renderEngine;
     private readonly AssetManager _assetManager;
@@ -194,7 +195,21 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private KeywordMask128 BuildViewKeywords(in ShadowSettings shadowSettings)
+    private bool IsColoredShadowActive(GhostRenderPayload ghostPayload, in ShadowSettings shadowSettings)
+    {
+        if (!shadowSettings.enableColoredShadows.GetValueOrDefault(true) || !_settings.EnableOit || shadowSettings.shadowMode != ShadowMode.ShadowMap ||
+            ghostPayload.InstanceCount == 0 || ghostPayload.PrimaryDirectionalLightIndex < 0 ||
+            _assetManager.ShaderVariants.GetVariants(PassSemantic.TransparentShadow).Length == 0)
+        {
+            return false;
+        }
+
+        ref readonly var dirRequest = ref ghostPayload.DirectionalLightRequests[ghostPayload.PrimaryDirectionalLightIndex];
+        return dirRequest.light.castShadows != 0 && dirRequest.light.shadowDimmer > 0.0f;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private KeywordMask128 BuildViewKeywords(in ShadowSettings shadowSettings, bool enableColoredShadow)
     {
         var viewKeywords = KeywordMask128.Empty;
 
@@ -212,6 +227,10 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         {
             case ShadowMode.ShadowMap:
                 viewKeywords = viewKeywords.Set(s_kwShadowShadowMapLow.Id);
+                if (enableColoredShadow)
+                {
+                    viewKeywords = viewKeywords.Set(s_kwColoredShadow.Id);
+                }
                 break;
             case ShadowMode.RayTraced:
                 viewKeywords = viewKeywords.Set(s_kwShadowRayTraced.Id);
@@ -379,7 +398,8 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             var shadowSettings = ghostPayload.GetViewVolumeData<ShadowSettings>(request.viewId);
             ModifyVolumeSettings(ref shadowSettings);
 
-            var viewKeywords = BuildViewKeywords(shadowSettings);
+            var enableColoredShadow = IsColoredShadowActive(ghostPayload, in shadowSettings);
+            var viewKeywords = BuildViewKeywords(shadowSettings, enableColoredShadow);
             var viewContext = _gpuViewManager.GetView(request.viewId);
             viewContext.Initialize(viewPort.Size);
 
@@ -450,7 +470,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             }
             else // FPTL
             {
-                AddShadowPasses(renderGraph, ctx, in request, in frustum, in projMatrix, ghostPayload, lights, shadowSettings, depthTexture, viewPort.Size);
+                AddShadowPasses(renderGraph, ctx, in request, in frustum, in projMatrix, ghostPayload, lights, shadowSettings, depthTexture, viewPort.Size, enableColoredShadow);
             }
 
             // Sky & Lighting

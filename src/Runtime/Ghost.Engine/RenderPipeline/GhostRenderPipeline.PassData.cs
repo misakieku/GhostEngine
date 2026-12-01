@@ -51,8 +51,11 @@ internal partial class GhostRenderPipeline
         public uint shadowViewsBufferSrv;
         public uint shadowIndicesBufferSrv;
         public Identifier<RGTexture> directionalShadowAtlas;
+        public Identifier<RGTexture> directionalTransmittanceAtlas;
         public uint directionalShadowViewsBufferSrv;
         public uint cascadeCount;
+        public uint coloredShadowCascadeCount;
+        public float coloredShadowAtlasTexelSize;
         public float4 cascadeSplits;
         public float4 cascadeBlends;
         public float maxShadowDistance;

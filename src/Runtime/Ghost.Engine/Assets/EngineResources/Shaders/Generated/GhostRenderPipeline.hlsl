@@ -66,6 +66,11 @@ struct DeferredLightingShaderProperties
     uint enableContactShadows;
     float contactShadowDistance;
     float contactShadowTolerance;
+    uint directionalTransmittanceAtlasSrv;
+    uint coloredShadowCascadeCount;
+    float coloredShadowAtlasTexelSize;
+    uint _padShadow0;
+    uint _padShadow1;
 };
 
 struct RisResolveShadingShaderProperties
@@ -156,6 +161,18 @@ struct TransparentForwardShaderProperties
     uint enableContactShadows;
     float contactShadowDistance;
     float contactShadowTolerance;
+    uint _pad0;
+};
+
+struct TransparentShadowShaderProperties
+{
+    uint visibleMeshletsBufferIndex;
+    uint binOffsetsBufferIndex;
+    uint shadowViewsBufferSrv;
+    uint directionalShadowAtlasSrv;
+    uint binIndex;
+    uint opaqueAtlasResolution;
+    uint transAtlasResolution;
     uint _pad0;
 };
 

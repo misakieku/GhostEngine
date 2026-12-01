@@ -10,6 +10,12 @@ compute "Internal/ShadowCullGraph"
         uint shadowViewCount;
         float cullingThreshold;
         uint occluderHzbSrv;
+        uint transparentVisibleMeshletsUav;
+        uint transparentCounterBufferUav;
+        uint maxTransparentVisibleMeshlets;
+        uint transparentShadowViewCount;
+        uint4 supportedTransparentVariantMask0;
+        uint4 supportedTransparentVariantMask1;
     }
 
     includes
@@ -377,7 +383,9 @@ compute "Internal/ShadowCullGraph"
             canRefine = WaveReadLaneFirst(canRefine);
 
             bool isVisible = false;
+            bool isTransparentVisible = false;
             uint cullBin = 0;
+            uint transparentCullBin = 0;
 
             if (isValid)
             {
@@ -451,6 +459,19 @@ compute "Internal/ShadowCullGraph"
                         if (surfaceType == MATERIAL_SURFACE_TRANSPARENT)
                         {
                             isVisible = false;
+#if defined(SHADOWCULL_DIRECTIONAL)
+                            if (g_Properties.transparentShadowViewCount > 0u && groupRec.shadowViewIndex < g_Properties.transparentShadowViewCount)
+                            {
+                                uint wordIdx = variantIndex >> 5u;
+                                uint bitIdx = variantIndex & 31u;
+                                uint4 maskVec = (wordIdx < 4u) ? g_Properties.supportedTransparentVariantMask0 : g_Properties.supportedTransparentVariantMask1;
+                                if ((maskVec[wordIdx & 3u] & (1u << bitIdx)) != 0u)
+                                {
+                                    isTransparentVisible = true;
+                                    transparentCullBin = variantIndex;
+                                }
+                            }
+#endif
                         }
                         else if (surfaceType == MATERIAL_SURFACE_OPAQUE)
                         {
@@ -520,6 +541,52 @@ compute "Internal/ShadowCullGraph"
                 }
                 activeMask &= ~WaveActiveBallot(match).x;
             }
+
+#if defined(SHADOWCULL_DIRECTIONAL)
+            if (g_Properties.transparentShadowViewCount > 0u && WaveActiveAnyTrue(isTransparentVisible))
+            {
+                uint waveTransCount = WaveActiveCountBits(isTransparentVisible);
+                uint localTransOffset = WavePrefixCountBits(isTransparentVisible);
+
+                RWByteAddressBuffer transCounterBuf = GET_BUFFER(g_Properties.transparentCounterBufferUav);
+                uint waveTransBase = 0u;
+                if (WaveIsFirstLane())
+                {
+                    transCounterBuf.InterlockedAdd(0u, waveTransCount, waveTransBase);
+                }
+                waveTransBase = WaveReadLaneFirst(waveTransBase);
+
+                if (isTransparentVisible)
+                {
+                    uint slot = waveTransBase + localTransOffset;
+                    if (slot < g_Properties.maxTransparentVisibleMeshlets)
+                    {
+                        RWStructuredBuffer<UnbinnedMeshletEntry> transVisibleBuf = GET_BUFFER(g_Properties.transparentVisibleMeshletsUav);
+                        UnbinnedMeshletEntry entry;
+                        entry.instanceIndex = groupRec.instanceIndex;
+                        entry.meshletIndex = meshletIndex;
+                        entry.variantIndex = (transparentCullBin << 16u) | (groupRec.shadowViewIndex & 0xFFFFu);
+                        transVisibleBuf[slot] = entry;
+                    }
+                }
+
+                uint transMask = WaveActiveBallot(isTransparentVisible).x;
+                [loop]
+                for (uint iter = 0u; iter < 32u && transMask != 0u; ++iter)
+                {
+                    uint firstLane = firstbitlow(transMask);
+                    uint v = WaveReadLaneAt(transparentCullBin, firstLane);
+                    bool match = isTransparentVisible && (transparentCullBin == v);
+                    uint count = WaveActiveCountBits(match);
+
+                    if (WaveGetLaneIndex() == firstLane && v < MAX_CULL_VARIANTS)
+                    {
+                        transCounterBuf.InterlockedAdd(OFFSET_PASS1_VARIANT_COUNTS + v * 4u, count);
+                    }
+                    transMask &= ~WaveActiveBallot(match).x;
+                }
+            }
+#endif
         }
     }
 

@@ -47,6 +47,7 @@ public sealed class MaterialEncodingAndShaderTests
     {
         Assert.AreEqual(PassSemantic.TransparentPrepass, PassSemanticExtensions.FromName("TransparentPrepass"));
         Assert.AreEqual(PassSemantic.TransparentForward, PassSemanticExtensions.FromName("TransparentForward"));
+        Assert.AreEqual(PassSemantic.TransparentShadow, PassSemanticExtensions.FromName("TransparentShadow"));
         Assert.AreEqual(PassSemantic.Custom, PassSemanticExtensions.FromName("CustomPass"));
 
         using var renderDevice = new MockingRenderDevice();
@@ -89,6 +90,20 @@ public sealed class MaterialEncodingAndShaderTests
                         ColorMask = ColorWriteMask.All,
                     },
                 },
+                new PassDescriptor
+                {
+                    name = "TransparentShadow",
+                    semantic = PassSemantic.TransparentShadow,
+                    stageMask = ShaderStageMask.Mesh | ShaderStageMask.Pixel,
+                    localPipeline = new PipelineState
+                    {
+                        ZTest = ZTest.Disabled,
+                        ZWrite = ZWrite.Off,
+                        Cull = Cull.Off,
+                        Blend = Blend.PureAdditive,
+                        ColorMask = ColorWriteMask.All,
+                    },
+                },
             },
         };
 
@@ -99,7 +114,9 @@ public sealed class MaterialEncodingAndShaderTests
         Assert.AreEqual(0, shader.GetPassIndex(PassSemantic.Visibility));
         Assert.AreEqual(1, shader.GetPassIndex(PassSemantic.TransparentPrepass));
         Assert.AreEqual(2, shader.GetPassIndex(PassSemantic.TransparentForward));
+        Assert.AreEqual(3, shader.GetPassIndex(PassSemantic.TransparentShadow));
         Assert.AreEqual(Blend.PureAdditive, shader.GetPassReference(2).DefaultState.Blend);
+        Assert.AreEqual(Blend.PureAdditive, shader.GetPassReference(3).DefaultState.Blend);
     }
 
     [TestMethod]

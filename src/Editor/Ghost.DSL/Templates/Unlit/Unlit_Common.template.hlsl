@@ -14,7 +14,7 @@ struct SurfaceData
     float3 emissive;
 };
 
-#if defined(GHOST_PASS_TRANSPARENTPREPASS) || defined(GHOST_PASS_TRANSPARENTFORWARD)
+#if defined(GHOST_PASS_TRANSPARENTPREPASS) || defined(GHOST_PASS_TRANSPARENTFORWARD) || defined(GHOST_PASS_TRANSPARENTSHADOW)
 struct TransparencyData
 {
     float opacity;
@@ -48,7 +48,7 @@ struct DefaultAlphaStrategy
 #endif
 #endif
 
-#if defined(GHOST_PASS_TRANSPARENTPREPASS) || defined(GHOST_PASS_TRANSPARENTFORWARD)
+#if defined(GHOST_PASS_TRANSPARENTPREPASS) || defined(GHOST_PASS_TRANSPARENTFORWARD) || defined(GHOST_PASS_TRANSPARENTSHADOW)
 #ifndef TRANSPARENCY_STRATEGY
 #define TRANSPARENCY_STRATEGY DefaultTransparencyStrategy
 struct DefaultTransparencyStrategy

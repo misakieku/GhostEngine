@@ -804,6 +804,11 @@ public record struct TextureDesc
     {
         get; set;
     }
+
+    public Color128 ClearColor
+    {
+        get; set;
+    }
 }
 
 public record struct SamplerDesc

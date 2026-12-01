@@ -163,7 +163,7 @@ DirectLighting ShadeSurface_Punctual(ShadingContext ctx, BSDFData bsdf, T strate
                 lightIndex, g_Properties.shadowIndicesBufferSrv, g_Properties.shadowViewsBufferSrv, g_Properties.shadowAtlasSrv);
         }
 
-        lightColor *= lerp(1.0f, shadow, shadowAndMinRough.x);
+        lightColor *= lerp((ShadowType)1.0f, shadow, shadowAndMinRough.x);
     }
 
     strategy.ClampRoughness(bsdf, shadowAndMinRough.y);
@@ -228,13 +228,21 @@ LightLoopOutput ExecuteLightLoop(ShadingContext ctx, BSDFData bsdf, T strategy, 
                         }
                         else
                         {
+#if defined(COLORED_SHADOW)
+                            shadow = GetDirectionalShadowAttenuation(
+                                ctx.positionRWS, bsdf.normalWS, L,
+                                g_Properties.directionalShadowViewsBufferSrv, g_Properties.directionalShadowAtlasSrv,
+                                g_Properties.directionalTransmittanceAtlasSrv, g_Properties.coloredShadowCascadeCount, g_Properties.coloredShadowAtlasTexelSize,
+                                g_Properties.cascadeCount, g_Properties.cascadeSplits, g_Properties.cascadeBlends, g_Properties.maxShadowDistance, g_Properties.shadowFadeRange);
+#else
                             shadow = GetDirectionalShadowAttenuation(
                                 ctx.positionRWS, bsdf.normalWS, L,
                                 g_Properties.directionalShadowViewsBufferSrv, g_Properties.directionalShadowAtlasSrv,
                                 g_Properties.cascadeCount, g_Properties.cascadeSplits, g_Properties.cascadeBlends, g_Properties.maxShadowDistance, g_Properties.shadowFadeRange);
+#endif
                         }
 
-                        lightColor *= lerp(1.0f, shadow, dirLight.shadowDimmer);
+                        lightColor *= lerp((ShadowType)1.0f, shadow, dirLight.shadowDimmer);
                     }
 
                     if (dirLight.angularDiameter > 0.0f)
