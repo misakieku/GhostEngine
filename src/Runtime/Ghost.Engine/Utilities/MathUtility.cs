@@ -1,8 +1,10 @@
 using Ghost.Core;
+using Misaki.HighPerformance.LowLevel;
 using Misaki.HighPerformance.Mathematics;
 using Misaki.HighPerformance.Mathematics.Geometry;
 using Misaki.HighPerformance.Utilities;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Ghost.Engine.Utilities;
 
@@ -82,23 +84,6 @@ public static class MathUtility
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static bool SphereIntersectFrustum(float3 center, float radius, ReadOnlySpan<float4> planes)
-    {
-        Logger.DebugAssert(planes.Length == 6, "Frustum planes must contain exactly 6 planes.");
-
-        for (var i = 0; i < 6; ++i)
-        {
-            var distance = math.dot(planes.GetElementUnsafe(i).xyz, center) + planes.GetElementUnsafe(i).w;
-            if (distance < -radius)
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static AABB TransformAABB(in AABB localBounds, in float4x4 matrix)
     {
         var center = (localBounds.Min + localBounds.Max) * 0.5f;
@@ -114,33 +99,249 @@ public static class MathUtility
         return new AABB(worldCenter - worldExtents, worldCenter + worldExtents);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static bool AABBIntersectFrustum(in AABB bounds, ReadOnlySpan<float4> planes)
+    private static void CalculateFrustumPlanes(float4x4 finalMatrix, Span<Plane> outPlanes)
     {
-        Logger.DebugAssert(planes.Length == 6, "Frustum planes must contain exactly 6 planes.");
+        const int planeFrustumLeft = 0;
+        const int planeFrustumRight = 1;
+        const int planeFrustumBottom = 2;
+        const int planeFrustumTop = 3;
+        const int planeFrustumNear = 4;
+        const int planeFrustumFar = 5;
 
-        for (var i = 0; i < 6; ++i)
-        {
-            ref readonly var plane = ref planes.GetElementUnsafe(i);
-            var p = new float3(
-                plane.x >= 0.0f ? bounds.Max.x : bounds.Min.x,
-                plane.y >= 0.0f ? bounds.Max.y : bounds.Min.y,
-                plane.z >= 0.0f ? bounds.Max.z : bounds.Min.z
-            );
+        float4 tmpVec = default;
+        float4 otherVec = default;
 
-            if (math.dot(plane.xyz, p) + plane.w < 0.0f)
-            {
-                return false;
-            }
-        }
+        tmpVec[0] = finalMatrix[0][3];
+        tmpVec[1] = finalMatrix[1][3];
+        tmpVec[2] = finalMatrix[2][3];
+        tmpVec[3] = finalMatrix[3][3];
 
-        return true;
+        otherVec[0] = finalMatrix[0][0];
+        otherVec[1] = finalMatrix[1][0];
+        otherVec[2] = finalMatrix[2][0];
+        otherVec[3] = finalMatrix[3][0];
+
+        // left & right
+        var leftNormalX = otherVec[0] + tmpVec[0];
+        var leftNormalY = otherVec[1] + tmpVec[1];
+        var leftNormalZ = otherVec[2] + tmpVec[2];
+        var leftDistance = otherVec[3] + tmpVec[3];
+        var leftDot = leftNormalX * leftNormalX + leftNormalY * leftNormalY + leftNormalZ * leftNormalZ;
+        var leftMagnitude = math.sqrt(leftDot);
+        var leftInvMagnitude = 1.0f / leftMagnitude;
+        leftNormalX *= leftInvMagnitude;
+        leftNormalY *= leftInvMagnitude;
+        leftNormalZ *= leftInvMagnitude;
+        leftDistance *= leftInvMagnitude;
+        outPlanes[planeFrustumLeft].Normal = new float3(leftNormalX, leftNormalY, leftNormalZ);
+        outPlanes[planeFrustumLeft].Distance = leftDistance;
+
+        var rightNormalX = -otherVec[0] + tmpVec[0];
+        var rightNormalY = -otherVec[1] + tmpVec[1];
+        var rightNormalZ = -otherVec[2] + tmpVec[2];
+        var rightDistance = -otherVec[3] + tmpVec[3];
+        var rightDot = rightNormalX * rightNormalX + rightNormalY * rightNormalY + rightNormalZ * rightNormalZ;
+        var rightMagnitude = math.sqrt(rightDot);
+        var rightInvMagnitude = 1.0f / rightMagnitude;
+        rightNormalX *= rightInvMagnitude;
+        rightNormalY *= rightInvMagnitude;
+        rightNormalZ *= rightInvMagnitude;
+        rightDistance *= rightInvMagnitude;
+        outPlanes[planeFrustumRight].Normal = new float3(rightNormalX, rightNormalY, rightNormalZ);
+        outPlanes[planeFrustumRight].Distance = rightDistance;
+
+        // bottom & top
+        otherVec[0] = finalMatrix[0][1];
+        otherVec[1] = finalMatrix[1][1];
+        otherVec[2] = finalMatrix[2][1];
+        otherVec[3] = finalMatrix[3][1];
+
+        var bottomNormalX = otherVec[0] + tmpVec[0];
+        var bottomNormalY = otherVec[1] + tmpVec[1];
+        var bottomNormalZ = otherVec[2] + tmpVec[2];
+        var bottomDistance = otherVec[3] + tmpVec[3];
+        var bottomDot = bottomNormalX * bottomNormalX + bottomNormalY * bottomNormalY + bottomNormalZ * bottomNormalZ;
+        var bottomMagnitude = math.sqrt(bottomDot);
+        var bottomInvMagnitude = 1.0f / bottomMagnitude;
+        bottomNormalX *= bottomInvMagnitude;
+        bottomNormalY *= bottomInvMagnitude;
+        bottomNormalZ *= bottomInvMagnitude;
+        bottomDistance *= bottomInvMagnitude;
+        outPlanes[planeFrustumBottom].Normal = new float3(bottomNormalX, bottomNormalY, bottomNormalZ);
+        outPlanes[planeFrustumBottom].Distance = bottomDistance;
+
+        var topNormalX = -otherVec[0] + tmpVec[0];
+        var topNormalY = -otherVec[1] + tmpVec[1];
+        var topNormalZ = -otherVec[2] + tmpVec[2];
+        var topDistance = -otherVec[3] + tmpVec[3];
+        var topDot = topNormalX * topNormalX + topNormalY * topNormalY + topNormalZ * topNormalZ;
+        var topMagnitude = math.sqrt(topDot);
+        var topInvMagnitude = 1.0f / topMagnitude;
+        topNormalX *= topInvMagnitude;
+        topNormalY *= topInvMagnitude;
+        topNormalZ *= topInvMagnitude;
+        topDistance *= topInvMagnitude;
+        outPlanes[planeFrustumTop].Normal = new float3(topNormalX, topNormalY, topNormalZ);
+        outPlanes[planeFrustumTop].Distance = topDistance;
+
+        // near & far
+        otherVec[0] = finalMatrix[0][2];
+        otherVec[1] = finalMatrix[1][2];
+        otherVec[2] = finalMatrix[2][2];
+        otherVec[3] = finalMatrix[3][2];
+
+        var nearNormalX = otherVec[0] + tmpVec[0];
+        var nearNormalY = otherVec[1] + tmpVec[1];
+        var nearNormalZ = otherVec[2] + tmpVec[2];
+        var nearDistance = otherVec[3] + tmpVec[3];
+        var nearDot = nearNormalX * nearNormalX + nearNormalY * nearNormalY + nearNormalZ * nearNormalZ;
+        var nearMagnitude = math.sqrt(nearDot);
+        var nearInvMagnitude = 1.0f / nearMagnitude;
+        nearNormalX *= nearInvMagnitude;
+        nearNormalY *= nearInvMagnitude;
+        nearNormalZ *= nearInvMagnitude;
+        nearDistance *= nearInvMagnitude;
+        outPlanes[planeFrustumNear].Normal = new float3(nearNormalX, nearNormalY, nearNormalZ);
+        outPlanes[planeFrustumNear].Distance = nearDistance;
+
+        var farNormalX = -otherVec[0] + tmpVec[0];
+        var farNormalY = -otherVec[1] + tmpVec[1];
+        var farNormalZ = -otherVec[2] + tmpVec[2];
+        var farDistance = -otherVec[3] + tmpVec[3];
+        var farDot = farNormalX * farNormalX + farNormalY * farNormalY + farNormalZ * farNormalZ;
+        var farMagnitude = math.sqrt(farDot);
+        var farInvMagnitude = 1.0f / farMagnitude;
+        farNormalX *= farInvMagnitude;
+        farNormalY *= farInvMagnitude;
+        farNormalZ *= farInvMagnitude;
+        farDistance *= farInvMagnitude;
+        outPlanes[planeFrustumFar].Normal = new float3(farNormalX, farNormalY, farNormalZ);
+        outPlanes[planeFrustumFar].Distance = farDistance;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static bool SphereIntersectsAABB(float3 center, float radius, in AABB bounds)
+    private static float3 IntersectFrustumPlanes(float4 p0, float4 p1, float4 p2)
     {
-        var closest = math.clamp(center, bounds.Min, bounds.Max);
-        return math.lengthsq(center - closest) <= radius * radius;
+        var n0 = p0.xyz;
+        var n1 = p1.xyz;
+        var n2 = p2.xyz;
+
+        var det = math.dot(math.cross(n0, n1), n2);
+        return (math.cross(n2, n1) * p0.w + math.cross(n0, n2) * p1.w - math.cross(n0, n1) * p2.w) * (1.0f / det);
+    }
+
+    private static OBB GetOBBInternal(quaternion rotation, float3 right, float3 up, float3 forward, ReadOnlySpan<float3> corners)
+    {
+        // Use corner[0] as an origin offset to preserve single-precision floating point accuracy
+        var origin = corners[0];
+
+        var min = new float3(float.MaxValue);
+        var max = new float3(float.MinValue);
+
+        for (var i = 0; i < 8; i++)
+        {
+            var delta = corners[i] - origin;
+
+            // Project onto the orthonormal axes
+            var localPos = new float3(
+                math.dot(delta, right),
+                math.dot(delta, up),
+                math.dot(delta, forward)
+            );
+
+            min = math.min(min, localPos);
+            max = math.max(max, localPos);
+        }
+
+        var localCenter = (min + max) * 0.5f;
+
+        // Half-extents convention (distance from center to each face along axes)
+        var extents = (max - min) * 0.5f;
+
+        // Reconstruct world-space center
+        var worldCenter = origin + (right * localCenter.x) + (up * localCenter.y) + (forward * localCenter.z);
+
+        return new OBB(rotation, worldCenter, extents);
+    }
+
+    public static OBB GetOBB(this in Frustum frustum)
+    {
+        var corners = (Span<float3>)stackalloc float3[8];
+
+        corners[0] = IntersectFrustumPlanes(frustum[0], frustum[3], frustum[4]);
+        corners[1] = IntersectFrustumPlanes(frustum[1], frustum[3], frustum[4]);
+        corners[2] = IntersectFrustumPlanes(frustum[0], frustum[2], frustum[4]);
+        corners[3] = IntersectFrustumPlanes(frustum[1], frustum[2], frustum[4]);
+        corners[4] = IntersectFrustumPlanes(frustum[0], frustum[3], frustum[5]);
+        corners[5] = IntersectFrustumPlanes(frustum[1], frustum[3], frustum[5]);
+        corners[6] = IntersectFrustumPlanes(frustum[0], frustum[2], frustum[5]);
+        corners[7] = IntersectFrustumPlanes(frustum[1], frustum[2], frustum[5]);
+
+        var forward = frustum[4].Normal;
+        if (math.lengthsq(forward) < 1e-6f)
+        {
+            // Fallback if planes are uninitialized: vector from near center to far center
+            var nearCenter = (corners[0].xyz + corners[1].xyz + corners[2].xyz + corners[3].xyz) * 0.25f;
+            var farCenter = (corners[4].xyz + corners[5].xyz + corners[6].xyz + corners[7].xyz) * 0.25f;
+            forward = math.normalize(farCenter - nearCenter);
+        }
+        else
+        {
+            forward = math.normalize(forward);
+        }
+
+        // Extract Right axis across the near plane (corners[0] is Top-Left, corners[1] is Top-Right)
+        var right = corners[1].xyz - corners[0].xyz;
+        if (math.lengthsq(right) < 1e-6f)
+        {
+            right = (corners[3].xyz - corners[2].xyz) + (corners[5].xyz - corners[4].xyz);
+        }
+        right = math.normalize(right);
+
+        // Orthonormalize basis (X = Right, Y = Up, Z = Forward)
+        var up = math.normalize(math.cross(forward, right));
+        right = math.cross(up, forward); // Enforce exact perpendicularity
+
+        var rotation = new quaternion(new float3x3(right, up, forward));
+
+        return GetOBBInternal(rotation, right, up, forward, corners);
+    }
+
+    public static OBB GetOBB(this in Frustum frustum, quaternion rotation)
+    {
+        var corners = (Span<float3>)stackalloc float3[8];
+
+        corners[0] = IntersectFrustumPlanes(frustum[0], frustum[3], frustum[4]);
+        corners[1] = IntersectFrustumPlanes(frustum[1], frustum[3], frustum[4]);
+        corners[2] = IntersectFrustumPlanes(frustum[0], frustum[2], frustum[4]);
+        corners[3] = IntersectFrustumPlanes(frustum[1], frustum[2], frustum[4]);
+        corners[4] = IntersectFrustumPlanes(frustum[0], frustum[3], frustum[5]);
+        corners[5] = IntersectFrustumPlanes(frustum[1], frustum[3], frustum[5]);
+        corners[6] = IntersectFrustumPlanes(frustum[0], frustum[2], frustum[5]);
+        corners[7] = IntersectFrustumPlanes(frustum[1], frustum[2], frustum[5]);
+
+        var right = math.rotate(rotation, new float3(1f, 0f, 0f));
+        var up = math.rotate(rotation, new float3(0f, 1f, 0f));
+        var forward = math.rotate(rotation, new float3(0f, 0f, 1f));
+
+        return GetOBBInternal(rotation, right, up, forward, corners);
+    }
+
+    extension(Frustum)
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static Frustum Create(float4x4 vpMatrix, float3 viewPos, [AllowCopy] float3 viewDir, float nearClip, float farClip)
+        {
+            var frustum = new Frustum();
+            CalculateFrustumPlanes(vpMatrix, MemoryMarshal.CreateSpan(ref Unsafe.As<Frustum, Plane>(ref frustum), 6));
+
+            viewDir = math.normalize(viewDir);
+            var nearD = -math.dot(viewDir, viewPos) - nearClip;
+            var farD = math.dot(viewDir, viewPos) + farClip;
+
+            frustum[4] = new Plane(viewDir, nearD);
+            frustum[5] = new Plane(-viewDir, farD);
+            return frustum;
+        }
     }
 }

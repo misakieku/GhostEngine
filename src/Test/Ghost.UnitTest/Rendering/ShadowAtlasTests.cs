@@ -3,6 +3,7 @@ using Ghost.Engine.Utilities;
 using Ghost.Graphics.RHI;
 using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.Mathematics;
+using Misaki.HighPerformance.Mathematics.Geometry;
 
 namespace Ghost.UnitTest.Rendering;
 
@@ -152,43 +153,6 @@ public class ShadowAtlasTests
         var farClipSpace = math.mul(proj, farView);
         var farNdcZ = farClipSpace.z / farClipSpace.w;
         Assert.AreEqual(0.0f, farNdcZ, 1e-5f, "Reversed-Z far plane must map to 0.0.");
-    }
-
-    [TestMethod]
-    public void SphereIntersectFrustum_AccuratelyTestsVisibility()
-    {
-        var eye = float3.zero;
-        var forward = new float3(0.0f, 0.0f, 1.0f);
-        var up = new float3(0.0f, 1.0f, 0.0f);
-        var nearClip = 0.1f;
-        var farClip = 100.0f;
-
-        var m11 = 1.0f / math.tan(math.radians(90.0f) * 0.5f);
-        var m22 = nearClip / (nearClip - farClip);
-        var m23 = (farClip * nearClip) / (farClip - nearClip);
-        var proj = new float4x4(
-            m11, 0.0f, 0.0f, 0.0f,
-            0.0f, m11, 0.0f, 0.0f,
-            0.0f, 0.0f, m22, m23,
-            0.0f, 0.0f, 1.0f, 0.0f);
-
-        var frustum = Frustum.Create(proj, eye, forward, nearClip, farClip);
-
-        // Sphere directly in front of camera
-        var visible = MathUtility.SphereIntersectFrustum(new float3(0.0f, 0.0f, 10.0f), 2.0f, frustum.planes);
-        Assert.IsTrue(visible, "Sphere in front of camera should intersect frustum.");
-
-        // Sphere behind camera
-        var behind = MathUtility.SphereIntersectFrustum(new float3(0.0f, 0.0f, -10.0f), 2.0f, frustum.planes);
-        Assert.IsFalse(behind, "Sphere behind camera should not intersect frustum.");
-
-        // Sphere far beyond far clip plane
-        var tooFar = MathUtility.SphereIntersectFrustum(new float3(0.0f, 0.0f, 150.0f), 2.0f, frustum.planes);
-        Assert.IsFalse(tooFar, "Sphere beyond far clip plane should not intersect frustum.");
-
-        // Sphere barely touching near plane from behind
-        var touchingNear = MathUtility.SphereIntersectFrustum(new float3(0.0f, 0.0f, -0.5f), 1.0f, frustum.planes);
-        Assert.IsTrue(touchingNear, "Sphere whose radius crosses near plane should intersect frustum.");
     }
 
     [TestMethod]

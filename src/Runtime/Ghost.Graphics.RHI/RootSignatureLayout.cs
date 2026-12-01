@@ -63,6 +63,7 @@ public struct InstanceData
     public uint pad1;
 }
 
+#if false
 [StructLayout(LayoutKind.Sequential, Pack = 4)]
 public struct Frustum
 {
@@ -330,6 +331,7 @@ public struct Frustum
         return new OBB(rotation, worldCenter, extents);
     }
 }
+#endif
 
 [StructLayout(LayoutKind.Sequential, Pack = 4)]
 public struct ViewData
@@ -343,6 +345,7 @@ public struct ViewData
     public float3 cameraDirection;
     public float farClip;
     public float4 screenSize; // xy: size, zw: 1/size
+    public float4 scaleBias;  // For dynamic resolution and relative mode texture. xy: scale, zw: offset
     public Frustum frustum;
 };
 

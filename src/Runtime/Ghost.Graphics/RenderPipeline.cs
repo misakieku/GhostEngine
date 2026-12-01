@@ -4,6 +4,7 @@ using Ghost.Graphics.RenderGraphModule;
 using Ghost.Graphics.RHI;
 using Ghost.Graphics.Services;
 using Misaki.HighPerformance.Mathematics;
+using Misaki.HighPerformance.Mathematics.Geometry;
 
 namespace Ghost.Graphics;
 
@@ -244,7 +245,8 @@ public static unsafe class RenderPipelineUtility
         return frameGpuBuffer;
     }
 
-    public static Handle<GPUBuffer> CreateViewDataBuffer(ResourceContext ctx, RenderRequest request, RenderViewData renderView, float4x4 viewMatrix, float4x4 projMatrix, float4x4 viewProjMatrix, Frustum frustum, ref float4x4 prevVP, ref float3 prevCameraPos)
+    public static Handle<GPUBuffer> CreateViewDataBuffer(ResourceContext ctx, RenderRequest request, RenderViewData renderView, float4x4 viewMatrix, float4x4 projMatrix, float4x4 viewProjMatrix,
+        Frustum frustum, ref float4x4 prevVP, ref float3 prevCameraPos)
     {
         var camPos = request.view.localToWorld.c3.xyz;
         var camDelta = camPos - prevCameraPos;

@@ -17,7 +17,6 @@
 struct Frustum
 {
     float4 planes[6];
-    float4 corners[8];
 };
 
 struct PushConstantData

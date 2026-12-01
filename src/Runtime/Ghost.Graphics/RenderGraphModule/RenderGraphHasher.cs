@@ -65,24 +65,7 @@ internal static unsafe class RenderGraphHasher
             {
                 writer.Write(resource.Value);
             }
-            return;
-        }
 
-        if (count <= 16)
-        {
-            Span<int> stackIds = stackalloc int[16];
-            var i = 0;
-            foreach (var resource in resources)
-            {
-                stackIds[i++] = resource.Value;
-            }
-
-            var slice = stackIds[..count];
-            slice.Sort();
-            for (var resourceIndex = 0; resourceIndex < count; resourceIndex++)
-            {
-                writer.Write(slice[resourceIndex]);
-            }
             return;
         }
 
