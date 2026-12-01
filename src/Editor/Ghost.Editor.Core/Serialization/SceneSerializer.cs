@@ -710,6 +710,7 @@ public static unsafe class SceneSerializer
 
     private static Dictionary<string, SceneComponentRecord>? BuildTemplateComponentRecords(LoadedPrefabData? loadedData, IAssetEntry? prefabEntry, int templateIndex, EditorSyncBridge scratchBridge, JsonSerializerOptions jsonOptions)
     {
+#if GHOST_EDITOR
         if (loadedData == null || prefabEntry == null || templateIndex < 0 || templateIndex >= loadedData.Entities.Length)
         {
             return null;
@@ -720,7 +721,6 @@ public static unsafe class SceneSerializer
         var dummyEntity = new EntityNode(0, string.Empty, Array.Empty<ComponentNode>());
 
         var hasMeshFixup = PrefabUtility.TryGetTemplateEntityFixupGuids(prefabEntry, templateIndex, out var baseMeshGuid, out var baseMatGuids);
-
         for (var c = 0; c < prefabEnt.ComponentIDs.Length; c++)
         {
             var compId = prefabEnt.ComponentIDs[c];
@@ -769,12 +769,16 @@ public static unsafe class SceneSerializer
         }
 
         return result;
+#else
+        return null;
+#endif
     }
 
     /// <summary>
     /// Creates editor <see cref="EntityNode"/> hierarchies for a newly instantiated prefab's spawned ECS entities.
     /// </summary>
-    public static List<EntityNode> CreatePrefabEntityNodes(World world, IAssetEntry prefabEntry, IReadOnlyList<EditorPrefabUtility.SpawnedPrefabNode> spawnedNodes, ushort sceneId, EditorSyncBridge bridge, bool resolveHierarchyParents = true)
+    public static List<EntityNode> CreatePrefabEntityNodes(World world, IAssetEntry prefabEntry, IReadOnlyList<EditorPrefabUtility.SpawnedPrefabNode> spawnedNodes, ushort sceneId,
+        EditorSyncBridge bridge, bool resolveHierarchyParents = true)
     {
         var em = world.EntityManager;
         var createdNodes = new List<EntityNode>(spawnedNodes.Count);
@@ -836,6 +840,7 @@ public static unsafe class SceneSerializer
 
     private static void PopulateComponentNodesFromEcs(World world, EntityManager em, Entity entity, IAssetEntry prefabEntry, int templateIndex, EditorSyncBridge bridge, EntityNode entityNode, List<ComponentNode> compList)
     {
+#if GHOST_EDITOR
         if (!em.TryGetEntityLocation(entity, out var location))
         {
             return;
@@ -891,6 +896,7 @@ public static unsafe class SceneSerializer
 
             compList.Add(compNode);
         }
+#endif
     }
 
     private static void ApplyPrefabInstanceOverrides(EntityManager em, ScenePrefabInstanceRecord prefabRec, Dictionary<Guid, EntityNode> spawnedByGuid, EditorSyncBridge bridge, JsonSerializerOptions jsonOptions, List<(ComponentNode, SceneComponentRecord)> pendingEntityRefs, List<(PropertyNode, JsonElement)> pendingPropertyOverrides)

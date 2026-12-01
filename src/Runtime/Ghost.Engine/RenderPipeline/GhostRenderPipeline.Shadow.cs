@@ -13,6 +13,7 @@ using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.LowLevel.Collections;
 using Misaki.HighPerformance.LowLevel.Utilities;
 using Misaki.HighPerformance.Mathematics;
+using Misaki.HighPerformance.Mathematics.Geometry;
 using System.Runtime.CompilerServices;
 
 namespace Ghost.Engine.RenderPipeline;
@@ -259,7 +260,8 @@ internal unsafe partial class GhostRenderPipeline
                 continue;
             }
 
-            if (!MathUtility.SphereIntersectFrustum(lightPosRWS, light.range, viewFrustum.planes))
+            var sphere = new SphereBounds(lightPosRWS, light.range);
+            if (!viewFrustum.Intersects(sphere))
             {
                 continue;
             }
@@ -336,7 +338,7 @@ internal unsafe partial class GhostRenderPipeline
                 {
                     cullingData = new GPUShadowCullingData
                     {
-                        planes = shadowFrustum.planes,
+                        planes = shadowFrustum,
                         size = size,
                         lightPosRWSAndProj11 = new float4(lightPosRWS, projMat[1][1]),
                         lodErrorThreshold = lodErrorThreshold,
@@ -421,7 +423,7 @@ internal unsafe partial class GhostRenderPipeline
                     {
                         cullingData = new GPUShadowCullingData
                         {
-                            planes = shadowFrustum.planes,
+                            planes = shadowFrustum,
                             size = size,
                             lightPosRWSAndProj11 = new float4(lightPosRWS, projMat[1][1]),
                             lodErrorThreshold = lodErrorThreshold,
@@ -1017,7 +1019,7 @@ internal unsafe partial class GhostRenderPipeline
             {
                 cullingData = new GPUShadowCullingData
                 {
-                    planes = shadowFrustum.planes,
+                    planes = shadowFrustum,
                     size = size,
                     lightPosRWSAndProj11 = new float4(lightPosRWS, projMat[1][1]),
                     lodErrorThreshold = _settings.MeshletLodErrorThreshold * (dirRequest.shadowData.lodErrorScale > 0 ? dirRequest.shadowData.lodErrorScale : 1.0f)
@@ -1252,7 +1254,7 @@ internal unsafe partial class GhostRenderPipeline
         }
 
         Identifier<RGBuffer> unbinnedMeshlets;
-        Identifier<RGBuffer> transUnbinnedMeshlets = Identifier<RGBuffer>.Invalid;
+        var transUnbinnedMeshlets = Identifier<RGBuffer>.Invalid;
         var transCounterBuffer = Identifier<RGBuffer>.Invalid;
 
         var counterBuffer = rg.CreateBuffer(new BufferDesc

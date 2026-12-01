@@ -59,6 +59,11 @@ public static class EngineProfiler
         get; set;
     } = null;
 
+    public static bool Enabled
+    {
+        get; set;
+    }
+
     internal static ProfilingScope[][]? CollectAll()
     {
 #if GHOST_ENABLE_PROFILING
@@ -78,6 +83,11 @@ public static class EngineProfiler
     public static void BeginProfilingScope(string name)
     {
 #if GHOST_ENABLE_PROFILING
+        if (!Enabled)
+        {
+            return;
+        }
+
         s_impl.Value?.BeginProfilingScope(Stopwatch?.ElapsedTicks ?? 0, name);
 #endif
     }
@@ -86,6 +96,11 @@ public static class EngineProfiler
     public static void EndProfilingScope()
     {
 #if GHOST_ENABLE_PROFILING
+        if (!Enabled)
+        {
+            return;
+        }
+
         s_impl.Value?.EndProfilingScope(Stopwatch?.ElapsedTicks ?? 0);
 #endif
     }

@@ -1,6 +1,7 @@
 using Ghost.Core.Graphics;
 using Ghost.Graphics.RHI;
 using Misaki.HighPerformance.Mathematics;
+using Misaki.HighPerformance.Mathematics.Geometry;
 using System.Runtime.InteropServices;
 
 namespace Ghost.Engine.RenderPipeline;
@@ -65,7 +66,7 @@ public struct GPUDirectionalLight
 public struct GPUShadowCullingData
 {
     [GenerateAsHLSLType("float4", 6)]
-    public Frustum.PlaneArray planes;       // Frustum planes for culling
+    public Frustum planes;                  // Frustum planes for culling
     public float4 size;                     // x: shadow atlas size, y: atlas texel size, z: tile size, w: tile texel size
     public float4 lightPosRWSAndProj11;     // xyz: light position in RWS, w: proj11 (projectionMatrix[1][1])
     public float lodErrorThreshold;         // Coarse LOD error threshold for this shadow view

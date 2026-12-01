@@ -223,12 +223,13 @@ internal sealed unsafe class PunctualShadowCache : IDisposable
                 continue;
             }
 
-            if (!Utilities.MathUtility.SphereIntersectsAABB(entry.positionWS, entry.range, in worldBounds))
+            var sphere = new SphereBounds(entry.positionWS, entry.range);
+            if (!sphere.Overlaps(worldBounds))
             {
                 continue;
             }
 
-            if (Utilities.MathUtility.AABBIntersectFrustum(in worldBounds, entry.worldFrustum.planes))
+            if (entry.worldFrustum.Intersects(worldBounds))
             {
                 entry.isDirty = true;
             }
