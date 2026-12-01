@@ -125,14 +125,14 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     public bool EnableOit { get; set; } = true;
 
     /// <summary>
-    /// Physical depth slice count for the OIT 3D extinction and transmittance LUT volumes (typically 128).
+    /// Physical depth slice count for the OIT 3D extinction and transmittance LUT volumes (typically 64).
     /// </summary>
-    public uint OitPhysicalSliceCount { get; set; } = 128u;
+    public uint OitPhysicalSliceCount { get; set; } = 64u;
 
     /// <summary>
     /// Maximum virtual depth slices used before adaptive compaction (up to 8192).
     /// </summary>
-    public uint OitMaxVirtualSliceCount { get; set; } = 8192u;
+    public uint OitMaxVirtualSliceCount { get; set; } = 2048u;
 
     /// <summary>
     /// Exponential-to-linear curve factor for OIT depth warp mapping in meters.

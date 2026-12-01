@@ -7,7 +7,7 @@
 #define OIT_WARP_FLAG_RANGE_START 2u
 #define OIT_WARP_FLAG_RANGE_END 4u
 
-#define OIT_TILE_SCALE 8u
+#define OIT_TILE_SCALE 4u
 #define OIT_OCC_TILE_SIZE 8u
 #define OIT_ZERO_TRANS_QUAD_SIZE 16u
 #define OIT_TILE_DWORD_STRIDE 5u
@@ -31,8 +31,8 @@
 struct OitWarpLutHeader
 {
     uint virtualSliceCount;
-    uint halvingShift;
     uint physicalSliceCount;
+    float physScale;
     float linearizationFactor;
     float farPlane;
 };
@@ -42,8 +42,8 @@ OitWarpLutHeader LoadOitWarpLutHeader(ByteAddressBuffer depthWarpLut)
     uint4 raw = depthWarpLut.Load4(0u);
     OitWarpLutHeader header;
     header.virtualSliceCount = raw.x & 0xFFFFu;
-    header.halvingShift = raw.x >> 16u;
-    header.physicalSliceCount = raw.y;
+    header.physicalSliceCount = raw.x >> 16u;
+    header.physScale = asfloat(raw.y);
     header.linearizationFactor = asfloat(raw.z);
     header.farPlane = asfloat(raw.w);
     return header;
@@ -70,11 +70,11 @@ bool OitTryGetTilePhysicalSliceRange(ByteAddressBuffer tileFlagsBuf, ByteAddress
         return false;
     }
 
-    uint minVirtCompacted = min(minVirtOrig >> header.halvingShift, header.virtualSliceCount - 1u);
-    uint maxVirtCompacted = min(maxVirtOrig >> header.halvingShift, header.virtualSliceCount - 1u);
+    uint minVirt = min(minVirtOrig, header.virtualSliceCount - 1u);
+    uint maxVirt = min(maxVirtOrig, header.virtualSliceCount - 1u);
 
-    uint minEntry = depthWarpLut.Load((4u + minVirtCompacted) * 4u);
-    uint maxEntry = depthWarpLut.Load((4u + maxVirtCompacted) * 4u);
+    uint minEntry = depthWarpLut.Load((4u + minVirt) * 4u);
+    uint maxEntry = depthWarpLut.Load((4u + maxVirt) * 4u);
     if (((minEntry >> 16u) & OIT_WARP_FLAG_OCCUPIED) == 0u || ((maxEntry >> 16u) & OIT_WARP_FLAG_OCCUPIED) == 0u)
     {
         startPhys = 0u;
@@ -82,8 +82,8 @@ bool OitTryGetTilePhysicalSliceRange(ByteAddressBuffer tileFlagsBuf, ByteAddress
         return false;
     }
 
-    uint physMin = minEntry & 0xFFFFu;
-    uint physMax = maxEntry & 0xFFFFu;
+    uint physMin = (minEntry & 0xFFFFu) >> 8u;
+    uint physMax = min(((maxEntry & 0xFFFFu) + 255u) >> 8u, header.physicalSliceCount - 1u);
     uint lo = min(physMin, physMax);
     uint hi = max(physMin, physMax);
 
@@ -125,20 +125,20 @@ bool OitMapVirtualSliceToPhysical(ByteAddressBuffer depthWarpLut, float virtualS
     float frac = clampedSlice - float(sliceIdx);
 
     uint entry = depthWarpLut.Load((4u + sliceIdx) * 4u);
-    uint phys0 = entry & 0xFFFFu;
+    float phys0 = float(entry & 0xFFFFu) * (1.0f / 256.0f);
     uint flags = (entry >> 16u) & 0xFFu;
     slabStartPhys = (entry >> 24u) & 0xFFu;
 
     bool isOccupied = (flags & OIT_WARP_FLAG_OCCUPIED) != 0u;
     if (!isOccupied)
     {
-        physicalSliceF = float(phys0);
+        physicalSliceF = phys0;
         return false;
     }
 
     // Snap fractional interpolation at range end so filtering does not bleed across empty gaps.
-    float effectiveFrac = ((flags & OIT_WARP_FLAG_RANGE_END) != 0u) ? 0.0f : frac;
-    physicalSliceF = min(float(phys0) + effectiveFrac, float(header.physicalSliceCount - 1u));
+    float effectiveFrac = ((flags & OIT_WARP_FLAG_RANGE_END) != 0u) ? 0.0f : (frac * header.physScale);
+    physicalSliceF = min(phys0 + effectiveFrac, float(header.physicalSliceCount - 1u));
     return true;
 }
 
@@ -338,6 +338,9 @@ float3 OitSampleTransmittanceWeight(
     }
 
     float virtualSliceF = OitDepthToVirtualSlice(viewZ, header.linearizationFactor, header.farPlane, header.virtualSliceCount);
+    // Evaluate screen-space slice gradient before divergent branches; inside a contiguous slab d(phys)/d(px) == d(virt)/d(px) * physScale.
+    float sliceSlopePerPx = (abs(ddx_fine(virtualSliceF)) + abs(ddy_fine(virtualSliceF))) * header.physScale;
+
     float physicalSliceF = 0.0f;
     uint slabStartPhys = 0u;
     if (!OitMapVirtualSliceToPhysical(warpLut, virtualSliceF, physicalSliceF, slabStartPhys))
@@ -345,9 +348,13 @@ float3 OitSampleTransmittanceWeight(
         return float3(1.0f, 1.0f, 1.0f);
     }
 
+    // Scale negative bias by the surface's depth slope across the OIT bilinear footprint to avoid tilted-face self-occlusion.
+    float slopeMargin = min(sliceSlopePerPx * (0.75f * float(OIT_TILE_SCALE)), 6.0f);
+    float effectiveBias = sampleBias - slopeMargin;
+
     // Clamp negative bias at the slab boundary so prior disjoint slabs are never skipped.
-    float biasedSlice = max(physicalSliceF + sampleBias, float(slabStartPhys) - 1.0f);
-    if (biasedSlice < 0.0f)
+    float biasedSlice = max(physicalSliceF + effectiveBias, float(slabStartPhys) - 1.0f);
+    if (biasedSlice <= -1.0f)
     {
         return float3(1.0f, 1.0f, 1.0f);
     }
@@ -358,9 +365,17 @@ float3 OitSampleTransmittanceWeight(
     uint lutD = 1u;
     integralLut.GetDimensions(lutW, lutH, lutD);
 
-    float maxPhysSlice = max(float(header.physicalSliceCount) - 1.0f, 0.0f);
-    float uvwZ = (min(biasedSlice, maxPhysSlice) + 0.5f) / float(max(lutD, 1u));
+    float invLutD = rcp(float(max(lutD, 1u)));
     SamplerState samp = GET_SAMPLER(LINEAR_CLAMP_SAMPLER);
+
+    if (biasedSlice < 0.0f)
+    {
+        float3 s0 = saturate(integralLut.SampleLevel(samp, float3(screenUV, 0.5f * invLutD), 0.0f).rgb);
+        return lerp(float3(1.0f, 1.0f, 1.0f), s0, biasedSlice + 1.0f);
+    }
+
+    float maxPhysSlice = max(float(header.physicalSliceCount) - 1.0f, 0.0f);
+    float uvwZ = (min(biasedSlice, maxPhysSlice) + 0.5f) * invLutD;
     return saturate(integralLut.SampleLevel(samp, float3(screenUV, uvwZ), 0.0f).rgb);
 }
 
