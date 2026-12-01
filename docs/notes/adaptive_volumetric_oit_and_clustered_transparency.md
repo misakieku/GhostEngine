@@ -13,7 +13,7 @@ Conventional transparency techniques force an undesirable trade-off between qual
 3. **Per-Pixel Linked Lists (PPLL) / K-Buffer**: Unbounded memory traffic and atomic contention in dense overlapping geometry cause frame-time spikes and fragment drops when hitting per-pixel node caps.
 
 ## GhostEngine's Two-Pass Volumetric Transmittance Pipeline
-GhostEngine implements an **Adaptive Volumetric Blended OIT (AVBOIT)** architecture running over a 1/8-resolution adaptive depth volume (`oitSize = ceil(renderSize / 8)`), paired with **2D-Column Wave-Parallel Clustered Light Culling** and a unified **`TransparentPrepass` / `TransparentForward`** shader template pipeline:
+GhostEngine implements an **Adaptive Volumetric Blended OIT (AVBOIT)** architecture running over a 1/4-resolution adaptive depth volume (`OIT_TILE_SCALE = 4`, `oitSize = ceil(renderSize / 4)`), paired with **2D-Column Wave-Parallel Clustered Light Culling** and a unified **`TransparentPrepass` / `TransparentForward`** shader template pipeline:
 
 ```mermaid
 flowchart TD
@@ -21,11 +21,11 @@ flowchart TD
     CULL --> PRE_OCC["OitPrepareOccupancyArgs"]
     PRE_OCC --> OCC["OitOccupancyPrepass (Meshlet AABBs -> 8x8 OIT Tile Bitmasks + Min/Max Slice Bounds)"]
 
-    SCENE_Z["Opaque SceneDepth"] --> COPY_Z["OitCopySceneDepth (FullRes D32 Copy + 1/8 Min Downsample)"]
-    OCC --> WARP["OitBuildDepthWarpLut (Merge Bitmasks <= 8192 -> <= 128 Physical Slices + Indirect Args)"]
+    SCENE_Z["Opaque SceneDepth"] --> COPY_Z["OitCopySceneDepth (FullRes D32 Copy + 1/4 Min Downsample)"]
+    OCC --> WARP["OitBuildDepthWarpLut (Striped Reduction + Continuous 8.8 Compression <= 2048 -> <= 64 Physical Slices + Indirect Args)"]
 
     WARP --> CLR["OitClearExtinction (Sparse Per-Tile [startPhys..endPhys] Clear)"]
-    IND --> PRE["OitTransparentPrepass (1/8 Res, Splat Scalar 8-bit & RGB 10:10:10 Extinction + Overflow Min)"]
+    IND --> PRE["OitTransparentPrepass (1/4 Res, Splat Scalar 8-bit & RGB 10:10:10 Extinction + Overflow Min)"]
     COPY_Z --> PRE
     CLR --> PRE
 
@@ -60,7 +60,7 @@ During transparent culling (`TransparentMeshletCull`), meshlets belonging to `Pa
 ## Unified Templates (`TransparentPrepass` & `TransparentForward`)
 Both `LitTemplate.cs` and `UnlitTemplate.cs` automatically synthesize two passes driven by user material strategies:
 1. **`PassSemantic.TransparentPrepass`** (`Common/TransparentPrepass.template.hlsl`):
-   - Runs at $1/8 \times 1/8$ resolution with `oitDepth` bound read-only (`ZTest = GreaterEqual`, `ZWrite = Off`, `ColorWriteMask = None`).
+   - Runs at $1/4 \times 1/4$ resolution with `oitDepth` bound read-only (`ZTest = GreaterEqual`, `ZWrite = Off`, `ColorWriteMask = None`).
    - Evaluates `TRANSPARENCY_STRATEGY::GetTransparencyData(ctx, matProps)` returning `{ float opacity; float3 transmittanceColor; }`.
    - Routes fragments with `chromatic == 0` to `OitSplatScalarExtinction` and `chromatic == 1` to `OitSplatRGBExtinction` using `alphaRGB = saturate(opacity * (1 - saturate(transmittanceColor)))`.
 2. **`PassSemantic.TransparentForward`** (`Lit_TransparentForward.template.hlsl` / `Unlit_TransparentForward.template.hlsl`):
@@ -75,16 +75,19 @@ Both `LitTemplate.cs` and `UnlitTemplate.cs` automatically synthesize two passes
 Uniform depth slices waste almost all resolution on empty space. Instead, AVBOIT distributes virtual slices along a logarithmic curve controlled by `OitLinearizationFactor` ($a = 4.0\,\text{m}$ default) and `OitFarPlane` ($b = 500.0\,\text{m}$ default):
 $$v(z) = V \cdot \text{clamp}\left(\frac{\log_2\left(\frac{z}{a} + 1\right)}{\log_2\left(\frac{b}{a} + 1\right)},\, 0,\, 1\right), \quad z(v) = a \left(2^{\frac{v}{V}\log_2(\frac{b}{a}+1)} - 1\right)$$
 
-1. **`OitOccupancyPrepass`**: One 64-thread group per visible transparent meshlet projects the meshlet's 8 AABB corners into view depth $[z_{\min}, z_{\max}]$ and $8 \times 8$ OIT tiles (`OIT_OCC_TILE_SIZE = 8`, expanded by 1 OIT texel for conservative rasterization). Threads set occupancy bits in `scalarOccupancy` / `rgbOccupancy` across up to $V \le 8192$ virtual slices (`256` UINT32 words per tile) and record tile slice bounds in `tileFlagsBuffer`.
-2. **Iterative Bit-Pair Coarsening**: `OitBuildDepthWarpLut` (256 threads) bitwise-ORs occupancy across all active tiles into `s_Occupancy[256]`. If total set bits exceed `OitPhysicalSliceCount` ($P \le 128$), adjacent pairs of virtual slices are merged (`MergeBitPairs16`), halving $V$ and incrementing `halvingShift` up to 8 iterations until $\text{popcount} \le P$.
-3. **Contiguous Slab Prefix Scan**: Active coarse virtual slices are compacted via parallel inclusive scan into physical indices `[0, physCount - 1]`. Each virtual LUT entry packs:
-   $$\text{entry} = (\text{phys}_0 \ \& \ \text{0xFFFF}) \mid (\text{flags} \ll 16) \mid (\text{slabStartPhys} \ll 24)$$
-   with flag bits `OIT_WARP_FLAG_OCCUPIED` (`1`), `RANGE_START` (`2`), and `RANGE_END` (`4`). An inverse `phys -> virt` table (`4 + maxVirt + phys`) is also written for zero-transmittance depth conversion.
+1. **`OitOccupancyPrepass`**: One 64-thread group per visible transparent meshlet projects the meshlet's 8 AABB corners into view depth $[z_{\min}, z_{\max}]$ and $8 \times 8$ OIT tiles (`OIT_OCC_TILE_SIZE = 8`, expanded by 1 OIT texel for conservative rasterization). Threads set occupancy bits in `scalarOccupancy` / `rgbOccupancy` across $V$ virtual slices (`OitMaxVirtualSliceCount = 2048` default = `64` UINT32 words per tile, configurable up to `8192`) and record tile slice bounds in `tileFlagsBuffer`.
+2. **Striped Coalesced Reduction & Continuous 8.8 Fixed-Point Compression**: `OitBuildDepthWarpLut` (256 threads) splits `totalTiles` across `stripesPerWord = max(1, 256 / wordsPerTile)` contiguous stripes (`InterlockedOr` into `s_Occupancy`) so all 256 threads stay busy when `wordsPerTile < 256`. It then runs a **single** parallel inclusive prefix scan over occupied virtual slices (avoiding power-of-2 bit-pair halving) and computes continuous scale:
+   $$\text{physScale} = \begin{cases} \dfrac{P - 1}{\text{totalOccupied} - 1}, & \text{totalOccupied} > P \\ 1.0, & \text{otherwise} \end{cases}$$
+   with default `OitPhysicalSliceCount = 64` (configurable up to `128`). Continuous scaling eliminates sudden $2\times$ depth-slice thickness jumps when camera motion crosses `targetPhys` and keeps 100% of physical slices utilized.
+3. **Contiguous Slab Prefix Scan**: Active virtual slices are mapped directly into `[0, physCount - 1]` using 8.8 fixed-point physical coordinates packed into the existing 16-bit LUT field (`physFixed88 = round(physStartF * 256)`):
+   $$\text{entry} = (\text{physFixed88} \ \& \ \text{0xFFFF}) \mid (\text{flags} \ll 16) \mid (\text{slabStartPhys} \ll 24)$$
+   with flag bits `OIT_WARP_FLAG_OCCUPIED` (`1`), `RANGE_START` (`2`), and `RANGE_END` (`4`). The 16-byte LUT header stores `(activeVirtSlices | (physCount << 16), asuint(physScale), linearizationFactor, farPlane)`. After zero-clearing and an `AllMemoryBarrierWithGroupSync()`, an inverse `phys -> virt` table (`4 + maxVirt + phys`) is populated via `InterlockedMax` for zero-transmittance depth conversion.
 
 > [!IMPORTANT]
-> **Gap Isolation Rules (`OitCommon.hlsl`)**:
-> 1. At the trailing edge of a contiguous occupied depth slab (`OIT_WARP_FLAG_RANGE_END`), `OitMapVirtualSliceToPhysical` snaps `effectiveFrac = 0.0f` so linear splatting/sampling never bleeds extinction across empty depth gaps into a distant slab.
-> 2. Negative `OitSampleBias` offsets in `OitSampleTransmittanceWeight` are clamped by `max(physicalSliceF + sampleBias, float(slabStartPhys) - 1.0f)` so front-biasing never skips past the start of the fragment's own depth slab or accidentally reads a prior slab's transmittance.
+> **Gap Isolation & Slope-Scaled Bias Rules (`OitCommon.hlsl`)**:
+> 1. At the trailing edge of a contiguous occupied depth slab (`OIT_WARP_FLAG_RANGE_END`), `OitMapVirtualSliceToPhysical` snaps `effectiveFrac = 0.0f`; otherwise `effectiveFrac = frac * header.physScale`, preventing linear splatting/sampling from bleeding extinction across empty depth gaps into a distant slab.
+> 2. `OitSampleTransmittanceWeight` computes the screen-space slice gradient `sliceSlopePerPx = (abs(ddx_fine(virtualSliceF)) + abs(ddy_fine(virtualSliceF))) * header.physScale` before divergent branches and adds `slopeMargin = min(sliceSlopePerPx * 0.75 * OIT_TILE_SCALE, 6.0)` to `sampleBias` (`effectiveBias = sampleBias - slopeMargin`) so tilted faces do not self-occlude across the bilinear OIT footprint.
+> 3. Negative `effectiveBias` offsets are clamped by `max(physicalSliceF + effectiveBias, float(slabStartPhys) - 1.0f)` so front-biasing never skips past the start of the fragment's own depth slab or accidentally reads a prior slab's transmittance, with a 0-tap early-out for `biasedSlice <= -1.0f` and a smooth 1-tap `lerp` across `[-1.0f, 0.0f)`.
 
 ## Beer-Lambert Extinction & Overflow Tracking
 Instead of sorting fragments, Beer-Lambert optical depth $E(z) = -\ln(T(z))$ is additive across layers:
@@ -111,7 +114,7 @@ Notice that `GhostRenderPipeline.OIT.cs` sets `clearColor: new Color128(0, 0, 0,
 
 1. **Per-Tile Slice Bounds (`tileFlagsBuffer`, `OIT_TILE_DWORD_STRIDE = 5`)**:
    - `OitOccupancyPrepass` writes `s_MaxSlice + 1` and `0xFFFFFFFF - s_MinSlice` (separate DWORD pairs for Scalar and RGB paths) via `InterlockedMax` per touched $8 \times 8$ OIT tile.
-   - `OitClearExtinction` and `OitIntegrateExtinction` load these compacted per-tile bounds via `OitTryGetTilePhysicalSliceRange`, clearing and integrating only `[activeStart..activeEnd]` slices instead of walking all 128 physical slices per thread.
+   - `OitClearExtinction` and `OitIntegrateExtinction` load these compacted per-tile bounds via `OitTryGetTilePhysicalSliceRange` (decoding 8.8 fixed-point bounds conservatively), clearing and integrating only `[activeStart..activeEnd]` slices instead of walking all 64 physical slices per thread.
 2. **Saturation Early-Out (`OitIntegrateExtinction`)**:
    - Once all remaining active channels saturate or `all(transmittance <= zeroTransThreshold)`, integration stops reading extinction textures and fills tail LUT slices directly in registers.
 3. **Zero-Transmittance Early-Z Depth Priming (`OitSpawnZeroTransQuads` -> `OitEarlyDepthPrime`)**:
@@ -119,7 +122,7 @@ Notice that `GhostRenderPipeline.OIT.cs` sets `clearColor: new Color128(0, 0, 0,
    - `OitSpawnZeroTransQuads` reduces `zeroTransDepth` across $16 \times 16$ full-res blocks via wave intrinsics (`WaveActiveCountBits`, `WavePrefixCountBits`, `InterlockedAdd`, `InterlockedMax`) into `quadBuffer`, and `OitEarlyDepthPrime` writes those quads to `OitD32Depth` (`ZTest = GreaterEqual`, `ZWrite = On`) so opaque-equivalent layers behind heavy foliage/smoke reject deeper transparent fragments via hardware Early-Z in `TransparentForward`.
 4. **Indirect Zero-Work Skipping & Empty-Tile Skip (`OitResolve`)**:
    - When `physCount == 0` (no visible transparent geometry), `OitBuildDepthWarpLut` zeroes the indirect dispatch arguments for `ClearExtinction`, `IntegrateExtinction`, `SpawnZeroTransQuads`, `EarlyDepthPrime`, and `Resolve`.
-   - `OitResolve` converts its full-resolution `8x8` group index to `occTile = groupID.xy >> 3u` and returns immediately before reading any MRT or `litColor` texture when `tileFlagsBuf == 0`.
+   - `OitResolve` maps full-resolution pixel coordinates to `occTile = px / (OIT_TILE_SCALE * OIT_OCC_TILE_SIZE)` (`32×32` full-res pixel tiles at `OIT_TILE_SCALE = 4`) and returns immediately before reading any MRT or `litColor` texture when `tileFlagsBuf == 0`.
 
 ---
 
@@ -154,6 +157,7 @@ To support single toggle macros (such as the planned `COLORED_SHADOW` variant on
 
 # Known Engineering Constraints
 
-- **Single-Threadgroup Warp Reduction (`OitBuildDepthWarpLut`)**: Dispatches `1` group of `256` threads that sequentially reduces occupancy words across all `occTilesX * occTilesY` tiles, bounding `OitMaxVirtualSliceCount <= 8192` (`256 * 32` bits) and `OitPhysicalSliceCount <= 128` (plus 8-bit `slabStartPhys` packing). Works well at 1080p/1440p; 4K+ viewports with larger virtual slice budgets can split the tile OR-reduction into a multi-group pre-reduction.
+- **Single-Threadgroup Warp Reduction (`OitBuildDepthWarpLut`)**: Dispatches `1` group of `256` threads that performs a striped coalesced OR-reduction across all `occTilesX * occTilesY` tiles, bounding `OitMaxVirtualSliceCount <= 8192` (`256 * 32` bits, default `2048`) and `OitPhysicalSliceCount <= 128` (default `64`, plus 8-bit `slabStartPhys` packing). Works well at 1080p/1440p; 4K+ viewports with larger virtual slice budgets can split the tile OR-reduction into a multi-group pre-reduction.
+- **Volumetric Precision Trade-Off on Close Intersecting Solids**: Because extinction is stored in a `1/4`-res 3D volume with `~2` slices of negative sampling bias, close-up high-opacity flat intersecting meshes can still exhibit soft transitions across the bias band (whereas complex geometry, foliage, glass-over-smoke, and particle overdraw remain smooth). Keeping `OIT_TILE_SCALE = 4` with continuous 8.8 compression eliminates discrete halving pops and keeps silhouette aliasing controlled in real scenes.
 - **Single-Pass Transparent Culling**: `AddTransparentCullingPasses` reuses `MeshletCullGraph` against `historyHzb` with a dummy 16-byte `TransparentOccludedScratch` buffer instead of duplicating a two-pass HZB re-test graph.
 - **Implicit Tangents in Transparent Passes**: `Lit_TransparentForward` uses `DeriveImplicitTangent` (`ddx`/`ddy`), and `TransparentPrepass` supplies a constant `(1, 0, 0, 1)` tangent to `GetTransparencyData`.
