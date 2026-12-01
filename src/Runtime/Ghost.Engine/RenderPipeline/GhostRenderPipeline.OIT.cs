@@ -14,7 +14,7 @@ namespace Ghost.Engine.RenderPipeline;
 
 internal partial class GhostRenderPipeline
 {
-    private const uint OIT_TILE_SCALE = 8u;
+    private const uint OIT_TILE_SCALE = 4u;
     private const uint OIT_OCC_TILE_SIZE = 8u;
     private const uint OIT_ZERO_TRANS_QUAD_SIZE = 16u;
     private const uint OIT_TILE_DWORD_STRIDE = 5u;
