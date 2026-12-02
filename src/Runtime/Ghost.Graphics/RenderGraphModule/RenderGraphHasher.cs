@@ -1,3 +1,4 @@
+using Ghost.Core.Utilities;
 using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.LowLevel.Collections;
 using System.IO.Hashing;
@@ -78,7 +79,7 @@ internal static unsafe class RenderGraphHasher
         }
 
         var span = heapIds.AsSpan();
-        span.Sort();
+        span.InsertionSort();
         for (var resourceIndex = 0; resourceIndex < count; resourceIndex++)
         {
             writer.Write(span[resourceIndex]);

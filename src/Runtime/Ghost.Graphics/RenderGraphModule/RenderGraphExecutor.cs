@@ -96,10 +96,14 @@ internal sealed class RenderGraphExecutor : IDisposable
 
         ICommandBuffer? activeCommandBuffer = null;
         var insideNativePass = false;
+        var gpuProfiler = executionContext.GpuProfiler;
+        var cmdBufferStartSlot = gpuProfiler?.CurrentSlot ?? 0u;
 
         try
         {
+            context.BeginPropertyFrame(executionContext.FrameSlotIndex, executionContext.FrameSlotCount, executionContext.FrameNumber);
             activeCommandBuffer = AcquireCommandBuffer(executionContext, CommandQueueType.Graphics, ReadOnlySpan<int>.Empty, flags);
+            var activeQueueType = _commandBufferQueueTypes[_commandBufferCount - 1];
             context.BeginNewFrame(activeCommandBuffer);
 
             var pPassRTDescs = stackalloc PassRenderTargetDesc[8];
@@ -184,7 +188,18 @@ internal sealed class RenderGraphExecutor : IDisposable
                     case RGExecutionOpType.ExecutePass:
                     {
                         var passIdx = reader.Read<int>();
-                        graph.passes[passIdx].Execute(context);
+                        var pass = graph.passes[passIdx];
+                        var passName = string.IsNullOrEmpty(pass.name) ? "RenderGraphPass" : pass.name;
+                        var gpuBeginSlot = 0u;
+                        var hasGpuTimestamp = gpuProfiler != null && gpuProfiler.TryBeginPass(activeCommandBuffer, out gpuBeginSlot);
+                        using (EngineProfiler.Scope(passName))
+                        {
+                            pass.Execute(context);
+                        }
+                        if (hasGpuTimestamp)
+                        {
+                            gpuProfiler!.EndPass(activeCommandBuffer, passName, activeQueueType, gpuBeginSlot);
+                        }
                         break;
                     }
 
@@ -203,6 +218,8 @@ internal sealed class RenderGraphExecutor : IDisposable
                             throw new InvalidOperationException("A command-buffer sync point cannot occur inside a native render pass.");
                         }
 
+                        gpuProfiler?.ResolveRange(activeCommandBuffer, cmdBufferStartSlot);
+
                         var error = EndCommandBuffer(activeCommandBuffer);
                         if (error != Error.None)
                         {
@@ -210,11 +227,13 @@ internal sealed class RenderGraphExecutor : IDisposable
                             return error;
                         }
 
+                        cmdBufferStartSlot = gpuProfiler?.CurrentSlot ?? 0u;
                         activeCommandBuffer = AcquireCommandBuffer(
                             executionContext,
                             marker.nextCommandBufferType,
                             marker.producerCommandBufferIds,
                             flags);
+                        activeQueueType = _commandBufferQueueTypes[_commandBufferCount - 1];
                         context.BeginNewFrame(activeCommandBuffer);
                         break;
                     }
@@ -229,6 +248,8 @@ internal sealed class RenderGraphExecutor : IDisposable
                 executionContext.OnFinalGraphicsCommandBuffer(activeCommandBuffer);
             }
 
+            gpuProfiler?.ResolveRange(activeCommandBuffer, cmdBufferStartSlot);
+
             var finalError = EndCommandBuffer(activeCommandBuffer);
             if (finalError != Error.None)
             {
@@ -238,6 +259,7 @@ internal sealed class RenderGraphExecutor : IDisposable
         }
         catch (Exception ex)
         {
+            gpuProfiler?.CancelFrame();
             RollbackRecording(executionContext.FrameScheduler, insideNativePass);
             Logger.Error(ex);
             return Error.InternalError;

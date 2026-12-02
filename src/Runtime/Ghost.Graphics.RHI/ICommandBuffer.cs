@@ -252,4 +252,14 @@ public interface ICommandBuffer : IRHIObject
     /// <param name="intermediate">A handle to an intermediate GPU resource used to stage the subresource data before copying to the destination resource.</param>
     /// <param name="subResources">A span containing the data for each subresource to update. Each element represents a subresource and its associated data.</param>
     void UpdateSubResources(Handle<GPUResource> resource, Handle<GPUResource> intermediate, params ReadOnlySpan<SubResourceData> subResources);
+
+    /// <summary>
+    /// Writes a GPU timestamp into the specified query heap slot.
+    /// </summary>
+    void EndTimestamp(IGpuQueryHeap queryHeap, uint queryIndex);
+
+    /// <summary>
+    /// Resolves a contiguous range of timestamp queries into a GPU buffer.
+    /// </summary>
+    void ResolveTimestamps(IGpuQueryHeap queryHeap, uint startIndex, uint queryCount, Handle<GPUBuffer> destinationBuffer, ulong destinationOffset = 0);
 }

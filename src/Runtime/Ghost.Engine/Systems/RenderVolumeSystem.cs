@@ -1,4 +1,5 @@
 using Ghost.Core;
+using Ghost.Core.Utilities;
 using Ghost.Engine.Components;
 using Ghost.Engine.RenderPipeline;
 using Ghost.Engine.Volumes;
@@ -105,7 +106,7 @@ public unsafe class RenderVolumeSystem : SystemBase
                 return;
             }
 
-            activeVolumes.AsSpan().Sort();
+            activeVolumes.AsSpan().InsertionSort();
 
             var activeTypes = new UnsafeList<ushort>(16, scope.AllocationHandle);
             try

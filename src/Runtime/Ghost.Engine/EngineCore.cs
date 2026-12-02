@@ -1,4 +1,5 @@
 using Ghost.Core;
+using Ghost.Core.Profiling;
 using Ghost.Engine.Core;
 using Ghost.Engine.Input;
 using Ghost.Engine.RenderPipeline;
@@ -93,7 +94,11 @@ public sealed partial class EngineCore : IDisposable
     {
         _contentProvider = contentProvider;
 
-        _jobScheduler = new JobScheduler(in jobSchedulerDesc);
+        var resolvedJobDesc = jobSchedulerDesc;
+#if GHOST_ENABLE_PROFILING && MHP_ENABLE_PROFILING
+        resolvedJobDesc.Profiler ??= EngineJobProfiler.Instance;
+#endif
+        _jobScheduler = new JobScheduler(in resolvedJobDesc);
 
         var renderingDesc = new RenderEngineDesc
         {
@@ -149,36 +154,60 @@ public sealed partial class EngineCore : IDisposable
 
     public void Tick()
     {
-        RenderEngine.WaitForGPUReady(_frameIndex);
-        RenderEngine.GetCurrentFramePayload(_frameIndex).BeginRecord();
-
-        var currentTime = (float)_stopwatch.Elapsed.TotalSeconds;
-        var deltaTime = currentTime - _lastFrameTime;
-        _lastFrameTime = currentTime;
-
-        var time = new TimeData
+        EngineProfiler.BeginFrame((ulong)_frameIndex);
+        try
         {
-            FrameIndex = _frameIndex,
-            DeltaTime = deltaTime,
-            ElapsedTime = currentTime,
-        };
+            using (EngineProfiler.Scope("EngineCore.WaitForGPUReady"))
+            {
+                RenderEngine.WaitForGPUReady(_frameIndex);
+            }
 
-        foreach (var world in World.GetWorldEnumerator())
-        {
-            world.SystemManager.UpdateAll(time);
+            RenderEngine.GetCurrentFramePayload(_frameIndex).BeginRecord();
+
+            var currentTime = (float)_stopwatch.Elapsed.TotalSeconds;
+            var deltaTime = currentTime - _lastFrameTime;
+            _lastFrameTime = currentTime;
+
+            var time = new TimeData
+            {
+                FrameIndex = _frameIndex,
+                DeltaTime = deltaTime,
+                ElapsedTime = currentTime,
+            };
+
+            using (EngineProfiler.Scope("EngineCore.SystemsUpdate"))
+            {
+                foreach (var world in World.GetWorldEnumerator())
+                {
+                    world.SystemManager.UpdateAll(time);
+                }
+            }
+
+            RenderEngine.SignalCPUReady(_frameIndex++);
+
+            using (EngineProfiler.Scope("EngineCore.PlaybackECB"))
+            {
+                foreach (var world in World.GetWorldEnumerator())
+                {
+                    world.PlaybackEntityCommandBuffers();
+                }
+            }
+
+            using (EngineProfiler.Scope("EngineCore.InputEndFrame"))
+            {
+                _inputManager.EndFrame();
+            }
+
+            using (EngineProfiler.Scope("EngineCore.ResetTempAllocators"))
+            {
+                AllocationManager.ResetTempAllocator();
+                TempJobAllocatorManager.AdvanceFrame();
+            }
         }
-
-        RenderEngine.SignalCPUReady(_frameIndex++);
-
-        foreach (var world in World.GetWorldEnumerator())
+        finally
         {
-            world.PlaybackEntityCommandBuffers();
+            EngineProfiler.EndFrame();
         }
-
-        _inputManager.EndFrame();
-
-        AllocationManager.ResetTempAllocator();
-        TempJobAllocatorManager.AdvanceFrame();
     }
 
     public void Stop()

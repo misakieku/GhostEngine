@@ -101,7 +101,6 @@ internal sealed unsafe class StudioDockspace
         ImGuiP.DockBuilderDockWindow("Scene", mainId);
         ImGuiP.DockBuilderDockWindow("Project", bottomId);
         ImGuiP.DockBuilderDockWindow("Console", bottomId);
-        ImGuiP.DockBuilderDockWindow("Profiler", bottomId);
 
         ImGuiP.DockBuilderFinish(dockspaceId);
     }

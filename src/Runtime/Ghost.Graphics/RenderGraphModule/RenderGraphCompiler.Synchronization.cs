@@ -106,7 +106,7 @@ internal unsafe partial class RenderGraphCompiler
 
                 if (touchedIndices.Count > 1)
                 {
-                    touchedIndices.AsSpan().Sort();
+                    touchedIndices.AsSpan().InsertionSort();
                 }
 
                 ref var range = ref usageRanges[scheduleIndex];

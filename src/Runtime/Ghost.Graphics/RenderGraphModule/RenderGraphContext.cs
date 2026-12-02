@@ -134,7 +134,6 @@ internal sealed unsafe class RenderGraphContext : IUnsafeRenderContext, IDisposa
     {
         _activeKeywords = activeKeywords;
         _commandBuffer = null!;
-        _propertyAllocator.Reset();
         _activeFrameBuffer = default;
         _activeViewBuffer = default;
         _rtvCount = 0;
@@ -142,6 +141,11 @@ internal sealed unsafe class RenderGraphContext : IUnsafeRenderContext, IDisposa
         _dsvFormat = TextureFormat.Unknown;
 
         Array.Clear(_rtvFormats);
+    }
+
+    internal void BeginPropertyFrame(int frameSlotIndex, int frameSlotCount, ulong? frameNumber)
+    {
+        _propertyAllocator.BeginFrame(frameSlotIndex, frameSlotCount, frameNumber);
     }
 
     internal void BeginNewFrame(ICommandBuffer commandBuffer)
@@ -277,10 +281,10 @@ internal sealed unsafe class RenderGraphContext : IUnsafeRenderContext, IDisposa
     public void SetPassProperties<TProperty>(scoped in TProperty property)
         where TProperty : unmanaged
     {
-        var offset = _propertyAllocator.Allocate(in property);
-        if (offset != uint.MaxValue)
+        var offset = _propertyAllocator.Allocate(in property, out var buffer);
+        if (offset != uint.MaxValue && buffer.IsValid)
         {
-            _commandBuffer.SetConstantBufferView(RootSignatureLayout.PASS_PROPERTIES_CBV_SLOT, _propertyAllocator.Buffer, offset);
+            _commandBuffer.SetConstantBufferView(RootSignatureLayout.PASS_PROPERTIES_CBV_SLOT, buffer, offset);
         }
     }
 

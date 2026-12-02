@@ -1,5 +1,6 @@
 using Ghost.Core;
 using Ghost.Graphics.FrameScheduling;
+using Ghost.Graphics.Profiling;
 using Ghost.Graphics.RenderGraphModule;
 using Ghost.Graphics.RHI;
 using Ghost.Graphics.Services;
@@ -76,8 +77,14 @@ public sealed class RenderEngine : IDisposable
             get; set;
         }
 
+        public GpuFrameProfilerSlot? GpuProfiler
+        {
+            get; set;
+        }
+
         public readonly void Dispose()
         {
+            GpuProfiler?.Dispose();
             CpuReadyEvent.Dispose();
             GpuReadyEvent.Dispose();
             GraphicsCommandAllocator.Dispose();
@@ -163,7 +170,8 @@ public sealed class RenderEngine : IDisposable
         _isRunning = false;
         _shutdownCts.Cancel();
 
-        Logger.Fatal($"Render failed: {result.Message}");
+        var reason = _graphicsEngine.Device.GetDeviceRemovedReason() ?? "OK";
+        Logger.Fatal($"Device status: {reason}\nRender failed: {result.Message}");
     }
 
     private void RenderLoop()
@@ -175,14 +183,19 @@ public sealed class RenderEngine : IDisposable
 
             try
             {
+                EngineProfiler.SetThreadLogicalFrame(_submittedFrame);
+
                 // Wait for CPU ready signal in user space before sleeping
-                try
+                using (EngineProfiler.Scope("RenderThread.WaitCpuReady"))
                 {
-                    frameResource.CpuReadyEvent.Wait(_shutdownCts.Token);
-                }
-                catch (OperationCanceledException)
-                {
-                    break;
+                    try
+                    {
+                        frameResource.CpuReadyEvent.Wait(_shutdownCts.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
                 }
 
                 if (!_isRunning)
@@ -192,12 +205,32 @@ public sealed class RenderEngine : IDisposable
 
                 frameResource.CpuReadyEvent.Reset();
 
+                var logicalFrameIndex = frameResource.RenderPayload?.FrameIndex ?? _submittedFrame;
+                EngineProfiler.SetThreadLogicalFrame(logicalFrameIndex);
+
+                using var renderFrameScope = EngineProfiler.Scope("RenderThread.Frame");
+
                 // Pacing: wait for DXGI frame latency waitable object
-                _swapChainManager.WaitForAllFrameLatency();
+                using (EngineProfiler.Scope("RenderThread.WaitFrameLatency"))
+                {
+                    _swapChainManager.WaitForAllFrameLatency();
+                }
 
                 // Wait for GPU fence completion of the oldest in-flight frame slot
-                _frameScheduler.WaitForFrame(frameResource.Completion);
+                using (EngineProfiler.Scope("RenderThread.WaitGpuFence"))
+                {
+                    _frameScheduler.WaitForFrame(frameResource.Completion);
+                }
                 var completedFrame = frameResource.Completion.FrameNumber;
+
+#if GHOST_ENABLE_PROFILING
+                frameResource.GpuProfiler?.FlushCompletedResults();
+                if (EngineProfiler.Enabled)
+                {
+                    frameResource.GpuProfiler ??= new GpuFrameProfilerSlot(_graphicsEngine, frameIndex);
+                    frameResource.GpuProfiler.BeginFrame(logicalFrameIndex);
+                }
+#endif
 
                 ResizePendingSwapChain();
 
@@ -230,7 +263,11 @@ public sealed class RenderEngine : IDisposable
                     FrameIndex = frameIndex,
                 };
 
-                var result = ExecutePrelude(frameIndex, frameResource, renderContext);
+                Result result;
+                using (EngineProfiler.Scope("RenderThread.Prelude"))
+                {
+                    result = ExecutePrelude(frameIndex, frameResource, renderContext);
+                }
                 if (result.IsFailure)
                 {
                     StopRenderLoop(result);
@@ -239,23 +276,38 @@ public sealed class RenderEngine : IDisposable
 
                 _frameScheduler.FlushPending();
 
-                result = ExecuteRenderPipeline(frameIndex, frameResource, renderContext);
+                using (EngineProfiler.Scope("RenderThread.RenderPipeline"))
+                {
+                    result = ExecuteRenderPipeline(frameIndex, logicalFrameIndex, frameResource, renderContext);
+                }
                 if (result.IsFailure)
                 {
                     StopRenderLoop(result);
                     break;
                 }
 
-                result = ExecutePostlude(frameResource, renderContext);
+                using (EngineProfiler.Scope("RenderThread.Postlude"))
+                {
+                    result = ExecutePostlude(frameResource, renderContext);
+                }
                 if (result.IsFailure)
                 {
                     StopRenderLoop(result);
                     break;
                 }
 
-                frameResource.Completion = _frameScheduler.Flush();
-                _submittedFrame = frameResource.Completion.FrameNumber;
-                _swapChainManager.PresentAll();
+                using (EngineProfiler.Scope("RenderThread.FlushAndPresent"))
+                {
+                    frameResource.Completion = _frameScheduler.Flush();
+#if GHOST_ENABLE_PROFILING
+                    if (EngineProfiler.Enabled)
+                    {
+                        frameResource.GpuProfiler?.CaptureCalibration(_graphicsEngine.Device);
+                    }
+#endif
+                    _submittedFrame = frameResource.Completion.FrameNumber;
+                    _swapChainManager.PresentAll();
+                }
 
                 _resourceManager.EndFrame(completedFrame);
                 _graphicsEngine.EndFrame(completedFrame);
@@ -270,6 +322,7 @@ public sealed class RenderEngine : IDisposable
             }
             finally
             {
+                EngineProfiler.ClearThreadLogicalFrame();
                 RenderThreadTempAllocatorManager.Reset();
             }
         }
@@ -325,7 +378,7 @@ public sealed class RenderEngine : IDisposable
         return Result.Success();
     }
 
-    private Result ExecuteRenderPipeline(int frameIndex, FrameResource frameResource, RenderContext renderContext)
+    private Result ExecuteRenderPipeline(int frameIndex, ulong logicalFrameIndex, FrameResource frameResource, RenderContext renderContext)
     {
         if (_renderPipeline != null && frameResource.RenderPayload != null)
         {
@@ -333,9 +386,17 @@ public sealed class RenderEngine : IDisposable
                 _graphicsEngine,
                 _frameScheduler,
                 frameResource.GraphicsCommandAllocator,
-                frameResource.ComputeCommandAllocator);
+                frameResource.ComputeCommandAllocator)
+            {
+                FrameSlotIndex = frameIndex,
+                FrameSlotCount = _frameResources.Length,
+                FrameNumber = logicalFrameIndex,
+#if GHOST_ENABLE_PROFILING
+                GpuProfiler = EngineProfiler.Enabled ? frameResource.GpuProfiler : null,
+#endif
+            };
 
-            var result = _renderPipeline.ExecuteGraph(renderContext.ResourceContext, frameIndex, _submittedFrame, frameResource.RenderPayload, executionContext);
+            var result = _renderPipeline.ExecuteGraph(renderContext.ResourceContext, frameIndex, logicalFrameIndex, frameResource.RenderPayload, executionContext);
             if (result.IsFailure)
             {
                 return result;
@@ -397,6 +458,14 @@ public sealed class RenderEngine : IDisposable
         }
         _renderThread.Join();
         _frameScheduler.WaitIdle();
+
+#if GHOST_ENABLE_PROFILING
+        var oldestSlot = (int)(_submittedFrame % (ulong)_frameResources.Length);
+        for (var offset = 0; offset < _frameResources.Length; offset++)
+        {
+            _frameResources[(oldestSlot + offset) % _frameResources.Length].GpuProfiler?.FlushCompletedResults();
+        }
+#endif
     }
 
     internal void SignalCPUReady(int frameIndex)
@@ -404,7 +473,11 @@ public sealed class RenderEngine : IDisposable
         var eventIndex = frameIndex % _frameResources.Length;
         ref var frameResource = ref _frameResources[eventIndex];
 
-        frameResource.RenderPayload?.EndRecord();
+        if (frameResource.RenderPayload != null)
+        {
+            frameResource.RenderPayload.FrameIndex = (ulong)frameIndex;
+            frameResource.RenderPayload.EndRecord();
+        }
         frameResource.CpuReadyEvent.Set();
     }
 

@@ -118,6 +118,12 @@ internal sealed class D3D12GraphicsEngine : IGraphicsEngine
         return new D3D12Fence(_device, initialValue);
     }
 
+    public IGpuQueryHeap CreateTimestampQueryHeap(uint count)
+    {
+        Logger.DebugAssert(!_disposed);
+        return new D3D12TimestampQueryHeap(_device, count);
+    }
+
     public ICommandSignature CreateCommandSignature(scoped in CommandSignatureDesc desc, Key128<PipelineState> pipelineKey)
     {
         Logger.DebugAssert(!_disposed);

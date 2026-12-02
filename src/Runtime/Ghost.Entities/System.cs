@@ -67,9 +67,11 @@ internal struct DynamicSystemJob : IJob
     public ISystem system;
     public TimeData time;
     public World world;
+    public string name;
 
     public void Execute(ref readonly JobExecutionContext ctx)
     {
+        using var _ = EngineProfiler.Scope(name);
         var api = new SystemUpdateAPI
         {
             Time = time,
@@ -252,6 +254,7 @@ public abstract class SystemGroup : ISystem
     private struct SystemNode
     {
         public ISystem system;
+        public string name;
         public bool isMainThread;
         public int[] dependencyIndices;
     }
@@ -438,6 +441,7 @@ public abstract class SystemGroup : ISystem
             compiledNodes[i] = new SystemNode
             {
                 system = sys,
+                name = type.Name,
                 isMainThread = isMainThread,
                 dependencyIndices = depIndices
             };
@@ -498,6 +502,7 @@ public abstract class SystemGroup : ISystem
         {
             for (var i = 0; i < nodes.Length; i++)
             {
+                using var _ = EngineProfiler.Scope(nodes[i].name);
                 nodes[i].system.Update(in systemAPI);
             }
             return;
@@ -533,9 +538,16 @@ public abstract class SystemGroup : ISystem
             {
                 if (depHandles.Length > 0)
                 {
-                    scheduler.WaitAll(depHandles);
+                    using (EngineProfiler.Scope("SystemGroup.WaitDependencies"))
+                    {
+                        scheduler.WaitAll(depHandles);
+                    }
                 }
-                node.system.Update(in systemAPI);
+
+                using (EngineProfiler.Scope(node.name))
+                {
+                    node.system.Update(in systemAPI);
+                }
                 handles[i] = JobHandle.Invalid;
             }
             else
@@ -545,6 +557,7 @@ public abstract class SystemGroup : ISystem
                     system = node.system,
                     time = systemAPI.Time,
                     world = systemAPI.World,
+                    name = node.name,
                 };
 
                 handles[i] = scheduler.Schedule(in job, preferLocal: false, JobPriority.Normal, default, depHandles);
@@ -566,7 +579,10 @@ public abstract class SystemGroup : ISystem
 
             if (validLeafCount > 0)
             {
-                scheduler.WaitAll(true, leafHandles.Slice(0, validLeafCount));
+                using (EngineProfiler.Scope("SystemGroup.WaitAll"))
+                {
+                    scheduler.WaitAll(true, leafHandles.Slice(0, validLeafCount));
+                }
             }
         }
     }
@@ -595,6 +611,7 @@ public sealed class SystemManager : IDisposable
     private readonly World _world;
 
     private readonly List<ISystem> _systems = [];
+    private readonly List<string> _systemNames = [];
 
     internal IReadOnlyList<ISystem> Systems => _systems;
 
@@ -608,6 +625,7 @@ public sealed class SystemManager : IDisposable
         where T : ISystem, new()
     {
         _systems.Add(new T());
+        _systemNames.Add(typeof(T).Name);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -615,6 +633,7 @@ public sealed class SystemManager : IDisposable
         where T : ISystem
     {
         _systems.Add(system);
+        _systemNames.Add(system.GetType().Name);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -665,9 +684,10 @@ public sealed class SystemManager : IDisposable
             World = _world
         };
 
-        foreach (var system in _systems)
+        for (var i = 0; i < _systems.Count; i++)
         {
-            system.Update(in systemAPI);
+            using var _ = EngineProfiler.Scope(_systemNames[i]);
+            _systems[i].Update(in systemAPI);
         }
     }
 
@@ -693,6 +713,7 @@ public sealed class SystemManager : IDisposable
     internal void Clear()
     {
         _systems.Clear();
+        _systemNames.Clear();
     }
 
     public void Dispose()

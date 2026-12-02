@@ -24,7 +24,6 @@ struct FPTLLightGridPolicy
 
     bool AllowContactShadows() { return true; }
     bool AllowStochasticRIS() { return true; }
-    bool NeedsLightScalarization() { return false; }
 
     ClusterLightGridEntry GetLightRange(ShadingContext ctx)
     {
@@ -62,7 +61,6 @@ struct ClusteredLightGridPolicy
 
     bool AllowContactShadows() { return false; }
     bool AllowStochasticRIS() { return false; }
-    bool NeedsLightScalarization() { return true; }
 
     ClusterLightGridEntry GetLightRange(ShadingContext ctx)
     {
@@ -266,7 +264,6 @@ LightLoopOutput ExecuteLightLoop(ShadingContext ctx, BSDFData bsdf, T strategy, 
         if (IS_VALID_BUFFER(g_FrameData.punctualLightsBuffer))
         {
             ClusterLightGridEntry lightRange = lightGrid.GetLightRange(ctx);
-            bool scalarizeLights = lightGrid.NeedsLightScalarization();
             for (uint lightOffset = 0u; lightOffset < lightRange.count; lightOffset++)
             {
                 uint lightIndex = 0u;
@@ -275,41 +272,8 @@ LightLoopOutput ExecuteLightLoop(ShadingContext ctx, BSDFData bsdf, T strategy, 
                     continue;
                 }
 
-                if (scalarizeLights)
-                {
-                    if (WaveActiveAllEqual(lightIndex))
-                    {
-                        uint uniformLightIndex = WaveReadLaneFirst(lightIndex);
-                        DirectLighting lighting = ShadeSurface_Punctual<T>(ctx, bsdf, strategy, preLightData, V, uniformLightIndex, allowContactShadows);
-                        AccumulateDirectLighting(totalLighting, lighting);
-                    }
-                    else
-                    {
-                        bool scalarDone = false;
-                        [loop]
-                        for (uint scalarIter = 0u; scalarIter < 64u; ++scalarIter)
-                        {
-                            uint4 ballot = WaveActiveBallot(!scalarDone);
-                            if (ballot.x == 0u && ballot.y == 0u)
-                            {
-                                break;
-                            }
-                            uint firstLane = (ballot.x != 0u) ? firstbitlow(ballot.x) : (32u + firstbitlow(ballot.y));
-                            uint uniformLightIndex = WaveReadLaneAt(lightIndex, firstLane);
-                            if (!scalarDone && lightIndex == uniformLightIndex)
-                            {
-                                scalarDone = true;
-                                DirectLighting lighting = ShadeSurface_Punctual<T>(ctx, bsdf, strategy, preLightData, V, uniformLightIndex, allowContactShadows);
-                                AccumulateDirectLighting(totalLighting, lighting);
-                            }
-                        }
-                    }
-                }
-                else
-                {
-                    DirectLighting lighting = ShadeSurface_Punctual<T>(ctx, bsdf, strategy, preLightData, V, lightIndex, allowContactShadows);
-                    AccumulateDirectLighting(totalLighting, lighting);
-                }
+                DirectLighting lighting = ShadeSurface_Punctual<T>(ctx, bsdf, strategy, preLightData, V, lightIndex, allowContactShadows);
+                AccumulateDirectLighting(totalLighting, lighting);
             }
         }
     }

@@ -8,6 +8,7 @@
     <ProjectReference Include="..\..\Runtime\Ghost.Engine\Ghost.Engine.csproj" />
     <ProjectReference Include="..\..\Runtime\Ghost.Graphics.D3D12\Ghost.Graphics.D3D12.csproj" />
     <ProjectReference Include="..\..\Tools\Ghost.NativeWrapperGen\Ghost.NativeWrapperGen.csproj" />
+    <ProjectReference Include="..\..\Tools\Ghost.Profiler.Core\Ghost.Profiler.Core.csproj" />
   </ItemGroup>
 
   <ItemGroup>

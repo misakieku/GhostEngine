@@ -516,7 +516,7 @@ public struct SharedComponentSet : IDisposable
 
     private void SortData()
     {
-        _elements.AsSpan().Sort();
+        _elements.AsSpan().InsertionSort();
 
         using var scope = AllocationManager.CreateStackScope();
         using var tempBuffer = new UnsafeArray<byte>(_writer.Position, scope.AllocationHandle);

@@ -10,11 +10,14 @@ namespace Ghost.Graphics.D3D12;
 internal unsafe class D3D12CommandQueue : D3D12Object<ID3D12CommandQueue>, ICommandQueue
 {
     private readonly ID3D12Device14* _pDevice;
+    private readonly ulong _timestampFrequency;
 
     public CommandQueueType Type
     {
         get;
     }
+
+    public ulong TimestampFrequency => _timestampFrequency;
 
     private static ID3D12CommandQueue* CreateCommandQueue(ID3D12Device14* device, CommandQueueType type)
     {
@@ -35,6 +38,30 @@ internal unsafe class D3D12CommandQueue : D3D12Object<ID3D12CommandQueue>, IComm
     {
         _pDevice = device.NativeObject.Get();
         Type = type;
+
+        ulong freq = 0;
+        if (type != CommandQueueType.Copy && pNativeObject->GetTimestampFrequency(&freq).SUCCEEDED)
+        {
+            _timestampFrequency = freq;
+        }
+    }
+
+    public bool TryGetClockCalibration(out ulong gpuTimestamp, out ulong cpuTimestamp)
+    {
+        AssertNotDisposed();
+
+        ulong gpu = 0;
+        ulong cpu = 0;
+        if (pNativeObject->GetClockCalibration(&gpu, &cpu).SUCCEEDED)
+        {
+            gpuTimestamp = gpu;
+            cpuTimestamp = cpu;
+            return true;
+        }
+
+        gpuTimestamp = 0;
+        cpuTimestamp = 0;
+        return false;
     }
 
     private static D3D12_COMMAND_LIST_TYPE ConvertCommandQueueType(CommandQueueType type)

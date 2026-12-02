@@ -297,8 +297,13 @@ public sealed class RenderGraph : IDisposable
     {
         _resourceRegistry.ResolveTextureSizes(in viewport);
 
-        var graphHash = RenderGraphHasher.ComputeGraphHash(_passes, _resourceRegistry, flags);
-        var result = _compiler.Compile(in viewport, graphHash, _passes, flags, _memoryPool.AllocationHandle);
+        Result<CompiledGraph, Error> result;
+        using (EngineProfiler.Scope("RenderGraph.Compile"))
+        {
+            var graphHash = RenderGraphHasher.ComputeGraphHash(_passes, _resourceRegistry, flags);
+            result = _compiler.Compile(in viewport, graphHash, _passes, flags, _memoryPool.AllocationHandle);
+        }
+
         if (result.IsFailure)
         {
             return result.Error;
@@ -307,7 +312,14 @@ public sealed class RenderGraph : IDisposable
         var graph = result.Value;
         _context.RelativeScale = graph.scale;
 
-        var error = _executor.Execute(executionContext, _context, graph, flags, out var graphicsSubmission, out var computeSubmission);
+        Error error;
+        SubmissionHandle graphicsSubmission;
+        SubmissionHandle computeSubmission;
+        using (EngineProfiler.Scope("RenderGraph.Execute"))
+        {
+            error = _executor.Execute(executionContext, _context, graph, flags, out graphicsSubmission, out computeSubmission);
+        }
+
         if (error.IsFailure)
         {
             return error;

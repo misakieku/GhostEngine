@@ -69,4 +69,9 @@ public interface IRenderDevice : IRHIObject
     /// Retrieves prebuild info (memory sizes) required to build or update a raytracing acceleration structure.
     /// </summary>
     AccelerationStructurePrebuildInfo GetAccelerationStructurePrebuildInfo(scoped in AccelerationStructureBuildInputs inputs);
+
+    /// <summary>
+    /// Gets the reason for device removal, if applicable.
+    /// </summary>
+    string? GetDeviceRemovedReason();
 }
