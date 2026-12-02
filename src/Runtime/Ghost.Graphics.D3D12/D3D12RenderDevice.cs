@@ -259,6 +259,12 @@ internal unsafe class D3D12RenderDevice : D3D12Object<ID3D12Device14>, IRenderDe
         };
     }
 
+    public string? GetDeviceRemovedReason()
+    {
+        var hr = NativeObject.Get()->GetDeviceRemovedReason();
+        return hr == S_OK ? null : hr.ToString();
+    }
+
     protected override void Dispose(bool disposing)
     {
         _graphicsQueue.Dispose();

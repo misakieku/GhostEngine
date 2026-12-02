@@ -556,7 +556,7 @@ public unsafe partial class EntityManager : IDisposable
 
         // BATCH REMOVAL
         // Sorting groups the locations by (archetype, chunk) automatically.
-        toRemove.AsSpan().Sort();
+        toRemove.AsSpan().Sort(static (a, b) => a.CompareTo(b));
 
         var firstLoc = toRemove[0];
         var prevArchetypeID = firstLoc.archetypeID;

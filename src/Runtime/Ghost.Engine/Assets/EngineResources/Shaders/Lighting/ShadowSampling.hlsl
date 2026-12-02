@@ -215,49 +215,6 @@ ShadowType SampleDirectionalCascade(float3 positionRWS, float3 N, float clampedS
 #endif
 }
 
-#if defined(COLORED_SHADOW)
-ShadowType SampleDirectionalCascadeScalarized(float3 positionRWS, float3 N, float clampedSlope, uint cascadeIdx,
-    ByteAddressBuffer dirViewsBuf, Texture2D<float> shadowAtlasTex, SamplerComparisonState samp,
-    TEXTURE2D transAtlasTexId, uint coloredShadowCascadeCount, float coloredShadowAtlasTexelSize)
-#else
-ShadowType SampleDirectionalCascadeScalarized(float3 positionRWS, float3 N, float clampedSlope, uint cascadeIdx,
-    ByteAddressBuffer dirViewsBuf, Texture2D<float> shadowAtlasTex, SamplerComparisonState samp)
-#endif
-{
-    if (WaveActiveAllEqual(cascadeIdx))
-    {
-#if defined(COLORED_SHADOW)
-        return SampleDirectionalCascade(positionRWS, N, clampedSlope, WaveReadLaneFirst(cascadeIdx), dirViewsBuf, shadowAtlasTex, samp, transAtlasTexId, coloredShadowCascadeCount, coloredShadowAtlasTexelSize);
-#else
-        return SampleDirectionalCascade(positionRWS, N, clampedSlope, WaveReadLaneFirst(cascadeIdx), dirViewsBuf, shadowAtlasTex, samp);
-#endif
-    }
-
-    ShadowType result = (ShadowType)1.0f;
-    bool done = false;
-    [loop]
-    for (uint iter = 0u; iter < 64u; ++iter)
-    {
-        uint4 ballot = WaveActiveBallot(!done);
-        if (ballot.x == 0u && ballot.y == 0u)
-        {
-            break;
-        }
-        uint firstLane = (ballot.x != 0u) ? firstbitlow(ballot.x) : (32u + firstbitlow(ballot.y));
-        uint uniformCascade = WaveReadLaneAt(cascadeIdx, firstLane);
-        if (!done && cascadeIdx == uniformCascade)
-        {
-            done = true;
-#if defined(COLORED_SHADOW)
-            result = SampleDirectionalCascade(positionRWS, N, clampedSlope, uniformCascade, dirViewsBuf, shadowAtlasTex, samp, transAtlasTexId, coloredShadowCascadeCount, coloredShadowAtlasTexelSize);
-#else
-            result = SampleDirectionalCascade(positionRWS, N, clampedSlope, uniformCascade, dirViewsBuf, shadowAtlasTex, samp);
-#endif
-        }
-    }
-    return result;
-}
-
 ShadowType GetPunctualShadowAttenuation(float3 positionRWS, float3 N, float3 L, float4 distance, uint lightType,
     uint lightIndex, BYTE_ADDRESS_BUFFER shadowIndicesBuffer, BYTE_ADDRESS_BUFFER shadowViewsBuffer, TEXTURE2D shadowAtlas)
 {
@@ -283,32 +240,7 @@ ShadowType GetPunctualShadowAttenuation(float3 positionRWS, float3 N, float3 L, 
 
         ByteAddressBuffer shadowViewsBuf = GET_BUFFER(shadowViewsBuffer);
         Texture2D<float> shadowAtlasTex = GET_TEXTURE2D(shadowAtlas);
-
-        uint targetIdx = (uint)shadowIndex;
-        if (WaveActiveAllEqual(targetIdx))
-        {
-            shadow = SamplePunctualShadowView(positionRWS, N, distance, clampedSlope, WaveReadLaneFirst(targetIdx), shadowViewsBuf, shadowAtlasTex);
-        }
-        else
-        {
-            bool scalarDone = false;
-            [loop]
-            for (uint scalarIter = 0u; scalarIter < 64u; ++scalarIter)
-            {
-                uint4 ballot = WaveActiveBallot(!scalarDone);
-                if (ballot.x == 0u && ballot.y == 0u)
-                {
-                    break;
-                }
-                uint firstLane = (ballot.x != 0u) ? firstbitlow(ballot.x) : (32u + firstbitlow(ballot.y));
-                uint uniformIdx = WaveReadLaneAt(targetIdx, firstLane);
-                if (!scalarDone && targetIdx == uniformIdx)
-                {
-                    scalarDone = true;
-                    shadow = SamplePunctualShadowView(positionRWS, N, distance, clampedSlope, uniformIdx, shadowViewsBuf, shadowAtlasTex);
-                }
-            }
-        }
+        shadow = SamplePunctualShadowView(positionRWS, N, distance, clampedSlope, (uint)shadowIndex, shadowViewsBuf, shadowAtlasTex);
     }
 #elif defined(_SHADOW_RAYTRACED)
 #endif
@@ -370,9 +302,9 @@ ShadowType GetDirectionalShadowAttenuation(float3 positionRWS, float3 N, float3 
     float clampedSlope = min(slope, 2.0f);
 
 #if defined(COLORED_SHADOW)
-    shadow = SampleDirectionalCascadeScalarized(positionRWS, N, clampedSlope, cascadeIdx, dirViewsBuf, shadowAtlasTex, samp, directionalTransmittanceAtlas, coloredShadowCascadeCount, coloredShadowAtlasTexelSize);
+    shadow = SampleDirectionalCascade(positionRWS, N, clampedSlope, cascadeIdx, dirViewsBuf, shadowAtlasTex, samp, directionalTransmittanceAtlas, coloredShadowCascadeCount, coloredShadowAtlasTexelSize);
 #else
-    shadow = SampleDirectionalCascadeScalarized(positionRWS, N, clampedSlope, cascadeIdx, dirViewsBuf, shadowAtlasTex, samp);
+    shadow = SampleDirectionalCascade(positionRWS, N, clampedSlope, cascadeIdx, dirViewsBuf, shadowAtlasTex, samp);
 #endif
 
     if (cascadeIdx + 1u < cascadeCount)
@@ -387,9 +319,9 @@ ShadowType GetDirectionalShadowAttenuation(float3 positionRWS, float3 N, float3 
             float alpha = saturate((zView - blendStart) / blendRange);
             uint nextCascade = cascadeIdx + 1u;
 #if defined(COLORED_SHADOW)
-            ShadowType nextShadow = SampleDirectionalCascadeScalarized(positionRWS, N, clampedSlope, nextCascade, dirViewsBuf, shadowAtlasTex, samp, directionalTransmittanceAtlas, coloredShadowCascadeCount, coloredShadowAtlasTexelSize);
+            ShadowType nextShadow = SampleDirectionalCascade(positionRWS, N, clampedSlope, nextCascade, dirViewsBuf, shadowAtlasTex, samp, directionalTransmittanceAtlas, coloredShadowCascadeCount, coloredShadowAtlasTexelSize);
 #else
-            ShadowType nextShadow = SampleDirectionalCascadeScalarized(positionRWS, N, clampedSlope, nextCascade, dirViewsBuf, shadowAtlasTex, samp);
+            ShadowType nextShadow = SampleDirectionalCascade(positionRWS, N, clampedSlope, nextCascade, dirViewsBuf, shadowAtlasTex, samp);
 #endif
             shadow = lerp(shadow, nextShadow, alpha);
         }

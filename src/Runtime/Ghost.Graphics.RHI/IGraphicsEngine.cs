@@ -90,6 +90,12 @@ public interface IGraphicsEngine : IDisposable
     IFence CreateFence(ulong initialValue = 0);
 
     /// <summary>
+    /// Creates a timestamp query heap for GPU profiling.
+    /// </summary>
+    /// <param name="count">The number of timestamp query slots to allocate.</param>
+    IGpuQueryHeap CreateTimestampQueryHeap(uint count);
+
+    /// <summary>
     /// Begin the current frame.
     /// </summary>
     /// <param name="submittedFrame">Submitted frame value for synchronization</param>

@@ -2,8 +2,9 @@
   "profiles": {
     "TestGame": {
       "commandName": "Project",
+      "commandLineArgs": "--profile",
       "workingDirectory": "$(TargetDir)",
-      "debugEngines": "managed",
+      "debugEngines": "managed,native",
       "hotReloadEnabled": true
     }
   }

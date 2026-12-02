@@ -52,6 +52,7 @@ public sealed unsafe partial class GhostRenderPayload : IRenderPayload
     private uint _instanceCountBefore;
     private uint _instanceCount;
 
+    public ulong FrameIndex { get; set; }
     public float DeltaTime { get; internal set; }
 
     public ReadOnlySpan<RenderRequest> RenderRequests => _renderRequests;
@@ -357,6 +358,7 @@ public sealed unsafe partial class GhostRenderPayload : IRenderPayload
 
         _volumeDataBuffer.Clear();
         _viewComponentMasks.Clear();
+        FrameIndex = 0;
         DeltaTime = 0.0f;
 
         for (var i = 0; i < _viewsToRelease.Count; i++)

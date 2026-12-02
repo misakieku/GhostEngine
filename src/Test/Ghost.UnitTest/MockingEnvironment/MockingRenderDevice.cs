@@ -26,4 +26,9 @@ internal class MockingRenderDevice : IRenderDevice
     public void Dispose()
     {
     }
+
+    public string? GetDeviceRemovedReason()
+    {
+        return null;
+    }
 }

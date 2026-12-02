@@ -239,4 +239,14 @@ internal class MockingCommandBuffer : ICommandBuffer
     {
         _state.CommandCount++;
     }
+
+    public void EndTimestamp(IGpuQueryHeap queryHeap, uint queryIndex)
+    {
+        _state.CommandCount++;
+    }
+
+    public void ResolveTimestamps(IGpuQueryHeap queryHeap, uint startIndex, uint queryCount, Handle<GPUBuffer> destinationBuffer, ulong destinationOffset = 0)
+    {
+        _state.CommandCount++;
+    }
 }

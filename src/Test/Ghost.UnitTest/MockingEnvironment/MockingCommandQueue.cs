@@ -51,6 +51,15 @@ internal class MockingCommandQueue : ICommandQueue
         get;
     }
 
+    public ulong TimestampFrequency => 10_000_000UL;
+
+    public bool TryGetClockCalibration(out ulong gpuTimestamp, out ulong cpuTimestamp)
+    {
+        gpuTimestamp = 0;
+        cpuTimestamp = 0;
+        return true;
+    }
+
     public string Name
     {
         get; set;

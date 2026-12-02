@@ -11,6 +11,11 @@ namespace Ghost.Graphics;
 public interface IRenderPayload : IDisposable
 {
     /// <summary>
+    /// Gets or sets the logical CPU frame index associated with this payload.
+    /// </summary>
+    ulong FrameIndex { get; set; }
+
+    /// <summary>
     /// The list of render requests to be processed by the render pipeline.
     /// </summary>
     ReadOnlySpan<RenderRequest> RenderRequests { get; }

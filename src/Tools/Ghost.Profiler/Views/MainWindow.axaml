@@ -1,0 +1,113 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="using:Ghost.Profiler.Controls"
+        xmlns:vm="using:Ghost.Profiler.ViewModels"
+        x:Class="Ghost.Profiler.Views.MainWindow"
+        x:DataType="vm:MainWindowViewModel"
+        Title="GhostEngine Profiler"
+        Width="1480"
+        Height="920"
+        MinWidth="960"
+        MinHeight="600"
+        Background="#14161A">
+  <Grid RowDefinitions="Auto,*,4,1.1*,Auto">
+    <!-- Top Toolbar -->
+    <Border Grid.Row="0" Background="#1C1F26" BorderBrush="#2A2F3A" BorderThickness="0,0,0,1" Padding="8,6">
+      <DockPanel LastChildFill="False">
+        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+          <Border Background="#232833" CornerRadius="4" Padding="8,4" Margin="0,0,6,0">
+            <TextBlock Text="{Binding ConnectionBadge}" FontSize="12" Foreground="#D4DCE8" VerticalAlignment="Center" />
+          </Border>
+          <Button Name="PauseResumeButton" Content="{Binding RecordButtonLabel}" Click="OnPauseResumeClick" />
+          <Button Content="Follow Latest" Click="OnFollowLatestClick" />
+          <Button Content="Fit All" Click="OnFitAllClick" />
+          <Button Content="Clear" Click="OnClearClick" />
+          <Separator Width="1" Background="#2E3440" Margin="4,2" />
+          <Button Content="Open .gprof" Click="OnOpenClick" />
+          <Button Content="Save .gprof" Click="OnSaveClick" />
+        </StackPanel>
+
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <ToggleButton Content="Merged Calls" IsChecked="{Binding IsMergedMode}" />
+          <ToggleButton Content="Isolate Subtree" IsChecked="{Binding IsolateSelectedSubtree}" />
+          <TextBox Width="220" PlaceholderText="Filter scope name..." Text="{Binding SearchQuery}" />
+        </StackPanel>
+      </DockPanel>
+    </Border>
+
+    <!-- Top Pane: PIX-Style Continuous Multi-Frame Multi-Thread Flame Timeline -->
+    <controls:MultiThreadTimelineControl Grid.Row="1" Name="TimelineControl" />
+
+    <!-- Resizable Splitter -->
+    <GridSplitter Grid.Row="2" Background="#252A33" ResizeDirection="Rows" />
+
+    <!-- Bottom Pane: Virtualized Multi-Column Call Tree -->
+    <Grid Grid.Row="3" RowDefinitions="Auto,*" Background="#16181D">
+      <!-- Column Header -->
+      <Border Grid.Row="0" Background="#1D2027" BorderBrush="#2A2F3A" BorderThickness="0,0,0,1" Padding="8,5">
+        <Grid ColumnDefinitions="*,90,90,70,65,140,85,85,85">
+          <Button Grid.Column="0" Background="Transparent" BorderThickness="0" HorizontalContentAlignment="Left" Padding="4,2" Content="Scope / Thread Name" Click="OnSortNameClick" />
+          <Button Grid.Column="1" Background="Transparent" BorderThickness="0" HorizontalContentAlignment="Right" Padding="4,2" Content="Total (ms)" Click="OnSortTotalClick" />
+          <Button Grid.Column="2" Background="Transparent" BorderThickness="0" HorizontalContentAlignment="Right" Padding="4,2" Content="Self (ms)" Click="OnSortSelfClick" />
+          <TextBlock Grid.Column="3" Text="% Frame" FontSize="12" FontWeight="SemiBold" Foreground="#A9B3C1" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,6,0" />
+          <Button Grid.Column="4" Background="Transparent" BorderThickness="0" HorizontalContentAlignment="Right" Padding="4,2" Content="Calls" Click="OnSortCallsClick" />
+          <TextBlock Grid.Column="5" Text="Thread" FontSize="12" FontWeight="SemiBold" Foreground="#A9B3C1" VerticalAlignment="Center" Margin="8,0,0,0" />
+          <Button Grid.Column="6" Background="Transparent" BorderThickness="0" HorizontalContentAlignment="Right" Padding="4,2" Content="GC Alloc" Click="OnSortAllocClick" />
+          <Button Grid.Column="7" Background="Transparent" BorderThickness="0" HorizontalContentAlignment="Right" Padding="4,2" Content="Native" Click="OnSortNativeAllocClick" />
+          <Button Grid.Column="8" Background="Transparent" BorderThickness="0" HorizontalContentAlignment="Right" Padding="4,2" Content="Persist" Click="OnSortPersistentAllocClick" />
+        </Grid>
+      </Border>
+
+      <!-- Virtualized Tree Rows -->
+      <ListBox Grid.Row="1"
+               Name="CallTreeList"
+               ItemsSource="{Binding VisibleRows}"
+               SelectedItem="{Binding SelectedRow}"
+               Background="Transparent"
+               BorderThickness="0"
+               DoubleTapped="OnTreeRowDoubleTapped">
+        <ListBox.ItemsPanel>
+          <ItemsPanelTemplate>
+            <VirtualizingStackPanel />
+          </ItemsPanelTemplate>
+        </ListBox.ItemsPanel>
+        <ListBox.Styles>
+          <Style Selector="ListBoxItem">
+            <Setter Property="Padding" Value="8,2" />
+            <Setter Property="MinHeight" Value="24" />
+          </Style>
+        </ListBox.Styles>
+        <ListBox.ItemTemplate>
+          <DataTemplate x:DataType="vm:CallTreeRow">
+            <Grid ColumnDefinitions="*,90,90,70,65,140,85,85,85">
+              <StackPanel Grid.Column="0" Orientation="Horizontal" Margin="{Binding IndentMargin}" VerticalAlignment="Center">
+                <Button Width="18" Height="18" Padding="0" Background="Transparent" BorderThickness="0"
+                        IsVisible="{Binding HasChildren}"
+                        Content="{Binding ExpanderGlyph}" FontSize="10" Foreground="#9AA4B2"
+                        Click="OnRowToggleExpandClick" />
+                <Border Width="18" IsVisible="{Binding !HasChildren}" />
+                <TextBlock Text="{Binding Name}" FontSize="12" Foreground="#E6EAF0" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+              </StackPanel>
+              <TextBlock Grid.Column="1" Text="{Binding TotalMsText}" FontFamily="Consolas, Monospace" FontSize="12" Foreground="#E6EAF0" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,6,0" />
+              <TextBlock Grid.Column="2" Text="{Binding SelfMsText}" FontFamily="Consolas, Monospace" FontSize="12" Foreground="#B8C2D1" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,6,0" />
+              <TextBlock Grid.Column="3" Text="{Binding FramePercentText}" FontFamily="Consolas, Monospace" FontSize="12" Foreground="#9AA4B2" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,6,0" />
+              <TextBlock Grid.Column="4" Text="{Binding CallsText}" FontFamily="Consolas, Monospace" FontSize="12" Foreground="#9AA4B2" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,6,0" />
+              <TextBlock Grid.Column="5" Text="{Binding ThreadName}" FontSize="12" Foreground="#9AA4B2" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="8,0,0,0" />
+              <TextBlock Grid.Column="6" Text="{Binding AllocText}" FontFamily="Consolas, Monospace" FontSize="12" Foreground="#9AA4B2" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,6,0" />
+              <TextBlock Grid.Column="7" Text="{Binding NativeAllocText}" FontFamily="Consolas, Monospace" FontSize="12" Foreground="#9AA4B2" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,6,0" />
+              <TextBlock Grid.Column="8" Text="{Binding PersistentAllocText}" FontFamily="Consolas, Monospace" FontSize="12" Foreground="#E5A95E" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0" />
+            </Grid>
+          </DataTemplate>
+        </ListBox.ItemTemplate>
+      </ListBox>
+    </Grid>
+
+    <!-- Status Bar -->
+    <Border Grid.Row="4" Background="#1A1D24" BorderBrush="#2A2F3A" BorderThickness="0,1,0,0" Padding="10,4">
+      <DockPanel>
+        <TextBlock DockPanel.Dock="Left" Text="{Binding SelectionSummary}" FontSize="12" Foreground="#C3CCD9" />
+        <TextBlock DockPanel.Dock="Right" Text="Wheel: Zoom  |  Drag: Pan  |  Click Frame/Scope: Inspect Tree" FontSize="11" Foreground="#7E8796" HorizontalAlignment="Right" />
+      </DockPanel>
+    </Border>
+  </Grid>
+</Window>

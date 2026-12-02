@@ -14,6 +14,19 @@ public interface ICommandQueue : IRHIObject
     }
 
     /// <summary>
+    /// Gets the GPU timestamp counter frequency in ticks per second for this queue.
+    /// </summary>
+    ulong TimestampFrequency
+    {
+        get;
+    }
+
+    /// <summary>
+    /// Samples a correlated pair of GPU timestamp and CPU performance-counter ticks for this queue.
+    /// </summary>
+    bool TryGetClockCalibration(out ulong gpuTimestamp, out ulong cpuTimestamp);
+
+    /// <summary>
     /// Submits a single command buffer for execution
     /// </summary>
     /// <param name="commandBuffer">Command buffer to submit</param>

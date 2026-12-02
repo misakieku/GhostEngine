@@ -1,3 +1,4 @@
+using Ghost.Graphics.Profiling;
 using Ghost.Graphics.RHI;
 using Ghost.Graphics.Services;
 
@@ -53,13 +54,41 @@ public readonly struct RenderGraphExecutionContext
     }
 
     /// <summary>
+    /// Gets the ring-slot index for the current frame's GPU upload allocations.
+    /// </summary>
+    public int FrameSlotIndex
+    {
+        get; init;
+    }
+
+    /// <summary>
+    /// Gets the total number of in-flight frame slots.
+    /// </summary>
+    public int FrameSlotCount
+    {
+        get; init;
+    }
+
+    /// <summary>
+    /// Optional monotonic logical frame number used to avoid resetting the same slot multiple times within one frame.
+    /// </summary>
+    public ulong? FrameNumber
+    {
+        get; init;
+    }
+
+    /// <summary>
+    /// Optional per-frame GPU timestamp profiler slot for recording RenderGraph pass durations.
+    /// </summary>
+    internal GpuFrameProfilerSlot? GpuProfiler
+    {
+        get; init;
+    }
+
+    /// <summary>
     /// Creates a render-graph execution context for the current frame.
     /// </summary>
-    public RenderGraphExecutionContext(
-        IGraphicsEngine graphicsEngine,
-        FrameScheduler frameScheduler,
-        ICommandAllocator graphicsCommandAllocator,
-        ICommandAllocator computeCommandAllocator)
+    public RenderGraphExecutionContext(IGraphicsEngine graphicsEngine, FrameScheduler frameScheduler, ICommandAllocator graphicsCommandAllocator, ICommandAllocator computeCommandAllocator)
     {
         ArgumentNullException.ThrowIfNull(graphicsEngine);
         ArgumentNullException.ThrowIfNull(frameScheduler);
@@ -70,5 +99,6 @@ public readonly struct RenderGraphExecutionContext
         FrameScheduler = frameScheduler;
         GraphicsCommandAllocator = graphicsCommandAllocator;
         ComputeCommandAllocator = computeCommandAllocator;
+        FrameSlotCount = 1;
     }
 }

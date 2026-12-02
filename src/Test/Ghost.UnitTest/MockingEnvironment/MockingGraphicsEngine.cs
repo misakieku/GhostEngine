@@ -151,9 +151,29 @@ internal class MockingGraphicsEngine : IGraphicsEngine
         return new MockingWorkGraphProgram();
     }
 
+    private sealed class MockingTimestampQueryHeap : IGpuQueryHeap
+    {
+        public string Name { get; set; } = nameof(MockingTimestampQueryHeap);
+        public uint Capacity { get; }
+
+        public MockingTimestampQueryHeap(uint capacity)
+        {
+            Capacity = capacity;
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
     public IFence CreateFence(ulong initialValue = 0)
     {
         return new MockingFence(initialValue);
+    }
+
+    public IGpuQueryHeap CreateTimestampQueryHeap(uint count)
+    {
+        return new MockingTimestampQueryHeap(count);
     }
 
     public ISwapChain CreateSwapChain(SwapChainDesc desc, uint frameBufferCount)

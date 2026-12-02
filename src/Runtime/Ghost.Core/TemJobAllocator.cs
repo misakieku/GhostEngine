@@ -39,7 +39,11 @@ public static unsafe class TempJobAllocatorManager
                 free = &Free,
             };
 
-            _handle = new AllocationHandle(_pAllocator);
+            _handle = new AllocationHandle(_pAllocator
+#if MHP_ENABLE_PROFILING
+                , false
+#endif
+                );
         }
 
         private static void* Allocate(void* instance, nuint size, nuint alignment, AllocationOption allocationOption)

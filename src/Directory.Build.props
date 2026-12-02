@@ -9,14 +9,16 @@
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)' == 'Debug_Editor'">
-    <DefineConstants>$(DefineConstants);DEBUG;TRACE;GHOST_EDITOR;GHOST_SAFETY_CHECKS;GHOST_ENABLE_PROFILING</DefineConstants>
+    <DefineConstants>$(DefineConstants);DEBUG;TRACE;GHOST_EDITOR;GHOST_SAFETY_CHECKS</DefineConstants>
+    <GhostEnableProfiling Condition="'$(GhostEnableProfiling)' == ''">true</GhostEnableProfiling>
     <Optimize>false</Optimize>
     <DebugSymbols>true</DebugSymbols>
     <DebugType>portable</DebugType>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)' == 'Release_Editor'">
-    <DefineConstants>$(DefineConstants);TRACE;GHOST_EDITOR;GHOST_ENABLE_PROFILING</DefineConstants>
+    <DefineConstants>$(DefineConstants);TRACE;GHOST_EDITOR</DefineConstants>
+    <GhostEnableProfiling Condition="'$(GhostEnableProfiling)' == ''">true</GhostEnableProfiling>
     <Optimize>true</Optimize>
     <DebugSymbols>true</DebugSymbols>
     <DebugType>portable</DebugType>
@@ -24,6 +26,10 @@
 
   <PropertyGroup Condition="'$(Configuration)' == 'Debug'">
     <DefineConstants>$(DefineConstants);GHOST_SAFETY_CHECKS</DefineConstants>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(GhostEnableProfiling)' == 'true'">
+    <DefineConstants>$(DefineConstants);GHOST_ENABLE_PROFILING;MHP_ENABLE_PROFILING</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>

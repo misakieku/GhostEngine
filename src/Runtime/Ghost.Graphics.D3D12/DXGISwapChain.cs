@@ -115,7 +115,7 @@ internal unsafe class DXGISwapChain : ISwapChain
         var pSfwapChain = CreateSwapChain(device, desc, bufferCount);
         _swapChain.Attach(pSfwapChain);
 
-        ThrowIfFailed(_swapChain.Get()->SetMaximumFrameLatency(1));
+        ThrowIfFailed(_swapChain.Get()->SetMaximumFrameLatency(bufferCount));
         _frameLatencyWaitableObject = _swapChain.Get()->GetFrameLatencyWaitableObject();
 
         _backBuffers = new UnsafeArray<Handle<GPUTexture>>((int)bufferCount, AllocationHandle.Persistent);

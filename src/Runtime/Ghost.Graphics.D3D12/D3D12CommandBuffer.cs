@@ -1350,6 +1350,47 @@ internal unsafe class D3D12CommandBuffer : D3D12Object<ID3D12GraphicsCommandList
         pNativeObject->CopyTextureRegion(&dstLocation, dstRegionV.X, dstRegionV.Y, dstRegionV.Z, &srcLocation, &srcBoc);
     }
 
+    public void EndTimestamp(IGpuQueryHeap queryHeap, uint queryIndex)
+    {
+        AssertNotDisposed();
+        AssertRecording();
+
+        if (queryHeap is not D3D12TimestampQueryHeap d3d12QueryHeap)
+        {
+            throw new ArgumentException("Query heap must be a D3D12TimestampQueryHeap", nameof(queryHeap));
+        }
+
+        Logger.DebugAssert(queryIndex < d3d12QueryHeap.Capacity, $"Timestamp query index {queryIndex} exceeds heap capacity {d3d12QueryHeap.Capacity}.");
+        IncrementCommandCount();
+        pNativeObject->EndQuery(d3d12QueryHeap.NativeObject.Get(), D3D12_QUERY_TYPE.D3D12_QUERY_TYPE_TIMESTAMP, queryIndex);
+    }
+
+    public void ResolveTimestamps(IGpuQueryHeap queryHeap, uint startIndex, uint queryCount, Handle<GPUBuffer> destinationBuffer, ulong destinationOffset = 0)
+    {
+        AssertNotDisposed();
+        AssertRecording();
+
+        if (queryCount == 0)
+        {
+            return;
+        }
+
+        if (queryHeap is not D3D12TimestampQueryHeap d3d12QueryHeap)
+        {
+            throw new ArgumentException("Query heap must be a D3D12TimestampQueryHeap", nameof(queryHeap));
+        }
+
+        var pDestinationResource = _resourceDatabase.GetResource(destinationBuffer.AsResource());
+        if (pDestinationResource == null)
+        {
+            return;
+        }
+
+        Logger.DebugAssert(startIndex + queryCount <= d3d12QueryHeap.Capacity, $"Timestamp resolve range [{startIndex}, {startIndex + queryCount}) exceeds heap capacity {d3d12QueryHeap.Capacity}.");
+        IncrementCommandCount();
+        pNativeObject->ResolveQueryData(d3d12QueryHeap.NativeObject.Get(), D3D12_QUERY_TYPE.D3D12_QUERY_TYPE_TIMESTAMP, startIndex, queryCount, pDestinationResource, destinationOffset);
+    }
+
     protected override void Dispose(bool disposing)
     {
         if (_pCmdList10 != null)

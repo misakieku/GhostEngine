@@ -49,6 +49,8 @@
   <Folder Name="/Tools/">
     <Project Path="src/Tools/Ghost.AssetForge.CLI/Ghost.AssetForge.CLI.csproj" />
     <Project Path="src/Tools/Ghost.NativeWrapperGen/Ghost.NativeWrapperGen.csproj" />
+    <Project Path="src/Tools/Ghost.Profiler.Core/Ghost.Profiler.Core.csproj" />
+    <Project Path="src/Tools/Ghost.Profiler/Ghost.Profiler.csproj" />
     <Project Path="src/Tools/Ghost.ShaderTool/Ghost.ShaderTool.csproj" />
   </Folder>
 </Solution>

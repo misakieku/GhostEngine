@@ -250,12 +250,10 @@ public class StudioIntegrationTests
             var insp = new InspectorPanel(projectService, catalog);
             var proj = new ProjectPanel();
             var cons = new ConsolePanel();
-            var prof = new ProfilerPanel();
             mgr.RegisterWindow(hier);
             mgr.RegisterWindow(insp);
             mgr.RegisterWindow(proj);
             mgr.RegisterWindow(cons);
-            mgr.RegisterWindow(prof);
 
             ImGui.NewFrame();
             dockspace.EnsureIniLoaded();
@@ -267,7 +265,6 @@ public class StudioIntegrationTests
             Assert.AreNotEqual(0u, insp.LastDockId);
             Assert.AreNotEqual(0u, proj.LastDockId);
             Assert.AreNotEqual(0u, cons.LastDockId);
-            Assert.AreNotEqual(0u, prof.LastDockId);
 
             dockspace.RequestResetLayout();
             ImGui.NewFrame();
@@ -279,7 +276,6 @@ public class StudioIntegrationTests
             Assert.AreNotEqual(0u, insp.LastDockId);
             Assert.AreNotEqual(0u, proj.LastDockId);
             Assert.AreNotEqual(0u, cons.LastDockId);
-            Assert.AreNotEqual(0u, prof.LastDockId);
         }
         finally
         {

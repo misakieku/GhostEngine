@@ -91,6 +91,7 @@ public static class EngineRunner
                 profile.OnWindowCreated(window);
                 window.AttachToInputManager(engineCore.InputManager);
 
+                EngineProfiler.TryConfigureFromEnvironmentAndArgs(Environment.GetCommandLineArgs());
                 engineCore.Start();
 
                 try
@@ -107,6 +108,7 @@ public static class EngineRunner
                 }
 
                 engineCore.Stop();
+                EngineProfiler.StopCapture();
             }
             finally
             {
