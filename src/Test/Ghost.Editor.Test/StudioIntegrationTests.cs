@@ -2,19 +2,17 @@ using Ghost.AssetForge.Core.Bakers;
 using Ghost.AssetForge.Core.Models;
 using Ghost.AssetForge.Core.Services;
 using Ghost.Core;
+using Ghost.Editor.Core.Assets;
 using Ghost.Editor.Core.Commands;
+using Ghost.Editor.Core.Icons;
 using Ghost.Editor.Core.Serialization;
+using Ghost.Editor.Core.Services;
 using Ghost.Editor.Core.Sync;
 using Ghost.Engine.Components;
 using Ghost.Entities;
-using Ghost.Studio.Assets;
-using Ghost.Studio.Backend;
-using Ghost.Studio.Rendering;
-using Ghost.Studio.Services;
-using Ghost.Studio.UI;
-using Hexa.NET.ImGui;
 using Misaki.HighPerformance.Jobs;
 using System.Numerics;
+using System.Text.Json;
 
 namespace Ghost.Editor.Test;
 
@@ -22,20 +20,6 @@ namespace Ghost.Editor.Test;
 [DoNotParallelize]
 public class StudioIntegrationTests
 {
-    private sealed class DummyAssetEditorWindow : AssetEditorWindow
-    {
-        public DummyAssetEditorWindow(string assetPath, ProjectService projectService)
-            : base(assetPath, projectService, "Dummy")
-        {
-        }
-
-        protected override void OnDrawAssetEditor(ImGuiContextManager contextManager)
-        {
-        }
-
-        public override bool Save() => true;
-    }
-
     [TestMethod]
     public void EditorContentProviderAndCatalog_ResolveProjectAndBuiltInAssets()
     {
@@ -77,7 +61,7 @@ public class StudioIntegrationTests
                 Assert.AreEqual(MaterialContentHeader.VERSION, header.version);
             }
 
-            var cubeMatGuid = provider.VirtualPathToGuid("Meshes/cube#Materials/Material_0");
+            var cubeMatGuid = provider.VirtualPathToGuid("EngineResources/Meshes/cube#Materials/Material_0");
             var cubeMatOpen = provider.OpenReadAsync(cubeMatGuid);
             Assert.IsTrue(cubeMatOpen.IsSuccess, cubeMatOpen.Message);
             Assert.IsTrue(cubeMatOpen.Value.IsValid);
@@ -107,48 +91,7 @@ public class StudioIntegrationTests
     }
 
     [TestMethod]
-    public void EditorWindowManager_RoutesSupportedExtensionsAndFocusesExistingTab()
-    {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"GhostWinMgrTest_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempRoot);
-        try
-        {
-            using var bakerRegistry = new BakerRegistry();
-            var projectService = new ProjectService(bakerRegistry);
-            projectService.CreateProject(tempRoot, "WinMgrProj");
-
-            var assetDir = projectService.AssetDirectories[0];
-            var objPath = Path.Combine(assetDir, "mesh.obj");
-            var mat1Path = Path.Combine(assetDir, "mat1.gmat");
-            var mat2Path = Path.Combine(assetDir, "mat2.gmat");
-            File.WriteAllText(objPath, "# empty");
-            File.WriteAllText(mat1Path, "{}");
-            File.WriteAllText(mat2Path, "{}");
-
-            using var mgr = new EditorWindowManager();
-            mgr.RegisterAssetEditor(".gmat", path => new DummyAssetEditorWindow(path, projectService));
-
-            Assert.IsFalse(mgr.OpenAsset(objPath));
-            Assert.IsEmpty(mgr.AssetWindows);
-
-            Assert.IsTrue(mgr.OpenAsset(mat1Path));
-            Assert.IsTrue(mgr.OpenAsset(mat2Path));
-            Assert.HasCount(2, mgr.AssetWindows);
-
-            Assert.IsTrue(mgr.OpenAsset(mat1Path));
-            Assert.HasCount(2, mgr.AssetWindows);
-        }
-        finally
-        {
-            if (Directory.Exists(tempRoot))
-            {
-                Directory.Delete(tempRoot, recursive: true);
-            }
-        }
-    }
-
-    [TestMethod]
-    public void MaterialEditorWindow_LoadsSavesRebakesAndResolvesSemantics()
+    public void MaterialDocument_LoadsSavesRebakesAndResolvesSemantics()
     {
         var tempRoot = Path.Combine(Path.GetTempPath(), $"GhostMatEditorTest_{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempRoot);
@@ -183,17 +126,10 @@ public class StudioIntegrationTests
                 bakedSignal.Set();
             };
 
-            var catalog = new EditorAssetCatalog(projectService);
-            using var mgr = new EditorWindowManager();
-            mgr.RegisterAssetEditor(".gmat", path => new MaterialEditorWindow(path, projectService, importService, catalog));
-
-            Assert.IsTrue(mgr.OpenAsset(gmatPath));
-            Assert.HasCount(1, mgr.AssetWindows);
-            Assert.IsInstanceOfType<MaterialEditorWindow>(mgr.AssetWindows[0]);
-            var matWin = (MaterialEditorWindow)mgr.AssetWindows[0];
-
-            Assert.IsFalse(matWin.IsDirty);
-            Assert.IsTrue(matWin.Save());
+            var doc = JsonSerializer.Deserialize(File.ReadAllText(gmatPath), MaterialAssetDocumentContext.Default.MaterialAssetDocument);
+            Assert.IsNotNull(doc);
+            File.WriteAllText(gmatPath, JsonSerializer.Serialize(doc, MaterialAssetDocumentContext.Default.MaterialAssetDocument));
+            importService.EnqueueReimport(gmatPath, forceRebake: true);
 
             Assert.IsTrue(bakedSignal.Wait(TimeSpan.FromSeconds(10)));
             Assert.IsNotNull(bakedGuids);
@@ -224,74 +160,6 @@ public class StudioIntegrationTests
     }
 
     [TestMethod]
-    public unsafe void StudioDockspace_DefaultLayoutAndReset_DockAllBuiltInPanels()
-    {
-        var iniPath = Path.Combine(AppContext.BaseDirectory, "imgui.ini");
-        var hadIni = File.Exists(iniPath);
-        var backupIni = hadIni ? File.ReadAllText(iniPath) : null;
-        if (hadIni)
-        {
-            File.Delete(iniPath);
-        }
-
-        try
-        {
-            using var ctx = new ImGuiContextManager();
-            var io = ImGui.GetIO();
-            io.DisplaySize = new Vector2(1600.0f, 900.0f);
-            io.DeltaTime = 1.0f / 60.0f;
-
-            var dockspace = new StudioDockspace();
-            using var mgr = new EditorWindowManager();
-            using var bakerRegistry = new BakerRegistry();
-            var projectService = new ProjectService(bakerRegistry);
-            var catalog = new EditorAssetCatalog(projectService);
-            var hier = new HierarchyPanel(new EditorViewportInputState());
-            var insp = new InspectorPanel(projectService, catalog);
-            var proj = new ProjectPanel();
-            var cons = new ConsolePanel();
-            mgr.RegisterWindow(hier);
-            mgr.RegisterWindow(insp);
-            mgr.RegisterWindow(proj);
-            mgr.RegisterWindow(cons);
-
-            ImGui.NewFrame();
-            dockspace.EnsureIniLoaded();
-            dockspace.BeginDockSpace();
-            mgr.DrawAll(ctx);
-            ImGui.Render();
-
-            Assert.AreNotEqual(0u, hier.LastDockId);
-            Assert.AreNotEqual(0u, insp.LastDockId);
-            Assert.AreNotEqual(0u, proj.LastDockId);
-            Assert.AreNotEqual(0u, cons.LastDockId);
-
-            dockspace.RequestResetLayout();
-            ImGui.NewFrame();
-            dockspace.BeginDockSpace();
-            mgr.DrawAll(ctx);
-            ImGui.Render();
-
-            Assert.AreNotEqual(0u, hier.LastDockId);
-            Assert.AreNotEqual(0u, insp.LastDockId);
-            Assert.AreNotEqual(0u, proj.LastDockId);
-            Assert.AreNotEqual(0u, cons.LastDockId);
-        }
-        finally
-        {
-            if (File.Exists(iniPath))
-            {
-                File.Delete(iniPath);
-            }
-
-            if (hadIni && backupIni != null)
-            {
-                File.WriteAllText(iniPath, backupIni);
-            }
-        }
-    }
-
-    [TestMethod]
     public void EditorSceneSession_LoadsDefaultSceneAndUnpackPrefabSupportsUndo()
     {
         var tempRoot = Path.Combine(Path.GetTempPath(), $"GhostStudioSceneTest_{Guid.NewGuid():N}");
@@ -310,10 +178,10 @@ public class StudioIntegrationTests
             Assert.IsTrue(File.Exists(createdScenePath));
             Assert.IsTrue(File.Exists(createdScenePath + ".meta"));
 
-            var visualRegistry = AssetVisualRegistry.CreateDefault();
-            var tokens = EditorColorTokens.CreateDark();
-            var sceneVisual = visualRegistry.Resolve(createdScenePath, SceneAssetDocument.EXTENSION, false, AssetViewMode.List, in tokens);
-            Assert.AreEqual(EditorIcons.LAYERS, sceneVisual.IconGlyph);
+            var sceneNode = new SceneNode(-1, "Main", 0, createdScenePath, false, 0);
+            var theme = new HierarchyThemeColors(Vector4.One, Vector4.One, Vector4.One, Vector4.One, Vector4.One, Vector4.One);
+            var sceneVisual = HierarchyVisualRegistry.Default.Resolve(sceneNode, in theme);
+            Assert.AreEqual(EditorIcons.SCENE, sceneVisual.IconGlyph);
 
             using var scheduler = new JobScheduler(new JobSchedulerDesc { ThreadCount = 1, ThreadPriority = ThreadPriority.Normal, DependencyChainCapacity = 64 });
             using var world = World.Create(scheduler, 64);
@@ -355,7 +223,7 @@ public class StudioIntegrationTests
     }
 
     [TestMethod]
-    public void EditorWindowManager_ProjectSwitchClosesAssetTabsAndReloadsDefaultScene()
+    public void EditorSceneSession_ProjectSwitchReloadsDefaultScene()
     {
         var tempRootA = Path.Combine(Path.GetTempPath(), $"GhostStudioSwitchA_{Guid.NewGuid():N}");
         var tempRootB = Path.Combine(Path.GetTempPath(), $"GhostStudioSwitchB_{Guid.NewGuid():N}");
@@ -365,14 +233,6 @@ public class StudioIntegrationTests
             var projectService = new ProjectService(bakerRegistry);
             projectService.CreateProject(tempRootA, "ProjA");
 
-            var matPath = Path.Combine(projectService.AssetDirectories[0], "MatA.gmat");
-            File.WriteAllText(matPath, "{}");
-
-            using var mgr = new EditorWindowManager();
-            mgr.RegisterAssetEditor(".gmat", path => new DummyAssetEditorWindow(path, projectService));
-            Assert.IsTrue(mgr.OpenAsset(matPath));
-            Assert.HasCount(1, mgr.AssetWindows);
-
             var catalog = new EditorAssetCatalog(projectService);
             var bridge = new EditorSyncBridge();
             var session = new EditorSceneSession(projectService, catalog, bridge);
@@ -380,7 +240,6 @@ public class StudioIntegrationTests
             using var scheduler = new JobScheduler(new JobSchedulerDesc { ThreadCount = 1, ThreadPriority = ThreadPriority.Normal, DependencyChainCapacity = 64 });
             using var world = World.Create(scheduler, 64);
 
-            // Switch to Project B with its own DefaultScene
             projectService.CreateProject(tempRootB, "ProjB");
             var sceneBPath = Path.Combine(projectService.AssetDirectories[0], "Scenes", "StartB.gscene");
             Directory.CreateDirectory(Path.GetDirectoryName(sceneBPath)!);
@@ -393,9 +252,6 @@ public class StudioIntegrationTests
             };
             SceneSerializer.WriteDocumentToFile(sceneBPath, docB);
             projectService.SetDefaultScene("Scenes/StartB.gscene");
-
-            mgr.CloseAllAssetWindows();
-            Assert.IsEmpty(mgr.AssetWindows);
 
             session.HandleProjectSwitched(world);
             Assert.AreEqual(1, bridge.EntityCount);

@@ -13,16 +13,20 @@ internal unsafe class D3D12Fence : D3D12Object<ID3D12Fence>, IFence
         return t_waitEvent;
     }
 
-    private static ID3D12Fence* CreateFence(D3D12RenderDevice device, ulong initialValue)
+    private static ID3D12Fence* CreateFence(D3D12RenderDevice device, ulong initialValue, bool shared)
     {
         ID3D12Fence* pFence = default;
-        ThrowIfFailed(device.NativeObject.Get()->CreateFence(initialValue, D3D12_FENCE_FLAGS.D3D12_FENCE_FLAG_NONE, __uuidof(pFence), (void**)&pFence));
+        var flags = shared ? D3D12_FENCE_FLAGS.D3D12_FENCE_FLAG_SHARED : D3D12_FENCE_FLAGS.D3D12_FENCE_FLAG_NONE;
+        ThrowIfFailed(device.NativeObject.Get()->CreateFence(initialValue, flags, __uuidof(pFence), (void**)&pFence));
         return pFence;
     }
 
-    public D3D12Fence(D3D12RenderDevice device, ulong initialValue = 0)
-        : base(CreateFence(device, initialValue))
+    public bool IsShared { get; }
+
+    public D3D12Fence(D3D12RenderDevice device, ulong initialValue = 0, bool shared = false)
+        : base(CreateFence(device, initialValue, shared))
     {
+        IsShared = shared;
     }
 
     public ulong CompletedValue => pNativeObject->GetCompletedValue();
@@ -97,5 +101,13 @@ internal unsafe class D3D12Fence : D3D12Object<ID3D12Fence>, IFence
         }
 
         return state.Tcs.Task;
+    }
+    
+    public nint ExportSharedHandle(D3D12RenderDevice device)
+    {
+        if (!IsShared) throw new InvalidOperationException("Fence is not shared.");
+        nint handle = default;
+        ThrowIfFailed(device.NativeObject.Get()->CreateSharedHandle((ID3D12DeviceChild*)pNativeObject, null, 0x10000000u /* GENERIC_ALL */, null, (void**)&handle));
+        return handle;
     }
 }

@@ -1,0 +1,518 @@
+shader "Editor/GizmoLines"
+{
+    properties
+    {
+        uint lineBufferSrv;
+        uint lineCount;
+        float alphaMultiplier;
+        uint pad0;
+    }
+
+    pass "DepthTested"
+    {
+        pipeline
+        {
+            ztest = greater_equal;
+            zwrite = off;
+            cull = off;
+            blend = alpha;
+            color_mask = all;
+        }
+
+        includes
+        {
+            "EngineResources/Shaders/Common.hlsl";
+            "EngineResources/Shaders/Properties.hlsl";
+        }
+
+        hlsl
+        {
+            struct PSInput
+            {
+                float4 position : SV_POSITION;
+                float4 color : COLOR0;
+                float2 edgeInfo : TEXCOORD0;
+            };
+
+            float4 UnpackColor(uint col)
+            {
+                return float4(
+                    (col & 0xFFu) / 255.0f,
+                    ((col >> 8) & 0xFFu) / 255.0f,
+                    ((col >> 16) & 0xFFu) / 255.0f,
+                    ((col >> 24) & 0xFFu) / 255.0f);
+            }
+
+            bool ClipLineToNearPlane(inout float4 c0, inout float4 c1)
+            {
+                float w0 = c0.w - 1e-4f;
+                float w1 = c1.w - 1e-4f;
+                if (w0 < 0.0f && w1 < 0.0f)
+                {
+                    return false;
+                }
+                if (w0 < 0.0f)
+                {
+                    float t = w0 / (w0 - w1);
+                    c0 = lerp(c0, c1, t);
+                }
+                else if (w1 < 0.0f)
+                {
+                    float t = w1 / (w1 - w0);
+                    c1 = lerp(c1, c0, t);
+                }
+
+                // Reversed-Z near plane is z = w (in front of near plane: z <= w)
+                float nz0 = c0.w - c0.z;
+                float nz1 = c1.w - c1.z;
+                if (nz0 < 0.0f && nz1 < 0.0f)
+                {
+                    return false;
+                }
+                if (nz0 < 0.0f)
+                {
+                    float t = nz0 / (nz0 - nz1);
+                    c0 = lerp(c0, c1, t);
+                }
+                else if (nz1 < 0.0f)
+                {
+                    float t = nz1 / (nz1 - nz0);
+                    c1 = lerp(c1, c0, t);
+                }
+
+                return true;
+            }
+
+            [numthreads(32, 1, 1)]
+            [outputtopology("triangle")]
+            void MSMain(uint3 gid : SV_GroupID, uint gtid : SV_GroupThreadID, out vertices PSInput verts[128], out indices uint3 tris[64])
+            {
+                uint groupBase = gid.x * 32u;
+                uint activeLines = (groupBase < g_Properties.lineCount) ? min(32u, g_Properties.lineCount - groupBase) : 0u;
+                SetMeshOutputCounts(activeLines * 4u, activeLines * 2u);
+
+                if (gtid < activeLines)
+                {
+                    ByteAddressBuffer lineBuf = GET_BUFFER(g_Properties.lineBufferSrv);
+                    uint baseOffset = (groupBase + gtid) * 32u;
+                    uint4 raw0 = lineBuf.Load4(baseOffset);
+                    uint4 raw1 = lineBuf.Load4(baseOffset + 16u);
+
+                    float3 startRWS = asfloat(raw0.xyz) - g_ViewData.cameraPositionWS;
+                    float thicknessPx = asfloat(raw0.w);
+                    float3 endRWS = asfloat(raw1.xyz) - g_ViewData.cameraPositionWS;
+                    float4 color = UnpackColor(raw1.w);
+
+                    float4 c0 = mul(g_ViewData.viewProjectionMatrix, float4(startRWS, 1.0f));
+                    float4 c1 = mul(g_ViewData.viewProjectionMatrix, float4(endRWS, 1.0f));
+
+                    uint vBase = gtid * 4u;
+                    uint tBase = gtid * 2u;
+
+                    if (!ClipLineToNearPlane(c0, c1))
+                    {
+                        PSInput degen;
+                        degen.position = float4(0.0f, 0.0f, 0.0f, 1.0f);
+                        degen.color = float4(0.0f, 0.0f, 0.0f, 0.0f);
+                        degen.edgeInfo = float2(0.0f, 0.0f);
+                        verts[vBase + 0u] = degen;
+                        verts[vBase + 1u] = degen;
+                        verts[vBase + 2u] = degen;
+                        verts[vBase + 3u] = degen;
+                        tris[tBase + 0u] = uint3(vBase + 0u, vBase + 1u, vBase + 2u);
+                        tris[tBase + 1u] = uint3(vBase + 1u, vBase + 3u, vBase + 2u);
+                        return;
+                    }
+
+                    float2 ndc0 = c0.xy / c0.w;
+                    float2 ndc1 = c1.xy / c1.w;
+                    float2 p0 = (ndc0 * float2(0.5f, -0.5f) + 0.5f) * g_ViewData.screenSize.xy;
+                    float2 p1 = (ndc1 * float2(0.5f, -0.5f) + 0.5f) * g_ViewData.screenSize.xy;
+                    float2 deltaPx = p1 - p0;
+                    float lenPx = length(deltaPx);
+                    float2 dirPx = (lenPx > 1e-4f) ? (deltaPx / lenPx) : float2(1.0f, 0.0f);
+                    float2 normalPx = float2(-dirPx.y, dirPx.x);
+
+                    float halfWidthPx = max(1.0f, thicknessPx) * 0.5f;
+                    float expandPx = halfWidthPx + 0.75f;
+                    float2 offsetPx = normalPx * expandPx;
+                    float2 offsetNdc = float2(offsetPx.x * 2.0f * g_ViewData.screenSize.z, -offsetPx.y * 2.0f * g_ViewData.screenSize.w);
+
+                    verts[vBase + 0u].position = c0 + float4(offsetNdc * c0.w, 0.0f, 0.0f);
+                    verts[vBase + 0u].color = color;
+                    verts[vBase + 0u].edgeInfo = float2(-expandPx, halfWidthPx);
+
+                    verts[vBase + 1u].position = c0 - float4(offsetNdc * c0.w, 0.0f, 0.0f);
+                    verts[vBase + 1u].color = color;
+                    verts[vBase + 1u].edgeInfo = float2(expandPx, halfWidthPx);
+
+                    verts[vBase + 2u].position = c1 + float4(offsetNdc * c1.w, 0.0f, 0.0f);
+                    verts[vBase + 2u].color = color;
+                    verts[vBase + 2u].edgeInfo = float2(-expandPx, halfWidthPx);
+
+                    verts[vBase + 3u].position = c1 - float4(offsetNdc * c1.w, 0.0f, 0.0f);
+                    verts[vBase + 3u].color = color;
+                    verts[vBase + 3u].edgeInfo = float2(expandPx, halfWidthPx);
+
+                    tris[tBase + 0u] = uint3(vBase + 0u, vBase + 1u, vBase + 2u);
+                    tris[tBase + 1u] = uint3(vBase + 1u, vBase + 3u, vBase + 2u);
+                }
+            }
+
+            float4 PSMain(PSInput input) : SV_TARGET
+            {
+                float distFromCenter = abs(input.edgeInfo.x);
+                float halfW = input.edgeInfo.y;
+                float aa = 1.0f - smoothstep(max(0.0f, halfW - 0.75f), halfW + 0.75f, distFromCenter);
+                float4 color = input.color;
+                color.a *= aa * g_Properties.alphaMultiplier;
+                if (color.a <= 0.001f)
+                {
+                    discard;
+                }
+                return color;
+            }
+        }
+
+        ms "hlsl_block" : "MSMain";
+        ps "hlsl_block" : "PSMain";
+    }
+
+    pass "Occluded"
+    {
+        pipeline
+        {
+            ztest = less;
+            zwrite = off;
+            cull = off;
+            blend = alpha;
+            color_mask = all;
+        }
+
+        includes
+        {
+            "EngineResources/Shaders/Common.hlsl";
+            "EngineResources/Shaders/Properties.hlsl";
+        }
+
+        hlsl
+        {
+            struct PSInput
+            {
+                float4 position : SV_POSITION;
+                float4 color : COLOR0;
+                float2 edgeInfo : TEXCOORD0;
+            };
+
+            float4 UnpackColor(uint col)
+            {
+                return float4(
+                    (col & 0xFFu) / 255.0f,
+                    ((col >> 8) & 0xFFu) / 255.0f,
+                    ((col >> 16) & 0xFFu) / 255.0f,
+                    ((col >> 24) & 0xFFu) / 255.0f);
+            }
+
+            bool ClipLineToNearPlane(inout float4 c0, inout float4 c1)
+            {
+                float w0 = c0.w - 1e-4f;
+                float w1 = c1.w - 1e-4f;
+                if (w0 < 0.0f && w1 < 0.0f)
+                {
+                    return false;
+                }
+                if (w0 < 0.0f)
+                {
+                    float t = w0 / (w0 - w1);
+                    c0 = lerp(c0, c1, t);
+                }
+                else if (w1 < 0.0f)
+                {
+                    float t = w1 / (w1 - w0);
+                    c1 = lerp(c1, c0, t);
+                }
+
+                float nz0 = c0.w - c0.z;
+                float nz1 = c1.w - c1.z;
+                if (nz0 < 0.0f && nz1 < 0.0f)
+                {
+                    return false;
+                }
+                if (nz0 < 0.0f)
+                {
+                    float t = nz0 / (nz0 - nz1);
+                    c0 = lerp(c0, c1, t);
+                }
+                else if (nz1 < 0.0f)
+                {
+                    float t = nz1 / (nz1 - nz0);
+                    c1 = lerp(c1, c0, t);
+                }
+
+                return true;
+            }
+
+            [numthreads(32, 1, 1)]
+            [outputtopology("triangle")]
+            void MSMain(uint3 gid : SV_GroupID, uint gtid : SV_GroupThreadID, out vertices PSInput verts[128], out indices uint3 tris[64])
+            {
+                uint groupBase = gid.x * 32u;
+                uint activeLines = (groupBase < g_Properties.lineCount) ? min(32u, g_Properties.lineCount - groupBase) : 0u;
+                SetMeshOutputCounts(activeLines * 4u, activeLines * 2u);
+
+                if (gtid < activeLines)
+                {
+                    ByteAddressBuffer lineBuf = GET_BUFFER(g_Properties.lineBufferSrv);
+                    uint baseOffset = (groupBase + gtid) * 32u;
+                    uint4 raw0 = lineBuf.Load4(baseOffset);
+                    uint4 raw1 = lineBuf.Load4(baseOffset + 16u);
+
+                    float3 startRWS = asfloat(raw0.xyz) - g_ViewData.cameraPositionWS;
+                    float thicknessPx = asfloat(raw0.w);
+                    float3 endRWS = asfloat(raw1.xyz) - g_ViewData.cameraPositionWS;
+                    float4 color = UnpackColor(raw1.w);
+
+                    float4 c0 = mul(g_ViewData.viewProjectionMatrix, float4(startRWS, 1.0f));
+                    float4 c1 = mul(g_ViewData.viewProjectionMatrix, float4(endRWS, 1.0f));
+
+                    uint vBase = gtid * 4u;
+                    uint tBase = gtid * 2u;
+
+                    if (!ClipLineToNearPlane(c0, c1))
+                    {
+                        PSInput degen;
+                        degen.position = float4(0.0f, 0.0f, 0.0f, 1.0f);
+                        degen.color = float4(0.0f, 0.0f, 0.0f, 0.0f);
+                        degen.edgeInfo = float2(0.0f, 0.0f);
+                        verts[vBase + 0u] = degen;
+                        verts[vBase + 1u] = degen;
+                        verts[vBase + 2u] = degen;
+                        verts[vBase + 3u] = degen;
+                        tris[tBase + 0u] = uint3(vBase + 0u, vBase + 1u, vBase + 2u);
+                        tris[tBase + 1u] = uint3(vBase + 1u, vBase + 3u, vBase + 2u);
+                        return;
+                    }
+
+                    float2 ndc0 = c0.xy / c0.w;
+                    float2 ndc1 = c1.xy / c1.w;
+                    float2 p0 = (ndc0 * float2(0.5f, -0.5f) + 0.5f) * g_ViewData.screenSize.xy;
+                    float2 p1 = (ndc1 * float2(0.5f, -0.5f) + 0.5f) * g_ViewData.screenSize.xy;
+                    float2 deltaPx = p1 - p0;
+                    float lenPx = length(deltaPx);
+                    float2 dirPx = (lenPx > 1e-4f) ? (deltaPx / lenPx) : float2(1.0f, 0.0f);
+                    float2 normalPx = float2(-dirPx.y, dirPx.x);
+
+                    float halfWidthPx = max(1.0f, thicknessPx) * 0.5f;
+                    float expandPx = halfWidthPx + 0.75f;
+                    float2 offsetPx = normalPx * expandPx;
+                    float2 offsetNdc = float2(offsetPx.x * 2.0f * g_ViewData.screenSize.z, -offsetPx.y * 2.0f * g_ViewData.screenSize.w);
+
+                    verts[vBase + 0u].position = c0 + float4(offsetNdc * c0.w, 0.0f, 0.0f);
+                    verts[vBase + 0u].color = color;
+                    verts[vBase + 0u].edgeInfo = float2(-expandPx, halfWidthPx);
+
+                    verts[vBase + 1u].position = c0 - float4(offsetNdc * c0.w, 0.0f, 0.0f);
+                    verts[vBase + 1u].color = color;
+                    verts[vBase + 1u].edgeInfo = float2(expandPx, halfWidthPx);
+
+                    verts[vBase + 2u].position = c1 + float4(offsetNdc * c1.w, 0.0f, 0.0f);
+                    verts[vBase + 2u].color = color;
+                    verts[vBase + 2u].edgeInfo = float2(-expandPx, halfWidthPx);
+
+                    verts[vBase + 3u].position = c1 - float4(offsetNdc * c1.w, 0.0f, 0.0f);
+                    verts[vBase + 3u].color = color;
+                    verts[vBase + 3u].edgeInfo = float2(expandPx, halfWidthPx);
+
+                    tris[tBase + 0u] = uint3(vBase + 0u, vBase + 1u, vBase + 2u);
+                    tris[tBase + 1u] = uint3(vBase + 1u, vBase + 3u, vBase + 2u);
+                }
+            }
+
+            float4 PSMain(PSInput input) : SV_TARGET
+            {
+                float distFromCenter = abs(input.edgeInfo.x);
+                float halfW = input.edgeInfo.y;
+                float aa = 1.0f - smoothstep(max(0.0f, halfW - 0.75f), halfW + 0.75f, distFromCenter);
+                float4 color = input.color;
+                color.a *= aa * g_Properties.alphaMultiplier;
+                if (color.a <= 0.001f)
+                {
+                    discard;
+                }
+                return color;
+            }
+        }
+
+        ms "hlsl_block" : "MSMain";
+        ps "hlsl_block" : "PSMain";
+    }
+
+    pass "Overlay"
+    {
+        pipeline
+        {
+            ztest = disabled;
+            zwrite = off;
+            cull = off;
+            blend = alpha;
+            color_mask = all;
+        }
+
+        includes
+        {
+            "EngineResources/Shaders/Common.hlsl";
+            "EngineResources/Shaders/Properties.hlsl";
+        }
+
+        hlsl
+        {
+            struct PSInput
+            {
+                float4 position : SV_POSITION;
+                float4 color : COLOR0;
+                float2 edgeInfo : TEXCOORD0;
+            };
+
+            float4 UnpackColor(uint col)
+            {
+                return float4(
+                    (col & 0xFFu) / 255.0f,
+                    ((col >> 8) & 0xFFu) / 255.0f,
+                    ((col >> 16) & 0xFFu) / 255.0f,
+                    ((col >> 24) & 0xFFu) / 255.0f);
+            }
+
+            bool ClipLineToNearPlane(inout float4 c0, inout float4 c1)
+            {
+                float w0 = c0.w - 1e-4f;
+                float w1 = c1.w - 1e-4f;
+                if (w0 < 0.0f && w1 < 0.0f)
+                {
+                    return false;
+                }
+                if (w0 < 0.0f)
+                {
+                    float t = w0 / (w0 - w1);
+                    c0 = lerp(c0, c1, t);
+                }
+                else if (w1 < 0.0f)
+                {
+                    float t = w1 / (w1 - w0);
+                    c1 = lerp(c1, c0, t);
+                }
+
+                float nz0 = c0.w - c0.z;
+                float nz1 = c1.w - c1.z;
+                if (nz0 < 0.0f && nz1 < 0.0f)
+                {
+                    return false;
+                }
+                if (nz0 < 0.0f)
+                {
+                    float t = nz0 / (nz0 - nz1);
+                    c0 = lerp(c0, c1, t);
+                }
+                else if (nz1 < 0.0f)
+                {
+                    float t = nz1 / (nz1 - nz0);
+                    c1 = lerp(c1, c0, t);
+                }
+
+                return true;
+            }
+
+            [numthreads(32, 1, 1)]
+            [outputtopology("triangle")]
+            void MSMain(uint3 gid : SV_GroupID, uint gtid : SV_GroupThreadID, out vertices PSInput verts[128], out indices uint3 tris[64])
+            {
+                uint groupBase = gid.x * 32u;
+                uint activeLines = (groupBase < g_Properties.lineCount) ? min(32u, g_Properties.lineCount - groupBase) : 0u;
+                SetMeshOutputCounts(activeLines * 4u, activeLines * 2u);
+
+                if (gtid < activeLines)
+                {
+                    ByteAddressBuffer lineBuf = GET_BUFFER(g_Properties.lineBufferSrv);
+                    uint baseOffset = (groupBase + gtid) * 32u;
+                    uint4 raw0 = lineBuf.Load4(baseOffset);
+                    uint4 raw1 = lineBuf.Load4(baseOffset + 16u);
+
+                    float3 startRWS = asfloat(raw0.xyz) - g_ViewData.cameraPositionWS;
+                    float thicknessPx = asfloat(raw0.w);
+                    float3 endRWS = asfloat(raw1.xyz) - g_ViewData.cameraPositionWS;
+                    float4 color = UnpackColor(raw1.w);
+
+                    float4 c0 = mul(g_ViewData.viewProjectionMatrix, float4(startRWS, 1.0f));
+                    float4 c1 = mul(g_ViewData.viewProjectionMatrix, float4(endRWS, 1.0f));
+
+                    uint vBase = gtid * 4u;
+                    uint tBase = gtid * 2u;
+
+                    if (!ClipLineToNearPlane(c0, c1))
+                    {
+                        PSInput degen;
+                        degen.position = float4(0.0f, 0.0f, 0.0f, 1.0f);
+                        degen.color = float4(0.0f, 0.0f, 0.0f, 0.0f);
+                        degen.edgeInfo = float2(0.0f, 0.0f);
+                        verts[vBase + 0u] = degen;
+                        verts[vBase + 1u] = degen;
+                        verts[vBase + 2u] = degen;
+                        verts[vBase + 3u] = degen;
+                        tris[tBase + 0u] = uint3(vBase + 0u, vBase + 1u, vBase + 2u);
+                        tris[tBase + 1u] = uint3(vBase + 1u, vBase + 3u, vBase + 2u);
+                        return;
+                    }
+
+                    float2 ndc0 = c0.xy / c0.w;
+                    float2 ndc1 = c1.xy / c1.w;
+                    float2 p0 = (ndc0 * float2(0.5f, -0.5f) + 0.5f) * g_ViewData.screenSize.xy;
+                    float2 p1 = (ndc1 * float2(0.5f, -0.5f) + 0.5f) * g_ViewData.screenSize.xy;
+                    float2 deltaPx = p1 - p0;
+                    float lenPx = length(deltaPx);
+                    float2 dirPx = (lenPx > 1e-4f) ? (deltaPx / lenPx) : float2(1.0f, 0.0f);
+                    float2 normalPx = float2(-dirPx.y, dirPx.x);
+
+                    float halfWidthPx = max(1.0f, thicknessPx) * 0.5f;
+                    float expandPx = halfWidthPx + 0.75f;
+                    float2 offsetPx = normalPx * expandPx;
+                    float2 offsetNdc = float2(offsetPx.x * 2.0f * g_ViewData.screenSize.z, -offsetPx.y * 2.0f * g_ViewData.screenSize.w);
+
+                    verts[vBase + 0u].position = c0 + float4(offsetNdc * c0.w, 0.0f, 0.0f);
+                    verts[vBase + 0u].color = color;
+                    verts[vBase + 0u].edgeInfo = float2(-expandPx, halfWidthPx);
+
+                    verts[vBase + 1u].position = c0 - float4(offsetNdc * c0.w, 0.0f, 0.0f);
+                    verts[vBase + 1u].color = color;
+                    verts[vBase + 1u].edgeInfo = float2(expandPx, halfWidthPx);
+
+                    verts[vBase + 2u].position = c1 + float4(offsetNdc * c1.w, 0.0f, 0.0f);
+                    verts[vBase + 2u].color = color;
+                    verts[vBase + 2u].edgeInfo = float2(-expandPx, halfWidthPx);
+
+                    verts[vBase + 3u].position = c1 - float4(offsetNdc * c1.w, 0.0f, 0.0f);
+                    verts[vBase + 3u].color = color;
+                    verts[vBase + 3u].edgeInfo = float2(expandPx, halfWidthPx);
+
+                    tris[tBase + 0u] = uint3(vBase + 0u, vBase + 1u, vBase + 2u);
+                    tris[tBase + 1u] = uint3(vBase + 1u, vBase + 3u, vBase + 2u);
+                }
+            }
+
+            float4 PSMain(PSInput input) : SV_TARGET
+            {
+                float distFromCenter = abs(input.edgeInfo.x);
+                float halfW = input.edgeInfo.y;
+                float aa = 1.0f - smoothstep(max(0.0f, halfW - 0.75f), halfW + 0.75f, distFromCenter);
+                float4 color = input.color;
+                color.a *= aa * g_Properties.alphaMultiplier;
+                if (color.a <= 0.001f)
+                {
+                    discard;
+                }
+                return color;
+            }
+        }
+
+        ms "hlsl_block" : "MSMain";
+        ps "hlsl_block" : "PSMain";
+    }
+}

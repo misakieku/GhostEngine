@@ -7,6 +7,11 @@ public interface IFence : IRHIObject
         get;
     }
 
+    bool IsShared
+    {
+        get;
+    }
+
 
     void WaitForValue(ulong value);
 

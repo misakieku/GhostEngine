@@ -6,10 +6,13 @@ namespace Ghost.Graphics.RHI;
 public readonly struct GraphicsEngineDesc
 {
     public string? PipelineLibraryPath { get; init; }
+    public ulong? PreferredAdapterLuid { get; init; }
 }
 
 public interface IGraphicsEngine : IDisposable
 {
+    IFence CreateSharedFence(ulong initialValue, out nint sharedNtHandle);
+
     IRenderDevice Device
     {
         get;
