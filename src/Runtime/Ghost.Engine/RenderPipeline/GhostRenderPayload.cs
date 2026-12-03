@@ -369,6 +369,7 @@ public sealed unsafe partial class GhostRenderPayload : IRenderPayload
 
 #if GHOST_EDITOR
         ResetPickingRequests();
+        ResetGizmos();
 #endif
     }
 
@@ -400,6 +401,7 @@ public sealed unsafe partial class GhostRenderPayload : IRenderPayload
 
 #if GHOST_EDITOR
         DisposePickingRequests();
+        DisposeGizmos();
 #endif
     }
 }

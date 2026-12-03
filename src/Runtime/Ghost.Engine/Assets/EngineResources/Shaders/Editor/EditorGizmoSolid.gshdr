@@ -1,0 +1,180 @@
+shader "Editor/GizmoSolid"
+{
+    properties
+    {
+        uint triBufferSrv;
+        uint triCount;
+        float alphaMultiplier;
+        uint pad0;
+    }
+
+    pass "DepthTested"
+    {
+        pipeline
+        {
+            ztest = greater_equal;
+            zwrite = off;
+            cull = off;
+            blend = alpha;
+            color_mask = all;
+        }
+
+        includes
+        {
+            "EngineResources/Shaders/Common.hlsl";
+            "EngineResources/Shaders/Properties.hlsl";
+        }
+
+        hlsl
+        {
+            struct PSInput
+            {
+                float4 position : SV_POSITION;
+                float4 color : COLOR0;
+            };
+
+            float4 UnpackColor(uint col)
+            {
+                return float4(
+                    (col & 0xFFu) / 255.0f,
+                    ((col >> 8) & 0xFFu) / 255.0f,
+                    ((col >> 16) & 0xFFu) / 255.0f,
+                    ((col >> 24) & 0xFFu) / 255.0f);
+            }
+
+            [numthreads(32, 1, 1)]
+            [outputtopology("triangle")]
+            void MSMain(uint3 gid : SV_GroupID, uint gtid : SV_GroupThreadID, out vertices PSInput verts[96], out indices uint3 tris[32])
+            {
+                uint groupBase = gid.x * 32u;
+                uint activeTris = (groupBase < g_Properties.triCount) ? min(32u, g_Properties.triCount - groupBase) : 0u;
+                SetMeshOutputCounts(activeTris * 3u, activeTris);
+
+                if (gtid < activeTris)
+                {
+                    ByteAddressBuffer triBuf = GET_BUFFER(g_Properties.triBufferSrv);
+                    uint baseOffset = (groupBase + gtid) * 48u;
+                    uint4 raw0 = triBuf.Load4(baseOffset);
+                    uint4 raw1 = triBuf.Load4(baseOffset + 16u);
+                    uint4 raw2 = triBuf.Load4(baseOffset + 32u);
+
+                    float3 p0 = asfloat(raw0.xyz) - g_ViewData.cameraPositionWS;
+                    float4 color = UnpackColor(raw0.w);
+                    float3 p1 = asfloat(raw1.xyz) - g_ViewData.cameraPositionWS;
+                    float3 p2 = asfloat(raw2.xyz) - g_ViewData.cameraPositionWS;
+
+                    uint vBase = gtid * 3u;
+                    verts[vBase + 0u].position = mul(g_ViewData.viewProjectionMatrix, float4(p0, 1.0f));
+                    verts[vBase + 0u].color = color;
+
+                    verts[vBase + 1u].position = mul(g_ViewData.viewProjectionMatrix, float4(p1, 1.0f));
+                    verts[vBase + 1u].color = color;
+
+                    verts[vBase + 2u].position = mul(g_ViewData.viewProjectionMatrix, float4(p2, 1.0f));
+                    verts[vBase + 2u].color = color;
+
+                    tris[gtid] = uint3(vBase + 0u, vBase + 1u, vBase + 2u);
+                }
+            }
+
+            float4 PSMain(PSInput input) : SV_TARGET
+            {
+                float4 color = input.color;
+                color.a *= g_Properties.alphaMultiplier;
+                if (color.a <= 0.001f)
+                {
+                    discard;
+                }
+                return color;
+            }
+        }
+
+        ms "hlsl_block" : "MSMain";
+        ps "hlsl_block" : "PSMain";
+    }
+
+    pass "Overlay"
+    {
+        pipeline
+        {
+            ztest = disabled;
+            zwrite = off;
+            cull = off;
+            blend = alpha;
+            color_mask = all;
+        }
+
+        includes
+        {
+            "EngineResources/Shaders/Common.hlsl";
+            "EngineResources/Shaders/Properties.hlsl";
+        }
+
+        hlsl
+        {
+            struct PSInput
+            {
+                float4 position : SV_POSITION;
+                float4 color : COLOR0;
+            };
+
+            float4 UnpackColor(uint col)
+            {
+                return float4(
+                    (col & 0xFFu) / 255.0f,
+                    ((col >> 8) & 0xFFu) / 255.0f,
+                    ((col >> 16) & 0xFFu) / 255.0f,
+                    ((col >> 24) & 0xFFu) / 255.0f);
+            }
+
+            [numthreads(32, 1, 1)]
+            [outputtopology("triangle")]
+            void MSMain(uint3 gid : SV_GroupID, uint gtid : SV_GroupThreadID, out vertices PSInput verts[96], out indices uint3 tris[32])
+            {
+                uint groupBase = gid.x * 32u;
+                uint activeTris = (groupBase < g_Properties.triCount) ? min(32u, g_Properties.triCount - groupBase) : 0u;
+                SetMeshOutputCounts(activeTris * 3u, activeTris);
+
+                if (gtid < activeTris)
+                {
+                    ByteAddressBuffer triBuf = GET_BUFFER(g_Properties.triBufferSrv);
+                    uint baseOffset = (groupBase + gtid) * 48u;
+                    uint4 raw0 = triBuf.Load4(baseOffset);
+                    uint4 raw1 = triBuf.Load4(baseOffset + 16u);
+                    uint4 raw2 = triBuf.Load4(baseOffset + 32u);
+
+                    float3 p0 = asfloat(raw0.xyz) - g_ViewData.cameraPositionWS;
+                    float4 color = UnpackColor(raw0.w);
+                    float3 p1 = asfloat(raw1.xyz) - g_ViewData.cameraPositionWS;
+                    float3 p2 = asfloat(raw2.xyz) - g_ViewData.cameraPositionWS;
+
+                    uint vBase = gtid * 3u;
+                    verts[vBase + 0u].position = mul(g_ViewData.viewProjectionMatrix, float4(p0, 1.0f));
+                    verts[vBase + 0u].color = color;
+
+                    verts[vBase + 1u].position = mul(g_ViewData.viewProjectionMatrix, float4(p1, 1.0f));
+                    verts[vBase + 1u].color = color;
+
+                    verts[vBase + 2u].position = mul(g_ViewData.viewProjectionMatrix, float4(p2, 1.0f));
+                    verts[vBase + 2u].color = color;
+
+                    tris[gtid] = uint3(vBase + 0u, vBase + 1u, vBase + 2u);
+                }
+            }
+
+            float4 PSMain(PSInput input) : SV_TARGET
+            {
+                float4 color = input.color;
+                color.a *= g_Properties.alphaMultiplier;
+                if (color.a <= 0.001f)
+                {
+                    discard;
+                }
+                return color;
+            }
+        }
+
+        ms "hlsl_block" : "MSMain";
+        ps "hlsl_block" : "PSMain";
+    }
+}

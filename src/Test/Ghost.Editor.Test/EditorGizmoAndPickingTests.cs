@@ -1,11 +1,10 @@
 using Ghost.Core;
 using Ghost.Editor.Core.Gizmos;
+using Ghost.Editor.Core.Rendering;
 using Ghost.Editor.Core.Sync;
 using Ghost.Engine.Components;
 using Ghost.Engine.Utilities;
 using Ghost.Entities;
-using Ghost.Studio.Gizmos;
-using Ghost.Studio.Rendering;
 using Misaki.HighPerformance.Jobs;
 using Misaki.HighPerformance.Mathematics;
 using System.Numerics;
@@ -48,8 +47,9 @@ public class EditorGizmoAndPickingTests
         public void DrawWireBox(in float4x4 localToWorld, float3 halfExtents, Vector4 color, float thickness = 1.5f) { }
         public void DrawWireBox(in float4x4 localToWorld, float3 halfExtents, uint color, float thickness = 1.5f) { }
     }
+
     [TestMethod]
-    public void EditorGizmoContext_ProjectsAndHitTestsWorldOrigin()
+    public void RenderGraphGizmoCanvas_ProjectsAndHitTestsWorldOrigin()
     {
         var cam = EditorCamera.Default;
         var view = math.inverse(cam.localToWorld);
@@ -69,17 +69,17 @@ public class EditorGizmoAndPickingTests
             0.0f, 0.0f, m22, m23,
             0.0f, 0.0f, 1.0f, 0.0f);
 
-        var ctx = new EditorGizmoContext();
-        ctx.BeginFrame(default, new Vector2(100.0f, 50.0f), new Vector2(1280.0f, 720.0f), in view, in proj, 1.0f);
+        var canvas = new RenderGraphGizmoCanvas();
+        canvas.BeginFrame(null, in view, in proj, new float2(1280.0f, 720.0f), 1.0f);
 
-        var projected = ctx.TryWorldToScreen(float3.zero, out var screenPos, out var ndcDepth);
+        var projected = canvas.TryWorldToScreen(float3.zero, out var screenPos, out var ndcDepth);
         Assert.IsTrue(projected, $"Expected origin to project inside frustum, got screenPos={screenPos}, depth={ndcDepth}");
-        Assert.AreEqual(100.0f + 640.0f, screenPos.X, 1.5f);
-        Assert.AreEqual(50.0f + 360.0f, screenPos.Y, 1.5f);
+        Assert.AreEqual(640.0f, screenPos.X, 1.5f);
+        Assert.AreEqual(360.0f, screenPos.Y, 1.5f);
     }
 
     [TestMethod]
-    public void EditorGizmoContext_ProjectsRotatedAxisMatchingImGuizmoLayout()
+    public void RenderGraphGizmoCanvas_ProjectsRotatedAxisMatchingMatrix4x4Layout()
     {
         var camPos = new float3(2.8f, 2.0f, -4.5f);
         var rotY = quaternion.AxisAngle(new float3(0.0f, 1.0f, 0.0f), 0.55f);
@@ -106,11 +106,10 @@ public class EditorGizmoAndPickingTests
         var objLtw = MathUtility.TRS(objPos, objRot, new float3(1.0f));
         var forwardEnd = objLtw.c3.xyz + math.normalize(objLtw.c2.xyz) * 1.5f;
 
-        var ctx = new EditorGizmoContext();
-        ctx.BeginFrame(default, Vector2.Zero, new Vector2(1280.0f, 720.0f), in view, in proj, 1.0f);
-        Assert.IsTrue(ctx.TryWorldToScreen(forwardEnd, out var gizmoScreen, out _));
+        var canvas = new RenderGraphGizmoCanvas();
+        canvas.BeginFrame(null, in view, in proj, new float2(1280.0f, 720.0f), 1.0f);
+        Assert.IsTrue(canvas.TryWorldToScreen(forwardEnd, out var gizmoScreen, out _));
 
-        // ImGuizmo uses row-major Matrix4x4 bitcast from column-major float4x4 (v_row * View * Proj)
         var viewNum = System.Runtime.CompilerServices.Unsafe.BitCast<float4x4, Matrix4x4>(view);
         var projNum = System.Runtime.CompilerServices.Unsafe.BitCast<float4x4, Matrix4x4>(proj);
         var clipRow = Vector4.Transform(Vector4.Transform(new Vector4(forwardEnd.x, forwardEnd.y, forwardEnd.z, 1.0f), viewNum), projNum);

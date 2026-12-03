@@ -36,6 +36,13 @@ internal class MockingResourceAllocator : IResourceAllocator
         return handle.AsTexture();
     }
 
+    public Handle<GPUTexture> CreateSharedTexture(scoped in TextureDesc desc, out nint sharedNtHandle, string? name = null, AdditionalTextureDesc additionalDesc = default)
+    {
+        sharedNtHandle = new nint(1);
+        var handle = _database.AddMockResource(ResourceDesc.Texture(desc), name);
+        return handle.AsTexture();
+    }
+
     public ResourceSizeInfo GetSizeInfo(ResourceDesc desc)
     {
         return desc.Type switch

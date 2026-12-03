@@ -1,0 +1,49 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Dark">
+            <SolidColorBrush x:Key="StudioCanvasBrush">#1C1C1C</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioPanelBrush">#282828</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioPanelElevatedBrush">#313131</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioHeaderBarBrush">#222222</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioRecessedBrush">#1E1E1E</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioControlBrush">#3C3C3C</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioControlHoveredBrush">#484848</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioControlActiveBrush">#525252</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioBorderBrush">#161616</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioBorderSubtleBrush">#3E3E3E</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioTextPrimaryBrush">#E4E4E4</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioTextSecondaryBrush">#A6A6A6</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioTextDisabledBrush">#6E6E6E</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioAccentBrush">#2F6FC8</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioAccentHoveredBrush">#3F82DF</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioAccentActiveBrush">#265DA8</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioAccentSubtleBrush">#532F6FC8</SolidColorBrush> <!-- 0.28 alpha -->
+            <SolidColorBrush x:Key="StudioErrorBrush">#E05252</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioWarningBrush">#E6B83A</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioSuccessBrush">#5ABF6B</SolidColorBrush>
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Light">
+            <SolidColorBrush x:Key="StudioCanvasBrush">#B8B8B8</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioPanelBrush">#C8C8C8</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioPanelElevatedBrush">#D4D4D4</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioHeaderBarBrush">#C0C0C0</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioRecessedBrush">#E2E2E2</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioControlBrush">#DBDBDB</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioControlHoveredBrush">#E7E7E7</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioControlActiveBrush">#CECECE</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioBorderBrush">#9A9A9A</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioBorderSubtleBrush">#ADADAD</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioTextPrimaryBrush">#161616</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioTextSecondaryBrush">#4A4A4A</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioTextDisabledBrush">#7A7A7A</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioAccentBrush">#2B67BE</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioAccentHoveredBrush">#3A7AD6</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioAccentActiveBrush">#21549C</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioAccentSubtleBrush">#382B67BE</SolidColorBrush> <!-- 0.22 alpha -->
+            <SolidColorBrush x:Key="StudioErrorBrush">#C62828</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioWarningBrush">#C47F00</SolidColorBrush>
+            <SolidColorBrush x:Key="StudioSuccessBrush">#2E7D32</SolidColorBrush>
+        </ResourceDictionary>
+    </ResourceDictionary.ThemeDictionaries>
+</ResourceDictionary>

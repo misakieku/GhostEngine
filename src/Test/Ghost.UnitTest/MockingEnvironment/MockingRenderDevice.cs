@@ -16,6 +16,8 @@ internal class MockingRenderDevice : IRenderDevice
 
     public DeviceFetureSupport DeviceFeture => default;
 
+    public ulong AdapterLuid => 0;
+
     public string Name
     {
         get; set;

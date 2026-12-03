@@ -171,6 +171,12 @@ internal class MockingGraphicsEngine : IGraphicsEngine
         return new MockingFence(initialValue);
     }
 
+    public IFence CreateSharedFence(ulong initialValue, out nint sharedNtHandle)
+    {
+        sharedNtHandle = new nint(1);
+        return new MockingFence(initialValue, isShared: true);
+    }
+
     public IGpuQueryHeap CreateTimestampQueryHeap(uint count)
     {
         return new MockingTimestampQueryHeap(count);

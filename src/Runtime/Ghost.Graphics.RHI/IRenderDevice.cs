@@ -33,6 +33,8 @@ public readonly struct DeviceFetureSupport
 /// </summary>
 public interface IRenderDevice : IRHIObject
 {
+    ulong AdapterLuid { get; }
+
     /// <summary>
     /// Graphics command queue for rendering operations
     /// </summary>

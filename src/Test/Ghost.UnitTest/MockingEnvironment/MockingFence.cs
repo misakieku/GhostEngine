@@ -9,6 +9,7 @@ internal class MockingFence : IFence
     private ulong _currentValue;
 
     public ulong CompletedValue => _currentValue;
+    public bool IsShared { get; }
 
 
     public string Name
@@ -16,10 +17,11 @@ internal class MockingFence : IFence
         get; set;
     } = "MockingFence";
 
-    public MockingFence(ulong initialValue)
+    public MockingFence(ulong initialValue, bool isShared = false)
     {
         _fenceEvent = new AutoResetEvent(false);
         _currentValue = initialValue;
+        IsShared = isShared;
     }
 
     public void Signal(ulong value)

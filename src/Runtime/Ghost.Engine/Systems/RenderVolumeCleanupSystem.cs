@@ -49,6 +49,11 @@ public class RenderVolumeCleanupSystem : SystemBase
             .WithAll<RenderVolumeDataContainer>()
             .BuildWithoutCache(systemAPI.World, scop.AllocationHandle);
 
+        if (!cleanupQuery.HasMatchingEntity())
+        {
+            return;
+        }
+
         foreach (var container in cleanupQuery.GetComponentIterator<RenderVolumeDataContainer>())
         {
             container.Dispose();
