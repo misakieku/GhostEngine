@@ -1,9 +1,11 @@
 using Ghost.Core.Profiling;
 using Misaki.HighPerformance.LowLevel.Buffer;
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 
 namespace Ghost.Core;
 
@@ -245,7 +247,14 @@ public static class EngineProfiler
     private static readonly ConcurrentBag<List<WorkerStateEvent>> s_eventListPool = new();
     private static readonly ConcurrentBag<QueuedFrame> s_framePool = new();
     private static readonly ConcurrentQueue<QueuedFrame> s_frameQueue = new();
+    private static readonly ConcurrentQueue<RenderGraphSnapshot> s_renderGraphQueue = new();
     private static readonly AutoResetEvent s_writerSignal = new(false);
+
+    private static readonly Lock s_rgLock = new();
+    private static readonly Dictionary<int, string> s_registeredRenderGraphs = new();
+    private static readonly HashSet<int> s_pendingRenderGraphIds = new();
+    private static int s_hasPendingRenderGraphCaptures;
+    private static int s_pipeRegistryDirty;
 
     private static readonly Lock s_transportLock = new();
     private static Thread? s_writerThread;
@@ -274,6 +283,18 @@ public static class EngineProfiler
         return s_frameActive ? s_currentFrameIndex : ProfilerBinaryFormat.UNASSIGNED_FRAME;
     }
 #endif
+
+    public static ulong ActiveLogicalFrameIndex
+    {
+        get
+        {
+#if GHOST_ENABLE_PROFILING
+            return GetActiveLogicalFrameIndex();
+#else
+            return ProfilerBinaryFormat.UNASSIGNED_FRAME;
+#endif
+        }
+    }
 
     internal static Stopwatch? Stopwatch
     {
@@ -526,6 +547,100 @@ public static class EngineProfiler
 #endif
     }
 
+    public static void RegisterRenderGraph(int graphId, string name)
+    {
+#if GHOST_ENABLE_PROFILING
+        lock (s_rgLock)
+        {
+            s_registeredRenderGraphs[graphId] = name;
+        }
+
+        Volatile.Write(ref s_pipeRegistryDirty, 1);
+        s_writerSignal.Set();
+#endif
+    }
+
+    public static void UnregisterRenderGraph(int graphId)
+    {
+#if GHOST_ENABLE_PROFILING
+        lock (s_rgLock)
+        {
+            s_registeredRenderGraphs.Remove(graphId);
+            s_pendingRenderGraphIds.Remove(graphId);
+            if (s_pendingRenderGraphIds.Count == 0)
+            {
+                Volatile.Write(ref s_hasPendingRenderGraphCaptures, 0);
+            }
+        }
+
+        Volatile.Write(ref s_pipeRegistryDirty, 1);
+        s_writerSignal.Set();
+#endif
+    }
+
+    public static void RequestRenderGraphCapture(int targetGraphId = -1)
+    {
+#if GHOST_ENABLE_PROFILING
+        lock (s_rgLock)
+        {
+            if (targetGraphId < 0)
+            {
+                foreach (var id in s_registeredRenderGraphs.Keys)
+                {
+                    s_pendingRenderGraphIds.Add(id);
+                }
+            }
+            else
+            {
+                s_pendingRenderGraphIds.Add(targetGraphId);
+            }
+
+            if (s_pendingRenderGraphIds.Count > 0)
+            {
+                Volatile.Write(ref s_hasPendingRenderGraphCaptures, 1);
+            }
+        }
+#endif
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool TryConsumeRenderGraphCapture(int graphId)
+    {
+#if GHOST_ENABLE_PROFILING
+        if (!s_enabled || Volatile.Read(ref s_hasPendingRenderGraphCaptures) == 0)
+        {
+            return false;
+        }
+
+        lock (s_rgLock)
+        {
+            var matched = s_pendingRenderGraphIds.Remove(graphId);
+            if (s_pendingRenderGraphIds.Count == 0)
+            {
+                Volatile.Write(ref s_hasPendingRenderGraphCaptures, 0);
+            }
+
+            return matched;
+        }
+#else
+        return false;
+#endif
+    }
+
+    [Conditional("GHOST_ENABLE_PROFILING")]
+    public static void SubmitRenderGraphSnapshot(RenderGraphSnapshot snapshot)
+    {
+#if GHOST_ENABLE_PROFILING
+        if (!s_enabled || (s_pipeName == null && s_filePath == null))
+        {
+            return;
+        }
+
+        s_renderGraphQueue.Enqueue(snapshot);
+        s_writerSignal.Set();
+#endif
+    }
+
     public static Result StartPipeStreaming(string pipeName = ProfilerBinaryFormat.DEFAULT_PIPE_NAME)
     {
 #if GHOST_ENABLE_PROFILING
@@ -623,6 +738,16 @@ public static class EngineProfiler
         {
             ReturnFrame(leftover);
         }
+
+        while (s_renderGraphQueue.TryDequeue(out _))
+        {
+        }
+
+        lock (s_rgLock)
+        {
+            s_pendingRenderGraphIds.Clear();
+            Volatile.Write(ref s_hasPendingRenderGraphCaptures, 0);
+        }
 #endif
     }
 
@@ -685,12 +810,12 @@ public static class EngineProfiler
     {
 #if GHOST_ENABLE_PROFILING
         var deadline = Environment.TickCount64 + timeoutMs;
-        while (!s_frameQueue.IsEmpty && Environment.TickCount64 < deadline)
+        while ((!s_frameQueue.IsEmpty || !s_renderGraphQueue.IsEmpty) && Environment.TickCount64 < deadline)
         {
             Thread.Sleep(5);
         }
 
-        return s_frameQueue.IsEmpty;
+        return s_frameQueue.IsEmpty && s_renderGraphQueue.IsEmpty;
 #else
         return true;
 #endif
@@ -796,8 +921,10 @@ public static class EngineProfiler
     {
         NamedPipeClientStream? pipeClient = null;
         BinaryWriter? pipeWriter = null;
+        CancellationTokenSource? pipeReaderCts = null;
         string? activePipeName = null;
         var pipeSentStrings = 0;
+        var pipeNeedsRegistrySync = false;
         var consecutivePipeFailures = 0;
         var nextPipeConnectTick = 0L;
 
@@ -807,6 +934,14 @@ public static class EngineProfiler
         var fileSentStrings = 0;
 
         var waitHandles = new WaitHandle[] { s_writerSignal, ct.WaitHandle };
+
+        void DisconnectPipe(bool sendEnd = false)
+        {
+            CancelPipeReader(ref pipeReaderCts);
+            ClosePipe(ref pipeWriter, ref pipeClient, sendEnd);
+            pipeSentStrings = 0;
+            pipeNeedsRegistrySync = false;
+        }
 
         try
         {
@@ -844,9 +979,8 @@ public static class EngineProfiler
                 var targetPipeName = s_pipeName;
                 if (!string.Equals(activePipeName, targetPipeName, StringComparison.Ordinal))
                 {
-                    ClosePipe(ref pipeWriter, ref pipeClient);
+                    DisconnectPipe();
                     activePipeName = targetPipeName;
-                    pipeSentStrings = 0;
                     consecutivePipeFailures = 0;
                     nextPipeConnectTick = 0L;
                 }
@@ -855,8 +989,7 @@ public static class EngineProfiler
                 {
                     if (pipeClient == null || !pipeClient.IsConnected)
                     {
-                        ClosePipe(ref pipeWriter, ref pipeClient);
-                        pipeSentStrings = 0;
+                        DisconnectPipe();
 
                         var nowTick = Environment.TickCount64;
                         if (nowTick >= nextPipeConnectTick)
@@ -864,13 +997,16 @@ public static class EngineProfiler
                             NamedPipeClientStream? pendingClient = null;
                             try
                             {
-                                pendingClient = new NamedPipeClientStream(".", targetPipeName, PipeDirection.Out, PipeOptions.Asynchronous);
+                                pendingClient = new NamedPipeClientStream(".", targetPipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
                                 pendingClient.Connect(0);
                                 pipeClient = pendingClient;
                                 pendingClient = null;
                                 pipeWriter = new BinaryWriter(new BufferedStream(pipeClient, 65536));
                                 WriteHeader(pipeWriter);
                                 pipeWriter.Flush();
+                                pipeNeedsRegistrySync = true;
+                                pipeReaderCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                                _ = ReadPipeCommandsAsync(pipeClient, pipeReaderCts.Token);
                                 consecutivePipeFailures = 0;
                                 nextPipeConnectTick = 0L;
                             }
@@ -892,15 +1028,14 @@ public static class EngineProfiler
                                     {
                                     }
                                 }
-                                ClosePipe(ref pipeWriter, ref pipeClient);
+                                DisconnectPipe();
                             }
                         }
                     }
                 }
                 else if (pipeClient != null)
                 {
-                    ClosePipe(ref pipeWriter, ref pipeClient);
-                    pipeSentStrings = 0;
+                    DisconnectPipe();
                 }
 
                 while (s_frameQueue.TryDequeue(out var frame))
@@ -925,14 +1060,57 @@ public static class EngineProfiler
                             {
                                 consecutivePipeFailures = 5;
                                 nextPipeConnectTick = Environment.TickCount64 + 250L;
-                                ClosePipe(ref pipeWriter, ref pipeClient);
-                                pipeSentStrings = 0;
+                                DisconnectPipe();
                             }
                         }
                     }
                     finally
                     {
                         ReturnFrame(frame);
+                    }
+                }
+
+                if (pipeWriter != null && pipeClient != null && pipeClient.IsConnected)
+                {
+                    var needsRegistry = pipeNeedsRegistrySync || Interlocked.Exchange(ref s_pipeRegistryDirty, 0) != 0;
+                    if (needsRegistry)
+                    {
+                        pipeNeedsRegistrySync = false;
+                        try
+                        {
+                            WriteRenderGraphRegistry(pipeWriter);
+                            pipeWriter.Flush();
+                        }
+                        catch
+                        {
+                            consecutivePipeFailures = 5;
+                            nextPipeConnectTick = Environment.TickCount64 + 250L;
+                            DisconnectPipe();
+                        }
+                    }
+                }
+
+                while (s_renderGraphQueue.TryDequeue(out var rgSnapshot))
+                {
+                    var payload = JsonSerializer.SerializeToUtf8Bytes(rgSnapshot, RenderGraphSnapshotJsonContext.Default.RenderGraphSnapshot);
+                    if (fileWriter != null)
+                    {
+                        WriteRenderGraphSnapshotPacket(fileWriter, payload);
+                    }
+
+                    if (pipeWriter != null && pipeClient != null && pipeClient.IsConnected)
+                    {
+                        try
+                        {
+                            WriteRenderGraphSnapshotPacket(pipeWriter, payload);
+                            pipeWriter.Flush();
+                        }
+                        catch
+                        {
+                            consecutivePipeFailures = 5;
+                            nextPipeConnectTick = Environment.TickCount64 + 250L;
+                            DisconnectPipe();
+                        }
                     }
                 }
 
@@ -954,12 +1132,113 @@ public static class EngineProfiler
                     ReturnFrame(remaining);
                 }
             }
+
+            while (s_renderGraphQueue.TryDequeue(out var remainingSnapshot))
+            {
+                if (fileWriter != null)
+                {
+                    var payload = JsonSerializer.SerializeToUtf8Bytes(remainingSnapshot, RenderGraphSnapshotJsonContext.Default.RenderGraphSnapshot);
+                    WriteRenderGraphSnapshotPacket(fileWriter, payload);
+                }
+            }
         }
         finally
         {
             CloseWriter(ref fileWriter, ref fileStream, sendEnd: true);
-            ClosePipe(ref pipeWriter, ref pipeClient, sendEnd: true);
+            DisconnectPipe(sendEnd: true);
         }
+    }
+
+    private static void CancelPipeReader(ref CancellationTokenSource? cts)
+    {
+        var active = cts;
+        cts = null;
+        if (active == null)
+        {
+            return;
+        }
+
+        try
+        {
+            active.Cancel();
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            active.Dispose();
+        }
+        catch
+        {
+        }
+    }
+
+    private static async Task ReadPipeCommandsAsync(NamedPipeClientStream pipeClient, CancellationToken ct)
+    {
+        var cmdBuf = new byte[1];
+        var argBuf = new byte[4];
+
+        try
+        {
+            while (!ct.IsCancellationRequested && pipeClient.IsConnected)
+            {
+                var read = await pipeClient.ReadAsync(cmdBuf.AsMemory(0, 1), ct).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                switch ((ProfilerCommandType)cmdBuf[0])
+                {
+                    case ProfilerCommandType.RequestRenderGraphCapture:
+                    {
+                        await pipeClient.ReadExactlyAsync(argBuf.AsMemory(0, 4), ct).ConfigureAwait(false);
+                        var targetGraphId = BinaryPrimitives.ReadInt32LittleEndian(argBuf);
+                        RequestRenderGraphCapture(targetGraphId);
+                        break;
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (EndOfStreamException)
+        {
+        }
+        catch
+        {
+        }
+    }
+
+    private static void WriteRenderGraphRegistry(BinaryWriter writer)
+    {
+        List<RenderGraphDescriptor> entries;
+        lock (s_rgLock)
+        {
+            entries = new List<RenderGraphDescriptor>(s_registeredRenderGraphs.Count);
+            foreach (var kvp in s_registeredRenderGraphs)
+            {
+                entries.Add(new RenderGraphDescriptor(kvp.Key, kvp.Value));
+            }
+        }
+
+        writer.Write((byte)ProfilerPacketType.RenderGraphRegistry);
+        writer.Write(entries.Count);
+        for (var i = 0; i < entries.Count; i++)
+        {
+            writer.Write(entries[i].Id);
+            writer.Write(entries[i].Name);
+        }
+    }
+
+    private static void WriteRenderGraphSnapshotPacket(BinaryWriter writer, byte[] utf8Payload)
+    {
+        writer.Write((byte)ProfilerPacketType.RenderGraphDump);
+        writer.Write(utf8Payload.Length);
+        writer.Write(utf8Payload);
     }
 
     private static void WriteHeader(BinaryWriter writer)

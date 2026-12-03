@@ -1,6 +1,7 @@
 using Ghost.Core;
 using Ghost.Core.Profiling;
 using System.Diagnostics;
+using System.Text.Json;
 
 namespace Ghost.Profiler.Core;
 
@@ -20,10 +21,12 @@ public sealed class ProfilerTraceSession
 
     public long SessionStartTick { get; private set; }
     public long SessionEndTick { get; private set; }
-    public bool HasData => Frames.Count > 0;
+    public bool HasData => Frames.Count > 0 || RenderGraphSnapshots.Count > 0;
 
     public List<CapturedFrame> Frames { get; } = new(512);
     public List<ProfilerThreadTrack> Tracks { get; } = new(16);
+    public List<RenderGraphDescriptor> ActiveRenderGraphs { get; } = new(8);
+    public List<RenderGraphSnapshot> RenderGraphSnapshots { get; } = new(16);
 
     public double TicksToMs(long ticks)
     {
@@ -43,6 +46,8 @@ public sealed class ProfilerTraceSession
             _tracksByThreadId.Clear();
             Frames.Clear();
             Tracks.Clear();
+            ActiveRenderGraphs.Clear();
+            RenderGraphSnapshots.Clear();
 
             StopwatchFrequency = stopwatchFrequency > 0 ? stopwatchFrequency : Stopwatch.Frequency;
             ProcessId = processId;
@@ -62,6 +67,7 @@ public sealed class ProfilerTraceSession
                 Tracks[i].Clear();
             }
 
+            RenderGraphSnapshots.Clear();
             SessionStartTick = 0;
             SessionEndTick = 0;
         }
@@ -98,7 +104,8 @@ public sealed class ProfilerTraceSession
         return lo;
     }
 
-    public void IngestStream(Stream stream, CancellationToken ct = default, Action? onFrameIngested = null, Func<bool>? shouldAcceptFrame = null)
+    public void IngestStream(Stream stream, CancellationToken ct = default, Action? onFrameIngested = null, Func<bool>? shouldAcceptFrame = null,
+        Action? onRenderGraphRegistryUpdated = null, Action<RenderGraphSnapshot>? onRenderGraphIngested = null)
     {
         using var reader = new BinaryReader(stream, System.Text.Encoding.UTF8, leaveOpen: true);
 
@@ -110,6 +117,16 @@ public sealed class ProfilerTraceSession
         if (shouldAcceptFrame == null || shouldAcceptFrame())
         {
             Reset(frequency, pid, processName);
+        }
+        else
+        {
+            lock (SyncLock)
+            {
+                StopwatchFrequency = frequency > 0 ? frequency : Stopwatch.Frequency;
+                ProcessId = pid;
+                ProcessName = processName;
+                ActiveRenderGraphs.Clear();
+            }
         }
 
         while (!ct.IsCancellationRequested)
@@ -167,6 +184,47 @@ public sealed class ProfilerTraceSession
                     break;
                 }
 
+                case ProfilerPacketType.RenderGraphRegistry:
+                {
+                    var count = reader.ReadInt32();
+                    var descriptors = new List<RenderGraphDescriptor>(count);
+                    for (var i = 0; i < count; i++)
+                    {
+                        descriptors.Add(new RenderGraphDescriptor(reader.ReadInt32(), reader.ReadString()));
+                    }
+
+                    lock (SyncLock)
+                    {
+                        ActiveRenderGraphs.Clear();
+                        ActiveRenderGraphs.AddRange(descriptors);
+                    }
+
+                    onRenderGraphRegistryUpdated?.Invoke();
+                    break;
+                }
+
+                case ProfilerPacketType.RenderGraphDump:
+                {
+                    var byteCount = reader.ReadInt32();
+                    var payload = reader.ReadBytes(byteCount);
+                    if (payload.Length != byteCount)
+                    {
+                        throw new EndOfStreamException("Unexpected end of profiler stream while reading RenderGraphDump.");
+                    }
+
+                    var snapshot = JsonSerializer.Deserialize(payload, RenderGraphSnapshotJsonContext.Default.RenderGraphSnapshot);
+                    if (snapshot != null)
+                    {
+                        lock (SyncLock)
+                        {
+                            RenderGraphSnapshots.Add(snapshot);
+                        }
+
+                        onRenderGraphIngested?.Invoke(snapshot);
+                    }
+                    break;
+                }
+
                 case ProfilerPacketType.SessionEnd:
                     return;
 
@@ -176,11 +234,16 @@ public sealed class ProfilerTraceSession
         }
     }
 
-    public Result SaveToFile(string filePath)
+    public Result SaveToFile(string filePath, GprofExportSections sections = GprofExportSections.All)
     {
         if (string.IsNullOrWhiteSpace(filePath))
         {
             return Result.Failure("Trace file path cannot be empty.");
+        }
+
+        if (sections == GprofExportSections.None)
+        {
+            return Result.Failure("Select at least one profiler section to save.");
         }
 
         try
@@ -199,113 +262,19 @@ public sealed class ProfilerTraceSession
             {
                 ProfilerBinaryFormat.WriteSessionHeader(writer, StopwatchFrequency, ProcessId, ProcessName);
 
-                var stringToId = new Dictionary<string, uint>(StringComparer.Ordinal);
-                var strings = new List<(uint Id, string Text)>();
-                uint Intern(string text)
+                if (sections.HasFlag(GprofExportSections.Timeline) && Frames.Count > 0)
                 {
-                    if (stringToId.TryGetValue(text, out var existing))
-                    {
-                        return existing;
-                    }
-
-                    var id = (uint)(strings.Count + 1);
-                    stringToId[text] = id;
-                    strings.Add((id, text));
-                    return id;
+                    WriteTimelinePacketsLocked(writer);
                 }
 
-                for (var t = 0; t < Tracks.Count; t++)
+                if (sections.HasFlag(GprofExportSections.RenderGraph) && RenderGraphSnapshots.Count > 0)
                 {
-                    Intern(Tracks[t].Name);
-                    var scopes = Tracks[t].Scopes;
-                    for (var s = 0; s < scopes.Count; s++)
+                    for (var i = 0; i < RenderGraphSnapshots.Count; i++)
                     {
-                        Intern(scopes[s].Name);
-                    }
-                }
-
-                if (strings.Count > 0)
-                {
-                    writer.Write((byte)ProfilerPacketType.StringTableEntries);
-                    writer.Write(strings.Count);
-                    for (var i = 0; i < strings.Count; i++)
-                    {
-                        writer.Write(strings[i].Id);
-                        writer.Write(strings[i].Text);
-                    }
-                }
-
-                if (Frames.Count > 0)
-                {
-                    for (var f = 0; f < Frames.Count; f++)
-                    {
-                        var frame = Frames[f];
-                        writer.Write((byte)ProfilerPacketType.FrameData);
-                        writer.Write(frame.FrameIndex);
-                        writer.Write(frame.StartTick);
-                        writer.Write(frame.EndTick);
-
-                        if (f == 0)
-                        {
-                            writer.Write(Tracks.Count);
-                            for (var t = 0; t < Tracks.Count; t++)
-                            {
-                                var track = Tracks[t];
-                                writer.Write(track.ManagedThreadId);
-                                writer.Write(track.JobThreadIndex);
-                                writer.Write(Intern(track.Name));
-
-                                var recorded = new RecordedScope[track.Scopes.Count];
-                                for (var s = 0; s < track.Scopes.Count; s++)
-                                {
-                                    var src = track.Scopes[s];
-                                    recorded[s] = new RecordedScope
-                                    {
-                                        scopeId = src.ScopeId,
-                                        parentScopeId = src.ParentScopeId,
-                                        nameId = Intern(src.Name),
-                                        depth = src.Depth,
-                                        flags = (ushort)src.Flags,
-                                        startTick = src.StartTick,
-                                        endTick = src.EndTick,
-                                        allocBytes = src.AllocBytes,
-                                        nativeAllocBytes = src.NativeAllocBytes,
-                                        persistentNativeAllocBytes = src.PersistentNativeAllocBytes,
-                                        frameIndex = src.FrameIndex,
-                                    };
-                                }
-
-                                writer.Write(recorded.Length);
-                                ProfilerBinaryFormat.WriteSpan<RecordedScope>(writer, recorded);
-
-                                var stateCount = track.StateSpans.Count > 0 ? track.StateSpans.Count + 1 : 0;
-                                writer.Write(stateCount);
-                                if (stateCount > 0)
-                                {
-                                    var events = new WorkerStateEvent[stateCount];
-                                    for (var e = 0; e < track.StateSpans.Count; e++)
-                                    {
-                                        events[e] = new WorkerStateEvent
-                                        {
-                                            tick = track.StateSpans[e].StartTick,
-                                            state = track.StateSpans[e].State,
-                                        };
-                                    }
-
-                                    var lastSpan = track.StateSpans[^1];
-                                    events[^1] = new WorkerStateEvent
-                                    {
-                                        tick = lastSpan.EndTick,
-                                        state = lastSpan.State,
-                                    };
-                                    ProfilerBinaryFormat.WriteSpan<WorkerStateEvent>(writer, events);
-                                }
-                            }
-                        }
-                        else
-                        {
-                            writer.Write(0);
-                        }
+                        var payload = JsonSerializer.SerializeToUtf8Bytes(RenderGraphSnapshots[i], RenderGraphSnapshotJsonContext.Default.RenderGraphSnapshot);
+                        writer.Write((byte)ProfilerPacketType.RenderGraphDump);
+                        writer.Write(payload.Length);
+                        writer.Write(payload);
                     }
                 }
 
@@ -317,6 +286,116 @@ public sealed class ProfilerTraceSession
         catch (Exception ex)
         {
             return Result.Failure($"Failed to save profiler trace: {ex.Message}");
+        }
+    }
+
+    private void WriteTimelinePacketsLocked(BinaryWriter writer)
+    {
+        var stringToId = new Dictionary<string, uint>(StringComparer.Ordinal);
+        var strings = new List<(uint Id, string Text)>();
+        uint Intern(string text)
+        {
+            if (stringToId.TryGetValue(text, out var existing))
+            {
+                return existing;
+            }
+
+            var id = (uint)(strings.Count + 1);
+            stringToId[text] = id;
+            strings.Add((id, text));
+            return id;
+        }
+
+        for (var t = 0; t < Tracks.Count; t++)
+        {
+            Intern(Tracks[t].Name);
+            var scopes = Tracks[t].Scopes;
+            for (var s = 0; s < scopes.Count; s++)
+            {
+                Intern(scopes[s].Name);
+            }
+        }
+
+        if (strings.Count > 0)
+        {
+            writer.Write((byte)ProfilerPacketType.StringTableEntries);
+            writer.Write(strings.Count);
+            for (var i = 0; i < strings.Count; i++)
+            {
+                writer.Write(strings[i].Id);
+                writer.Write(strings[i].Text);
+            }
+        }
+
+        for (var f = 0; f < Frames.Count; f++)
+        {
+            var frame = Frames[f];
+            writer.Write((byte)ProfilerPacketType.FrameData);
+            writer.Write(frame.FrameIndex);
+            writer.Write(frame.StartTick);
+            writer.Write(frame.EndTick);
+
+            if (f == 0)
+            {
+                writer.Write(Tracks.Count);
+                for (var t = 0; t < Tracks.Count; t++)
+                {
+                    var track = Tracks[t];
+                    writer.Write(track.ManagedThreadId);
+                    writer.Write(track.JobThreadIndex);
+                    writer.Write(Intern(track.Name));
+
+                    var recorded = new RecordedScope[track.Scopes.Count];
+                    for (var s = 0; s < track.Scopes.Count; s++)
+                    {
+                        var src = track.Scopes[s];
+                        recorded[s] = new RecordedScope
+                        {
+                            scopeId = src.ScopeId,
+                            parentScopeId = src.ParentScopeId,
+                            nameId = Intern(src.Name),
+                            depth = src.Depth,
+                            flags = (ushort)src.Flags,
+                            startTick = src.StartTick,
+                            endTick = src.EndTick,
+                            allocBytes = src.AllocBytes,
+                            nativeAllocBytes = src.NativeAllocBytes,
+                            persistentNativeAllocBytes = src.PersistentNativeAllocBytes,
+                            frameIndex = src.FrameIndex,
+                        };
+                    }
+
+                    writer.Write(recorded.Length);
+                    ProfilerBinaryFormat.WriteSpan<RecordedScope>(writer, recorded);
+
+                    var stateCount = track.StateSpans.Count > 0 ? track.StateSpans.Count + 1 : 0;
+                    writer.Write(stateCount);
+                    if (stateCount > 0)
+                    {
+                        var events = new WorkerStateEvent[stateCount];
+                        for (var e = 0; e < track.StateSpans.Count; e++)
+                        {
+                            events[e] = new WorkerStateEvent
+                            {
+                                tick = track.StateSpans[e].StartTick,
+                                state = track.StateSpans[e].State,
+                            };
+                        }
+
+                        var lastSpan = track.StateSpans[^1];
+                        events[^1] = new WorkerStateEvent
+                        {
+                            tick = lastSpan.EndTick,
+                            state = lastSpan.State,
+                        };
+                        ProfilerBinaryFormat.WriteSpan<WorkerStateEvent>(writer, events);
+                    }
+                }
+            }
+            else
+            {
+                writer.Write(0);
+            }
         }
     }
 

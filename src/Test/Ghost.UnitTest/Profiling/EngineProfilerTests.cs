@@ -398,5 +398,137 @@ public sealed class EngineProfilerTests
             }
         }
     }
+
+    [TestMethod]
+    public void PipeStreaming_BidirectionalRenderGraphRequest_DeliversRegistryAndSnapshot()
+    {
+        var pipeName = $"GhostEngine.Profiler.RGTest.{Guid.NewGuid():N}";
+        var session = new ProfilerTraceSession();
+        using var server = new ProfilerConnectionService(session);
+        var registryReady = new ManualResetEventSlim(false);
+        var snapshotReceived = new ManualResetEventSlim(false);
+
+        server.RenderGraphRegistryUpdated += () =>
+        {
+            lock (session.SyncLock)
+            {
+                if (session.ActiveRenderGraphs.Any(g => g.Id == 777 && g.Name == "TestViewGraph"))
+                {
+                    registryReady.Set();
+                }
+            }
+        };
+        server.RenderGraphCaptured += _ => snapshotReceived.Set();
+
+        try
+        {
+            server.StartListening(pipeName);
+            EngineProfiler.RegisterRenderGraph(777, "TestViewGraph");
+            Assert.IsTrue(EngineProfiler.StartPipeStreaming(pipeName).IsSuccess);
+
+            Assert.IsTrue(registryReady.Wait(5000), "Expected RenderGraph registry packet over pipe.");
+            Assert.IsTrue(server.RequestRenderGraphCapture(777).IsSuccess);
+
+            var deadline = Environment.TickCount64 + 3000;
+            var consumed = false;
+            while (Environment.TickCount64 < deadline)
+            {
+                if (EngineProfiler.TryConsumeRenderGraphCapture(777))
+                {
+                    consumed = true;
+                    break;
+                }
+                Thread.Sleep(10);
+            }
+
+            Assert.IsTrue(consumed, "Expected EngineProfiler to receive RequestRenderGraphCapture command.");
+
+            EngineProfiler.SubmitRenderGraphSnapshot(new RenderGraphSnapshot
+            {
+                GraphId = 777,
+                GraphName = "TestViewGraph",
+                FrameIndex = 42,
+                ViewportWidth = 1280,
+                ViewportHeight = 720,
+                TotalHeapSize = 4096,
+                SizeWithoutAliasing = 8192,
+                Passes = new[]
+                {
+                    new RenderGraphPassSnapshot { Index = 0, NativePassIndex = -1, Name = "DepthPass", Kind = RGPassKind.Raster, ResourceReads = Array.Empty<int>(), ResourceWrites = Array.Empty<int>(), ResourceCreates = Array.Empty<int>() }
+                },
+            });
+
+            Assert.IsTrue(snapshotReceived.Wait(5000), "Expected RenderGraphSnapshot to arrive on ProfilerConnectionService.");
+            Assert.HasCount(1, session.RenderGraphSnapshots);
+            Assert.AreEqual("TestViewGraph", session.RenderGraphSnapshots[0].GraphName);
+            Assert.AreEqual(42UL, session.RenderGraphSnapshots[0].FrameIndex);
+        }
+        finally
+        {
+            EngineProfiler.UnregisterRenderGraph(777);
+            EngineProfiler.StopCapture();
+            server.Stop();
+        }
+    }
+
+    [TestMethod]
+    public void SaveToFile_SelectiveGprofSections_WritesOnlySelectedData()
+    {
+        var allPath = Path.Combine(Path.GetTempPath(), $"ghost_all_{Guid.NewGuid():N}.gprof");
+        var rgOnlyPath = Path.Combine(Path.GetTempPath(), $"ghost_rg_{Guid.NewGuid():N}.gprof");
+        var tlOnlyPath = Path.Combine(Path.GetTempPath(), $"ghost_tl_{Guid.NewGuid():N}.gprof");
+        try
+        {
+            var session = new ProfilerTraceSession();
+            session.Reset(System.Diagnostics.Stopwatch.Frequency, 1234, "UnitTestProc");
+
+            Assert.IsTrue(EngineProfiler.StartFileCapture(allPath).IsSuccess);
+            EngineProfiler.BeginFrame(5);
+            using (EngineProfiler.Scope("SampleTimelineWork"))
+            {
+                Thread.Sleep(2);
+            }
+            EngineProfiler.EndFrame();
+            EngineProfiler.SubmitRenderGraphSnapshot(new RenderGraphSnapshot
+            {
+                GraphId = 1,
+                GraphName = "View 0",
+                FrameIndex = 5,
+                ViewportWidth = 1920,
+                ViewportHeight = 1080,
+                TotalHeapSize = 1024 * 1024,
+                SizeWithoutAliasing = 2048 * 1024,
+            });
+            Assert.IsTrue(EngineProfiler.WaitForQueueDrain(3000));
+            EngineProfiler.StopCapture();
+
+            Assert.IsTrue(session.LoadFromFile(allPath).IsSuccess);
+            Assert.HasCount(1, session.Frames);
+            Assert.HasCount(1, session.RenderGraphSnapshots);
+
+            Assert.IsTrue(session.SaveToFile(rgOnlyPath, GprofExportSections.RenderGraph).IsSuccess);
+            Assert.IsTrue(session.SaveToFile(tlOnlyPath, GprofExportSections.Timeline).IsSuccess);
+
+            var rgLoaded = new ProfilerTraceSession();
+            Assert.IsTrue(rgLoaded.LoadFromFile(rgOnlyPath).IsSuccess);
+            Assert.HasCount(0, rgLoaded.Frames);
+            Assert.HasCount(0, rgLoaded.Tracks);
+            Assert.HasCount(1, rgLoaded.RenderGraphSnapshots);
+
+            var tlLoaded = new ProfilerTraceSession();
+            Assert.IsTrue(tlLoaded.LoadFromFile(tlOnlyPath).IsSuccess);
+            Assert.HasCount(1, tlLoaded.Frames);
+            Assert.HasCount(0, tlLoaded.RenderGraphSnapshots);
+
+            Assert.IsLessThan(new FileInfo(allPath).Length, new FileInfo(rgOnlyPath).Length);
+        }
+        finally
+        {
+            EngineProfiler.StopCapture();
+            if (File.Exists(allPath)) File.Delete(allPath);
+            if (File.Exists(rgOnlyPath)) File.Delete(rgOnlyPath);
+            if (File.Exists(tlOnlyPath)) File.Delete(tlOnlyPath);
+        }
+    }
 #endif
 }

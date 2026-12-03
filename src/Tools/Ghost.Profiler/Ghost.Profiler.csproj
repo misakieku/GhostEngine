@@ -14,6 +14,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <AvaloniaResource Include="..\..\Editor\Ghost.Studio\Resources\Fonts\JetBrainsMonoNerdFontMono-Regular.ttf" Link="Resources\Fonts\JetBrainsMonoNerdFontMono-Regular.ttf" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Ghost.Profiler.Core\Ghost.Profiler.Core.csproj" />
   </ItemGroup>
 

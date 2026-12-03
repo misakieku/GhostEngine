@@ -1,0 +1,295 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="using:Ghost.Profiler.Controls"
+             xmlns:prof="using:Ghost.Core.Profiling"
+             xmlns:toolsVm="using:Ghost.Profiler.ViewModels.Tools"
+             x:Class="Ghost.Profiler.Views.Tools.RenderGraphView"
+             x:DataType="toolsVm:RenderGraphViewModel"
+             Background="#121418">
+  <Grid RowDefinitions="Auto,Auto,Auto,*">
+    <!-- Capture + KPI Bar -->
+    <Border Grid.Row="0" Background="#181B20" BorderBrush="#2E3440" BorderThickness="0,0,0,1" Padding="10,8">
+      <DockPanel LastChildFill="False">
+        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <TextBlock Text="Target:" FontSize="12" Foreground="#8B949E" VerticalAlignment="Center" />
+          <ComboBox Width="190" ItemsSource="{Binding AvailableGraphs}" SelectedItem="{Binding SelectedTargetGraph}">
+            <ComboBox.ItemTemplate>
+              <DataTemplate x:DataType="prof:RenderGraphDescriptor">
+                <TextBlock Text="{Binding Name}" />
+              </DataTemplate>
+            </ComboBox.ItemTemplate>
+          </ComboBox>
+          <Button Content="{Binding CaptureButtonLabel}" IsEnabled="{Binding CanCapture}" Background="#1F6FEB" Foreground="White" FontWeight="SemiBold" Click="OnCaptureClick" />
+          <Separator Width="1" Background="#2E3440" Margin="2,2" />
+          <TextBlock Text="Snapshot:" FontSize="12" Foreground="#8B949E" VerticalAlignment="Center" />
+          <ComboBox Width="250" ItemsSource="{Binding Snapshots}" SelectedItem="{Binding SelectedSnapshot}">
+            <ComboBox.ItemTemplate>
+              <DataTemplate x:DataType="toolsVm:RenderGraphSnapshotItem">
+                <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
+              </DataTemplate>
+            </ComboBox.ItemTemplate>
+          </ComboBox>
+        </StackPanel>
+
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="16" VerticalAlignment="Center">
+          <StackPanel>
+            <TextBlock Text="COMMITTED HEAP" FontSize="9.5" FontWeight="Bold" Foreground="#8B949E" />
+            <TextBlock Text="{Binding TotalHeapText}" FontSize="13" FontWeight="Bold" Foreground="#F0F6FC" />
+          </StackPanel>
+          <StackPanel>
+            <TextBlock Text="NO ALIASING" FontSize="9.5" FontWeight="Bold" Foreground="#8B949E" />
+            <TextBlock Text="{Binding WithoutAliasingText}" FontSize="13" FontWeight="Bold" Foreground="#F0F6FC" />
+          </StackPanel>
+          <StackPanel>
+            <TextBlock Text="VRAM SAVED" FontSize="9.5" FontWeight="Bold" Foreground="#8B949E" />
+            <TextBlock Text="{Binding VramSavedText}" FontSize="13" FontWeight="Bold" Foreground="#3FB950" />
+          </StackPanel>
+          <StackPanel>
+            <TextBlock Text="PASSES" FontSize="9.5" FontWeight="Bold" Foreground="#8B949E" />
+            <TextBlock Text="{Binding PassCountText}" FontSize="13" FontWeight="Bold" Foreground="#F0F6FC" />
+          </StackPanel>
+          <StackPanel>
+            <TextBlock Text="CACHE" FontSize="9.5" FontWeight="Bold" Foreground="#8B949E" />
+            <TextBlock Text="{Binding CacheStatusText}" FontSize="13" FontWeight="Bold" Foreground="{Binding CacheStatusBrush}" />
+          </StackPanel>
+        </StackPanel>
+      </DockPanel>
+    </Border>
+
+    <!-- Sub-Views + Filter Toolbar -->
+    <Border Grid.Row="1" Background="#16191F" BorderBrush="#2E3440" BorderThickness="0,0,0,1" Padding="10,6">
+      <DockPanel LastChildFill="False">
+        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <ToggleButton Content="Pass Matrix" IsChecked="{Binding IsMatrixView}" />
+          <ToggleButton Content="Heap Memory Map" IsChecked="{Binding IsHeapMapView}" />
+          <ToggleButton Content="Command Stream" IsChecked="{Binding IsCommandStreamView}" />
+          <Separator Width="1" Background="#2E3440" Margin="4,2" />
+          <TextBox Width="200" PlaceholderText="Filter resources or commands..." Text="{Binding SearchQuery}" />
+          <CheckBox Content="Hide Culled" IsChecked="{Binding HideCulledPasses}" FontSize="12" Foreground="#C9D1D9" />
+          <CheckBox Content="Only Aliased" IsChecked="{Binding OnlyAliasedResources}" FontSize="12" Foreground="#C9D1D9" />
+          <ComboBox Width="118" SelectedIndex="{Binding ResourceTypeFilterIndex}">
+            <ComboBoxItem Content="All Types" />
+            <ComboBoxItem Content="Textures Only" />
+            <ComboBoxItem Content="Buffers Only" />
+          </ComboBox>
+          <ComboBox Width="136" SelectedIndex="{Binding PassOrderIndex}">
+            <ComboBoxItem Content="Declaration Order" />
+            <ComboBoxItem Content="Schedule Order" />
+          </ComboBox>
+        </StackPanel>
+
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+          <TextBlock Text="Zoom:" FontSize="12" Foreground="#8B949E" VerticalAlignment="Center" />
+          <Button Content="-" Padding="8,3" Click="OnZoomOutClick" />
+          <TextBlock Text="{Binding ZoomLabel}" Width="42" TextAlignment="Center" FontSize="12" FontWeight="SemiBold" Foreground="#E6EDF3" VerticalAlignment="Center" />
+          <Button Content="+" Padding="8,3" Click="OnZoomInClick" />
+          <Button Content="Reset" Padding="8,3" Click="OnZoomResetClick" />
+          <ToggleButton Content="Inspector" IsChecked="{Binding IsInspectorOpen}" />
+        </StackPanel>
+      </DockPanel>
+    </Border>
+
+    <!-- Legend Strip -->
+    <Border Grid.Row="2" Background="#1B1F27" BorderBrush="#2E3440" BorderThickness="0,0,0,1" Padding="10,4">
+      <StackPanel Orientation="Horizontal" Spacing="16">
+        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+          <TextBlock Text="Access:" FontSize="11" FontWeight="SemiBold" Foreground="#8B949E" VerticalAlignment="Center" />
+          <Border Width="11" Height="11" Background="#F85149" CornerRadius="2" />
+          <TextBlock Text="Write" FontSize="11" Foreground="#C9D1D9" VerticalAlignment="Center" />
+          <Border Width="11" Height="11" Background="#7EE787" CornerRadius="2" />
+          <TextBlock Text="Read" FontSize="11" Foreground="#C9D1D9" VerticalAlignment="Center" />
+          <Border Width="11" Height="11" Background="#383E4A" BorderBrush="#555" BorderThickness="1" CornerRadius="2" />
+          <TextBlock Text="Retained" FontSize="11" Foreground="#C9D1D9" VerticalAlignment="Center" />
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+          <TextBlock Text="Passes:" FontSize="11" FontWeight="SemiBold" Foreground="#8B949E" VerticalAlignment="Center" />
+          <Ellipse Width="8" Height="8" Fill="#388BFD" />
+          <TextBlock Text="Raster" FontSize="11" Foreground="#C9D1D9" VerticalAlignment="Center" />
+          <Ellipse Width="8" Height="8" Fill="#A371F7" />
+          <TextBlock Text="Compute" FontSize="11" Foreground="#C9D1D9" VerticalAlignment="Center" />
+          <Ellipse Width="8" Height="8" Fill="#E3B341" />
+          <TextBlock Text="Async / Sync" FontSize="11" Foreground="#C9D1D9" VerticalAlignment="Center" />
+          <Ellipse Width="8" Height="8" Fill="#8B949E" />
+          <TextBlock Text="Unsafe" FontSize="11" Foreground="#C9D1D9" VerticalAlignment="Center" />
+        </StackPanel>
+        <TextBlock Text="{Binding GraphHashText, StringFormat='Hash: {0}'}" FontFamily="Consolas, Monospace" FontSize="11" Foreground="#8B949E" VerticalAlignment="Center" />
+      </StackPanel>
+    </Border>
+
+    <!-- Main Workspace + Right Inspector Drawer -->
+    <Grid Grid.Row="3" ColumnDefinitions="*,Auto,Auto">
+      <!-- Left/Center Sub-View Host -->
+      <Grid Grid.Column="0">
+        <!-- Matrix View -->
+        <controls:RenderGraphMatrixControl Name="MatrixControl" IsVisible="{Binding IsMatrixView}" />
+
+        <!-- Heap Memory Map View -->
+        <Grid RowDefinitions="1.65*,4,*" IsVisible="{Binding IsHeapMapView}" Background="#121418">
+          <Border Grid.Row="0" Margin="8,8,8,4" BorderBrush="#2E3440" BorderThickness="1" CornerRadius="4">
+            <Grid RowDefinitions="Auto,*">
+              <Border Grid.Row="0" Background="#1C2028" BorderBrush="#2E3440" BorderThickness="0,0,0,1" Padding="10,5">
+                <DockPanel LastChildFill="False">
+                  <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding HeapAddressRangeText}" FontSize="12" FontWeight="SemiBold" Foreground="#E6EDF3" VerticalAlignment="Center" />
+                    <Separator Width="1" Background="#2E3440" Margin="2,2" />
+                    <TextBlock Text="Layout:" FontSize="11.5" Foreground="#8B949E" VerticalAlignment="Center" />
+                    <ComboBox Width="132" SelectedIndex="{Binding HeapLayoutModeIndex}">
+                      <ComboBoxItem Content="True Byte Scale" />
+                      <ComboBoxItem Content="Compact Lanes" />
+                    </ComboBox>
+                    <TextBlock Text="Color:" FontSize="11.5" Foreground="#8B949E" VerticalAlignment="Center" />
+                    <ComboBox Width="136" SelectedIndex="{Binding HeapColorModeIndex}">
+                      <ComboBoxItem Content="Resource Kind" />
+                      <ComboBoxItem Content="Distinct Resource" />
+                      <ComboBoxItem Content="Alias Reuse" />
+                    </ComboBox>
+                  </StackPanel>
+
+                  <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <TextBlock Text="Density:" FontSize="11" Foreground="#8B949E" VerticalAlignment="Center" />
+                    <Border Width="9" Height="9" Background="#1F6FEB" CornerRadius="1" ToolTip.Tip="1 occupant" />
+                    <Border Width="9" Height="9" Background="#2EA043" CornerRadius="1" ToolTip.Tip="2 aliased" />
+                    <Border Width="9" Height="9" Background="#D29922" CornerRadius="1" ToolTip.Tip="3 aliased" />
+                    <Border Width="9" Height="9" Background="#F85149" CornerRadius="1" ToolTip.Tip="4+ aliased" />
+                    <Separator Width="1" Background="#2E3440" Margin="4,2" />
+                    <TextBlock Text="Y-Zoom (Alt+Wheel):" FontSize="11.5" Foreground="#8B949E" VerticalAlignment="Center" />
+                    <Button Content="-" Padding="7,2" Click="OnHeapYZoomOutClick" />
+                    <TextBlock Text="{Binding HeapYZoomLabel}" Width="38" TextAlignment="Center" FontSize="11.5" FontWeight="SemiBold" Foreground="#E6EDF3" VerticalAlignment="Center" />
+                    <Button Content="+" Padding="7,2" Click="OnHeapYZoomInClick" />
+                    <Button Content="1x" Padding="7,2" Click="OnHeapYZoomResetClick" />
+                  </StackPanel>
+                </DockPanel>
+              </Border>
+              <controls:HeapMapCanvasControl Grid.Row="1" Name="HeapMapControl" />
+            </Grid>
+          </Border>
+
+          <GridSplitter Grid.Row="1" Background="#252A33" ResizeDirection="Rows" />
+
+          <Border Grid.Row="2" Margin="8,4,8,8" Background="#181B20" BorderBrush="#2E3440" BorderThickness="1" CornerRadius="4">
+            <Grid RowDefinitions="Auto,Auto,*">
+              <Border Grid.Row="0" Background="#1C2028" BorderBrush="#2E3440" BorderThickness="0,0,0,1" Padding="10,6">
+                <TextBlock Text="Memory Blocks &amp; Resource Placements" FontSize="12" FontWeight="SemiBold" Foreground="#E6EDF3" />
+              </Border>
+              <Border Grid.Row="1" Background="#1A1E26" BorderBrush="#2E3440" BorderThickness="0,0,0,1" Padding="10,5">
+                <Grid ColumnDefinitions="60,180,85,115,*">
+                  <TextBlock Grid.Column="0" Text="Block" FontSize="11" FontWeight="Bold" Foreground="#8B949E" />
+                  <TextBlock Grid.Column="1" Text="Offset" FontSize="11" FontWeight="Bold" Foreground="#8B949E" />
+                  <TextBlock Grid.Column="2" Text="Size" FontSize="11" FontWeight="Bold" Foreground="#8B949E" />
+                  <TextBlock Grid.Column="3" Text="Status" FontSize="11" FontWeight="Bold" Foreground="#8B949E" />
+                  <TextBlock Grid.Column="4" Text="Occupants &amp; Lifetime" FontSize="11" FontWeight="Bold" Foreground="#8B949E" />
+                </Grid>
+              </Border>
+              <ListBox Grid.Row="2"
+                       ItemsSource="{Binding VisibleHeapBlocks}"
+                       SelectedItem="{Binding SelectedHeapBlockRow}"
+                       Background="Transparent"
+                       BorderThickness="0">
+                <ListBox.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <VirtualizingStackPanel />
+                  </ItemsPanelTemplate>
+                </ListBox.ItemsPanel>
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="toolsVm:RenderGraphHeapBlockRow">
+                    <Grid ColumnDefinitions="60,180,85,115,*">
+                      <TextBlock Grid.Column="0" Text="{Binding BlockIndexText}" FontFamily="Consolas, Monospace" FontSize="11.5" Foreground="#E6EDF3" VerticalAlignment="Center" />
+                      <TextBlock Grid.Column="1" Text="{Binding OffsetText}" FontFamily="Consolas, Monospace" FontSize="11.5" Foreground="#C9D1D9" VerticalAlignment="Center" />
+                      <TextBlock Grid.Column="2" Text="{Binding SizeText}" FontFamily="Consolas, Monospace" FontSize="11.5" FontWeight="SemiBold" Foreground="#E6EDF3" VerticalAlignment="Center" />
+                      <Border Grid.Column="3" HorizontalAlignment="Left" Background="{Binding StatusBackground}" CornerRadius="3" Padding="6,2" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding StatusLabel}" FontSize="10" FontWeight="Bold" Foreground="{Binding StatusForeground}" />
+                      </Border>
+                      <TextBlock Grid.Column="4" Text="{Binding OccupantsSummary}" FontSize="11.5" Foreground="#C9D1D9" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                    </Grid>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </Grid>
+          </Border>
+        </Grid>
+
+        <!-- Command Stream & Barriers View -->
+        <Grid RowDefinitions="Auto,*" IsVisible="{Binding IsCommandStreamView}" Background="#14171D">
+          <Border Grid.Row="0" Background="#1C2028" BorderBrush="#2E3440" BorderThickness="0,0,0,1" Padding="10,6">
+            <Grid ColumnDefinitions="70,190,*">
+              <TextBlock Grid.Column="0" Text="Inst" FontSize="11" FontWeight="Bold" Foreground="#8B949E" />
+              <TextBlock Grid.Column="1" Text="Op / Barrier" FontSize="11" FontWeight="Bold" Foreground="#8B949E" />
+              <TextBlock Grid.Column="2" Text="Details" FontSize="11" FontWeight="Bold" Foreground="#8B949E" />
+            </Grid>
+          </Border>
+          <ListBox Grid.Row="1" ItemsSource="{Binding VisibleCommands}" Background="Transparent" BorderThickness="0">
+            <ListBox.ItemsPanel>
+              <ItemsPanelTemplate>
+                <VirtualizingStackPanel />
+              </ItemsPanelTemplate>
+            </ListBox.ItemsPanel>
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="toolsVm:RenderGraphCommandRow">
+                <Grid ColumnDefinitions="70,190,*">
+                  <TextBlock Grid.Column="0" Text="{Binding InstructionIndexText}" FontFamily="Consolas, Monospace" FontSize="11.5" Foreground="#8B949E" VerticalAlignment="Center" />
+                  <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="{Binding IndentMargin}" VerticalAlignment="Center">
+                    <Button Width="18" Height="18" MinWidth="0" MinHeight="0" Padding="0"
+                            HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                            Background="Transparent" BorderThickness="0"
+                            IsVisible="{Binding HasChildren}" Click="OnCommandExpandClick">
+                      <TextBlock Text="{Binding ExpanderGlyph}" FontSize="10" Foreground="#9AA4B2"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" />
+                    </Button>
+                    <Border Width="18" IsVisible="{Binding !HasChildren}" />
+                    <TextBlock Text="{Binding Name}" FontSize="12" FontWeight="SemiBold" Foreground="#58A6FF" VerticalAlignment="Center" />
+                  </StackPanel>
+                  <TextBlock Grid.Column="2" Text="{Binding Action}" FontFamily="Consolas, Monospace" FontSize="11.5" Foreground="#E6EDF3" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                </Grid>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </Grid>
+      </Grid>
+
+      <GridSplitter Grid.Column="1" Width="4" Background="#252A33" ResizeDirection="Columns" IsVisible="{Binding IsInspectorOpen}" />
+
+      <!-- Collapsible Right Inspector Drawer -->
+      <Border Grid.Column="2" Width="340" Background="#181B20" BorderBrush="#2E3440" BorderThickness="1,0,0,0" IsVisible="{Binding IsInspectorOpen}">
+        <ScrollViewer>
+          <StackPanel Margin="12" Spacing="12">
+            <StackPanel Spacing="2">
+              <TextBlock Text="{Binding InspectorTitle}" FontSize="14" FontWeight="Bold" Foreground="#58A6FF" TextWrapping="Wrap" />
+              <TextBlock Text="{Binding InspectorSubtitle}" FontSize="11.5" Foreground="#8B949E" TextWrapping="Wrap" />
+            </StackPanel>
+
+            <Border Background="#20242C" BorderBrush="#2E3440" BorderThickness="1" CornerRadius="6" Padding="10">
+              <ItemsControl ItemsSource="{Binding InspectorFields}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="toolsVm:InspectorFieldItem">
+                    <Grid ColumnDefinitions="115,*" Margin="0,3">
+                      <TextBlock Grid.Column="0" Text="{Binding Label}" FontSize="11.5" Foreground="#8B949E" VerticalAlignment="Top" />
+                      <TextBlock Grid.Column="1" Text="{Binding Value}" FontSize="11.5" FontWeight="SemiBold" Foreground="{Binding ValueBrush}" TextWrapping="Wrap" />
+                    </Grid>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </Border>
+
+            <StackPanel Spacing="6">
+              <TextBlock Text="Related Items &amp; Navigation" FontSize="11.5" FontWeight="Bold" Foreground="#8B949E" />
+              <ItemsControl ItemsSource="{Binding InspectorLinks}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="toolsVm:InspectorLinkItem">
+                    <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Margin="0,2" Padding="8,5" Background="#20242C" BorderBrush="#2E3440" BorderThickness="1" Click="OnInspectorLinkClick">
+                      <DockPanel>
+                        <Border DockPanel.Dock="Right" Background="#282E3A" CornerRadius="3" Padding="5,1" Margin="6,0,0,0">
+                          <TextBlock Text="{Binding Badge}" FontSize="9.5" FontWeight="Bold" Foreground="#58A6FF" />
+                        </Border>
+                        <TextBlock Text="{Binding Label}" FontSize="11.5" Foreground="#E6EDF3" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                      </DockPanel>
+                    </Button>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
+      </Border>
+    </Grid>
+  </Grid>
+</UserControl>

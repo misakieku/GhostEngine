@@ -7,4 +7,11 @@ public enum ProfilerPacketType : byte
     FrameData = 3,
     SessionEnd = 4,
     ScopeSlices = 5,
+    RenderGraphDump = 6,
+    RenderGraphRegistry = 7,
+}
+
+public enum ProfilerCommandType : byte
+{
+    RequestRenderGraphCapture = 1,
 }

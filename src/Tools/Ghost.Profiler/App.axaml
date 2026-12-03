@@ -2,6 +2,9 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="Ghost.Profiler.App"
              RequestedThemeVariant="Dark">
+  <Application.Resources>
+    <FontFamily x:Key="NerdIconFont">avares://Ghost.Profiler/Resources/Fonts/JetBrainsMonoNerdFontMono-Regular.ttf#JetBrainsMono NFM</FontFamily>
+  </Application.Resources>
   <Application.Styles>
     <FluentTheme />
     <Style Selector="Button">
