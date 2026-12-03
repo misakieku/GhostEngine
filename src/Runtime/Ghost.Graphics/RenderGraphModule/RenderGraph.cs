@@ -1,5 +1,6 @@
 using Ghost.Core;
 using Ghost.Core.Graphics;
+using Ghost.Core.Profiling;
 using Ghost.Graphics.FrameScheduling;
 using Ghost.Graphics.RHI;
 using Ghost.Graphics.Services;
@@ -40,6 +41,10 @@ public readonly struct RGExecution
 /// </summary>
 public sealed class RenderGraph : IDisposable
 {
+    private static int s_nextId;
+    private static readonly Lock s_registryLock = new();
+    private static RenderGraph[] s_activeGraphs = Array.Empty<RenderGraph>();
+
     private readonly IResourceDatabase _resourceDatabase;
     private readonly ResourceManager _resourceManager;
 
@@ -55,11 +60,19 @@ public sealed class RenderGraph : IDisposable
 
     private readonly RenderGraphBlackboard _blackboard;
     private readonly RenderGraphBuilder _builder;
+    private bool _disposed;
 
+    public static IReadOnlyList<RenderGraph> ActiveGraphs => s_activeGraphs;
+
+    public int Id { get; }
+    public string Name { get; }
     public RenderGraphBlackboard Blackboard => _blackboard;
 
-    public RenderGraph(IResourceDatabase resourceDatabase, IResourceAllocator resourceAllocator, IPipelineLibrary pipelineLibrary, ResourceManager resourceManager, ShaderLibrary shaderLibrary)
+    public RenderGraph(IResourceDatabase resourceDatabase, IResourceAllocator resourceAllocator, IPipelineLibrary pipelineLibrary, ResourceManager resourceManager, ShaderLibrary shaderLibrary, string? name = null)
     {
+        Id = Interlocked.Increment(ref s_nextId);
+        Name = string.IsNullOrWhiteSpace(name) ? $"RenderGraph #{Id}" : name;
+
         _resourceDatabase = resourceDatabase;
         _resourceManager = resourceManager;
 
@@ -75,6 +88,9 @@ public sealed class RenderGraph : IDisposable
 
         _blackboard = new RenderGraphBlackboard();
         _builder = new RenderGraphBuilder(_resourceRegistry, _blackboard);
+
+        RegisterActiveGraph(this);
+        EngineProfiler.RegisterRenderGraph(Id, Name);
     }
 
     /// <summary>
@@ -356,9 +372,15 @@ public sealed class RenderGraph : IDisposable
             }
         }
 
-        var dump = flags.HasFlag(RGFlags.GenerateDump)
+        var profilerCapture = EngineProfiler.TryConsumeRenderGraphCapture(Id);
+        var dump = flags.HasFlag(RGFlags.GenerateDump) || profilerCapture
             ? RenderGraphDump.Create(_resourceRegistry, _passes, in graph, viewport)
             : null;
+
+        if (profilerCapture && dump != null)
+        {
+            EngineProfiler.SubmitRenderGraphSnapshot(dump.ToSnapshot(Id, Name, EngineProfiler.ActiveLogicalFrameIndex));
+        }
 
         return new RGExecution
         {
@@ -378,8 +400,57 @@ public sealed class RenderGraph : IDisposable
         _context.SetViewData(viewBuffer);
     }
 
+    private static void RegisterActiveGraph(RenderGraph graph)
+    {
+        lock (s_registryLock)
+        {
+            var next = new RenderGraph[s_activeGraphs.Length + 1];
+            Array.Copy(s_activeGraphs, next, s_activeGraphs.Length);
+            next[^1] = graph;
+            s_activeGraphs = next;
+        }
+    }
+
+    private static void UnregisterActiveGraph(RenderGraph graph)
+    {
+        lock (s_registryLock)
+        {
+            var idx = Array.IndexOf(s_activeGraphs, graph);
+            if (idx < 0)
+            {
+                return;
+            }
+
+            if (s_activeGraphs.Length == 1)
+            {
+                s_activeGraphs = Array.Empty<RenderGraph>();
+                return;
+            }
+
+            var next = new RenderGraph[s_activeGraphs.Length - 1];
+            if (idx > 0)
+            {
+                Array.Copy(s_activeGraphs, 0, next, 0, idx);
+            }
+            if (idx < s_activeGraphs.Length - 1)
+            {
+                Array.Copy(s_activeGraphs, idx + 1, next, idx, s_activeGraphs.Length - idx - 1);
+            }
+            s_activeGraphs = next;
+        }
+    }
+
     public void Dispose()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        UnregisterActiveGraph(this);
+        EngineProfiler.UnregisterRenderGraph(Id);
+
         _executor.Dispose();
         _compiler.Dispose();
         _context.Dispose();

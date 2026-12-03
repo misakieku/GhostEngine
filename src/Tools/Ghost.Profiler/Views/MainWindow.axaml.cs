@@ -1,13 +1,46 @@
 using Avalonia.Controls;
-using Avalonia.Input;
+using Avalonia.Controls.Templates;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using Ghost.Profiler.ViewModels;
+using Ghost.Profiler.ViewModels.Tools;
+using Ghost.Profiler.Views.Dialogs;
+using Ghost.Profiler.Views.Tools;
 
 namespace Ghost.Profiler.Views;
 
 public sealed partial class MainWindow : Window
 {
+    private sealed class CachedToolTemplate : IDataTemplate
+    {
+        private readonly Dictionary<IProfilerToolViewModel, Control> _cache = new();
+
+        public Control? Build(object? param)
+        {
+            if (param is not IProfilerToolViewModel vm)
+            {
+                return null;
+            }
+
+            if (_cache.TryGetValue(vm, out var existing))
+            {
+                return existing;
+            }
+
+            Control created = vm switch
+            {
+                FrameProfilerViewModel => new FrameProfilerView { DataContext = vm },
+                RenderGraphViewModel => new RenderGraphView { DataContext = vm },
+                _ => new TextBlock { Text = $"Unsupported tool: {vm.Title}" },
+            };
+
+            _cache[vm] = created;
+            return created;
+        }
+
+        public bool Match(object? data) => data is IProfilerToolViewModel;
+    }
+
     private readonly MainWindowViewModel _viewModel;
 
     public MainWindow()
@@ -21,32 +54,11 @@ public sealed partial class MainWindow : Window
 
         _viewModel = new MainWindowViewModel();
         DataContext = _viewModel;
-
-        TimelineControl.AttachSession(_viewModel.Session);
-
-        _viewModel.TimelineDataChanged += () => TimelineControl.NotifySessionUpdated();
-        _viewModel.FrameSelectionChanged += frameIndex => TimelineControl.SetSelectedFrame(frameIndex);
-        _viewModel.TreeSelectionChanged += node =>
-        {
-            var primary = node.TimelineRefs.Count > 0 ? node.TimelineRefs[0] : ((int, int)?)null;
-            TimelineControl.SetHighlightedScopes(node.TimelineRefs, primary);
-        };
-        _viewModel.ScrollToRowRequested += row => CallTreeList.ScrollIntoView(row);
-
-        TimelineControl.FrameSelected += frame => _viewModel.SelectFrame(frame);
-        TimelineControl.ScopeSelected += (trackIndex, scope) => _viewModel.SelectTimelineScope(trackIndex, scope);
-        TimelineControl.UserInteracted += () =>
-        {
-            if (!_viewModel.IsPaused && !TimelineControl.FollowLatest)
-            {
-                _viewModel.IsPaused = true;
-            }
-        };
+        ToolContentHost.ContentTemplate = new CachedToolTemplate();
 
         if (!string.IsNullOrEmpty(initialTraceFile))
         {
             _viewModel.LoadTraceFile(initialTraceFile);
-            TimelineControl.FitAll();
         }
     }
 
@@ -56,32 +68,9 @@ public sealed partial class MainWindow : Window
         base.OnClosed(e);
     }
 
-    private void OnPauseResumeClick(object? sender, RoutedEventArgs e)
-    {
-        _viewModel.IsPaused = !_viewModel.IsPaused;
-        if (!_viewModel.IsPaused)
-        {
-            TimelineControl.FollowLatest = true;
-        }
-    }
-
-    private void OnFollowLatestClick(object? sender, RoutedEventArgs e)
-    {
-        _viewModel.IsPaused = false;
-        TimelineControl.FollowLatest = true;
-        TimelineControl.NotifySessionUpdated();
-    }
-
-    private void OnFitAllClick(object? sender, RoutedEventArgs e)
-    {
-        TimelineControl.FollowLatest = false;
-        TimelineControl.FitAll();
-    }
-
     private void OnClearClick(object? sender, RoutedEventArgs e)
     {
         _viewModel.ClearSession();
-        TimelineControl.ResetView();
     }
 
     private async void OnOpenClick(object? sender, RoutedEventArgs e)
@@ -102,16 +91,28 @@ public sealed partial class MainWindow : Window
         if (files.Count > 0)
         {
             var path = files[0].TryGetLocalPath();
-            if (!string.IsNullOrEmpty(path) && _viewModel.LoadTraceFile(path))
+            if (!string.IsNullOrEmpty(path))
             {
-                TimelineControl.FollowLatest = false;
-                TimelineControl.FitAll();
+                _viewModel.LoadTraceFile(path);
             }
         }
     }
 
     private async void OnSaveClick(object? sender, RoutedEventArgs e)
     {
+        var (frameCount, trackCount, rgCount) = _viewModel.GetExportCounts();
+        if (frameCount == 0 && rgCount == 0)
+        {
+            return;
+        }
+
+        var dialog = new SaveGprofDialog(frameCount, trackCount, rgCount);
+        var sections = await dialog.ShowDialog<Core.GprofExportSections?>(this);
+        if (!sections.HasValue || sections.Value == Core.GprofExportSections.None)
+        {
+            return;
+        }
+
         var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
             Title = "Save GhostEngine Profiler Trace",
@@ -131,33 +132,8 @@ public sealed partial class MainWindow : Window
             var path = file.TryGetLocalPath();
             if (!string.IsNullOrEmpty(path))
             {
-                _viewModel.SaveTraceFile(path);
+                _viewModel.SaveTraceFile(path, sections.Value);
             }
         }
     }
-
-    private void OnRowToggleExpandClick(object? sender, RoutedEventArgs e)
-    {
-        if (sender is Button { DataContext: CallTreeRow row })
-        {
-            _viewModel.ToggleExpand(row);
-            e.Handled = true;
-        }
-    }
-
-    private void OnTreeRowDoubleTapped(object? sender, TappedEventArgs e)
-    {
-        if (_viewModel.SelectedRow is { } row && row.Node.EndTick > row.Node.StartTick)
-        {
-            TimelineControl.FocusRange(row.Node.StartTick, row.Node.EndTick);
-        }
-    }
-
-    private void OnSortNameClick(object? sender, RoutedEventArgs e) => _viewModel.ToggleSort(CallTreeSortColumn.Name);
-    private void OnSortTotalClick(object? sender, RoutedEventArgs e) => _viewModel.ToggleSort(CallTreeSortColumn.TotalMs);
-    private void OnSortSelfClick(object? sender, RoutedEventArgs e) => _viewModel.ToggleSort(CallTreeSortColumn.SelfMs);
-    private void OnSortCallsClick(object? sender, RoutedEventArgs e) => _viewModel.ToggleSort(CallTreeSortColumn.Calls);
-    private void OnSortAllocClick(object? sender, RoutedEventArgs e) => _viewModel.ToggleSort(CallTreeSortColumn.Alloc);
-    private void OnSortNativeAllocClick(object? sender, RoutedEventArgs e) => _viewModel.ToggleSort(CallTreeSortColumn.NativeAlloc);
-    private void OnSortPersistentAllocClick(object? sender, RoutedEventArgs e) => _viewModel.ToggleSort(CallTreeSortColumn.PersistentAlloc);
 }

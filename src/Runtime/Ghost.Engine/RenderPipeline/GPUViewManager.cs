@@ -106,7 +106,7 @@ public sealed class GPUViewContext : IDisposable
     internal void Active()
     {
         IsActive = true;
-        _renderGraph ??= new RenderGraph(_database, _allocator, _pipelineLibrary, _resourceManager, _shaderLibrary);
+        _renderGraph ??= new RenderGraph(_database, _allocator, _pipelineLibrary, _resourceManager, _shaderLibrary, $"View {ViewId}");
     }
 
     internal void ReleaseUnusedResource()
@@ -179,7 +179,7 @@ public sealed class GPUViewContext : IDisposable
             return;
         }
 
-        _renderGraph ??= new RenderGraph(_database, _allocator, _pipelineLibrary, _resourceManager, _shaderLibrary);
+        _renderGraph ??= new RenderGraph(_database, _allocator, _pipelineLibrary, _resourceManager, _shaderLibrary, $"View {ViewId}");
 
         if (_renderSize.x != renderSize.x || _renderSize.y != renderSize.y)
         {

@@ -1,0 +1,30 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="Ghost.Profiler.Views.Dialogs.SaveGprofDialog"
+        Title="Save .gprof Sections"
+        Width="400"
+        SizeToContent="Height"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="#181B20">
+  <Border Padding="16" BorderBrush="#2E3440" BorderThickness="1">
+    <StackPanel Spacing="12">
+      <TextBlock Text="Select Sections to Include" FontSize="15" FontWeight="SemiBold" Foreground="#F0F6FC" />
+      <TextBlock Text="Unchecked sections are omitted from the .gprof file so no space is wasted." FontSize="12" Foreground="#8B949E" TextWrapping="Wrap" />
+
+      <Border Background="#20242C" BorderBrush="#2E3440" BorderThickness="1" CornerRadius="6" Padding="12">
+        <StackPanel Spacing="10">
+          <CheckBox Name="TimelineCheckBox" FontSize="12.5" Foreground="#E6EDF3" />
+          <CheckBox Name="RenderGraphCheckBox" FontSize="12.5" Foreground="#E6EDF3" />
+        </StackPanel>
+      </Border>
+
+      <TextBlock Name="ValidationText" FontSize="11.5" Foreground="#F85149" IsVisible="False" />
+
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,4,0,0">
+        <Button Content="Cancel" Click="OnCancelClick" />
+        <Button Name="SaveButton" Content="Choose File..." Background="#1F6FEB" Foreground="White" Click="OnConfirmClick" />
+      </StackPanel>
+    </StackPanel>
+  </Border>
+</Window>

@@ -1,4 +1,5 @@
 using Ghost.Core;
+using Ghost.Core.Profiling;
 using Ghost.Core.Utilities;
 using Ghost.Graphics.RHI;
 using System.Text.Json;
@@ -786,6 +787,144 @@ public sealed class RenderGraphDump
     public IReadOnlyList<string> GetCommandString()
     {
         return CommandStream.Select(c => c.ToString()).ToArray();
+    }
+
+    public RenderGraphSnapshot ToSnapshot(int graphId, string graphName, ulong frameIndex)
+    {
+        var passes = new RenderGraphPassSnapshot[Passes.Count];
+        for (var i = 0; i < Passes.Count; i++)
+        {
+            var p = Passes[i];
+            passes[i] = new RenderGraphPassSnapshot
+            {
+                Index = p.Index,
+                NativePassIndex = p.NativePassIndex,
+                Name = p.Name,
+                Kind = (RGPassKind)p.Type,
+                IsCulled = p.IsCulled,
+                AsyncCompute = p.AsyncCompute,
+                AsyncRequested = p.AsyncRequested,
+                AllowAsyncComputeOverlap = p.AllowAsyncComputeOverlap,
+                EffectiveQueue = p.EffectiveQueue.HasValue ? (RGQueueKind)p.EffectiveQueue.Value : null,
+                QueueDecision = (RGQueueDecisionKind)p.QueueDecision,
+                SyncBoundaryBefore = ConvertSyncBoundary(p.SyncBoundaryBefore),
+                SyncBoundaryAfter = ConvertSyncBoundary(p.SyncBoundaryAfter),
+                ResourceReads = p.ResourceReads.ToArray(),
+                ResourceWrites = p.ResourceWrites.ToArray(),
+                ResourceCreates = p.ResourceCreates.ToArray(),
+            };
+        }
+
+        var resources = new RenderGraphResourceSnapshot[Resources.Count];
+        for (var i = 0; i < Resources.Count; i++)
+        {
+            var r = Resources[i];
+            var packedHandle = r.BackingResource.IsValid
+                ? (((ulong)(uint)r.BackingResource.Generation << 32) | (uint)r.BackingResource.ID)
+                : 0UL;
+            resources[i] = new RenderGraphResourceSnapshot
+            {
+                LogicalResourceId = r.LogicalResourceId,
+                BackingResourceHandle = packedHandle,
+                Name = r.Name,
+                Kind = (RGResourceKind)r.Type,
+                SizeInBytes = r.SizeInBytes,
+                IsImported = r.IsImported,
+                IsExtracted = r.IsExtracted,
+                HeapOffset = r.HeapOffset,
+                FirstUsePass = r.FirstUsePass,
+                LastUsePass = r.LastUsePass,
+                ScheduledFirstUseIndex = r.ScheduledFirstUseIndex,
+                ScheduledLastUseIndex = r.ScheduledLastUseIndex,
+                ProducerPasses = r.ProducerPass,
+                ConsumerPasses = r.ConsumerPasses,
+                AliasedWithResources = r.AliasedWithResources.ToArray(),
+            };
+        }
+
+        var blocks = new RenderGraphHeapBlockSnapshot[MemoryBlocks.Count];
+        for (var i = 0; i < MemoryBlocks.Count; i++)
+        {
+            var b = MemoryBlocks[i];
+            blocks[i] = new RenderGraphHeapBlockSnapshot
+            {
+                Offset = b.Offset,
+                Size = b.Size,
+                IsFree = b.IsFree,
+                AliasedLogicalResources = b.AliasedLogicalResources.ToArray(),
+            };
+        }
+
+        var commands = new RenderGraphCommandSnapshot[CommandStream.Count];
+        for (var i = 0; i < CommandStream.Count; i++)
+        {
+            commands[i] = ConvertCommand(CommandStream[i]);
+        }
+
+        return new RenderGraphSnapshot
+        {
+            GraphId = graphId,
+            GraphName = graphName,
+            FrameIndex = frameIndex,
+            CaptureTimestampUtcTicks = DateTime.UtcNow.Ticks,
+            GraphHash = GraphHash,
+            IsCacheHit = IsCacheHit,
+            ViewportWidth = Viewport.Size.x,
+            ViewportHeight = Viewport.Size.y,
+            ActualWidth = Viewport.ActualSize.x,
+            ActualHeight = Viewport.ActualSize.y,
+            TotalHeapSize = TotalHeapSize,
+            SizeWithoutAliasing = SizeWithoutAliasing,
+            Passes = passes,
+            Resources = resources,
+            MemoryBlocks = blocks,
+            CommandStream = commands,
+        };
+    }
+
+    private static RenderGraphSyncBoundarySnapshot? ConvertSyncBoundary(PassSyncBoundaryDumpInfo? src)
+    {
+        if (!src.HasValue)
+        {
+            return null;
+        }
+
+        var b = src.Value;
+        var producerQueues = new RGQueueKind[b.ProducerTypes.Length];
+        for (var i = 0; i < b.ProducerTypes.Length; i++)
+        {
+            producerQueues[i] = (RGQueueKind)b.ProducerTypes[i];
+        }
+
+        return new RenderGraphSyncBoundarySnapshot
+        {
+            SourceQueue = (RGQueueKind)b.SourceType,
+            DestinationQueue = (RGQueueKind)b.DestinationType,
+            ProducerCommandBufferIds = b.ProducerCommandBufferIds,
+            ProducerQueues = producerQueues,
+        };
+    }
+
+    private static RenderGraphCommandSnapshot ConvertCommand(CommandDumpInfo src)
+    {
+        RenderGraphCommandSnapshot[]? subCommands = null;
+        if (src.SubCommands != null && src.SubCommands.Count > 0)
+        {
+            subCommands = new RenderGraphCommandSnapshot[src.SubCommands.Count];
+            var idx = 0;
+            foreach (var sub in src.SubCommands)
+            {
+                subCommands[idx++] = ConvertCommand(sub);
+            }
+        }
+
+        return new RenderGraphCommandSnapshot
+        {
+            InstructionIndex = src.InstructionIndex,
+            Name = src.Name,
+            Action = src.Action,
+            SubCommands = subCommands,
+        };
     }
 
     public string ExportHtml()

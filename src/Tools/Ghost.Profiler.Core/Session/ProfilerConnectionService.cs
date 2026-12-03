@@ -1,4 +1,6 @@
+using Ghost.Core;
 using Ghost.Core.Profiling;
+using System.Buffers.Binary;
 using System.IO.Pipes;
 
 namespace Ghost.Profiler.Core;
@@ -13,12 +15,15 @@ public enum ProfilerConnectionState
 public sealed class ProfilerConnectionService : IDisposable
 {
     private readonly ProfilerTraceSession _session;
+    private readonly Lock _writeLock = new();
     private CancellationTokenSource? _cts;
     private Thread? _listenerThread;
+    private NamedPipeServerStream? _activeServer;
     private volatile bool _paused;
 
     public string PipeName { get; private set; } = ProfilerBinaryFormat.DEFAULT_PIPE_NAME;
     public ProfilerConnectionState State { get; private set; } = ProfilerConnectionState.Stopped;
+    public bool IsConnected => State == ProfilerConnectionState.Connected;
 
     public bool Paused
     {
@@ -28,10 +33,37 @@ public sealed class ProfilerConnectionService : IDisposable
 
     public event Action<ProfilerConnectionState>? StateChanged;
     public event Action? SessionUpdated;
+    public event Action? RenderGraphRegistryUpdated;
+    public event Action<RenderGraphSnapshot>? RenderGraphCaptured;
 
     public ProfilerConnectionService(ProfilerTraceSession session)
     {
         _session = session;
+    }
+
+    public Result RequestRenderGraphCapture(int targetGraphId = -1)
+    {
+        lock (_writeLock)
+        {
+            if (_activeServer == null || !_activeServer.IsConnected)
+            {
+                return Result.Failure("Profiler is not connected to an engine instance.");
+            }
+
+            try
+            {
+                Span<byte> packet = stackalloc byte[5];
+                packet[0] = (byte)ProfilerCommandType.RequestRenderGraphCapture;
+                BinaryPrimitives.WriteInt32LittleEndian(packet.Slice(1), targetGraphId);
+                _activeServer.Write(packet);
+                _activeServer.Flush();
+                return Result.Success();
+            }
+            catch (Exception ex)
+            {
+                return Result.Failure($"Failed to send RenderGraph capture request: {ex.Message}");
+            }
+        }
     }
 
     public void StartListening(string pipeName = ProfilerBinaryFormat.DEFAULT_PIPE_NAME)
@@ -80,7 +112,7 @@ public sealed class ProfilerConnectionService : IDisposable
 
             try
             {
-                using var server = new NamedPipeServerStream(pipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+                using var server = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
                 server.WaitForConnectionAsync(ct).GetAwaiter().GetResult();
 
                 if (ct.IsCancellationRequested)
@@ -88,9 +120,20 @@ public sealed class ProfilerConnectionService : IDisposable
                     break;
                 }
 
+                lock (_writeLock)
+                {
+                    _activeServer = server;
+                }
+
                 SetState(ProfilerConnectionState.Connected);
 
-                _session.IngestStream(server, ct, () => SessionUpdated?.Invoke(), () => !_paused);
+                _session.IngestStream(
+                    server,
+                    ct,
+                    () => SessionUpdated?.Invoke(),
+                    () => !_paused,
+                    () => RenderGraphRegistryUpdated?.Invoke(),
+                    snapshot => RenderGraphCaptured?.Invoke(snapshot));
 
                 SessionUpdated?.Invoke();
             }
@@ -103,6 +146,13 @@ public sealed class ProfilerConnectionService : IDisposable
                 if (!ct.IsCancellationRequested)
                 {
                     Thread.Sleep(150);
+                }
+            }
+            finally
+            {
+                lock (_writeLock)
+                {
+                    _activeServer = null;
                 }
             }
         }

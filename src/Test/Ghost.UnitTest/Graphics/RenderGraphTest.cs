@@ -1644,4 +1644,47 @@ public partial class RenderGraphTest
             Assert.AreEqual(persistentSlot.AsResource(), currentResF2.BackingResource, "Cache hit must preserve in-place backing resource.");
         }
     }
+
+    [TestMethod]
+    public void RenderGraph_ActiveRegistryAndCacheSafeDump_WorksCorrectly()
+    {
+        using var namedGraph = new RenderGraph(_resourceDatabase, _resourceAllocator, _pipelineLibrary, _resourceManager, _shaderLibrary, "NamedTestView");
+        Assert.IsGreaterThan(0, namedGraph.Id);
+        Assert.AreEqual("NamedTestView", namedGraph.Name);
+        Assert.IsTrue(RenderGraph.ActiveGraphs.Contains(namedGraph));
+
+        void BuildSimplePass(RenderGraph rg)
+        {
+            using var builder = rg.AddComputeRenderPass<DepthPassData>("SimplePass");
+            builder.AllowPassCulling(false);
+            var texDesc = RGTextureDesc.Absolute(64, 64, TextureFormat.R8G8B8A8_UNorm, usage: TextureUsage.UnorderedAccess);
+            var tex = builder.CreateTexture(in texDesc, "OutColor");
+            builder.UseTexture(tex, AccessFlags.Write);
+            builder.SetPassData(new DepthPassData { target = tex });
+            builder.SetRenderFunc<DepthPassData>(static (ref readonly data, ctx) => { });
+        }
+
+        var viewport = new ViewportState(64, 64, 64, 64);
+
+        namedGraph.BeginRecord();
+        BuildSimplePass(namedGraph);
+        var exec1 = namedGraph.CompileAndExecute(_executionContext, viewport, RGFlags.Default).GetValueOrThrow();
+        Assert.IsNull(exec1.Dump);
+
+        namedGraph.BeginRecord();
+        BuildSimplePass(namedGraph);
+        var exec2 = namedGraph.CompileAndExecute(_executionContext, viewport, RGFlags.GenerateDump).GetValueOrThrow();
+        Assert.IsNotNull(exec2.Dump);
+        Assert.IsTrue(exec2.Dump.IsCacheHit, "GenerateDump must not invalidate RenderGraphCompilationCache.");
+
+        var snapshot = exec2.Dump.ToSnapshot(namedGraph.Id, namedGraph.Name, 99UL);
+        Assert.AreEqual(namedGraph.Id, snapshot.GraphId);
+        Assert.AreEqual("NamedTestView", snapshot.GraphName);
+        Assert.AreEqual(99UL, snapshot.FrameIndex);
+        Assert.IsNotEmpty(snapshot.Passes);
+        Assert.IsNotEmpty(snapshot.Resources);
+
+        namedGraph.Dispose();
+        Assert.IsFalse(RenderGraph.ActiveGraphs.Contains(namedGraph));
+    }
 }

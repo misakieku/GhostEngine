@@ -83,7 +83,8 @@ internal sealed class RenderGraphCompilationCache : IDisposable
 
     public bool TryGetCached(ulong hash, RGFlags flags, [MaybeNullWhen(false)] out CachedCompilation result)
     {
-        if (_hasCachedData && _cachedHash == hash && _cachedFlags == flags)
+        var cacheFlags = flags & ~RGFlags.GenerateDump;
+        if (_hasCachedData && _cachedHash == hash && _cachedFlags == cacheFlags)
         {
             result = _cached;
             return true;
@@ -107,7 +108,7 @@ internal sealed class RenderGraphCompilationCache : IDisposable
         AllocationHandle allocationHandle)
     {
         _cachedHash = hash;
-        _cachedFlags = flags;
+        _cachedFlags = flags & ~RGFlags.GenerateDump;
         _hasCachedData = true;
         _cached.Dispose();
 

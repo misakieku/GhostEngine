@@ -115,7 +115,7 @@ internal static unsafe class RenderGraphHasher
         Span<byte> stackBuffer = stackalloc byte[STACK_BUFFER_SIZE];
         var writer = new StackHashWriter(hasher, stackBuffer);
 
-        writer.Write((int)flags);
+        writer.Write((int)(flags & ~RGFlags.GenerateDump));
 
         // Hash resource definitions
         writer.Write(resources.ResourceCount);
