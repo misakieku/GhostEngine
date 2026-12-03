@@ -40,6 +40,8 @@ internal readonly struct RenderEngineDesc
 /// </summary>
 public sealed class RenderEngine : IDisposable
 {
+    public event Action<IRenderDevice, int, ulong>? FrameFlushed;
+
     private struct FrameResource : IDisposable
     {
         public required ManualResetEventSlim CpuReadyEvent
@@ -300,6 +302,7 @@ public sealed class RenderEngine : IDisposable
                 using (EngineProfiler.Scope("RenderThread.FlushAndPresent"))
                 {
                     frameResource.Completion = _frameScheduler.Flush();
+                    FrameFlushed?.Invoke(_graphicsEngine.Device, frameIndex, logicalFrameIndex);
 #if GHOST_ENABLE_PROFILING
                     if (EngineProfiler.Enabled)
                     {
@@ -596,6 +599,15 @@ public sealed class RenderEngine : IDisposable
         }
 
         return success;
+    }
+
+    /// <summary>
+    /// Non-destructively checks whether the frame slot for <paramref name="frameIndex"/> has finished on the render thread.
+    /// </summary>
+    public bool IsFrameSlotReady(int frameIndex)
+    {
+        var eventIndex = frameIndex % _frameResources.Length;
+        return _frameResources[eventIndex].GpuReadyEvent.IsSet;
     }
 
     public void WaitIdle()

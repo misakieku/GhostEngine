@@ -234,4 +234,16 @@ internal partial class EditorPickingPipelineResource : IPipelineResource
     [ResolveAsset("EngineResources/Shaders/MaterialPipeline/PickingResolvePixel")]
     public Handle<ComputeShader> pickingResolvePixelShader;
 }
+
+internal partial class EditorGizmoPipelineResource : IPipelineResource
+{
+    [ResolveAsset("EngineResources/Shaders/Editor/EditorGizmoGrid")]
+    public Handle<Shader> gridShader;
+
+    [ResolveAsset("EngineResources/Shaders/Editor/EditorGizmoLines")]
+    public Handle<Shader> linesShader;
+
+    [ResolveAsset("EngineResources/Shaders/Editor/EditorGizmoSolid")]
+    public Handle<Shader> solidShader;
+}
 #endif

@@ -11,6 +11,8 @@ namespace Ghost.Graphics.D3D12;
 
 internal unsafe class D3D12RenderDevice : D3D12Object<ID3D12Device14>, IRenderDevice
 {
+    public ulong AdapterLuid { get; }
+
     private UniquePtr<IDXGIFactory7> _dxgiFactory;
     private UniquePtr<IDXGIAdapter1> _adapter;
 
@@ -31,11 +33,14 @@ internal unsafe class D3D12RenderDevice : D3D12Object<ID3D12Device14>, IRenderDe
     public SharedPtr<ID3D12CommandQueue> NativeComputeQueue => _computeQueue.NativeObject;
     public SharedPtr<ID3D12CommandQueue> NativeCopyQueue => _copyQueue.NativeObject;
 
-    public D3D12RenderDevice()
-        : base(CreateDevice(out var dxgiFactory, out var adapter))
+    public D3D12RenderDevice() : this(null) { }
+
+    public D3D12RenderDevice(ulong? preferredAdapterLuid)
+        : base(CreateDevice(preferredAdapterLuid, out var dxgiFactory, out var adapter, out var luid))
     {
         _dxgiFactory.Attach(dxgiFactory);
         _adapter.Attach(adapter);
+        AdapterLuid = luid;
 
         _graphicsQueue = new D3D12CommandQueue(this, CommandQueueType.Graphics);
         _computeQueue = new D3D12CommandQueue(this, CommandQueueType.Compute);
@@ -44,55 +49,68 @@ internal unsafe class D3D12RenderDevice : D3D12Object<ID3D12Device14>, IRenderDe
         _deviceFeatureSupport = GetFeatureSupport();
     }
 
-    private static ID3D12Device14* CreateDevice(out IDXGIFactory7* dxgiFactory, out IDXGIAdapter1* adapter)
+    private static ID3D12Device14* CreateDevice(ulong? preferredAdapterLuid, out IDXGIFactory7* dxgiFactory, out IDXGIAdapter1* adapter, out ulong luid)
     {
-        adapter = default;
-
         IDXGIFactory7* pFactory = default;
 #if DEBUG
         ThrowIfFailed(CreateDXGIFactory2(DXGI_CREATE_FACTORY_DEBUG, __uuidof(pFactory), (void**)&pFactory));
 #else
         ThrowIfFailed(CreateDXGIFactory2(0, __uuidof(pFactory), (void**)&pFactory));
 #endif
-
         dxgiFactory = pFactory;
+        adapter = default;
+        luid = 0;
 
         ID3D12Device14* pDevice = default;
         IDXGIAdapter1* pAdapter = default;
 
-        for (uint adapterIndex = 0;
-            pFactory->EnumAdapterByGpuPreference(adapterIndex, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, __uuidof(pAdapter), (void**)&pAdapter).SUCCEEDED;
-            adapterIndex++)
+        if (preferredAdapterLuid.HasValue)
+        {
+            for (uint i = 0; pFactory->EnumAdapters1(i, &pAdapter).SUCCEEDED; i++)
+            {
+                DXGI_ADAPTER_DESC1 desc = default;
+                pAdapter->GetDesc1(&desc);
+                ulong packedLuid = ((ulong)(uint)desc.AdapterLuid.HighPart << 32) | (ulong)desc.AdapterLuid.LowPart;
+
+                if (packedLuid == preferredAdapterLuid.Value && (desc.Flags & (uint)DXGI_ADAPTER_FLAG_SOFTWARE) == 0)
+                {
+                    if (D3D12CreateDevice((IUnknown*)pAdapter, D3D_FEATURE_LEVEL_12_0, __uuidof(pDevice), (void**)&pDevice).SUCCEEDED)
+                    {
+                        adapter = pAdapter;
+                        luid = packedLuid;
+                        return pDevice;
+                    }
+                    else
+                    {
+                        Logger.Warning($"Failed to create device on preferred adapter 0x{packedLuid:X16}.");
+                    }
+                }
+                pAdapter->Release();
+            }
+            Logger.Warning($"Preferred adapter 0x{preferredAdapterLuid.Value:X16} not found or invalid; falling back to high-performance adapter.");
+        }
+
+        for (uint i = 0;
+            pFactory->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, __uuidof(pAdapter), (void**)&pAdapter).SUCCEEDED;
+            i++)
         {
             DXGI_ADAPTER_DESC1 desc = default;
             pAdapter->GetDesc1(&desc);
-            Logger.Debug($"Found adapter: {new string((char*)&desc.Description)}");
-
-            // Don't select the Basic Render Driver adapter.
-            if ((desc.Flags & (uint)DXGI_ADAPTER_FLAG_SOFTWARE) != 0)
+            
+            if ((desc.Flags & (uint)DXGI_ADAPTER_FLAG_SOFTWARE) == 0)
             {
-                goto NEXT_ITERATION;
+                if (D3D12CreateDevice((IUnknown*)pAdapter, D3D_FEATURE_LEVEL_12_0, __uuidof(pDevice), (void**)&pDevice).SUCCEEDED)
+                {
+                    adapter = pAdapter;
+                    luid = ((ulong)(uint)desc.AdapterLuid.HighPart << 32) | (ulong)desc.AdapterLuid.LowPart;
+                    return pDevice;
+                }
             }
-
-            if (D3D12CreateDevice((IUnknown*)pAdapter, D3D_FEATURE_LEVEL_12_0, __uuidof(pDevice), (void**)&pDevice).SUCCEEDED)
-            {
-                adapter = pAdapter;
-                Logger.Debug($"Selected D3D12 adapter: {new string((char*)&desc.Description)}");
-                break;
-            }
-
-        NEXT_ITERATION:
             pAdapter->Release();
         }
 
-        if (pDevice == null)
-        {
-            pAdapter->Release(); // Dispose the last adapter we tried.
-            pFactory->Release(); // Dispose the factory before throwing.
-            throw new PlatformNotSupportedException("Cannot create ID3D12Device with feature level 12.0");
-        }
-
-        return pDevice;
+        pFactory->Release();
+        throw new PlatformNotSupportedException("Cannot create ID3D12Device with feature level 12.0");
     }
 
     private DeviceFetureSupport GetFeatureSupport()

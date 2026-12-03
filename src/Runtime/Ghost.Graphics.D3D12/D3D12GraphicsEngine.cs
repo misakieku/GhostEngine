@@ -53,7 +53,7 @@ internal sealed class D3D12GraphicsEngine : IGraphicsEngine
         _desc = desc;
 
         _debugLayer = enableDebugLayer ? new D3D12DebugLayer() : null;
-        _device = new D3D12RenderDevice();
+        _device = new D3D12RenderDevice(desc.PreferredAdapterLuid);
         _descriptorAllocator = new D3D12DescriptorAllocator(_device);
 
         _resourceDatabase = new D3D12ResourceDatabase(_device, _descriptorAllocator);
@@ -116,6 +116,22 @@ internal sealed class D3D12GraphicsEngine : IGraphicsEngine
     {
         Logger.DebugAssert(!_disposed);
         return new D3D12Fence(_device, initialValue);
+    }
+
+    public IFence CreateSharedFence(ulong initialValue, out nint sharedNtHandle)
+    {
+        Logger.DebugAssert(!_disposed);
+        var fence = new D3D12Fence(_device, initialValue, shared: true);
+        try
+        {
+            sharedNtHandle = fence.ExportSharedHandle(_device);
+            return fence;
+        }
+        catch
+        {
+            fence.Dispose();
+            throw;
+        }
     }
 
     public IGpuQueryHeap CreateTimestampQueryHeap(uint count)

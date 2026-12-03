@@ -10,7 +10,7 @@ GhostEngine is a C# game engine targeting .NET 11 / Windows, built around:
 
 - **ECS runtime** (`Ghost.Entities`, `Ghost.Core`) — high-performance, AOT-compatible
 - **Graphics** (`Ghost.Graphics`, `Ghost.Graphics.RHI`, `Ghost.Graphics.D3D12`) — D3D12 RHI
-- **Editor** (`Ghost.AssetForge.Core`, `Ghost.DSL`)
+- **Editor** (`Ghost.AssetForge.Core`, `Ghost.DSL`, `Ghost.Studio`)
 - **Third-party bindings** (`Ghost.FMOD`, `Ghost.MeshOptimizer`, `Ghost.Nvtt`, `Ghost.Ufbx`, `Ghost.DXC`, `Ghost.StbI`)
 - **Tools** (`Ghost.NativeWrapperGen`, `Ghost.ShaderMetadataTool`, `Ghost.AssetForge.CLI`)
 
@@ -267,6 +267,7 @@ src/
   Editor/
     Ghost.AssetForge.Core/      # Editor services, asset baking pipeline
     Ghost.DSL/                  # Shader DSL compiler (ANTLR4 grammar in Grammar/*.g4)
+    Ghost.Studio/               # Avalonia-based Editor shell
   ThirdParty/                   # Native binding wrappers
     Ghost.DXC/                  # DirectXCompiler binding (dxcompiler.dll, dxil.dll)
     Ghost.FMOD/                 # FMOD audio binding (fmod.dll, fmodstudio.dll)

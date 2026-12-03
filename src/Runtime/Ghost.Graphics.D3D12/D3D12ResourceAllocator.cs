@@ -232,6 +232,49 @@ internal sealed unsafe partial class D3D12ResourceAllocator : IResourceAllocator
         return resource.AsTexture();
     }
 
+    public Handle<GPUTexture> CreateSharedTexture(scoped in TextureDesc desc, out nint sharedNtHandle, string? name = null, AdditionalTextureDesc additionalDesc = default)
+    {
+        Logger.DebugAssert(!_disposed);
+
+        CheckTexture2DSize(desc.Width, desc.Height);
+
+        var resourceDesc = desc.ToD3D12ResourceDesc1();
+
+        var allocationDesc = new D3D12MA_ALLOCATION_DESC
+        {
+            HeapType = D3D12_HEAP_TYPE_DEFAULT,
+            Flags = D3D12MA_ALLOCATION_FLAG_COMMITTED,
+            ExtraHeapFlags = D3D12_HEAP_FLAG_SHARED,
+        };
+
+        var pCastableFormats = stackalloc DXGI_FORMAT[additionalDesc.CastableFormat.Length];
+        for (var i = 0; i < additionalDesc.CastableFormat.Length; i++)
+        {
+            pCastableFormats[i] = additionalDesc.CastableFormat[i].ToDXGIFormat();
+        }
+
+        D3D12MA_Allocation* pAllocation = default;
+        var hr = CreateResource(&allocationDesc, &resourceDesc, D3D12_BARRIER_LAYOUT_COMMON, default, desc.ClearColor,
+            (uint)additionalDesc.CastableFormat.Length, pCastableFormats,
+            __uuidof(pAllocation), (void**)&pAllocation);
+        ThrowIfFailed(hr);
+
+        var pResource = pAllocation->GetResource();
+        var resourceDescriptor = D3D12Utility.CreateResourceDescriptor(_device, _descriptorAllocator, ResourceDesc.Texture(desc), pResource, viewCreationFlags: additionalDesc.ViewCreationFlags);
+        var resource = _resourceDatabase.AddAllocation(pAllocation, resourceDescriptor, ResourceDesc.Texture(desc), name);
+
+        void* rawHandle = null;
+        var shareHr = _device.NativeObject.Get()->CreateSharedHandle((ID3D12DeviceChild*)pResource, null, 0x10000000u, null, &rawHandle);
+        if (shareHr.FAILED)
+        {
+            _resourceDatabase.ReleaseResourceImmediately(resource);
+            ThrowIfFailed(shareHr);
+        }
+
+        sharedNtHandle = (nint)rawHandle;
+        return resource.AsTexture();
+    }
+
     public Handle<GPUBuffer> CreateBuffer(scoped in BufferDesc desc, string? name = null, CreationOptions options = default)
     {
         Logger.DebugAssert(!_disposed);

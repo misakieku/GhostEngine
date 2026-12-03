@@ -827,7 +827,10 @@ internal unsafe class D3D12ResourceDatabase : IResourceDatabase
         foreach (ref var record in _resources)
         {
 #if DEBUG
-            Logger.Debug($"[Resource Leak] Resource 0x{(nint)record.ResourcePtr.Get():X} is being released without proper disposal. This may indicate a resource leak.");
+            var leakDesc = record.desc.Type == ResourceType.Texture
+                ? $"Texture {record.desc.TextureDescriptor.Width}x{record.desc.TextureDescriptor.Height} {record.desc.TextureDescriptor.Format}"
+                : $"Buffer {record.desc.BufferDescriptor.Size}B";
+            Logger.Debug($"[Resource Leak] Resource 0x{(nint)record.ResourcePtr.Get():X} ({leakDesc}) is being released without proper disposal. This may indicate a resource leak.");
 #endif
             record.Release(_descriptorAllocator);
         }

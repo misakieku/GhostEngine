@@ -99,6 +99,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         InitializeOit();
 #if GHOST_EDITOR
         InitializePicking(assetManager);
+        InitializeGizmos(assetManager);
 #endif
     }
 
@@ -502,8 +503,17 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             var post = AddPostProcessPass(renderGraph, ghostPayload, viewPort.Size, request.viewId, litColor, depthTexture, persistentViewStateBuffer);
 
             // Presentation
-            var blitDitherScale = request.swapChainIndex >= 0 ? 1.0f / 255.0f : 0.0f;
+            var needsDither = request.swapChainIndex >= 0
+                || renderView.ColorFormat is TextureFormat.B8G8R8A8_UNorm or TextureFormat.R8G8B8A8_UNorm or TextureFormat.R8G8B8A8_SRGB;
+            var blitDitherScale = needsDither ? 1.0f / 255.0f : 0.0f;
             renderGraph.AddBlitPass(post, colorTarget, _meshPipelineResource.blitShader, false, blitDitherScale);
+
+#if GHOST_EDITOR
+            if (ghostPayload.EnableGizmos)
+            {
+                AddEditorGizmosPasses(renderGraph, ctx, ghostPayload, colorTarget, depthTexture, viewPort.Size, in viewProjMatrix);
+            }
+#endif
 
             var result = renderGraph.CompileAndExecute(executionContext, viewPort, RGFlags.Default);
             if (result.IsFailure)
@@ -533,6 +543,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         DisposeOit();
 #if GHOST_EDITOR
         DisposePicking();
+        DisposeGizmos();
 #endif
 
         _gpuSceneResource.Dispose();
