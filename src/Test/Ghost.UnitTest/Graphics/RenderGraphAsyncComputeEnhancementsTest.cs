@@ -32,7 +32,7 @@ public partial class RenderGraphTest
         Assert.AreEqual(CommandQueueType.Compute, c2.EffectiveQueue);
         Assert.AreEqual(RGQueueDecision.AsyncComputeSelected, c2.QueueDecision);
 
-        var markers = dump.CommandStream.Where(line => line.Contains("CommandBufferSyncPoint")).ToList();
+        var markers = dump.GetCommandString().Where(line => line.Contains("CommandBufferSyncPoint")).ToList();
         Assert.HasCount(6, markers, "Two full fork-join compute regions must emit 6 sync markers (3 per region).");
 
         // Region 1 markers
@@ -84,8 +84,8 @@ public partial class RenderGraphTest
         CollectionAssert.AreEqual(new[] { 1 }, j1.SyncBoundaryBefore.Value.ProducerCommandBufferIds);
         CollectionAssert.AreEqual(new[] { 3 }, j2.SyncBoundaryBefore.Value.ProducerCommandBufferIds);
 
-        var releases = dump.CommandStream.Where(line => line.Contains("QueueRelease", StringComparison.Ordinal)).ToList();
-        var acquires = dump.CommandStream.Where(line => line.Contains("QueueAcquire", StringComparison.Ordinal)).ToList();
+        var releases = dump.GetCommandString().Where(line => line.Contains("QueueRelease", StringComparison.Ordinal)).ToList();
+        var acquires = dump.GetCommandString().Where(line => line.Contains("QueueAcquire", StringComparison.Ordinal)).ToList();
         Assert.HasCount(4, releases);
         Assert.HasCount(4, acquires);
         Assert.AreEqual(2, GetDispatchCallCount());
@@ -147,7 +147,7 @@ public partial class RenderGraphTest
         Assert.AreEqual(CommandQueueType.Compute, computePass.EffectiveQueue);
         Assert.AreEqual(RGQueueDecision.AsyncComputeSelected, computePass.QueueDecision);
 
-        var executeLines = dump.CommandStream.Where(line => line.Contains("ExecutePass", StringComparison.Ordinal)).ToList();
+        var executeLines = dump.GetCommandString().Where(line => line.Contains("ExecutePass", StringComparison.Ordinal)).ToList();
         var idxIndependent = executeLines.FindIndex(line => line.Contains("DeferIndependent", StringComparison.Ordinal));
         var idxConsumer = executeLines.FindIndex(line => line.Contains("DeferConsumer", StringComparison.Ordinal));
         Assert.IsGreaterThanOrEqualTo(0, idxIndependent);
@@ -184,7 +184,7 @@ public partial class RenderGraphTest
         Assert.AreEqual(CommandQueueType.Graphics, independent.EffectiveQueue);
         Assert.AreEqual(CommandQueueType.Graphics, join.EffectiveQueue);
 
-        var markers = dump.CommandStream.Where(line => line.Contains("CommandBufferSyncPoint")).ToList();
+        var markers = dump.GetCommandString().Where(line => line.Contains("CommandBufferSyncPoint")).ToList();
         Assert.HasCount(3, markers);
         Assert.Contains("NextType: Compute", markers[0]);
         Assert.Contains("DependsOn: [none]", markers[0]);
@@ -221,7 +221,7 @@ public partial class RenderGraphTest
         Assert.AreEqual(CommandQueueType.Graphics, unsafePass.EffectiveQueue);
         Assert.IsTrue(unsafePass.AllowAsyncComputeOverlap);
 
-        var markers = dump.CommandStream.Where(line => line.Contains("CommandBufferSyncPoint")).ToList();
+        var markers = dump.GetCommandString().Where(line => line.Contains("CommandBufferSyncPoint")).ToList();
         Assert.HasCount(3, markers);
         Assert.Contains("NextType: Compute", markers[0]);
         Assert.Contains("NextType: Graphics", markers[1]);
@@ -258,7 +258,7 @@ public partial class RenderGraphTest
         Assert.IsNotNull(exec2.Dump);
         Assert.IsTrue(exec2.Dump.IsCacheHit);
         Assert.AreEqual(exec1.Dump.GraphHash, exec2.Dump.GraphHash);
-        Assert.IsTrue(exec1.Dump.CommandStream.SequenceEqual(exec2.Dump.CommandStream));
+        Assert.IsTrue(exec1.Dump.GetCommandString().SequenceEqual(exec2.Dump.GetCommandString()));
     }
 
     [TestMethod]

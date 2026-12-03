@@ -178,7 +178,7 @@ public partial class RenderGraphTest
         Assert.IsNotNull(cachedExecution.Dump);
 
         Assert.IsTrue(cachedExecution.Dump.IsCacheHit);
-        Assert.IsTrue(firstExecution.Dump.CommandStream.SequenceEqual(cachedExecution.Dump.CommandStream));
+        Assert.IsTrue(firstExecution.Dump.GetCommandString().SequenceEqual(cachedExecution.Dump.GetCommandString()));
         Assert.HasCount(firstSegmentCount, _graphicsEngine.AcquiredCommandBuffers);
         Assert.IsTrue(firstRequestedTypes.SequenceEqual(_graphicsEngine.RequestedCommandBufferTypes));
         Assert.IsTrue(_graphicsEngine.AcquiredCommandBuffers.All(commandBuffer => commandBuffer.Type == CommandBufferType.Graphics));

@@ -20,7 +20,6 @@ internal unsafe class MockingResourceDatabase : IResourceDatabase
     private readonly Dictionary<ulong, MockResourceRecord> _resources = new(128);
     private readonly Dictionary<Identifier<Sampler>, SamplerDesc> _samplers = new(128);
     private int _nextToken = 0;
-    private int _samplerToken = 0;
 
     private static ulong GetKey(Handle<GPUResource> handle) => ((ulong)handle.Generation << 32) | (uint)handle.ID;
 

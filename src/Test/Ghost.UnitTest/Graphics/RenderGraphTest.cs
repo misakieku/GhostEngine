@@ -317,7 +317,7 @@ public partial class RenderGraphTest
 
     private static int GetCommandBufferSegmentCount(RenderGraphDump dump)
     {
-        return dump.CommandStream.Count(line => line.Contains("CommandBufferSyncPoint", StringComparison.Ordinal)) + 1;
+        return dump.GetCommandString().Count(line => line.Contains("CommandBufferSyncPoint", StringComparison.Ordinal)) + 1;
     }
 
     private RenderGraphDump CompilePlannerDump()
@@ -367,8 +367,8 @@ public partial class RenderGraphTest
         var cullingPass = execution.Dump.Passes.First(p => p.Name == "Culling");
         Assert.IsFalse(cullingPass.AsyncRequested);
         Assert.AreEqual(CommandQueueType.Graphics, cullingPass.EffectiveQueue);
-        Assert.IsTrue(execution.Dump.CommandStream.Any(line => line.Contains("AsyncRequested: False, EffectiveQueue: Graphics")));
-        Assert.IsTrue(execution.Dump.CommandStream.Any(line => line.Contains("[Texture #") || line.Contains("[Buffer #")), "Barrier disassembly must include resource type and logical ID.");
+        Assert.IsTrue(execution.Dump.GetCommandString().Any(line => line.Contains("AsyncRequested: False, EffectiveQueue: Graphics")));
+        Assert.IsTrue(execution.Dump.GetCommandString().Any(line => line.Contains("[Texture #") || line.Contains("[Buffer #")), "Barrier disassembly must include resource type and logical ID.");
 
         // Verify the unused pass was culled and therefore has no effective execution queue.
         var unusedPass = execution.Dump.Passes.First(p => p.Name == "Unused");
@@ -410,7 +410,7 @@ public partial class RenderGraphTest
         // Hashes, command bytes, native-pass assignment, and transient placement must be identical.
         Assert.AreNotEqual(0UL, execFrame1.Dump.GraphHash, "The compiled graph hash must be present in diagnostics.");
         Assert.AreEqual(execFrame1.Dump.GraphHash, execFrame2.Dump.GraphHash, "Graph hashes across identical frames should match.");
-        Assert.IsTrue(execFrame1.Dump.CommandStream.SequenceEqual(execFrame2.Dump.CommandStream), "Cache hits must replay the exact compiled command stream.");
+        Assert.IsTrue(execFrame1.Dump.GetCommandString().SequenceEqual(execFrame2.Dump.GetCommandString()), "Cache hits must replay the exact compiled command stream.");
         Assert.IsTrue(
             execFrame1.Dump.Passes.Select(pass => pass.NativePassIndex).SequenceEqual(execFrame2.Dump.Passes.Select(pass => pass.NativePassIndex)),
             "Cache hits must preserve native-pass assignments.");
@@ -466,7 +466,7 @@ public partial class RenderGraphTest
         Assert.HasCount(2, freshPasses);
         Assert.AreNotEqual(-1, freshPasses[0].NativePassIndex);
         Assert.AreEqual(freshPasses[0].NativePassIndex, freshPasses[1].NativePassIndex, "Compatible raster passes must merge into one native pass.");
-        Assert.HasCount(1, freshExecution.Dump.CommandStream.Where(line => line.Contains("BeginNativePass", StringComparison.Ordinal)));
+        Assert.HasCount(1, freshExecution.Dump.GetCommandString().Where(line => line.Contains("BeginNativePass", StringComparison.Ordinal)));
 
         _renderGraph.BeginRecord();
 
@@ -476,7 +476,7 @@ public partial class RenderGraphTest
         Assert.IsTrue(cachedExecution.Dump.IsCacheHit);
         var cachedPasses = cachedExecution.Dump.Passes.Where(pass => pass.Name.StartsWith("MergedPass", StringComparison.Ordinal)).ToList();
         Assert.IsTrue(freshPasses.Select(pass => pass.NativePassIndex).SequenceEqual(cachedPasses.Select(pass => pass.NativePassIndex)));
-        Assert.IsTrue(freshExecution.Dump.CommandStream.SequenceEqual(cachedExecution.Dump.CommandStream));
+        Assert.IsTrue(freshExecution.Dump.GetCommandString().SequenceEqual(cachedExecution.Dump.GetCommandString()));
     }
 
     [TestMethod]
@@ -543,8 +543,8 @@ public partial class RenderGraphTest
         // Memory aliasing verification: Non-overlapping lifetimes can share the same heap offset!
         Assert.AreEqual(resA.HeapOffset, resB.HeapOffset, "TextureA and TextureB should alias the same heap offset.");
 
-        var aliasingLines = exec.Dump.CommandStream
-            .Where(line => line.Contains("Aliasing:", StringComparison.Ordinal) && line.Contains($"[Texture #{texB.Value}]", StringComparison.Ordinal))
+        var aliasingLines = exec.Dump.GetCommandString()
+            .Where(line => line.Contains("|Aliasing]", StringComparison.Ordinal) && line.Contains($"[Texture #{texB.Value}]", StringComparison.Ordinal))
             .ToList();
         Assert.HasCount(1, aliasingLines, "An aliased texture first use must serialize one final transition.");
         Assert.Contains($"TextureA [Texture #{texA.Value}] -> TextureB [Texture #{texB.Value}]", aliasingLines[0]);
@@ -620,8 +620,8 @@ public partial class RenderGraphTest
             var afterResource = execution.Dump.Resources.Single(resource => resource.LogicalResourceId == after.Value);
             Assert.AreEqual(beforeResource.HeapOffset, afterResource.HeapOffset, "The buffer lifetimes must share one heap offset for this test.");
 
-            var aliasingLines = execution.Dump.CommandStream
-                .Where(line => line.Contains("Aliasing:", StringComparison.Ordinal) && line.Contains($"[Buffer #{after.Value}]", StringComparison.Ordinal))
+            var aliasingLines = execution.Dump.GetCommandString()
+                .Where(line => line.Contains("|Aliasing]", StringComparison.Ordinal) && line.Contains($"[Buffer #{after.Value}]", StringComparison.Ordinal))
                 .ToList();
             Assert.HasCount(1, aliasingLines, "An aliased buffer first use must serialize one final transition.");
             Assert.Contains($"BufferAliasA [Buffer #{before.Value}] -> BufferAliasB [Buffer #{after.Value}]", aliasingLines[0]);
@@ -878,8 +878,10 @@ public partial class RenderGraphTest
 
         // Verify dump disassembly contains SplitBegin and SplitEnd
         Assert.IsNotNull(execution.Dump);
-        Assert.IsTrue(execution.Dump.CommandStream.Any(line => line.Contains("SplitBegin")), "Dump must show SplitBegin barrier.");
-        Assert.IsTrue(execution.Dump.CommandStream.Any(line => line.Contains("SplitEnd")), "Dump must show SplitEnd barrier.");
+
+        var commandStr = execution.Dump.GetCommandString();
+        Assert.IsTrue(commandStr.Any(line => line.Contains("SplitBegin")), "Dump must show SplitBegin barrier.");
+        Assert.IsTrue(commandStr.Any(line => line.Contains("SplitEnd")), "Dump must show SplitEnd barrier.");
     }
 
     [TestMethod]
@@ -1032,8 +1034,10 @@ public partial class RenderGraphTest
         Assert.AreEqual(BarrierLayout.ShaderResource, splitEnd.LayoutAfter);
 
         Assert.IsNotNull(execution.Dump);
-        Assert.IsTrue(execution.Dump.CommandStream.Any(line => line.Contains("SplitBegin")));
-        Assert.IsTrue(execution.Dump.CommandStream.Any(line => line.Contains("SplitEnd")));
+
+        var commandStr = execution.Dump.GetCommandString();
+        Assert.IsTrue(commandStr.Any(line => line.Contains("SplitBegin")));
+        Assert.IsTrue(commandStr.Any(line => line.Contains("SplitEnd")));
     }
 
     [TestMethod]
@@ -1053,7 +1057,7 @@ public partial class RenderGraphTest
         Assert.IsNotNull(execution.Dump);
 
         var resourceLabel = $"[Buffer #{readWriteBuffer.Value}]";
-        var barriers = execution.Dump.CommandStream.Where(line => line.Contains(resourceLabel)).ToList();
+        var barriers = execution.Dump.GetCommandString().Where(line => line.Contains(resourceLabel)).ToList();
         Assert.HasCount(1, barriers, "A pass must emit one transition per whole resource.");
         Assert.Contains("Access: UnorderedAccess", barriers[0]);
     }
@@ -1134,7 +1138,7 @@ public partial class RenderGraphTest
         Assert.HasCount(1, resource.ProducerPass, "Repeated random access must register one producer.");
 
         var resourceLabel = $"[Buffer #{randomAccessBuffer.Value}]";
-        Assert.HasCount(1, execution.Dump.CommandStream.Where(line => line.Contains(resourceLabel)), "Repeated random access must emit one explicit UAV declaration in Step 3.");
+        Assert.HasCount(1, execution.Dump.GetCommandString().Where(line => line.Contains(resourceLabel)), "Repeated random access must emit one explicit UAV declaration in Step 3.");
     }
 
     [TestMethod]
@@ -1161,7 +1165,7 @@ public partial class RenderGraphTest
         var execution = CompileAndExecute(new ViewportState(1920, 1080, 1920, 1080), RGFlags.GenerateDump).GetValueOrThrow();
         Assert.IsNotNull(execution.Dump);
 
-        var executionOrder = execution.Dump.CommandStream.Where(line => line.Contains("ExecutePass")).ToList();
+        var executionOrder = execution.Dump.GetCommandString().Where(line => line.Contains("ExecutePass")).ToList();
         Assert.HasCount(4, executionOrder);
         Assert.Contains("'WriteA'", executionOrder[0]);
         Assert.Contains("'ReadB'", executionOrder[1]);
@@ -1220,7 +1224,7 @@ public partial class RenderGraphTest
         Assert.IsNotNull(secondExecution.Dump);
         Assert.IsTrue(secondExecution.Dump.IsCacheHit);
         Assert.AreEqual(firstExecution.Dump.GraphHash, secondExecution.Dump.GraphHash);
-        Assert.IsTrue(firstExecution.Dump.CommandStream.SequenceEqual(secondExecution.Dump.CommandStream));
+        Assert.IsTrue(firstExecution.Dump.GetCommandString().SequenceEqual(secondExecution.Dump.GetCommandString()));
     }
 
 #if GHOST_UNITTEST
@@ -1259,14 +1263,15 @@ public partial class RenderGraphTest
         var exec = execResult.Value;
         Assert.IsNotNull(exec.Dump, "Execution dump should not be null.");
 
+        var commandStr = exec.Dump.GetCommandString();
         var asyncPass = exec.Dump.Passes.First(p => p.Name == "AsyncComputeCulling");
         Assert.IsTrue(asyncPass.AsyncCompute, "AsyncComputeCulling should retain the compatibility flag.");
         Assert.IsTrue(asyncPass.AsyncRequested, "AsyncComputeCulling should retain async scheduling intent.");
         Assert.AreEqual(CommandQueueType.Graphics, asyncPass.EffectiveQueue, "Async-eligible compute must execute on Graphics during containment.");
         Assert.AreEqual(1, GetDispatchCallCount(), "The compute callback must dispatch through the graphics command buffer.");
         Assert.IsEmpty(MockingCommandQueue.GlobalRecordedOps, "The contained render graph must not submit, signal, or wait on queues.");
-        Assert.IsTrue(exec.Dump.CommandStream.Any(line => line.Contains("AsyncComputeCulling") && line.Contains("AsyncRequested: True, EffectiveQueue: Graphics")));
-        var hasQueueOperation = exec.Dump.CommandStream.Any(line => line.Contains("SignalFence") || line.Contains("SubmitQueue") || line.Contains("GPUWait"));
+        Assert.IsTrue(commandStr.Any(line => line.Contains("AsyncComputeCulling") && line.Contains("AsyncRequested: True, EffectiveQueue: Graphics")));
+        var hasQueueOperation = commandStr.Any(line => line.Contains("SignalFence") || line.Contains("SubmitQueue") || line.Contains("GPUWait"));
         Assert.IsFalse(hasQueueOperation, "The command stream must not contain graph-owned queue synchronization.");
     }
 #endif
@@ -1335,7 +1340,7 @@ public partial class RenderGraphTest
         AddPlannerRasterPass("PlannerConsumer", computeOutput);
 
         var dump = CompilePlannerDump();
-        var markers = dump.CommandStream.Where(line => line.Contains("CommandBufferSyncPoint")).ToList();
+        var markers = dump.GetCommandString().Where(line => line.Contains("CommandBufferSyncPoint")).ToList();
         Assert.HasCount(3, markers);
         Assert.Contains("SourceType: Graphics, NextType: Compute", markers[0]);
         Assert.Contains("DependsOn: [0]", markers[0]);
@@ -1371,7 +1376,7 @@ public partial class RenderGraphTest
         AddPlannerRasterPass("SerialConsumer", computeOutput);
 
         var dump = CompilePlannerDump();
-        Assert.IsFalse(dump.CommandStream.Any(line => line.Contains("CommandBufferSyncPoint")));
+        Assert.IsFalse(dump.GetCommandString().Any(line => line.Contains("CommandBufferSyncPoint")));
 
         var compute = dump.Passes.Single(pass => pass.Name == "SerialCompute");
         Assert.AreEqual(CommandQueueType.Graphics, compute.EffectiveQueue);
@@ -1388,7 +1393,7 @@ public partial class RenderGraphTest
         AddPlannerRasterPass("GroupedConsumer", firstOutput, secondOutput);
 
         var dump = CompilePlannerDump();
-        Assert.HasCount(3, dump.CommandStream.Where(line => line.Contains("CommandBufferSyncPoint")));
+        Assert.HasCount(3, dump.GetCommandString().Where(line => line.Contains("CommandBufferSyncPoint")));
         Assert.AreEqual(CommandQueueType.Compute, dump.Passes.Single(pass => pass.Name == "GroupedComputeA").EffectiveQueue);
         Assert.AreEqual(CommandQueueType.Compute, dump.Passes.Single(pass => pass.Name == "GroupedComputeB").EffectiveQueue);
     }
@@ -1435,7 +1440,7 @@ public partial class RenderGraphTest
         var unsafeDump = CompilePlannerDump();
         Assert.AreEqual(CommandQueueType.Graphics, unsafeDump.Passes.Single(pass => pass.Name == "UnsafeCompute").EffectiveQueue);
         Assert.AreEqual(CommandQueueType.Graphics, unsafeDump.Passes.Single(pass => pass.Name == "UnsafeOverlap").EffectiveQueue);
-        Assert.IsFalse(unsafeDump.CommandStream.Any(line => line.Contains("CommandBufferSyncPoint")));
+        Assert.IsFalse(unsafeDump.GetCommandString().Any(line => line.Contains("CommandBufferSyncPoint")));
 
         _renderGraph.BeginRecord();
         var importedOutput = _renderGraph.ImportBuffer(_resourceAllocator.CreateBuffer(new BufferDesc { Size = 1024 }));
@@ -1456,7 +1461,7 @@ public partial class RenderGraphTest
         var sideEffectCompute = sideEffectDump.Passes.Single(pass => pass.Name == "SideEffectCompute");
         Assert.AreEqual(CommandQueueType.Graphics, sideEffectCompute.EffectiveQueue);
         Assert.AreEqual(RGQueueDecision.NoLegalOverlapWindow, sideEffectCompute.QueueDecision);
-        Assert.IsFalse(sideEffectDump.CommandStream.Any(line => line.Contains("CommandBufferSyncPoint")));
+        Assert.IsFalse(sideEffectDump.GetCommandString().Any(line => line.Contains("CommandBufferSyncPoint")));
     }
 
     [TestMethod]
@@ -1482,8 +1487,8 @@ public partial class RenderGraphTest
         var cachedDump = CompilePlannerDump();
         Assert.IsTrue(cachedDump.IsCacheHit);
         Assert.AreEqual(freshDump.GraphHash, cachedDump.GraphHash);
-        Assert.IsTrue(freshDump.CommandStream.SequenceEqual(cachedDump.CommandStream));
-        Assert.HasCount(3, cachedDump.CommandStream.Where(line => line.Contains("CommandBufferSyncPoint")));
+        Assert.IsTrue(freshDump.GetCommandString().SequenceEqual(cachedDump.GetCommandString()));
+        Assert.HasCount(3, cachedDump.GetCommandString().Where(line => line.Contains("CommandBufferSyncPoint")));
     }
 
     [TestMethod]

@@ -290,6 +290,7 @@ public sealed class RenderEngine : IDisposable
                 {
                     result = ExecutePostlude(frameResource, renderContext);
                 }
+
                 if (result.IsFailure)
                 {
                     StopRenderLoop(result);

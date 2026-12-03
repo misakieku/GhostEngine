@@ -9,7 +9,7 @@ namespace Ghost.Graphics.RenderGraphModule;
 /// <summary>
 /// Diagnostic description of one structural command-buffer boundary adjacent to a pass.
 /// </summary>
-public readonly struct PassSyncBoundaryDumpInfo
+public readonly record struct PassSyncBoundaryDumpInfo
 {
     /// <summary>Type of the command buffer that ends at the boundary.</summary>
     public CommandQueueType SourceType
@@ -36,7 +36,7 @@ public readonly struct PassSyncBoundaryDumpInfo
     }
 }
 
-public readonly struct HeapBlockDumpInfo
+public readonly record struct HeapBlockDumpInfo
 {
     public ulong Offset
     {
@@ -60,7 +60,7 @@ public readonly struct HeapBlockDumpInfo
     }
 }
 
-public readonly struct PassDumpInfo
+public readonly record struct PassDumpInfo
 {
     public int Index
     {
@@ -141,7 +141,7 @@ public readonly struct PassDumpInfo
     }
 }
 
-public readonly struct ResourceDumpInfo
+public readonly record struct ResourceDumpInfo
 {
     public int LogicalResourceId
     {
@@ -220,6 +220,37 @@ public readonly struct ResourceDumpInfo
     }
 }
 
+public readonly record struct CommandDumpInfo
+{
+    public required int InstructionIndex
+    {
+        get; init;
+    }
+
+    public required string Name
+    {
+        get; init;
+    }
+
+    public required string Action
+    {
+        get; init;
+    }
+
+    public IReadOnlyCollection<CommandDumpInfo>? SubCommands
+    {
+        get; init;
+    }
+
+    public override string ToString()
+    {
+        var subCmds = SubCommands != null && SubCommands.Count > 0
+            ? '\n' + string.Join("\n", SubCommands.Select(c => $"    {c}"))
+            : string.Empty;
+        return $"[{InstructionIndex:D4}|{Name}] {Action}{subCmds}";
+    }
+}
+
 public sealed class RenderGraphDump
 {
     public ulong GraphHash
@@ -248,37 +279,42 @@ public sealed class RenderGraphDump
         get; init;
     }
 
-    public List<HeapBlockDumpInfo> MemoryBlocks
+    public IReadOnlyList<CommandDumpInfo> CommandStream
     {
         get; init;
-    } = new();
+    } = Array.Empty<CommandDumpInfo>();
+
+    public IReadOnlyList<HeapBlockDumpInfo> MemoryBlocks
+    {
+        get; init;
+    } = Array.Empty<HeapBlockDumpInfo>();
 
     // Complete Pass List (with culling & merge info)
-    public List<PassDumpInfo> Passes
+    public IReadOnlyList<PassDumpInfo> Passes
     {
         get; init;
-    } = new();
-
-    // Disassembled Binary Command Stream
-    public List<string> CommandStream
-    {
-        get; init;
-    } = new();
+    } = Array.Empty<PassDumpInfo>();
 
     // Complete Resource List (with offsets & lifetimes)
-    public List<ResourceDumpInfo> Resources
+    public IReadOnlyList<ResourceDumpInfo> Resources
     {
         get; init;
-    } = new();
+    } = Array.Empty<ResourceDumpInfo>();
 
-    private static List<string> DisassembleCommandStream(RenderGraphResourceRegistry resourceRegistry, IReadOnlyList<RenderGraphPass> passes, ref SpanReader reader, ReadOnlySpan<NativeRenderPass> nativePasses, Dictionary<int, CommandQueueType> effectiveQueues, Dictionary<int, PassSyncBoundaryDumpInfo> syncBoundariesBefore, Dictionary<int, PassSyncBoundaryDumpInfo> syncBoundariesAfter)
+    private static List<CommandDumpInfo> DisassembleCommandStream(RenderGraphResourceRegistry resourceRegistry, IReadOnlyList<RenderGraphPass> passes, ref SpanReader reader, ReadOnlySpan<NativeRenderPass> nativePasses,
+        out Dictionary<int, CommandQueueType> effectiveQueues, out Dictionary<int, PassSyncBoundaryDumpInfo> syncBoundariesBefore, out Dictionary<int, PassSyncBoundaryDumpInfo> syncBoundariesAfter)
     {
-        var lines = new List<string>();
+        var commands = new List<CommandDumpInfo>();
         var commandBufferTypes = new List<CommandQueueType> { CommandQueueType.Graphics };
+
         var instIndex = 0;
         var lastPassIndex = -1;
-        PassSyncBoundaryDumpInfo? pendingBoundary = null;
         var effectiveQueue = CommandQueueType.Graphics;
+        PassSyncBoundaryDumpInfo? pendingBoundary = null;
+
+        effectiveQueues = new Dictionary<int, CommandQueueType>();
+        syncBoundariesBefore = new Dictionary<int, PassSyncBoundaryDumpInfo>();
+        syncBoundariesAfter = new Dictionary<int, PassSyncBoundaryDumpInfo>();
 
         while (reader.RemainingBytes > 0)
         {
@@ -288,8 +324,10 @@ public sealed class RenderGraphDump
             {
                 case RGExecutionOpType.IssueBarriers:
                 {
+                    var idx = instIndex++;
                     var count = reader.Read<int>();
-                    lines.Add($"[{instIndex++:D4}] IssueBarriers ({count} barriers)");
+                    var subCommands = new List<CommandDumpInfo>();
+
                     for (var i = 0; i < count; i++)
                     {
                         var barrier = reader.Read<CompiledBarrier>();
@@ -301,21 +339,30 @@ public sealed class RenderGraphDump
                         var targetStateLabel = $"Layout: {barrier.targetState.layout}, Access: {barrier.targetState.access}, Sync: {barrier.targetState.sync}";
                         if (barrier.flags.HasFlag(BarrierFlags.QueueRelease))
                         {
-                            lines.Add(
-                                $"       ├─ QueueRelease: {resourceLabel}, {barrier.sourceQueue} -> {barrier.destinationQueue}, " +
-                                $"Source: [{sourceStateLabel}], Handoff: [{handoffStateLabel}], Flags: {barrier.flags}");
+                            subCommands.Add(new CommandDumpInfo
+                            {
+                                InstructionIndex = idx,
+                                Name = "QueueRelease",
+                                Action = $"Resource: {resourceLabel}, {barrier.sourceQueue} -> {barrier.destinationQueue}, Source: [{sourceStateLabel}], Handoff: [{handoffStateLabel}], Flags: {barrier.flags}",
+                            });
                         }
                         else if (barrier.flags.HasFlag(BarrierFlags.QueueAcquire))
                         {
-                            lines.Add(
-                                $"       ├─ QueueAcquire: {resourceLabel}, {barrier.sourceQueue} -> {barrier.destinationQueue}, " +
-                                $"Handoff: [{handoffStateLabel}], Target: [{targetStateLabel}], Flags: {barrier.flags}");
+                            subCommands.Add(new CommandDumpInfo
+                            {
+                                InstructionIndex = idx,
+                                Name = "QueueAcquire",
+                                Action = $"Resource: {resourceLabel}, {barrier.sourceQueue} -> {barrier.destinationQueue}, Handoff: [{handoffStateLabel}], Target: [{targetStateLabel}], Flags: {barrier.flags}",
+                            });
                         }
                         else if (barrier.flags.HasFlag(BarrierFlags.AliasingFlush))
                         {
-                            lines.Add(
-                                $"       ├─ AliasingFlush: {resourceLabel}, Source: [{sourceStateLabel}], " +
-                                $"Target: [{targetStateLabel}], Flags: {barrier.flags}");
+                            subCommands.Add(new CommandDumpInfo
+                            {
+                                InstructionIndex = idx,
+                                Name = "AliasingFlush",
+                                Action = $"Resource: {resourceLabel}, Source: [{sourceStateLabel}], Target: [{targetStateLabel}], Flags: {barrier.flags}",
+                            });
                         }
                         else if (barrier.aliasingPredecessor.IsValid)
                         {
@@ -323,29 +370,54 @@ public sealed class RenderGraphDump
                             ref readonly var predecessor = ref resourceRegistry.GetResource(barrier.aliasingPredecessor);
                             var predName = resourceRegistry.GetResourceName(predecessorId);
                             var predecessorLabel = $"{predName} [{predecessor.type} #{predecessorId}]";
-                            lines.Add($"       ├─ Aliasing: {predecessorLabel} -> {resourceLabel} -> {targetStateLabel}, Flags: {barrier.flags}");
+                            subCommands.Add(new CommandDumpInfo
+                            {
+                                InstructionIndex = idx,
+                                Name = "Aliasing",
+                                Action = $"{predecessorLabel} -> {resourceLabel} -> {targetStateLabel}, Flags: {barrier.flags}",
+                            });
                         }
                         else if (barrier.flags.HasFlag(BarrierFlags.SplitBegin))
                         {
-                            lines.Add(
-                                $"       ├─ SplitBegin: {resourceLabel}, Layout: [{barrier.sourceState.layout} -> {barrier.targetState.layout}], " +
-                                $"Access: [{barrier.sourceState.access} -> {barrier.targetState.access}], " +
-                                $"Sync: [{barrier.sourceState.sync} -> Split], Flags: {barrier.flags}");
+                            subCommands.Add(new CommandDumpInfo
+                            {
+                                InstructionIndex = idx,
+                                Name = "SplitBegin",
+                                Action = $"Resource: {resourceLabel}, Layout: [{barrier.sourceState.layout} -> {barrier.targetState.layout}], " +
+                                         $"Access: [{barrier.sourceState.access} -> {barrier.targetState.access}], " +
+                                         $"Sync: [{barrier.sourceState.sync} -> Split], Flags: {barrier.flags}",
+                            });
                         }
                         else if (barrier.flags.HasFlag(BarrierFlags.SplitEnd))
                         {
-                            lines.Add(
-                                $"       ├─ SplitEnd: {resourceLabel}, Layout: [{barrier.sourceState.layout} -> {barrier.targetState.layout}], " +
-                                $"Access: [{barrier.sourceState.access} -> {barrier.targetState.access}], " +
-                                $"Sync: [Split -> {barrier.targetState.sync}], Flags: {barrier.flags}");
+                            subCommands.Add(new CommandDumpInfo
+                            {
+                                InstructionIndex = idx,
+                                Name = "SplitEnd",
+                                Action = $"Resource: {resourceLabel}, Layout: [{barrier.sourceState.layout} -> {barrier.targetState.layout}], " +
+                                         $"Access: [{barrier.sourceState.access} -> {barrier.targetState.access}], " +
+                                         $"Sync: [Split -> {barrier.targetState.sync}], Flags: {barrier.flags}",
+                            });
                         }
                         else
                         {
-                            lines.Add(
-                                $"       ├─ Transition: {resourceLabel}, Source: [{sourceStateLabel}], " +
-                                $"Target: [{targetStateLabel}], Flags: {barrier.flags}");
+                            subCommands.Add(new CommandDumpInfo
+                            {
+                                InstructionIndex = idx,
+                                Name = "Transition",
+                                Action = $"Resource: {resourceLabel}, Source: [{sourceStateLabel}], Target: [{targetStateLabel}], Flags: {barrier.flags}",
+                            });
                         }
                     }
+
+                    commands.Add(new CommandDumpInfo
+                    {
+                        InstructionIndex = idx,
+                        Name = "IssueBarriers",
+                        Action = $"Issue {count} barriers",
+                        SubCommands = subCommands
+                    });
+
                     break;
                 }
 
@@ -353,7 +425,12 @@ public sealed class RenderGraphDump
                 {
                     var nativePassIdx = reader.Read<int>();
                     var np = (nativePassIdx >= 0 && nativePassIdx < nativePasses.Length) ? nativePasses[nativePassIdx] : default;
-                    lines.Add($"[{instIndex++:D4}] BeginNativePass #{nativePassIdx} (ColorCount: {np.colorAttachmentCount}, HasDepth: {np.hasDepthAttachment})");
+                    commands.Add(new CommandDumpInfo
+                    {
+                        InstructionIndex = instIndex++,
+                        Name = "BeginNativePass",
+                        Action = $"Pass index {nativePassIdx} (ColorCount: {np.colorAttachmentCount}, HasDepth: {np.hasDepthAttachment})"
+                    });
                     break;
                 }
 
@@ -377,15 +454,25 @@ public sealed class RenderGraphDump
                     var queueDecision = isKnownPass
                         ? GetQueueDecision(passes[passIdx], effectiveQueue)
                         : RGQueueDecision.IneligiblePassType;
-                    lines.Add(
-                        $"[{instIndex++:D4}] ExecutePass #{passIdx} '{passName}' [{passType}] -> " +
-                        $"AsyncRequested: {asyncRequested}, EffectiveQueue: {effectiveQueue}, QueueDecision: {queueDecision}");
+
+                    commands.Add(new CommandDumpInfo
+                    {
+                        InstructionIndex = instIndex++,
+                        Name = "ExecutePass",
+                        Action = $"Pass index {passIdx} '{passName}' [{passType}] -> " +
+                                 $"AsyncRequested: {asyncRequested}, EffectiveQueue: {effectiveQueue}, QueueDecision: {queueDecision}"
+                    });
                     break;
                 }
 
                 case RGExecutionOpType.EndNativePass:
                 {
-                    lines.Add($"[{instIndex++:D4}] EndNativePass");
+                    commands.Add(new CommandDumpInfo
+                    {
+                        InstructionIndex = instIndex++,
+                        Name = "EndNativePass",
+                        Action = $"EndNativePass"
+                    });
                     break;
                 }
 
@@ -414,9 +501,13 @@ public sealed class RenderGraphDump
 
                     var deps = producerIds.Length > 0 ? string.Join(", ", producerIds) : "none";
                     var dependencyTypes = producerTypes.Length > 0 ? string.Join(", ", producerTypes) : "none";
-                    lines.Add(
-                        $"[{instIndex++:D4}] CommandBufferSyncPoint -> SourceType: {effectiveQueue}, NextType: {marker.nextCommandBufferType}, " +
-                        $"DependsOn: [{deps}], DependencyTypes: [{dependencyTypes}]");
+                    commands.Add(new CommandDumpInfo
+                    {
+                        InstructionIndex = instIndex++,
+                        Name = "CommandBufferSyncPoint",
+                        Action = $"SourceType: {effectiveQueue}, NextType: {marker.nextCommandBufferType}, " +
+                                 $"DependsOn: [{deps}], DependencyTypes: [{dependencyTypes}]"
+                    });
                     effectiveQueue = marker.nextCommandBufferType;
                     commandBufferTypes.Add(effectiveQueue);
                     break;
@@ -424,7 +515,7 @@ public sealed class RenderGraphDump
             }
         }
 
-        return lines;
+        return commands;
     }
 
     private static RGQueueDecision GetQueueDecision(RenderGraphPass pass, CommandQueueType? effectiveQueue)
@@ -449,28 +540,9 @@ public sealed class RenderGraphDump
             : RGQueueDecision.NoLegalOverlapWindow;
     }
 
-    internal static RenderGraphDump Create(RenderGraphResourceRegistry resourceRegistry, IReadOnlyList<RenderGraphPass> passes, scoped in CompiledGraph graph, ViewportState viewport)
+    private static List<HeapBlockDumpInfo> CollectHeapBlocks(in CompiledGraph graph, ulong totalHeapSize)
     {
-        var sizeWithoutAliasing = 0UL;
-        for (var i = 0; i < graph.placedResources.Length; i++)
-        {
-            sizeWithoutAliasing += graph.placedResources[i].sizeInBytes;
-        }
-
-        var dump = new RenderGraphDump
-        {
-            GraphHash = graph.graphHash,
-            TotalHeapSize = graph.totalHeapSize,
-            SizeWithoutAliasing = sizeWithoutAliasing,
-            IsCacheHit = graph.cacheHit,
-            Viewport = viewport
-        };
-
-        var effectiveQueues = new Dictionary<int, CommandQueueType>();
-        var syncBoundariesBefore = new Dictionary<int, PassSyncBoundaryDumpInfo>();
-        var syncBoundariesAfter = new Dictionary<int, PassSyncBoundaryDumpInfo>();
-        var reader = new SpanReader(graph.commandStream.AsSpan());
-        dump.CommandStream.AddRange(DisassembleCommandStream(resourceRegistry, passes, ref reader, graph.nativePasses, effectiveQueues, syncBoundariesBefore, syncBoundariesAfter));
+        var dump = new List<HeapBlockDumpInfo>();
 
         // Collect Memory Placement Blocks (Heap Blocks), merging overlapping sub-range allocations
         var sortedPlaced = graph.placedResources.AsSpan().ToArray()
@@ -492,7 +564,7 @@ public sealed class RenderGraphDump
 
             if (blockOffset > currentOffset)
             {
-                dump.MemoryBlocks.Add(new HeapBlockDumpInfo
+                dump.Add(new HeapBlockDumpInfo
                 {
                     Offset = currentOffset,
                     Size = blockOffset - currentOffset,
@@ -501,7 +573,7 @@ public sealed class RenderGraphDump
                 });
             }
 
-            dump.MemoryBlocks.Add(new HeapBlockDumpInfo
+            dump.Add(new HeapBlockDumpInfo
             {
                 Offset = blockOffset,
                 Size = blockEnd - blockOffset,
@@ -548,16 +620,24 @@ public sealed class RenderGraphDump
 
         FlushOpenBlock();
 
-        if (currentOffset < dump.TotalHeapSize)
+        if (currentOffset < totalHeapSize)
         {
-            dump.MemoryBlocks.Add(new HeapBlockDumpInfo
+            dump.Add(new HeapBlockDumpInfo
             {
                 Offset = currentOffset,
-                Size = dump.TotalHeapSize - currentOffset,
+                Size = totalHeapSize - currentOffset,
                 IsFree = true,
                 AliasedLogicalResources = new List<int>()
             });
         }
+
+        return dump;
+    }
+
+    private static List<PassDumpInfo> CollectPassInto(in CompiledGraph graph, IReadOnlyList<RenderGraphPass> passes, IReadOnlyDictionary<int, CommandQueueType> effectiveQueues,
+        IReadOnlyDictionary<int, PassSyncBoundaryDumpInfo> syncBoundariesBefore, IReadOnlyDictionary<int, PassSyncBoundaryDumpInfo> syncBoundariesAfter)
+    {
+        var dump = new List<PassDumpInfo>();
 
         // Collect Passes Info
         for (var i = 0; i < passes.Count; i++)
@@ -606,10 +686,16 @@ public sealed class RenderGraphDump
                     .Select(r => r.Value).ToList(),
             };
 
-            dump.Passes.Add(passInfo);
+            dump.Add(passInfo);
         }
 
-        // Collect Resource & Aliasing Info
+        return dump;
+    }
+
+    private static List<ResourceDumpInfo> CollectResources(in CompiledGraph graph, RenderGraphResourceRegistry resourceRegistry)
+    {
+        var dump = new List<ResourceDumpInfo>();
+
         for (var i = 0; i < resourceRegistry.ResourceCount; i++)
         {
             ref readonly var res = ref resourceRegistry.GetResourceByIndex(i);
@@ -661,10 +747,45 @@ public sealed class RenderGraphDump
                 AliasedWithResources = aliasedWith
             };
 
-            dump.Resources.Add(resInfo);
+            dump.Add(resInfo);
         }
 
         return dump;
+    }
+
+    internal static RenderGraphDump Create(RenderGraphResourceRegistry resourceRegistry, IReadOnlyList<RenderGraphPass> passes, scoped in CompiledGraph graph, ViewportState viewport)
+    {
+        var sizeWithoutAliasing = 0UL;
+        for (var i = 0; i < graph.placedResources.Length; i++)
+        {
+            sizeWithoutAliasing += graph.placedResources[i].sizeInBytes;
+        }
+
+        var reader = new SpanReader(graph.commandStream.AsSpan());
+        var commands = DisassembleCommandStream(resourceRegistry, passes, ref reader, graph.nativePasses,
+            out var effectiveQueues,
+            out var syncBoundariesBefore,
+            out var syncBoundariesAfter);
+
+        var dump = new RenderGraphDump
+        {
+            GraphHash = graph.graphHash,
+            TotalHeapSize = graph.totalHeapSize,
+            SizeWithoutAliasing = sizeWithoutAliasing,
+            IsCacheHit = graph.cacheHit,
+            CommandStream = commands,
+            MemoryBlocks = CollectHeapBlocks(graph, graph.totalHeapSize),
+            Passes = CollectPassInto(graph, passes, effectiveQueues, syncBoundariesBefore, syncBoundariesAfter),
+            Resources = CollectResources(graph, resourceRegistry),
+            Viewport = viewport
+        };
+
+        return dump;
+    }
+
+    public IReadOnlyList<string> GetCommandString()
+    {
+        return CommandStream.Select(c => c.ToString()).ToArray();
     }
 
     public string ExportHtml()
