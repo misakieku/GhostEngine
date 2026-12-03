@@ -122,37 +122,65 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     /// <summary>
     /// Enable Adaptive Volumetric Blended Order-Independent Transparency (AVBOIT).
     /// </summary>
-    public bool EnableOit { get; set; } = true;
+    public bool EnableOit
+    {
+        get;
+        init;
+    } = true;
 
     /// <summary>
-    /// Physical depth slice count for the OIT 3D extinction and transmittance LUT volumes (typically 64).
+    /// Physical depth slice count for the OIT 3D extinction and transmittance LUT volumes. Default is 64. Acceptable range is 16 to 256.
     /// </summary>
-    public uint OitPhysicalSliceCount { get; set; } = 64u;
+    public uint OitPhysicalSliceCount
+    {
+        get;
+        set => field = Math.Clamp(value, 16u, 256u);
+    } = 64u;
 
     /// <summary>
-    /// Maximum virtual depth slices used before adaptive compaction (up to 8192).
+    /// Maximum virtual depth slices used before adaptive compaction. Default is 2048. Acceptable range is 512 to 8192.
     /// </summary>
-    public uint OitMaxVirtualSliceCount { get; set; } = 2048u;
+    public uint OitMaxVirtualSliceCount
+    {
+        get;
+        set => field = Math.Clamp(value, 512u, 8192u);
+    } = 2048u;
 
     /// <summary>
-    /// Exponential-to-linear curve factor for OIT depth warp mapping in meters.
+    /// Exponential-to-linear curve factor for OIT depth warp mapping in meters. Default is 4.0f. Acceptable range is 0.1f to 10.0f.
     /// </summary>
-    public float OitLinearizationFactor { get; set; } = 4.0f;
+    public float OitLinearizationFactor
+    {
+        get;
+        set => field = Math.Clamp(value, 0.1f, 10.0f);
+    } = 4.0f;
 
     /// <summary>
-    /// Maximum view-space distance (in meters) mapped into the OIT depth warp volume.
+    /// Maximum view-space distance (in meters) mapped into the OIT depth warp volume. Default is 500.0f. Acceptable range is 1.0f to 1000.0f.
     /// </summary>
-    public float OitFarPlane { get; set; } = 500.0f;
+    public float OitFarPlane
+    {
+        get;
+        set => field = Math.Clamp(value, 1.0f, 1000.0f);
+    } = 500.0f;
 
     /// <summary>
-    /// Normalized transmittance threshold below which transparent slabs trigger full-res early-Z depth priming.
+    /// Normalized transmittance threshold below which transparent slabs trigger full-res early-Z depth priming. Default is 0.005f. Acceptable range is 0.0f to 0.1f.
     /// </summary>
-    public float OitZeroTransmittanceThreshold { get; set; } = 0.005f;
+    public float OitZeroTransmittanceThreshold
+    {
+        get;
+        set => field = Math.Clamp(value, 0.0f, 0.1f);
+    } = 0.005f;
 
     /// <summary>
-    /// Sample bias (in physical slices) applied when evaluating transmittance along the depth volume.
+    /// Sample bias (in physical slices) applied when evaluating transmittance along the depth volume. Default is -2.0f. Acceptable range is -4.0f to 0.0f.
     /// </summary>
-    public float OitSampleBias { get; set; } = -2.0f;
+    public float OitSampleBias
+    {
+        get;
+        set => field = Math.Clamp(value, -4.0f, 0.0f);
+    } = -2.0f;
 
     /// <summary>
     /// Total number of 128KB physical page slots available in the GPU Page Pool.

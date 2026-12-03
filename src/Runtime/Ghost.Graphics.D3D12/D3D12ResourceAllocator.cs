@@ -109,14 +109,16 @@ internal sealed unsafe partial class D3D12ResourceAllocator : IResourceAllocator
                 pClearValue = &clearValue;
             }
 
-            hr = _d3d12MA.Get()->CreateAliasingResource2(result.Value.resource.allocation.Get(), options.Offset, pResourceDesc, initialLayout, pClearValue, numCapatableFormats, pCastableFormats, riid, ppv);
+            hr = _d3d12MA.Get()->CreateAliasingResource2(result.Value.resource.allocation.Get(), options.Offset, pResourceDesc, initialLayout,
+                pClearValue, numCapatableFormats, pCastableFormats, riid, ppv);
         }
         else
         {
             Logger.DebugAssert(*riid == *__uuidof<D3D12MA_Allocation>());
 
             var iid_null = IID_NULL;
-            hr = _d3d12MA.Get()->CreateResource3(pAllocationDesc, pResourceDesc, initialLayout, null, numCapatableFormats, pCastableFormats, (D3D12MA_Allocation**)ppv, &iid_null, null);
+            hr = _d3d12MA.Get()->CreateResource3(pAllocationDesc, pResourceDesc, initialLayout, null,
+                numCapatableFormats, pCastableFormats, (D3D12MA_Allocation**)ppv, &iid_null, null);
         }
 
         return hr;

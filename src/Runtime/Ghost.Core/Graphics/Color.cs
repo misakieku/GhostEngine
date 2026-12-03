@@ -1,4 +1,5 @@
 using Misaki.HighPerformance.Mathematics;
+using System.Diagnostics.CodeAnalysis;
 using System.Drawing;
 using System.Runtime.InteropServices;
 
@@ -14,6 +15,9 @@ public struct Color32 : IEquatable<Color32>
     public byte g;
     public byte b;
     public byte a;
+
+    [UnscopedRef]
+    public ref byte this[int index] => ref Unsafe.Add(ref r, index);
 
     public Color32(byte r, byte g, byte b, byte a)
     {
@@ -74,6 +78,9 @@ public struct Color128 : IEquatable<Color128>
     public float g;
     public float b;
     public float a;
+
+    [UnscopedRef]
+    public ref float this[int index] => ref Unsafe.Add(ref r, index);
 
     public Color128(float r, float g, float b, float a)
     {
