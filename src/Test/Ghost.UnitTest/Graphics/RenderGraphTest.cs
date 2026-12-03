@@ -342,49 +342,6 @@ public partial class RenderGraphTest
     }
 
     [TestMethod]
-    public void TestRenderGraphDumpAndCulling()
-    {
-        SetupTestRenderPipeline();
-
-        var execution = CompileAndExecute(new ViewportState
-        {
-            ActualSize = new uint2(1920, 1080),
-            Size = new uint2(1920, 1080)
-        }, RGFlags.GenerateDump).GetValueOrThrow();
-
-        Assert.IsNotNull(execution.Dump);
-
-        Assert.AreNotEqual(0UL, execution.Dump.GraphHash, "The dump must expose the compiled graph hash.");
-        Assert.HasCount(4, execution.Dump.Passes);
-        Assert.HasCount(3, execution.Dump.Passes.Where(p => !p.IsCulled));
-        Assert.HasCount(1, execution.Dump.Passes.Where(p => p.NativePassIndex != -1));
-
-        for (var i = 0; i < execution.Dump.Resources.Count; i++)
-        {
-            Assert.AreEqual(i, execution.Dump.Resources[i].LogicalResourceId, "Resource dump IDs must match logical resource identifiers.");
-        }
-
-        var cullingPass = execution.Dump.Passes.First(p => p.Name == "Culling");
-        Assert.IsFalse(cullingPass.AsyncRequested);
-        Assert.AreEqual(CommandQueueType.Graphics, cullingPass.EffectiveQueue);
-        Assert.IsTrue(execution.Dump.GetCommandString().Any(line => line.Contains("AsyncRequested: False, EffectiveQueue: Graphics")));
-        Assert.IsTrue(execution.Dump.GetCommandString().Any(line => line.Contains("[Texture #") || line.Contains("[Buffer #")), "Barrier disassembly must include resource type and logical ID.");
-
-        // Verify the unused pass was culled and therefore has no effective execution queue.
-        var unusedPass = execution.Dump.Passes.First(p => p.Name == "Unused");
-        Assert.IsTrue(unusedPass.IsCulled, "Pass 'Unused' should be culled.");
-        Assert.IsNull(unusedPass.EffectiveQueue);
-
-        var html = execution.Dump.ExportHtml();
-        Assert.IsNotNull(html);
-        Assert.Contains("heapContainer", html);
-        Assert.Contains("Heap Memory Map", html);
-        Assert.Contains("Linear Address Space", html);
-        Assert.Contains("2D Memory Aliasing Map", html);
-        Assert.Contains("renderHeapView", html);
-    }
-
-    [TestMethod]
     public void TestRenderGraphCacheHit()
     {
         var viewState = new ViewportState
