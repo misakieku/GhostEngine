@@ -82,11 +82,13 @@ public readonly ref struct RenderViewData : IDisposable
     private readonly SwapChainManager _swapChainManager;
 
     private readonly Handle<GPUTexture> _colorTexture;
+    private readonly TextureFormat _colorFormat;
     private readonly uint2 _screenSize;
     private readonly ResourceBarrierData _barrier;
 
     public readonly ref readonly RenderRequest Request => ref _request;
     public readonly Handle<GPUTexture> ColorTexture => _colorTexture;
+    public readonly TextureFormat ColorFormat => _colorFormat;
     public readonly uint2 ScreenSize => _screenSize;
     public readonly ResourceBarrierData Barrier => _barrier;
 
@@ -119,6 +121,7 @@ public readonly ref struct RenderViewData : IDisposable
             throw new InvalidOperationException($"Failed to get resource description for color target texture. Error: {error}");
         }
 
+        _colorFormat = desc.TextureDescriptor.Format;
         _screenSize = new uint2(desc.TextureDescriptor.Width, desc.TextureDescriptor.Height);
     }
 

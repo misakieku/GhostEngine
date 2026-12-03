@@ -152,6 +152,9 @@ public sealed partial class EngineCore : IDisposable
         }
     }
 
+    /// <summary>
+    /// Advances the engine by one frame, blocking until the GPU is ready for the current frame slot.
+    /// </summary>
     public void Tick()
     {
         EngineProfiler.BeginFrame((ulong)_frameIndex);
@@ -162,51 +165,80 @@ public sealed partial class EngineCore : IDisposable
                 RenderEngine.WaitForGPUReady(_frameIndex);
             }
 
-            RenderEngine.GetCurrentFramePayload(_frameIndex).BeginRecord();
-
-            var currentTime = (float)_stopwatch.Elapsed.TotalSeconds;
-            var deltaTime = currentTime - _lastFrameTime;
-            _lastFrameTime = currentTime;
-
-            var time = new TimeData
-            {
-                FrameIndex = _frameIndex,
-                DeltaTime = deltaTime,
-                ElapsedTime = currentTime,
-            };
-
-            using (EngineProfiler.Scope("EngineCore.SystemsUpdate"))
-            {
-                foreach (var world in World.GetWorldEnumerator())
-                {
-                    world.SystemManager.UpdateAll(time);
-                }
-            }
-
-            RenderEngine.SignalCPUReady(_frameIndex++);
-
-            using (EngineProfiler.Scope("EngineCore.PlaybackECB"))
-            {
-                foreach (var world in World.GetWorldEnumerator())
-                {
-                    world.PlaybackEntityCommandBuffers();
-                }
-            }
-
-            using (EngineProfiler.Scope("EngineCore.InputEndFrame"))
-            {
-                _inputManager.EndFrame();
-            }
-
-            using (EngineProfiler.Scope("EngineCore.ResetTempAllocators"))
-            {
-                AllocationManager.ResetTempAllocator();
-                TempJobAllocatorManager.AdvanceFrame();
-            }
+            TickBody();
         }
         finally
         {
             EngineProfiler.EndFrame();
+        }
+    }
+
+    /// <summary>
+    /// Attempts to advance the engine by one frame without blocking if the current GPU frame slot is still busy.
+    /// </summary>
+    /// <returns>True if a frame tick was executed, false if the GPU slot was not ready.</returns>
+    public bool TryTick()
+    {
+        if (!RenderEngine.WaitForGPUReady(_frameIndex, 0))
+        {
+            return false;
+        }
+
+        EngineProfiler.BeginFrame((ulong)_frameIndex);
+        try
+        {
+            TickBody();
+        }
+        finally
+        {
+            EngineProfiler.EndFrame();
+        }
+
+        return true;
+    }
+
+    private void TickBody()
+    {
+        RenderEngine.GetCurrentFramePayload(_frameIndex).BeginRecord();
+
+        var currentTime = (float)_stopwatch.Elapsed.TotalSeconds;
+        var deltaTime = currentTime - _lastFrameTime;
+        _lastFrameTime = currentTime;
+
+        var time = new TimeData
+        {
+            FrameIndex = _frameIndex,
+            DeltaTime = deltaTime,
+            ElapsedTime = currentTime,
+        };
+
+        using (EngineProfiler.Scope("EngineCore.SystemsUpdate"))
+        {
+            foreach (var world in World.GetWorldEnumerator())
+            {
+                world.SystemManager.UpdateAll(time);
+            }
+        }
+
+        RenderEngine.SignalCPUReady(_frameIndex++);
+
+        using (EngineProfiler.Scope("EngineCore.PlaybackECB"))
+        {
+            foreach (var world in World.GetWorldEnumerator())
+            {
+                world.PlaybackEntityCommandBuffers();
+            }
+        }
+
+        using (EngineProfiler.Scope("EngineCore.InputEndFrame"))
+        {
+            _inputManager.EndFrame();
+        }
+
+        using (EngineProfiler.Scope("EngineCore.ResetTempAllocators"))
+        {
+            AllocationManager.ResetTempAllocator();
+            TempJobAllocatorManager.AdvanceFrame();
         }
     }
 

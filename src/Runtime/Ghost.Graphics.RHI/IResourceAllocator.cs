@@ -115,6 +115,12 @@ public interface IResourceAllocator : IDisposable
     ResourceSizeInfo GetSizeInfo(ResourceDesc desc);
 
     /// <summary>
+    /// Creates a committed shared texture resource and exports an OS-level shared NT handle for cross-API or cross-process interop.
+    /// The caller owns <paramref name="sharedNtHandle"/> and must close it after the consumer has imported and released the texture.
+    /// </summary>
+    Handle<GPUTexture> CreateSharedTexture(scoped in TextureDesc desc, out nint sharedNtHandle, string? name = null, AdditionalTextureDesc additionalDesc = default);
+
+    /// <summary>
     /// Allocates a block of memory on the GPU
     /// </summary>
     /// <param name="desc">Allocation description</param>

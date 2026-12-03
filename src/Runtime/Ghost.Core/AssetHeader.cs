@@ -381,12 +381,12 @@ public class Manifest
 
     public async Task SaveToDiskAsync(string path, CancellationToken cancellationToken = default)
     {
-        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(this, SourceGenerationContext.Default.Manifest), cancellationToken);
+        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(this, SourceGenerationContext.Default.Manifest), cancellationToken).ConfigureAwait(false);
     }
 
     public static async Task<Manifest> LoadFromDiskAsync(string path, CancellationToken cancellationToken = default)
     {
-        var json = await File.ReadAllTextAsync(path, cancellationToken);
+        var json = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
         return JsonSerializer.Deserialize(json, SourceGenerationContext.Default.Manifest) ?? throw new InvalidOperationException("Failed to deserialize manifest.");
     }
 }

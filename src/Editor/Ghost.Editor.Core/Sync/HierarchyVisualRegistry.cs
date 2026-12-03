@@ -1,4 +1,5 @@
 using Ghost.Core;
+using Ghost.Editor.Core.Assets;
 using System.Numerics;
 using System.Reflection;
 
@@ -58,7 +59,14 @@ public sealed class HierarchyVisualRegistry
         }
     }
 
-    public static HierarchyVisualRegistry Default { get; } = new();
+    public static HierarchyVisualRegistry Default { get; } = CreateDefault();
+
+    private static HierarchyVisualRegistry CreateDefault()
+    {
+        var registry = new HierarchyVisualRegistry();
+        BuiltInHierarchyVisuals.Register(registry);
+        return registry;
+    }
 
     private readonly object _lock = new();
     private readonly List<IHierarchyVisualRule> _nodeRules = new();

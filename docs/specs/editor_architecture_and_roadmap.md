@@ -8,7 +8,8 @@ Rather than treating the editor as a monolithic GUI app wrapped around an engine
 * **The Editor Core is completely decoupled from the UI.** Every single action (entity creation, property editing, asset assignment, scene transitions) is represented as a formal, serializable **Command**.
 * **Dual-World ECS & Scene as Asset:** The authored scene is treated as an authoring document, while the runtime ECS is a lean, unmanaged, downstream consumer. No editor metadata ever pollutes runtime ECS archetypes, ensuring clean Play/Stop cycles with zero stripping overhead.
 * **3-Layer Proxy Hierarchy (`EntityNode` $\to$ `ComponentNode` $\to$ `PropertyNode`):** Eliminates double-buffering for raw numeric data by reading/writing directly to ECS memory, while providing a dedicated home for authoring metadata, persistent `AssetGuid`s, and stable entity references.
-* **Modern Windows 11 Fluent UI via Declarative C# (Reactor) + D3D12 `SwapChainPanel`:** DirectComposition enables high-fidelity native UI overlays directly on top of the DirectX 12 viewport with zero airspace clipping, combined with the ergonomic, functional simplicity of declarative C# components.
+* **Avalonia 12 UI + `Dock.Avalonia` + D3D12 `CompositionDrawingSurface`:** Shared D3D12 textures (`KeyedMutexBridge` / `TimelineSemaphores`) compose directly inside Avalonia's GPU surface with zero HWND airspace clipping, enabling native Avalonia overlays (Gizmo Toolbar, 3D ViewCube, icon overlays, status HUD), multi-tab asset editors, and RenderGraph-native `#if GHOST_EDITOR` gizmos.
+* **Out-of-Process Play Mode:** Clicking Play saves dirty files, runs an incremental JIT `Debug` build, and launches the standalone game executable with a Named Pipe bridge (`--editor-pipe`) streaming live logs into Studio's Console while yielding the editor GPU.
 * **First-Class AI & Automation (2026+):** All editor operations are exposed via a structured Command Bus and local IPC/CLI interface, allowing external AI coding agents, automation scripts, and CI runners to inspect, mutate, and build scenes identically to a human developer.
 
 ---
@@ -18,7 +19,7 @@ Rather than treating the editor as a monolithic GUI app wrapped around an engine
 ```mermaid
 flowchart TD
     subgraph INPUT_CLIENTS ["1. Input & Interaction Clients"]
-        GUI["WinUI 3 / Reactor UI<br/>(Visual Windows 11 Shell)"]
+        GUI["Avalonia 12 + Dock.Avalonia<br/>(Ghost.Studio Shell)"]
         CLI["CLI / Terminal<br/>('ghost create cube')"]
         AI["AI Agent / Automation<br/>(IPC / JSON-RPC)"]
         VIEW_INPUT["Viewport Gizmo & Raycast<br/>(Mouse / Key Manipulation)"]
@@ -36,7 +37,7 @@ flowchart TD
         WORLD_MGR["World Manager<br/>(Authoring World vs Play World Snapshot)"]
         ECS["Pure DOD ECS Storage<br/>(Unmanaged Archetypes & Chunks)"]
         RENDER["RenderGraph & D3D12 RHI<br/>(Meshlet Pipeline / V-Buffer)"]
-        PANEL["ISwapChainPanelNative<br/>(DirectComposition Surface)"]
+        PANEL["CompositionDrawingSurface<br/>(Shared D3D12 Texture Interop)"]
     end
 
     GUI --> BUS

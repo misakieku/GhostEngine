@@ -1,0 +1,150 @@
+shader "Editor/GizmoGrid"
+{
+    properties
+    {
+        uint sceneDepthSrv;
+        float gridScale;
+        float majorGridScale;
+        float fadeDistance;
+        float4x4 invViewProj;
+    }
+
+    pass "Grid"
+    {
+        pipeline
+        {
+            ztest = disabled;
+            zwrite = off;
+            cull = off;
+            blend = alpha;
+            color_mask = all;
+        }
+
+        includes
+        {
+            "EngineResources/Shaders/Common.hlsl";
+            "EngineResources/Shaders/Properties.hlsl";
+        }
+
+        hlsl
+        {
+            struct PSInput
+            {
+                float4 position : SV_POSITION;
+                float2 uv : TEXCOORD0;
+            };
+
+            [numthreads(3, 1, 1)]
+            [outputtopology("triangle")]
+            void MSMain(uint gtid : SV_GroupThreadID, out vertices PSInput verts[3], out indices uint3 tris[1])
+            {
+                SetMeshOutputCounts(3u, 1u);
+
+                float2 uv = float2((gtid << 1) & 2, gtid & 2);
+                verts[gtid].position = float4(uv * float2(2.0f, -2.0f) + float2(-1.0f, 1.0f), 0.0f, 1.0f);
+                verts[gtid].uv = uv;
+
+                if (gtid == 0u)
+                {
+                    tris[0] = uint3(0u, 1u, 2u);
+                }
+            }
+
+            float4 PSMain(PSInput input) : SV_TARGET
+            {
+                float2 ndc = float2(input.uv.x * 2.0f - 1.0f, 1.0f - input.uv.y * 2.0f);
+                float4 midH = mul(g_Properties.invViewProj, float4(ndc, 0.5f, 1.0f));
+                float3 rayDir = midH.xyz / midH.w;
+
+                float denom = rayDir.y;
+                bool validHit = abs(denom) > 1e-6f;
+                float t = validHit ? (-g_ViewData.cameraPositionWS.y / denom) : 0.0f;
+                validHit = validHit && (t > 0.0f);
+
+                float3 hitPosRWS = t * rayDir;
+                float2 worldXZ = hitPosRWS.xz + g_ViewData.cameraPositionWS.xz;
+                float2 derivXZ = fwidth(worldXZ);
+
+                if (!validHit)
+                {
+                    discard;
+                }
+
+                float4 hitClip = mul(g_ViewData.viewProjectionMatrix, float4(hitPosRWS, 1.0f));
+                if (hitClip.w <= 0.0f)
+                {
+                    discard;
+                }
+
+                float hitNdcZ = hitClip.z / hitClip.w;
+                if (hitNdcZ <= 0.0f)
+                {
+                    discard;
+                }
+
+                Texture2D<float> depthTex = GET_TEXTURE2D(g_Properties.sceneDepthSrv);
+                float sceneDepth = depthTex[(uint2)input.position.xy];
+                if (hitNdcZ < sceneDepth)
+                {
+                    discard;
+                }
+
+                float minorScale = max(g_Properties.gridScale, 1e-4f);
+                float majorScale = max(g_Properties.majorGridScale, minorScale);
+
+                float2 minorDeriv = max(derivXZ / minorScale, 1e-5f);
+                float2 minorDistPx = abs(frac(worldXZ / minorScale - 0.5f) - 0.5f) / minorDeriv;
+                float2 minorFade = saturate(1.0f - (minorDeriv - 0.25f) * 2.0f);
+                float2 minorAxis = (1.0f - saturate(minorDistPx)) * minorFade;
+                float minorMask = max(minorAxis.x, minorAxis.y);
+
+                float2 majorDeriv = max(derivXZ / majorScale, 1e-5f);
+                float2 majorDistPx = abs(frac(worldXZ / majorScale - 0.5f) - 0.5f) / majorDeriv;
+                float2 majorFade = saturate(1.0f - (majorDeriv - 0.25f) * 2.0f);
+                float2 majorAxis = (1.0f - saturate(majorDistPx)) * majorFade;
+                float majorMask = max(majorAxis.x, majorAxis.y);
+
+                float xAxisMask = 1.0f - saturate(abs(worldXZ.y) / max(derivXZ.y, 1e-5f) - 0.5f);
+                float zAxisMask = 1.0f - saturate(abs(worldXZ.x) / max(derivXZ.x, 1e-5f) - 0.5f);
+
+                float distFromCam = length(hitPosRWS);
+                float fadeDist = max(g_Properties.fadeDistance, 1.0f);
+                float distFade = 1.0f - smoothstep(fadeDist * 0.35f, fadeDist, distFromCam);
+                float viewGrazing = saturate(abs(normalize(rayDir).y) * 6.0f);
+                float totalFade = distFade * viewGrazing;
+
+                float3 color = float3(0.45f, 0.45f, 0.45f);
+                float alpha = minorMask * 0.22f;
+
+                if (majorMask > 0.0f)
+                {
+                    color = lerp(color, float3(0.62f, 0.62f, 0.62f), majorMask);
+                    alpha = max(alpha, majorMask * 0.42f);
+                }
+
+                if (xAxisMask > 0.0f)
+                {
+                    color = lerp(color, float3(0.88f, 0.22f, 0.24f), xAxisMask);
+                    alpha = max(alpha, xAxisMask * 0.85f);
+                }
+
+                if (zAxisMask > 0.0f)
+                {
+                    color = lerp(color, float3(0.22f, 0.48f, 0.92f), zAxisMask);
+                    alpha = max(alpha, zAxisMask * 0.85f);
+                }
+
+                alpha *= totalFade;
+                if (alpha <= 0.001f)
+                {
+                    discard;
+                }
+
+                return float4(color, alpha);
+            }
+        }
+
+        ms "hlsl_block" : "MSMain";
+        ps "hlsl_block" : "PSMain";
+    }
+}
