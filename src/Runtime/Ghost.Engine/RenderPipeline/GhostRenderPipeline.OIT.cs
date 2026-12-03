@@ -349,8 +349,7 @@ internal partial class GhostRenderPipeline
         var rgbOverflowDesc = RGTextureDesc.Absolute(config.oitSize.x, config.oitSize.y, TextureFormat.R32_UInt, clearAtFirstUse: false, discardAtLastUse: true, dimension: TextureDimension.Texture3D, mipLevels: 1, slice: 3, usage: TextureUsage.UnorderedAccess | TextureUsage.ShaderResource);
         var integralLutDesc = RGTextureDesc.Absolute(config.oitSize.x, config.oitSize.y, TextureFormat.R8G8B8A8_UNorm, clearAtFirstUse: false, discardAtLastUse: true, dimension: TextureDimension.Texture3D, mipLevels: 1, slice: (ushort)config.physicalSliceCount, usage: TextureUsage.UnorderedAccess | TextureUsage.ShaderResource);
         var zeroTransDesc = RGTextureDesc.Absolute(config.oitSize.x, config.oitSize.y, TextureFormat.R32_Float, clearAtFirstUse: false, discardAtLastUse: true, usage: TextureUsage.UnorderedAccess | TextureUsage.ShaderResource);
-        // Suballocated RT aliasing expects optimized clear alpha = 1.0f; R11G11B10_Float stores only RGB (0, 0, 0).
-        var mrtDesc = RGTextureDesc.Absolute(config.renderSize.x, config.renderSize.y, TextureFormat.R11G11B10_Float, clearColor: new Color128(0.0f, 0.0f, 0.0f, 1.0f), clearAtFirstUse: true, discardAtLastUse: true, usage: TextureUsage.RenderTarget | TextureUsage.ShaderResource);
+        var mrtDesc = RGTextureDesc.Absolute(config.renderSize.x, config.renderSize.y, TextureFormat.R11G11B10_Float, clearAtFirstUse: true, discardAtLastUse: true, usage: TextureUsage.RenderTarget | TextureUsage.ShaderResource);
 
         return new OitFrameResources
         {

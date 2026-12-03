@@ -250,7 +250,8 @@ public record struct RGTextureDesc : IEquatable<RGTextureDesc>
             MipLevels = mipLevels,
             Slice = slice,
             Usage = usage,
-            TypelessViewFormat = typelessViewFormat
+            TypelessViewFormat = typelessViewFormat,
+            ClearColor = clearColor,
         };
     }
 }
