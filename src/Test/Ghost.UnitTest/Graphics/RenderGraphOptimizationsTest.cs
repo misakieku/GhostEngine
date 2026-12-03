@@ -131,7 +131,7 @@ public partial class RenderGraphTest
         var resA = exec.Dump.Resources.Single(r => r.Name == "WriteAliasTexA");
         var resB = exec.Dump.Resources.Single(r => r.Name == "WriteAliasTexB");
         Assert.AreEqual(resA.HeapOffset, resB.HeapOffset, "WriteAliasTexA and WriteAliasTexB must share the same heap slot.");
-        Assert.IsTrue(exec.Dump.CommandStream.Any(line => line.Contains("AliasingFlush:", StringComparison.Ordinal)));
+        Assert.IsTrue(exec.Dump.GetCommandString().Any(line => line.Contains("|AliasingFlush]", StringComparison.Ordinal)));
 
         var cmd = _graphicsEngine.AcquiredCommandBuffers.Single();
         var batchIndices = new List<int>();
@@ -268,7 +268,7 @@ public partial class RenderGraphTest
         Assert.AreEqual(freshExec.Dump.GraphHash, cachedExec.Dump.GraphHash);
         Assert.AreEqual(freshExec.Dump.TotalHeapSize, cachedExec.Dump.TotalHeapSize);
         Assert.AreEqual(freshExec.Dump.SizeWithoutAliasing, cachedExec.Dump.SizeWithoutAliasing);
-        Assert.IsTrue(freshExec.Dump.CommandStream.SequenceEqual(cachedExec.Dump.CommandStream));
+        Assert.IsTrue(freshExec.Dump.GetCommandString().SequenceEqual(cachedExec.Dump.GetCommandString()));
         Assert.HasCount(freshExec.Dump.Resources.Count, cachedExec.Dump.Resources);
 
         for (var i = 0; i < freshExec.Dump.Resources.Count; i++)

@@ -1,6 +1,7 @@
 using Ghost.Core;
 using Ghost.Graphics.RenderGraphModule;
 using Ghost.Graphics.RHI;
+using Misaki.HighPerformance.Utilities;
 
 namespace Ghost.UnitTest.Graphics;
 
@@ -15,8 +16,8 @@ public partial class RenderGraphTest
         AddPlannerRasterPass("HandoffJoin", computeOutput);
 
         var dump = CompilePlannerDump();
-        var releases = dump.CommandStream.Where(line => line.Contains("QueueRelease", StringComparison.Ordinal)).ToList();
-        var acquires = dump.CommandStream.Where(line => line.Contains("QueueAcquire", StringComparison.Ordinal)).ToList();
+        var releases = dump.GetCommandString().Where(line => line.Contains("QueueRelease", StringComparison.Ordinal)).ToList();
+        var acquires = dump.GetCommandString().Where(line => line.Contains("QueueAcquire", StringComparison.Ordinal)).ToList();
 
         Assert.HasCount(2, releases);
         Assert.HasCount(2, acquires);
@@ -69,17 +70,19 @@ public partial class RenderGraphTest
         AddPlannerRasterPass("HazardIndependent");
         AddPlannerRasterPass("HazardJoin", computeOutput);
         var dump = CompilePlannerDump();
-        var releases = dump.CommandStream
+        var commandStr = dump.GetCommandString();
+
+        var releases = commandStr
             .Where(line => line.Contains("QueueRelease", StringComparison.Ordinal)
                 && line.Contains("Graphics -> Compute", StringComparison.Ordinal))
             .ToList();
-        var acquires = dump.CommandStream
+        var acquires = commandStr
             .Where(line => line.Contains("QueueAcquire", StringComparison.Ordinal)
                 && line.Contains("Graphics -> Compute", StringComparison.Ordinal))
             .ToList();
 
-        Assert.HasCount(3, releases);
-        Assert.HasCount(3, acquires);
+        Assert.AreEqual(3, releases.Sum(line => line.AsSpan().Count("|QueueRelease]")));
+        Assert.AreEqual(3, acquires.Sum(line => line.AsSpan().Count("|QueueAcquire]")));
         Assert.IsTrue(releases.Any(line => line.Contains("RawHazard", StringComparison.Ordinal)));
         Assert.IsTrue(releases.Any(line => line.Contains("WarHazard", StringComparison.Ordinal)));
         Assert.IsTrue(releases.Any(line => line.Contains("WawHazard", StringComparison.Ordinal)));
@@ -106,7 +109,7 @@ public partial class RenderGraphTest
         }
 
         var dump = CompilePlannerDump();
-        var warReleases = dump.CommandStream
+        var warReleases = dump.GetCommandString()
             .Where(line => line.Contains("QueueRelease", StringComparison.Ordinal)
                 && line.Contains("Compute -> Graphics", StringComparison.Ordinal)
                 && line.Contains("WarFanoutProducer_Output", StringComparison.Ordinal))
@@ -140,7 +143,7 @@ public partial class RenderGraphTest
         var execution = CompileAndExecute(new ViewportState(1920, 1080, 1920, 1080), RGFlags.GenerateDump).GetValueOrThrow();
         Assert.IsNotNull(execution.Dump);
         Assert.IsTrue(GetRecordedBarriers().Any(barrier => barrier.Force));
-        Assert.IsTrue(execution.Dump.CommandStream.Any(
+        Assert.IsTrue(execution.Dump.GetCommandString().Any(
             line => line.Contains("ForcedUavBuffer", StringComparison.Ordinal)
                 && line.Contains("Force", StringComparison.Ordinal)));
     }
@@ -263,7 +266,7 @@ public partial class RenderGraphTest
 
         Assert.AreEqual(CommandQueueType.Compute, dump.Passes.Single(pass => pass.Name == "NativeSplitCompute").EffectiveQueue);
         Assert.AreNotEqual(independent.NativePassIndex, join.NativePassIndex);
-        Assert.HasCount(3, dump.CommandStream.Where(line => line.Contains("CommandBufferSyncPoint", StringComparison.Ordinal)));
+        Assert.HasCount(3, dump.GetCommandString().Where(line => line.Contains("CommandBufferSyncPoint", StringComparison.Ordinal)));
     }
 
     [TestMethod]
@@ -286,7 +289,7 @@ public partial class RenderGraphTest
         var secondAtNewResolution = CompileAndExecute(new ViewportState(1920, 1080, 1920, 1080), RGFlags.GenerateDump).GetValueOrThrow();
         Assert.IsNotNull(secondAtNewResolution.Dump);
         Assert.IsTrue(secondAtNewResolution.Dump.IsCacheHit);
-        Assert.IsTrue(grownExecution.Dump.CommandStream.SequenceEqual(secondAtNewResolution.Dump.CommandStream));
+        Assert.IsTrue(grownExecution.Dump.GetCommandString().SequenceEqual(secondAtNewResolution.Dump.GetCommandString()));
     }
 
     [TestMethod]
@@ -341,8 +344,8 @@ public partial class RenderGraphTest
         Assert.Contains(smallA.Value, dump.MemoryBlocks[0].AliasedLogicalResources);
         Assert.Contains(smallB.Value, dump.MemoryBlocks[0].AliasedLogicalResources);
 
-        var bigFlushes = dump.CommandStream
-            .Where(line => line.Contains("AliasingFlush:", StringComparison.Ordinal) && line.Contains($"[Buffer #{big.Value}]", StringComparison.Ordinal))
+        var bigFlushes = dump.GetCommandString()
+            .Where(line => line.Contains("|AliasingFlush]", StringComparison.Ordinal) && line.Contains($"[Buffer #{big.Value}]", StringComparison.Ordinal))
             .ToList();
         Assert.HasCount(1, bigFlushes, "Big64MB must only be flushed once when two concurrent 32MB resources reuse its range.");
     }
@@ -402,8 +405,8 @@ public partial class RenderGraphTest
         Assert.Contains(smallA.Value, resBig.AliasedWithResources);
         Assert.Contains(smallB.Value, resBig.AliasedWithResources);
 
-        var bigAliasingLines = dump.CommandStream
-            .Where(line => line.Contains("Aliasing:", StringComparison.Ordinal) && line.Contains($"[Buffer #{big.Value}]", StringComparison.Ordinal))
+        var bigAliasingLines = dump.GetCommandString()
+            .Where(line => line.Contains("|Aliasing]", StringComparison.Ordinal) && line.Contains($"[Buffer #{big.Value}]", StringComparison.Ordinal))
             .ToList();
         Assert.HasCount(1, bigAliasingLines);
     }
@@ -458,8 +461,8 @@ public partial class RenderGraphTest
         Assert.AreNotEqual(writeRes.HeapOffset, readRes.HeapOffset);
         Assert.Contains(writeOnly32.Value, bigRes.AliasedWithResources);
         Assert.Contains(readOnly32.Value, bigRes.AliasedWithResources);
-        Assert.IsTrue(dump.CommandStream.Any(line =>
-            line.Contains("AliasingFlush:", StringComparison.Ordinal)
+        Assert.IsTrue(dump.GetCommandString().Any(line =>
+            line.Contains("|AliasingFlush]", StringComparison.Ordinal)
             && line.Contains($"[Buffer #{writeOnly32.Value}]", StringComparison.Ordinal)),
             "WriteOnly32 must be flushed before SuccBig64 even though ReadOnly32 had a later last-use index.");
     }
@@ -521,11 +524,13 @@ public partial class RenderGraphTest
         Assert.AreNotEqual(gfxRes.HeapOffset, computeRes.HeapOffset);
         Assert.Contains(gfxSmall.Value, bigRes.AliasedWithResources);
         Assert.Contains(computeSmall.Value, bigRes.AliasedWithResources);
-        Assert.IsTrue(dump.CommandStream.Any(line =>
-            line.Contains("QueueRelease:", StringComparison.Ordinal)
+
+        var commandStr = dump.GetCommandString();
+        Assert.IsTrue(commandStr.Any(line =>
+            line.Contains("|QueueRelease]", StringComparison.Ordinal)
             && line.Contains($"[Buffer #{computeSmall.Value}]", StringComparison.Ordinal)));
-        Assert.IsTrue(dump.CommandStream.Any(line =>
-            line.Contains("QueueAcquire:", StringComparison.Ordinal)
+        Assert.IsTrue(commandStr.Any(line =>
+            line.Contains("|QueueAcquire]", StringComparison.Ordinal)
             && line.Contains($"[Buffer #{big.Value}]", StringComparison.Ordinal)));
     }
 }
