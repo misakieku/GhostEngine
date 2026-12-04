@@ -1,0 +1,181 @@
+compute "Internal/GenerateTransparentShadowOccluders"
+{
+    properties
+    {
+        uint visibleMeshletsBufferSrv;
+        uint counterBufferSrv;
+        uint directionalShadowViewsBuffer;
+        uint occluderUav0;
+        uint occluderUav1;
+        uint occluderUav2;
+        uint occluderUav3;
+        uint maxVisibleMeshlets;
+        uint cascadeCount;
+        uint _pad0;
+        uint _pad1;
+        uint _pad2;
+        float4 cascadeSplits;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Mesh.hlsl";
+        "EngineResources/Shaders/Utilities/SpaceTransforms.hlsl";
+        "EngineResources/Shaders/Utilities/CullCommon.hlsl";
+        "EngineResources/Shaders/Generated/GPULightData.hlsl";
+    }
+
+    hlsl
+    {
+        groupshared GPUShadowSamplingData gs_Cascades[4];
+        groupshared float3 gs_CornersRWS[8];
+        groupshared float gs_MinViewZ;
+        groupshared float gs_MaxViewZ;
+        groupshared uint gs_Valid;
+        groupshared uint gs_CascadeActive[4];
+        groupshared uint2 gs_MinCoord[4];
+        groupshared uint2 gs_MaxCoord[4];
+        groupshared uint gs_DepthInt[4];
+
+        void SplatCascadeOccluder(uint uavIdx, uint2 coord, uint depthInt)
+        {
+            if (!IS_VALID_TEXTURE(uavIdx))
+            {
+                return;
+            }
+
+            RWTexture2DArray<uint> tex = GET_TEXTURE2D_ARRAY(uavIdx);
+            if (depthInt < tex[uint3(coord, 0u)])
+            {
+                InterlockedMin(tex[uint3(coord, 0u)], depthInt);
+            }
+        }
+
+        [numthreads(64, 1, 1)]
+        void CSMain(uint3 groupID : SV_GroupID, uint groupThreadID : SV_GroupThreadID)
+        {
+            uint count = min(g_Properties.cascadeCount, 4u);
+            if (groupThreadID < count)
+            {
+                gs_Cascades[groupThreadID] = LoadDataAtOffset<GPUShadowSamplingData>(
+                    g_Properties.directionalShadowViewsBuffer,
+                    sizeof(GPUShadowViewData) * groupThreadID + sizeof(GPUShadowCullingData));
+                gs_CascadeActive[groupThreadID] = 0u;
+            }
+
+            if (groupThreadID == 0u)
+            {
+                gs_Valid = 0u;
+
+                ByteAddressBuffer counterBuf = GET_BUFFER(g_Properties.counterBufferSrv);
+                uint totalVisible = min(counterBuf.Load(OFFSET_PASS1_VISIBLE_COUNT), g_Properties.maxVisibleMeshlets);
+                uint meshletSlot = groupID.y * 65535u + groupID.x;
+
+                if (meshletSlot < totalVisible && count > 0u)
+                {
+                    StructuredBuffer<VisibleMeshletEntry> visibleMeshlets = GET_BUFFER(g_Properties.visibleMeshletsBufferSrv);
+                    VisibleMeshletEntry entry = visibleMeshlets[meshletSlot];
+
+                    InstanceData instanceData = LoadData<InstanceData>(g_FrameData.sceneBuffer, entry.instanceIndex);
+                    MeshData meshData = LoadData<MeshData>(instanceData.meshBuffer, 0u);
+                    Meshlet meshlet = LoadMeshlet(entry.meshletIndex, meshData);
+
+                    float4x4 localToRWS = ApplyCameraTranslationToMatrix(instanceData.localToWorld);
+                    float minViewZ = 1e30f;
+                    float maxViewZ = -1e30f;
+
+                    for (uint k = 0u; k < 8u; ++k)
+                    {
+                        float4 corner = BuildAabbCorner(meshlet.boundingBoxMin, meshlet.boundingBoxMax, k);
+                        float3 cornerRWS = mul(localToRWS, corner).xyz;
+                        gs_CornersRWS[k] = cornerRWS;
+
+                        float viewZ = dot(cornerRWS, g_ViewData.cameraDirection);
+                        minViewZ = min(minViewZ, viewZ);
+                        maxViewZ = max(maxViewZ, viewZ);
+                    }
+
+                    float nearZ = max(g_ViewData.nearClip, 1e-4f);
+                    float maxSplit = g_Properties.cascadeSplits[count - 1u];
+                    if (maxViewZ >= nearZ && minViewZ <= maxSplit)
+                    {
+                        gs_MinViewZ = minViewZ;
+                        gs_MaxViewZ = maxViewZ;
+                        gs_Valid = 1u;
+                    }
+                }
+            }
+
+            GroupMemoryBarrierWithGroupSync();
+
+            if (gs_Valid == 0u)
+            {
+                return;
+            }
+
+            if (groupThreadID < count)
+            {
+                uint c = groupThreadID;
+                if (gs_MinViewZ <= g_Properties.cascadeSplits[c])
+                {
+                    GPUShadowSamplingData samplingData = gs_Cascades[c];
+                    float2 uvMin = float2(1e30f, 1e30f);
+                    float2 uvMax = float2(-1e30f, -1e30f);
+                    float minLightZ = 1e30f;
+                    float maxLightZ = -1e30f;
+
+                    for (uint k = 0u; k < 8u; ++k)
+                    {
+                        float4 lightClip = mul(samplingData.shadowViewProj, float4(gs_CornersRWS[k], 1.0f));
+                        float2 lightUV = lightClip.xy * float2(0.5f, -0.5f) + 0.5f;
+                        uvMin = min(uvMin, lightUV);
+                        uvMax = max(uvMax, lightUV);
+                        minLightZ = min(minLightZ, lightClip.z);
+                        maxLightZ = max(maxLightZ, lightClip.z);
+                    }
+
+                    float uvBias = samplingData.normalBias * samplingData.shadowProjection.x * 0.5f;
+                    float zBias = samplingData.normalBias * abs(samplingData.shadowProjection.z);
+
+                    if (all(uvMax >= -uvBias) && all(uvMin <= 1.0f + uvBias) && maxLightZ >= -zBias && minLightZ <= 1.0f + zBias)
+                    {
+                        gs_MinCoord[c] = clamp((uint2)(saturate(uvMin) * 64.0f), 0u, 63u);
+                        gs_MaxCoord[c] = clamp((uint2)(saturate(uvMax) * 64.0f), 0u, 63u);
+                        gs_DepthInt[c] = asuint(saturate(minLightZ - zBias));
+                        gs_CascadeActive[c] = 1u;
+                    }
+                }
+            }
+
+            GroupMemoryBarrierWithGroupSync();
+
+            uint uavs[4] = { g_Properties.occluderUav0, g_Properties.occluderUav1, g_Properties.occluderUav2, g_Properties.occluderUav3 };
+            for (uint c = 0u; c < count; ++c)
+            {
+                if (gs_CascadeActive[c] == 0u)
+                {
+                    continue;
+                }
+
+                uint2 minC = gs_MinCoord[c];
+                uint2 maxC = gs_MaxCoord[c];
+                uint2 span = (maxC - minC) + 1u;
+                uint cellCount = span.x * span.y;
+                uint depthInt = gs_DepthInt[c];
+                uint uavIdx = uavs[c];
+
+                for (uint idx = groupThreadID; idx < cellCount; idx += 64u)
+                {
+                    uint localY = idx / span.x;
+                    uint localX = idx - localY * span.x;
+                    uint2 coord = minC + uint2(localX, localY);
+                    SplatCascadeOccluder(uavIdx, coord, depthInt);
+                }
+            }
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

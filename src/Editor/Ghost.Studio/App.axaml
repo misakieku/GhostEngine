@@ -1,6 +1,6 @@
 <Application xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:dock="clr-namespace:Dock.Avalonia.Themes.Fluent;assembly=Dock.Avalonia.Themes.Fluent"
+             xmlns:arc="https://github.com/AIDotNet/TKCode.Arc"
              x:Class="Ghost.Studio.App"
              RequestedThemeVariant="Dark">
     <Application.Resources>
@@ -14,7 +14,6 @@
 
     <Application.Styles>
         <FluentTheme DensityStyle="Compact" />
-        <dock:DockFluentTheme CacheDocumentTabContent="True" />
         <Style Selector="Button">
             <Setter Property="FontSize" Value="12" />
         </Style>
@@ -33,6 +32,26 @@
         </Style>
         <Style Selector="MenuItem">
             <Setter Property="FontSize" Value="12" />
+        </Style>
+        <Style Selector="arc|ColorPicker.compact-swatch[Size=Small] /template/ Border#PART_Trigger">
+            <Setter Property="Width" Value="24" />
+            <Setter Property="Height" Value="24" />
+            <Setter Property="Padding" Value="3" />
+            <Setter Property="CornerRadius" Value="4" />
+        </Style>
+        <Style Selector="arc|ColorPicker.compact-swatch[Size=Small] /template/ Border#PART_Trigger > StackPanel">
+            <Setter Property="Spacing" Value="0" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="arc|ColorPicker.compact-swatch[Size=Small] /template/ arc|ColorPickerChip#PART_TriggerChip">
+            <Setter Property="Width" Value="16" />
+            <Setter Property="Height" Value="16" />
+        </Style>
+        <Style Selector="arc|ColorPicker.compact-swatch[Size=Small] /template/ TextBlock#PART_TriggerHex">
+            <Setter Property="Width" Value="0" />
+            <Setter Property="Height" Value="0" />
+            <Setter Property="Opacity" Value="0" />
+            <Setter Property="IsHitTestVisible" Value="False" />
         </Style>
     </Application.Styles>
 </Application>

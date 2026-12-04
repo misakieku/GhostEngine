@@ -230,7 +230,8 @@ LightLoopOutput ExecuteLightLoop(ShadingContext ctx, BSDFData bsdf, T strategy, 
                             shadow = GetDirectionalShadowAttenuation(
                                 ctx.positionRWS, bsdf.normalWS, L,
                                 g_Properties.directionalShadowViewsBufferSrv, g_Properties.directionalShadowAtlasSrv,
-                                g_Properties.directionalTransmittanceAtlasSrv, g_Properties.coloredShadowCascadeCount, g_Properties.coloredShadowAtlasTexelSize,
+                                g_Properties.directionalTransmittanceAtlasSrv, g_Properties.directionalTransmittanceDepthAtlasSrv,
+                                g_Properties.coloredShadowCascadeCount, g_Properties.coloredShadowAtlasTexelSize,
                                 g_Properties.cascadeCount, g_Properties.cascadeSplits, g_Properties.cascadeBlends, g_Properties.maxShadowDistance, g_Properties.shadowFadeRange);
 #else
                             shadow = GetDirectionalShadowAttenuation(

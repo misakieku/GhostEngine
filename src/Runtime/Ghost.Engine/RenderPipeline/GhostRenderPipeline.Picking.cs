@@ -3,6 +3,7 @@ using Ghost.Core;
 using Ghost.Core.Graphics;
 using Ghost.Engine.ShaderProperties;
 using Ghost.Engine.Streaming;
+using Ghost.Engine.Utilities;
 using Ghost.Graphics;
 using Ghost.Graphics.Core;
 using Ghost.Graphics.RenderGraphModule;
@@ -39,7 +40,8 @@ internal unsafe partial class GhostRenderPipeline
         public Identifier<RGBuffer> indirectArgsBuffer;
         public ICommandSignature commandSignature;
         public ShaderVariantRegistry variantRegistry;
-        public uint2 pixelCoord;
+        public uint2 scissorOrigin;
+        public uint2 scissorSize;
         public uint2 renderSize;
         public float alphaThreshold;
     }
@@ -135,6 +137,7 @@ internal unsafe partial class GhostRenderPipeline
         var pickingIdDesc = RGTextureDesc.Absolute(renderSize.x, renderSize.y, TextureFormat.R32_UInt, clearAtFirstUse: false, discardAtLastUse: true, usage: TextureUsage.RenderTarget | TextureUsage.UnorderedAccess | TextureUsage.ShaderResource);
         var pickingIdTex = rg.CreateTexture(in pickingIdDesc, "PickingIdTex");
 
+        rg.AddClearRenderTargetPass(pickingIdTex, default, passName: "ClearPickingId");
         AddPickingSeedPass(rg, in visData, pickingIdTex, pixelCoord, renderSize);
 
         ref readonly var transVis = ref rg.Blackboard.TryGet<TransparentVisibilityData>(out var hasTransVis);
@@ -145,7 +148,7 @@ internal unsafe partial class GhostRenderPipeline
             var pickingDepthTex = rg.CreateTexture(in pickingDepthDesc, "PickingDepthTex");
 
             AddPickingCopyDepthPass(rg, sceneDepthTexture, pickingDepthTex, renderSize);
-            AddTransparentPickingPass(rg, in transVis, pickingIdTex, pickingDepthTex, pixelCoord, renderSize, pickReq.alphaThreshold);
+            AddTransparentPickingPass(rg, in transVis, pickingIdTex, pickingDepthTex, pixelCoord, new uint2(1u, 1u), renderSize, pickReq.alphaThreshold);
         }
 
         var resultBufDesc = new BufferDesc
@@ -238,7 +241,7 @@ internal unsafe partial class GhostRenderPipeline
         });
     }
 
-    private void AddTransparentPickingPass(RenderGraph rg, in TransparentVisibilityData transVis, Identifier<RGTexture> pickingIdTex, Identifier<RGTexture> pickingDepthTex, uint2 pixelCoord, uint2 renderSize, float alphaThreshold)
+    private void AddTransparentPickingPass(RenderGraph rg, in TransparentVisibilityData transVis, Identifier<RGTexture> pickingIdTex, Identifier<RGTexture> pickingDepthTex, uint2 scissorOrigin, uint2 scissorSize, uint2 renderSize, float alphaThreshold)
     {
         using var builder = rg.AddRasterRenderPass<TransparentPickingPassData>("TransparentPicking");
         builder.SetColorAttachment(pickingIdTex, 0, AccessFlags.ReadWrite);
@@ -254,7 +257,8 @@ internal unsafe partial class GhostRenderPipeline
             indirectArgsBuffer = transVis.indirectArgsBuffer,
             commandSignature = _dispatchMeshCommandSignature,
             variantRegistry = _assetManager.ShaderVariants,
-            pixelCoord = pixelCoord,
+            scissorOrigin = scissorOrigin,
+            scissorSize = scissorSize,
             renderSize = renderSize,
             alphaThreshold = alphaThreshold
         });
@@ -262,7 +266,7 @@ internal unsafe partial class GhostRenderPipeline
         builder.SetRenderFunc<TransparentPickingPassData>(static (ref readonly passData, rasterCtx) =>
         {
             rasterCtx.SetViewport(new ViewportDesc { X = 0, Y = 0, Width = passData.renderSize.x, Height = passData.renderSize.y, MinDepth = 0.0f, MaxDepth = 1.0f });
-            rasterCtx.SetScissorRect(new RectDesc { Left = passData.pixelCoord.x, Top = passData.pixelCoord.y, Right = passData.pixelCoord.x + 1u, Bottom = passData.pixelCoord.y + 1u });
+            rasterCtx.SetScissorRect(new RectDesc { Left = passData.scissorOrigin.x, Top = passData.scissorOrigin.y, Right = passData.scissorOrigin.x + passData.scissorSize.x, Bottom = passData.scissorOrigin.y + passData.scissorSize.y });
 
             var actualIndirectBuf = rasterCtx.GetActualBuffer(passData.indirectArgsBuffer);
             var visibleSrv = rasterCtx.GetActualBindlessIndex(passData.visibleMeshlets, BindlessAccess.ShaderResource);

@@ -2,6 +2,7 @@ shader "Ghost/StandardLit" : "Lit"
 {
     properties
     {
+        [Color]
         float3 baseColor = float3(0.73, 0.73, 0.73);
         Texture2D baseColorMap;
         Texture2D normalMap;
@@ -9,16 +10,44 @@ shader "Ghost/StandardLit" : "Lit"
         Sampler baseColorMap_sampler;
         Sampler normalMap_sampler;
         Sampler ormMap_sampler;
+        [Slider(0.0, 1.0)]
+        float opacity = 1.0;
+        [Slider(0.0, 1.0)]
         float roughness = 0.5;
+        [Slider(0.0, 1.0)]
         float metallic;
+        [HDRColor]
         float3 emissionColor;
         Texture2D emissionMap;
         Sampler emissionMap_sampler;
-        float opacity = 1.0;
+        [Color]
         float3 transmittanceColor = float3(1.0, 1.0, 1.0);
     }
 
     strategy "DEFERREDLIGHTING_STRATEGY" "StandardLitDeferredLighting" ("EngineResources/Shaders/Material/Lit/StandardLit.hlsl");
+
+    strategy "ALPHA_STRATEGY" "StandardLitAlpha"
+    {
+        struct StandardLitAlpha
+        {
+            static StandardLitAlpha Create()
+            {
+                return (StandardLitAlpha) 0;
+            }
+
+            float GetAlphaCoverage(uint materialBufferIndex, float2 uv)
+            {
+                MaterialProperties matProps = LoadMaterialData<MaterialProperties>(materialBufferIndex);
+                float alpha = matProps.opacity;
+                if (IS_VALID_TEXTURE(matProps.baseColorMap))
+                {
+                    alpha *= SampleTexture2D<float4>(matProps.baseColorMap, matProps.baseColorMap_sampler, uv).a;
+                }
+
+                return alpha;
+            }
+        };
+    }
 
     strategy "TRANSPARENCY_STRATEGY" "StandardLitTransparency"
     {

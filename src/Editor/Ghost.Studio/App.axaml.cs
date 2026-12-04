@@ -1,9 +1,13 @@
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
+using Avalonia.Media;
 using Ghost.AssetForge.Core.Services;
 using System;
 using System.IO;
+using TKCode.Arc;
+using TKCode.Arc.DesignTokens;
 
 namespace Ghost.Studio;
 
@@ -22,6 +26,9 @@ public partial class App : Application
 
     public override void OnFrameworkInitializationCompleted()
     {
+        SyncStudioBrushesFromArc();
+        ArcTheme.Manager.StateChanged += (_, _) => SyncStudioBrushesFromArc();
+
         _bakerRegistry = new BakerRegistry();
         var projectService = new ProjectService(_bakerRegistry);
 
@@ -57,5 +64,59 @@ public partial class App : Application
         }
 
         base.OnFrameworkInitializationCompleted();
+    }
+
+    private void SyncStudioBrushesFromArc()
+    {
+        SyncBrush("StudioCanvasBrush", ArcDesignTokenKind.Background);
+        SyncBrush("StudioPanelBrush", ArcDesignTokenKind.Surface);
+        SyncBrush("StudioPanelElevatedBrush", ArcDesignTokenKind.SurfaceRaised);
+        SyncBrush("StudioHeaderBarBrush", ArcDesignTokenKind.SurfaceMuted);
+        SyncBrush("StudioRecessedBrush", ArcDesignTokenKind.SurfaceMuted);
+        SyncBrush("StudioControlBrush", ArcDesignTokenKind.ControlFill);
+        SyncBrush("StudioControlHoveredBrush", ArcDesignTokenKind.SurfaceRaised);
+        SyncBrush("StudioControlActiveBrush", ArcDesignTokenKind.BorderStrong);
+        SyncBrush("StudioBorderBrush", ArcDesignTokenKind.Border);
+        SyncBrush("StudioBorderSubtleBrush", ArcDesignTokenKind.BorderSubtle);
+        SyncBrush("StudioTextPrimaryBrush", ArcDesignTokenKind.Foreground);
+        SyncBrush("StudioTextSecondaryBrush", ArcDesignTokenKind.TextSecondary);
+        SyncBrush("StudioTextDisabledBrush", ArcDesignTokenKind.TextMuted);
+        SyncBrush("StudioAccentBrush", ArcDesignTokenKind.Accent);
+        SyncBrush("StudioAccentHoveredBrush", ArcDesignTokenKind.AccentStrong);
+        SyncBrush("StudioAccentActiveBrush", ArcDesignTokenKind.AccentStrong);
+        SyncBrush("StudioAccentSubtleBrush", ArcDesignTokenKind.AccentSubtle);
+        SyncBrush("StudioErrorBrush", ArcDesignTokenKind.Danger);
+        SyncBrush("StudioWarningBrush", ArcDesignTokenKind.Warning);
+        SyncBrush("StudioSuccessBrush", ArcDesignTokenKind.Success);
+        SyncSelectionBrushes();
+    }
+
+    private void SyncSelectionBrushes()
+    {
+        if (this.TryFindResource(ArcDesignTokenKind.Surface, ActualThemeVariant, out var sVal) && sVal is ISolidColorBrush surfaceBrush
+            && this.TryFindResource(ArcDesignTokenKind.ControlOn, ActualThemeVariant, out var cVal) && cVal is ISolidColorBrush controlOnBrush)
+        {
+            var s = surfaceBrush.Color;
+            var c = controlOnBrush.Color;
+            Resources["StudioSelectionBrush"] = new SolidColorBrush(BlendColor(s, c, 0.30));
+            Resources["StudioSelectionBorderBrush"] = new SolidColorBrush(BlendColor(s, c, 0.65));
+        }
+    }
+
+    private static Color BlendColor(Color baseColor, Color tintColor, double amount)
+    {
+        var t = Math.Clamp(amount, 0.0, 1.0);
+        var r = (byte)Math.Clamp(Math.Round(baseColor.R + (tintColor.R - baseColor.R) * t), 0, 255);
+        var g = (byte)Math.Clamp(Math.Round(baseColor.G + (tintColor.G - baseColor.G) * t), 0, 255);
+        var b = (byte)Math.Clamp(Math.Round(baseColor.B + (tintColor.B - baseColor.B) * t), 0, 255);
+        return Color.FromArgb(255, r, g, b);
+    }
+
+    private void SyncBrush(string studioKey, ArcDesignTokenKind tokenKind)
+    {
+        if (this.TryFindResource(tokenKind, ActualThemeVariant, out var value) && value is IBrush brush)
+        {
+            Resources[studioKey] = brush;
+        }
     }
 }

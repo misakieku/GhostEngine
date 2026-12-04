@@ -122,15 +122,7 @@ public class AntlrShaderCompiler
 
         if (syntax.Properties != null)
         {
-            foreach (var prop in syntax.Properties.Properties)
-            {
-                semantics.properties.Add(new PropertySemantic
-                {
-                    type = prop.Type,
-                    name = prop.Name,
-                    defaultValue = prop.DefaultValue
-                });
-            }
+            ConvertProperties(syntax.Properties, semantics.properties);
         }
 
 
@@ -365,15 +357,7 @@ public class AntlrShaderCompiler
 
         if (syntax.Properties != null)
         {
-            foreach (var prop in syntax.Properties.Properties)
-            {
-                semantics.properties.Add(new PropertySemantic
-                {
-                    type = prop.Type,
-                    name = prop.Name,
-                    defaultValue = prop.DefaultValue
-                });
-            }
+            ConvertProperties(syntax.Properties, semantics.properties);
         }
 
         if (string.IsNullOrEmpty(syntax.TemplateName) && syntax.Passes.Count == 0)
@@ -440,6 +424,35 @@ public class AntlrShaderCompiler
                 Name = string.IsNullOrEmpty(group.Name) ? group.Keywords[0] : group.Name,
                 Keywords = group.Keywords.ToArray(),
             });
+        }
+    }
+
+    private static void ConvertProperties(PropertiesBlockSyntax? syntax, List<PropertySemantic> dst)
+    {
+        if (syntax == null)
+        {
+            return;
+        }
+
+        foreach (var prop in syntax.Properties)
+        {
+            var semantic = new PropertySemantic
+            {
+                type = prop.Type,
+                name = prop.Name,
+                defaultValue = prop.DefaultValue
+            };
+
+            foreach (var attr in prop.Attributes)
+            {
+                semantic.attributes.Add(new PropertyAttributeSemantic
+                {
+                    name = attr.Name,
+                    arguments = new List<string>(attr.Arguments)
+                });
+            }
+
+            dst.Add(semantic);
         }
     }
 

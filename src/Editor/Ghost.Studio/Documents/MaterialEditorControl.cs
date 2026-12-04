@@ -3,7 +3,6 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
-using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 using Ghost.AssetForge.Core.Bakers;
 using Ghost.AssetForge.Core.Models;
@@ -14,10 +13,12 @@ using Ghost.Studio.Services;
 using Misaki.HighPerformance.Mathematics;
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using TKCode.Arc;
+using TKCode.Arc.DesignTokens;
+using ArcButton = TKCode.Arc.Button;
 
 namespace Ghost.Studio.Documents;
 
@@ -34,10 +35,11 @@ public sealed class MaterialEditorControl : UserControl, IAssetDocumentTab
     private readonly TextBlock _headerSubtitle;
     private readonly TextBlock _errorBanner;
     private readonly StackPanel _bodyContent;
-    private readonly Button _revertBtn;
-    private readonly Button _saveBtn;
+    private readonly ArcButton _revertBtn;
+    private readonly ArcButton _saveBtn;
     private readonly TextBlock _statusText;
 
+    private readonly Dictionary<string, bool> _sectionExpandedStates = new Dictionary<string, bool>(StringComparer.Ordinal);
     private MaterialAssetDocument _document = new MaterialAssetDocument();
     private string _baselineJson = string.Empty;
     private bool _isDirty;
@@ -62,12 +64,14 @@ public sealed class MaterialEditorControl : UserControl, IAssetDocumentTab
         _assetPath = Path.GetFullPath(assetPath);
         _workspace = workspace;
 
-        _headerTitle = new TextBlock { FontSize = 15, FontWeight = FontWeight.SemiBold };
-        _headerPath = new TextBlock { FontSize = 11, Opacity = 0.72, TextTrimming = TextTrimming.CharacterEllipsis };
-        _headerSubtitle = new TextBlock { FontSize = 11, Opacity = 0.58, FontFamily = new FontFamily("JetBrainsMono NFM, Consolas, Monospace") };
+        _headerTitle = new TextBlock { FontSize = 14, FontWeight = FontWeight.SemiBold };
+        _headerPath = new TextBlock { FontSize = 11.5, TextTrimming = TextTrimming.CharacterEllipsis };
+        _headerSubtitle = new TextBlock { FontSize = 11, FontFamily = new FontFamily("JetBrainsMono NFM, Consolas, Monospace") };
+        ArcTokens.Bind(_headerPath, TextBlock.ForegroundProperty, ArcDesignTokenKind.TextSecondary);
+        ArcTokens.Bind(_headerSubtitle, TextBlock.ForegroundProperty, ArcDesignTokenKind.TextMuted);
 
         _errorBanner = new TextBlock { FontSize = 12, IsVisible = false, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) };
-        _errorBanner[!TextBlock.ForegroundProperty] = new DynamicResourceExtension("StudioErrorBrush");
+        ArcTokens.Bind(_errorBanner, TextBlock.ForegroundProperty, ArcDesignTokenKind.Danger);
 
         var headerStack = new StackPanel { Spacing = 2, Margin = new Thickness(12, 10, 12, 8) };
         headerStack.Children.Add(_headerTitle);
@@ -76,10 +80,10 @@ public sealed class MaterialEditorControl : UserControl, IAssetDocumentTab
         headerStack.Children.Add(_errorBanner);
 
         var headerBorder = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Child = headerStack };
-        headerBorder[!Border.BackgroundProperty] = new DynamicResourceExtension("StudioHeaderBarBrush");
-        headerBorder[!Border.BorderBrushProperty] = new DynamicResourceExtension("StudioBorderBrush");
+        ArcTokens.Bind(headerBorder, Border.BackgroundProperty, ArcDesignTokenKind.SurfaceMuted);
+        ArcTokens.Bind(headerBorder, Border.BorderBrushProperty, ArcDesignTokenKind.BorderSubtle);
 
-        _bodyContent = new StackPanel { Spacing = 8, Margin = new Thickness(12, 10) };
+        _bodyContent = new StackPanel { Spacing = 0 };
         var bodyScroll = new ScrollViewer
         {
             Content = _bodyContent,
@@ -87,7 +91,7 @@ public sealed class MaterialEditorControl : UserControl, IAssetDocumentTab
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
         };
 
-        var resetBtn = new Button { Content = "Reset Defaults" };
+        var resetBtn = new ArcButton { Content = "Reset Defaults", Variant = ButtonVariant.Ghost, Size = ControlSize.Small };
         resetBtn.Click += (_, _) =>
         {
             _document.Properties.Clear();
@@ -97,13 +101,13 @@ public sealed class MaterialEditorControl : UserControl, IAssetDocumentTab
             RebuildBody();
         };
 
-        _revertBtn = new Button { Content = "Revert" };
+        _revertBtn = new ArcButton { Content = "Revert", Variant = ButtonVariant.Secondary, Size = ControlSize.Small };
         _revertBtn.Click += (_, _) => Revert();
 
-        _saveBtn = new Button { Content = "Save" };
+        _saveBtn = new ArcButton { Content = "Save", Variant = ButtonVariant.Secondary, Size = ControlSize.Small };
         _saveBtn.Click += (_, _) => Save();
 
-        var saveReimportBtn = new Button { Content = "Save & Reimport" };
+        var saveReimportBtn = new ArcButton { Content = "Save & Reimport", Variant = ButtonVariant.Primary, Size = ControlSize.Small };
         saveReimportBtn.Click += (_, _) =>
         {
             if (_isDirty)
@@ -128,15 +132,16 @@ public sealed class MaterialEditorControl : UserControl, IAssetDocumentTab
         footerButtons.Children.Add(_saveBtn);
         footerButtons.Children.Add(saveReimportBtn);
 
-        _statusText = new TextBlock { FontSize = 11, Opacity = 0.75, TextTrimming = TextTrimming.CharacterEllipsis };
+        _statusText = new TextBlock { FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis };
+        ArcTokens.Bind(_statusText, TextBlock.ForegroundProperty, ArcDesignTokenKind.TextMuted);
 
         var footerStack = new StackPanel { Spacing = 4, Margin = new Thickness(12, 8) };
         footerStack.Children.Add(footerButtons);
         footerStack.Children.Add(_statusText);
 
         var footerBorder = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Child = footerStack };
-        footerBorder[!Border.BackgroundProperty] = new DynamicResourceExtension("StudioHeaderBarBrush");
-        footerBorder[!Border.BorderBrushProperty] = new DynamicResourceExtension("StudioBorderBrush");
+        ArcTokens.Bind(footerBorder, Border.BackgroundProperty, ArcDesignTokenKind.SurfaceMuted);
+        ArcTokens.Bind(footerBorder, Border.BorderBrushProperty, ArcDesignTokenKind.BorderSubtle);
 
         var dock = new DockPanel { LastChildFill = true };
         DockPanel.SetDock(headerBorder, global::Avalonia.Controls.Dock.Top);
@@ -146,7 +151,7 @@ public sealed class MaterialEditorControl : UserControl, IAssetDocumentTab
         dock.Children.Add(bodyScroll);
 
         Content = dock;
-        this[!BackgroundProperty] = new DynamicResourceExtension("StudioPanelBrush");
+        ArcTokens.Bind(this, BackgroundProperty, ArcDesignTokenKind.Surface);
 
         LoadFromDisk();
         RebuildBody();
@@ -281,72 +286,136 @@ public sealed class MaterialEditorControl : UserControl, IAssetDocumentTab
             {
                 Text = "Unable to resolve shader properties for the selected shader GUID.",
                 FontSize = 12,
+                Margin = new Thickness(12, 10),
                 TextWrapping = TextWrapping.Wrap,
             };
-            warn[!TextBlock.ForegroundProperty] = new DynamicResourceExtension("StudioWarningBrush");
+            ArcTokens.Bind(warn, TextBlock.ForegroundProperty, ArcDesignTokenKind.Warning);
             _bodyContent.Children.Add(warn);
             return;
         }
 
-        var scalarProps = new List<PropertySemantic>();
-        var textureProps = new List<PropertySemantic>();
-        var samplerProps = new List<PropertySemantic>();
+        var scalarProps = new List<(PropertySemantic Prop, InspectorPropertyMetadata Meta)>();
+        var textureProps = new List<(PropertySemantic Prop, InspectorPropertyMetadata Meta)>();
+        var samplerProps = new List<(PropertySemantic Prop, InspectorPropertyMetadata Meta)>();
 
         for (var i = 0; i < _cachedProperties.Count; i++)
         {
             var prop = _cachedProperties[i];
+            var meta = InspectorPropertyMetadata.FromShaderProperty(prop);
+            if (meta.HideInInspector)
+            {
+                continue;
+            }
+
             if (MaterialPropertyPacker.IsTextureType(prop.type))
             {
-                textureProps.Add(prop);
+                textureProps.Add((prop, meta));
             }
             else if (MaterialPropertyPacker.IsSamplerType(prop.type))
             {
-                samplerProps.Add(prop);
+                samplerProps.Add((prop, meta));
             }
             else
             {
-                scalarProps.Add(prop);
+                scalarProps.Add((prop, meta));
             }
+        }
+
+        var showWhenRefreshers = new List<Action>();
+        void RefreshShowWhen()
+        {
+            for (var r = 0; r < showWhenRefreshers.Count; r++)
+            {
+                showWhenRefreshers[r]();
+            }
+        }
+
+        Control WrapWithShowWhen(Control row, InspectorPropertyMetadata meta)
+        {
+            if (meta.ShowWhenConditions is not { Count: > 0 } conditions)
+            {
+                return row;
+            }
+
+            bool Eval() => InspectorPropertyMetadata.EvaluateShowWhen(conditions, depName =>
+            {
+                for (var k = 0; k < _cachedProperties.Count; k++)
+                {
+                    if (string.Equals(_cachedProperties[k].name, depName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return ResolveCurrentValue(_cachedProperties[k]);
+                    }
+                }
+
+                return null;
+            });
+
+            row.IsVisible = Eval();
+            showWhenRefreshers.Add(() => row.IsVisible = Eval());
+            return row;
         }
 
         if (scalarProps.Count > 0)
         {
-            var stack = new StackPanel { Spacing = 6, Margin = new Thickness(4, 4) };
+            var stack = new StackPanel { Spacing = 6, Margin = new Thickness(12, 8, 12, 10) };
+            string? currentGroup = null;
             for (var i = 0; i < scalarProps.Count; i++)
             {
-                stack.Children.Add(BuildRow(scalarProps[i].name, BuildScalarPropertyEditor(scalarProps[i])));
+                var (prop, meta) = scalarProps[i];
+                if (!string.IsNullOrEmpty(meta.GroupName) && !string.Equals(meta.GroupName, currentGroup, StringComparison.Ordinal))
+                {
+                    currentGroup = meta.GroupName;
+                    stack.Children.Add(StudioInspectorWidgets.CreateGroupHeader(currentGroup, new Thickness(0, i == 0 ? 0 : 4, 0, 1)));
+                }
+
+                if (meta.SpaceHeight > 0.0)
+                {
+                    stack.Children.Add(new Border { Height = meta.SpaceHeight });
+                }
+
+                var row = BuildRow(prop.name, meta, BuildScalarPropertyEditor(prop, meta, RefreshShowWhen));
+                stack.Children.Add(WrapWithShowWhen(row, meta));
             }
 
-            _bodyContent.Children.Add(CreateSectionExpander("Properties", stack));
+            _bodyContent.Children.Add(CreateSection("Properties", stack, ArcIcons.SlidersHorizontal, ArcDesignTokenKind.Accent));
         }
 
         if (textureProps.Count > 0)
         {
-            var stack = new StackPanel { Spacing = 6, Margin = new Thickness(4, 4) };
+            var stack = new StackPanel { Spacing = 6, Margin = new Thickness(12, 8, 12, 10) };
             for (var i = 0; i < textureProps.Count; i++)
             {
-                stack.Children.Add(BuildRow(textureProps[i].name, BuildTexturePropertyEditor(textureProps[i])));
+                var (prop, meta) = textureProps[i];
+                if (meta.SpaceHeight > 0.0)
+                {
+                    stack.Children.Add(new Border { Height = meta.SpaceHeight });
+                }
+
+                var row = BuildRow(prop.name, meta, BuildTexturePropertyEditor(prop, meta));
+                stack.Children.Add(WrapWithShowWhen(row, meta));
             }
 
-            _bodyContent.Children.Add(CreateSectionExpander("Textures", stack));
+            _bodyContent.Children.Add(CreateSection("Textures", stack, ArcIcons.Image, ArcDesignTokenKind.Success));
         }
 
         if (samplerProps.Count > 0)
         {
-            var stack = new StackPanel { Spacing = 6, Margin = new Thickness(4, 4) };
+            var stack = new StackPanel { Spacing = 6, Margin = new Thickness(12, 8, 12, 10) };
             for (var i = 0; i < samplerProps.Count; i++)
             {
-                stack.Children.Add(BuildRow(samplerProps[i].name, BuildSamplerPropertyEditor(samplerProps[i])));
+                var (prop, meta) = samplerProps[i];
+                var row = BuildRow(prop.name, meta, BuildSamplerPropertyEditor(prop, meta));
+                stack.Children.Add(WrapWithShowWhen(row, meta));
             }
 
-            _bodyContent.Children.Add(CreateSectionExpander("Samplers", stack));
+            _bodyContent.Children.Add(CreateSection("Samplers", stack, ArcIcons.Layers, ArcDesignTokenKind.TextSecondary));
         }
     }
 
     private Control BuildShaderSection()
     {
         var effectiveShader = _document.Shader == Guid.Empty ? MaterialPropertyPacker.STANDARD_LIT_SHADER_GUID : _document.Shader;
-        var stack = new StackPanel { Spacing = 6, Margin = new Thickness(4, 4) };
+        var stack = new StackPanel { Spacing = 6, Margin = new Thickness(12, 8, 12, 10) };
 
         var picker = new AssetPickerControl
         {
@@ -362,34 +431,67 @@ public sealed class MaterialEditorControl : UserControl, IAssetDocumentTab
             RebuildBody();
         };
 
-        stack.Children.Add(BuildRow("Shader", picker));
+        stack.Children.Add(BuildRow("Shader", InspectorPropertyMetadata.Empty, picker));
 
         if (!string.IsNullOrEmpty(_cachedShaderName))
         {
-            stack.Children.Add(BuildRow("Shader Name", new TextBlock
+            var nameText = new TextBlock
             {
                 Text = _cachedShaderName,
                 FontSize = 12,
-                Opacity = 0.72,
                 VerticalAlignment = VerticalAlignment.Center,
-            }));
+            };
+            ArcTokens.Bind(nameText, TextBlock.ForegroundProperty, ArcDesignTokenKind.TextMuted);
+            stack.Children.Add(BuildRow("Shader Name", InspectorPropertyMetadata.Empty, nameText));
         }
 
-        return CreateSectionExpander("Shader", stack);
+        return CreateSection("Shader", stack, ArcIcons.Sparkles, ArcDesignTokenKind.Warning);
     }
 
-    private Control BuildScalarPropertyEditor(PropertySemantic prop)
+    private Control BuildScalarPropertyEditor(PropertySemantic prop, InspectorPropertyMetadata meta, Action onMutated)
     {
         var val = ResolveCurrentValue(prop);
         var typeSpan = prop.type.AsSpan().Trim();
 
+        if (meta.IsReadOnly)
+        {
+            var roText = new TextBlock
+            {
+                Text = val?.ToString() ?? string.Empty,
+                FontSize = 11.5,
+                FontFamily = new FontFamily("JetBrainsMono NFM, Consolas, Monospace"),
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            };
+            ArcTokens.Bind(roText, TextBlock.ForegroundProperty, ArcDesignTokenKind.TextMuted);
+            return roText;
+        }
+
         if (typeSpan.Equals("float", StringComparison.OrdinalIgnoreCase))
         {
             var cur = val is float f ? f : (val is IConvertible c ? c.ToSingle(null) : 0.0f);
-            return BuildSingleFloatBox(cur, next =>
+            if (meta.HasSlider && meta.Min.HasValue && meta.Max.HasValue)
+            {
+                return StudioInspectorWidgets.CreateBoundedSliderControl(cur, meta.Min.Value, meta.Max.Value, isInteger: false, meta.IsDelayed, null,
+                    next =>
+                    {
+                        _document.Properties[prop.name] = JsonSerializer.SerializeToElement((float)next, MaterialAssetDocumentContext.Default.Single);
+                        UpdateDirtyState();
+                        onMutated();
+                    },
+                    (_, endVal) =>
+                    {
+                        _document.Properties[prop.name] = JsonSerializer.SerializeToElement((float)endVal, MaterialAssetDocumentContext.Default.Single);
+                        UpdateDirtyState();
+                        onMutated();
+                    });
+            }
+
+            return BuildSingleFloatBox(cur, meta.Min, meta.Max, meta.IsDelayed, next =>
             {
                 _document.Properties[prop.name] = JsonSerializer.SerializeToElement(next, MaterialAssetDocumentContext.Default.Single);
                 UpdateDirtyState();
+                onMutated();
             });
         }
 
@@ -400,83 +502,242 @@ public sealed class MaterialEditorControl : UserControl, IAssetDocumentTab
             {
                 _document.Properties[prop.name] = JsonSerializer.SerializeToElement(new[] { arr[0], arr[1] }, MaterialAssetDocumentContext.Default.SingleArray);
                 UpdateDirtyState();
-            });
+                onMutated();
+            }, isDelayed: meta.IsDelayed);
         }
 
         if (typeSpan.Equals("float3", StringComparison.OrdinalIgnoreCase))
         {
             var f3 = val is float3 v ? v : float3.zero;
-            return BuildVectorBox(new[] { f3.x, f3.y, f3.z }, new[] { "X", "Y", "Z" }, IsColorProperty(prop.name), hasAlpha: false, arr =>
+            return BuildVectorBox(new[] { f3.x, f3.y, f3.z }, new[] { "X", "Y", "Z" }, meta.IsColor, hasAlpha: false, arr =>
             {
                 _document.Properties[prop.name] = JsonSerializer.SerializeToElement(new[] { arr[0], arr[1], arr[2] }, MaterialAssetDocumentContext.Default.SingleArray);
                 UpdateDirtyState();
-            });
+                onMutated();
+            }, meta.IsHdr, meta.ShowAlpha, meta.IsDelayed);
         }
 
         if (typeSpan.Equals("float4", StringComparison.OrdinalIgnoreCase) || typeSpan.Equals("quaternion", StringComparison.OrdinalIgnoreCase))
         {
             var f4 = val is float4 v ? v : float4.zero;
-            return BuildVectorBox(new[] { f4.x, f4.y, f4.z, f4.w }, new[] { "X", "Y", "Z", "W" }, IsColorProperty(prop.name), hasAlpha: true, arr =>
+            return BuildVectorBox(new[] { f4.x, f4.y, f4.z, f4.w }, new[] { "X", "Y", "Z", "W" }, meta.IsColor, hasAlpha: true, arr =>
             {
                 _document.Properties[prop.name] = JsonSerializer.SerializeToElement(new[] { arr[0], arr[1], arr[2], arr[3] }, MaterialAssetDocumentContext.Default.SingleArray);
                 UpdateDirtyState();
-            });
+                onMutated();
+            }, meta.IsHdr, meta.ShowAlpha, meta.IsDelayed);
         }
 
         if (typeSpan.Equals("int", StringComparison.OrdinalIgnoreCase))
         {
             var cur = val is int iv ? iv : (val is IConvertible c ? c.ToInt32(null) : 0);
-            var box = new TextBox { Text = cur.ToString(CultureInfo.InvariantCulture) };
-            void Commit()
+            if (meta.IsToggle)
             {
-                if (int.TryParse(box.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
+                var cb = new Checkbox { IsChecked = cur != 0, VerticalAlignment = VerticalAlignment.Center };
+                cb.IsCheckedChanged += (_, _) =>
                 {
-                    cur = parsed;
-                    _document.Properties[prop.name] = JsonSerializer.SerializeToElement(parsed, MaterialAssetDocumentContext.Default.Int32);
+                    _document.Properties[prop.name] = JsonSerializer.SerializeToElement(cb.IsChecked == true ? 1 : 0, MaterialAssetDocumentContext.Default.Int32);
                     UpdateDirtyState();
-                }
-                else
-                {
-                    box.Text = cur.ToString(CultureInfo.InvariantCulture);
-                }
+                    onMutated();
+                };
+                return cb;
             }
 
-            box.LostFocus += (_, _) => Commit();
-            box.KeyDown += (_, e) => { if (e.Key == Key.Enter) { Commit(); e.Handled = true; } };
-            return box;
+            if (meta.EnumOptions is { Length: > 0 } intOpts)
+            {
+                var indices = new List<int>(intOpts.Length);
+                for (var k = 0; k < intOpts.Length; k++)
+                {
+                    indices.Add(k);
+                }
+
+                var combo = new Select
+                {
+                    ItemsSource = indices,
+                    SelectedItem = Math.Clamp(cur, 0, intOpts.Length - 1),
+                    Size = ControlSize.Small,
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    TextSelector = v => v is int idx && idx >= 0 && idx < intOpts.Length ? intOpts[idx] : string.Empty,
+                };
+                combo.SelectionChanged += (_, _) =>
+                {
+                    if (combo.SelectedItem is int nextIdx)
+                    {
+                        _document.Properties[prop.name] = JsonSerializer.SerializeToElement(nextIdx, MaterialAssetDocumentContext.Default.Int32);
+                        UpdateDirtyState();
+                        onMutated();
+                    }
+                };
+                return combo;
+            }
+
+            if (meta.HasSlider && meta.Min.HasValue && meta.Max.HasValue)
+            {
+                return StudioInspectorWidgets.CreateBoundedSliderControl(cur, meta.Min.Value, meta.Max.Value, isInteger: true, meta.IsDelayed, null,
+                    next =>
+                    {
+                        _document.Properties[prop.name] = JsonSerializer.SerializeToElement((int)Math.Round(next), MaterialAssetDocumentContext.Default.Int32);
+                        UpdateDirtyState();
+                        onMutated();
+                    },
+                    (_, endVal) =>
+                    {
+                        _document.Properties[prop.name] = JsonSerializer.SerializeToElement((int)Math.Round(endVal), MaterialAssetDocumentContext.Default.Int32);
+                        UpdateDirtyState();
+                        onMutated();
+                    });
+            }
+
+            var scrub = new ScrubInput
+            {
+                Size = ControlSize.Small,
+                Minimum = meta.Min ?? double.NegativeInfinity,
+                Maximum = meta.Max ?? double.PositiveInfinity,
+                Step = 1,
+                FineStep = 1,
+                CoarseStep = 10,
+                Precision = 0,
+                PixelsPerStep = 4,
+                Value = cur,
+                Label = StudioInspectorWidgets.CreateAxisHandleContent(null, null),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+            };
+            if (meta.IsDelayed)
+            {
+                scrub.ValueCommitted += (_, e) =>
+                {
+                    _document.Properties[prop.name] = JsonSerializer.SerializeToElement((int)Math.Round(e.NewValue), MaterialAssetDocumentContext.Default.Int32);
+                    UpdateDirtyState();
+                    onMutated();
+                };
+            }
+            else
+            {
+                scrub.ValueChanged += (_, e) =>
+                {
+                    if (e.ChangeSource == ScrubInputChangeSource.Programmatic)
+                    {
+                        return;
+                    }
+
+                    _document.Properties[prop.name] = JsonSerializer.SerializeToElement((int)Math.Round(e.NewValue), MaterialAssetDocumentContext.Default.Int32);
+                    UpdateDirtyState();
+                    onMutated();
+                };
+            }
+            return scrub;
         }
 
         if (typeSpan.Equals("uint", StringComparison.OrdinalIgnoreCase))
         {
             var cur = val is uint uv ? uv : (val is IConvertible c ? (uint)Math.Max(0, c.ToInt64(null)) : 0u);
-            var box = new TextBox { Text = cur.ToString(CultureInfo.InvariantCulture) };
-            void Commit()
+            if (meta.IsToggle)
             {
-                if (uint.TryParse(box.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
+                var cb = new Checkbox { IsChecked = cur != 0u, VerticalAlignment = VerticalAlignment.Center };
+                cb.IsCheckedChanged += (_, _) =>
                 {
-                    cur = parsed;
-                    _document.Properties[prop.name] = JsonSerializer.SerializeToElement(parsed, MaterialAssetDocumentContext.Default.UInt32);
+                    _document.Properties[prop.name] = JsonSerializer.SerializeToElement(cb.IsChecked == true ? 1u : 0u, MaterialAssetDocumentContext.Default.UInt32);
                     UpdateDirtyState();
-                }
-                else
-                {
-                    box.Text = cur.ToString(CultureInfo.InvariantCulture);
-                }
+                    onMutated();
+                };
+                return cb;
             }
 
-            box.LostFocus += (_, _) => Commit();
-            box.KeyDown += (_, e) => { if (e.Key == Key.Enter) { Commit(); e.Handled = true; } };
-            return box;
+            if (meta.EnumOptions is { Length: > 0 } uintOpts)
+            {
+                var indices = new List<int>(uintOpts.Length);
+                for (var k = 0; k < uintOpts.Length; k++)
+                {
+                    indices.Add(k);
+                }
+
+                var combo = new Select
+                {
+                    ItemsSource = indices,
+                    SelectedItem = Math.Clamp((int)Math.Min(cur, int.MaxValue), 0, uintOpts.Length - 1),
+                    Size = ControlSize.Small,
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    TextSelector = v => v is int idx && idx >= 0 && idx < uintOpts.Length ? uintOpts[idx] : string.Empty,
+                };
+                combo.SelectionChanged += (_, _) =>
+                {
+                    if (combo.SelectedItem is int nextIdx)
+                    {
+                        _document.Properties[prop.name] = JsonSerializer.SerializeToElement((uint)Math.Max(0, nextIdx), MaterialAssetDocumentContext.Default.UInt32);
+                        UpdateDirtyState();
+                        onMutated();
+                    }
+                };
+                return combo;
+            }
+
+            var effMin = Math.Max(0.0, meta.Min ?? 0.0);
+            if (meta.HasSlider && meta.Max.HasValue && meta.Max.Value > effMin)
+            {
+                return StudioInspectorWidgets.CreateBoundedSliderControl(cur, effMin, meta.Max.Value, isInteger: true, meta.IsDelayed, null,
+                    next =>
+                    {
+                        _document.Properties[prop.name] = JsonSerializer.SerializeToElement((uint)Math.Max(0, Math.Round(next)), MaterialAssetDocumentContext.Default.UInt32);
+                        UpdateDirtyState();
+                        onMutated();
+                    },
+                    (_, endVal) =>
+                    {
+                        _document.Properties[prop.name] = JsonSerializer.SerializeToElement((uint)Math.Max(0, Math.Round(endVal)), MaterialAssetDocumentContext.Default.UInt32);
+                        UpdateDirtyState();
+                        onMutated();
+                    });
+            }
+
+            var scrub = new ScrubInput
+            {
+                Size = ControlSize.Small,
+                Minimum = effMin,
+                Maximum = meta.Max ?? double.PositiveInfinity,
+                Step = 1,
+                FineStep = 1,
+                CoarseStep = 10,
+                Precision = 0,
+                PixelsPerStep = 4,
+                Value = cur,
+                Label = StudioInspectorWidgets.CreateAxisHandleContent(null, null),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+            };
+            if (meta.IsDelayed)
+            {
+                scrub.ValueCommitted += (_, e) =>
+                {
+                    _document.Properties[prop.name] = JsonSerializer.SerializeToElement((uint)Math.Max(0, Math.Round(e.NewValue)), MaterialAssetDocumentContext.Default.UInt32);
+                    UpdateDirtyState();
+                    onMutated();
+                };
+            }
+            else
+            {
+                scrub.ValueChanged += (_, e) =>
+                {
+                    if (e.ChangeSource == ScrubInputChangeSource.Programmatic)
+                    {
+                        return;
+                    }
+
+                    _document.Properties[prop.name] = JsonSerializer.SerializeToElement((uint)Math.Max(0, Math.Round(e.NewValue)), MaterialAssetDocumentContext.Default.UInt32);
+                    UpdateDirtyState();
+                    onMutated();
+                };
+            }
+            return scrub;
         }
 
         if (typeSpan.Equals("bool", StringComparison.OrdinalIgnoreCase))
         {
             var cur = val is uint uVal ? uVal != 0 : (val is bool bVal && bVal);
-            var cb = new CheckBox { IsChecked = cur, MinHeight = 22 };
+            var cb = new Checkbox { IsChecked = cur, VerticalAlignment = VerticalAlignment.Center };
             cb.IsCheckedChanged += (_, _) =>
             {
                 _document.Properties[prop.name] = JsonSerializer.SerializeToElement(cb.IsChecked == true, MaterialAssetDocumentContext.Default.Boolean);
                 UpdateDirtyState();
+                onMutated();
             };
             return cb;
         }
@@ -484,7 +745,7 @@ public sealed class MaterialEditorControl : UserControl, IAssetDocumentTab
         return new TextBlock { Text = $"{prop.type} (unsupported)", FontSize = 11, Opacity = 0.55, VerticalAlignment = VerticalAlignment.Center };
     }
 
-    private Control BuildTexturePropertyEditor(PropertySemantic prop)
+    private Control BuildTexturePropertyEditor(PropertySemantic prop, InspectorPropertyMetadata meta)
     {
         var currentGuid = _document.Textures.TryGetValue(prop.name, out var existing) ? existing : Guid.Empty;
         var picker = new AssetPickerControl
@@ -492,6 +753,7 @@ public sealed class MaterialEditorControl : UserControl, IAssetDocumentTab
             Workspace = _workspace,
             ExpectedAssetType = AssetType.Texture,
             SelectedGuid = currentGuid,
+            IsReadOnly = meta.IsReadOnly,
         };
         picker.AssetChanged += nextGuid =>
         {
@@ -509,7 +771,7 @@ public sealed class MaterialEditorControl : UserControl, IAssetDocumentTab
         return picker;
     }
 
-    private Control BuildSamplerPropertyEditor(PropertySemantic prop)
+    private Control BuildSamplerPropertyEditor(PropertySemantic prop, InspectorPropertyMetadata meta)
     {
         var currentSampler = MaterialPropertyPacker.ResolveSamplerType(prop, _document.Properties);
         var options = new List<StaticSamplerType>((int)StaticSamplerType.Count);
@@ -518,10 +780,13 @@ public sealed class MaterialEditorControl : UserControl, IAssetDocumentTab
             options.Add((StaticSamplerType)i);
         }
 
-        var combo = new ComboBox
+        var combo = new Select
         {
             ItemsSource = options,
             SelectedItem = currentSampler,
+            Size = ControlSize.Small,
+            MinWidth = 0,
+            IsEnabled = !meta.IsReadOnly,
             HorizontalAlignment = HorizontalAlignment.Stretch,
         };
         combo.SelectionChanged += (_, _) =>
@@ -535,160 +800,58 @@ public sealed class MaterialEditorControl : UserControl, IAssetDocumentTab
         return combo;
     }
 
-    private static Control BuildSingleFloatBox(float initialValue, Action<float> onChanged)
+    private static Control BuildSingleFloatBox(float initialValue, double? minimum, double? maximum, bool isDelayed, Action<float> onChanged)
     {
-        var current = initialValue;
-        var box = new TextBox { Text = current.ToString("0.####", CultureInfo.InvariantCulture) };
-
-        void Commit()
+        var scrub = new ScrubInput
         {
-            if (float.TryParse(box.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) && float.IsFinite(parsed))
-            {
-                current = parsed;
-                box.Text = parsed.ToString("0.####", CultureInfo.InvariantCulture);
-                onChanged(parsed);
-            }
-            else
-            {
-                box.Text = current.ToString("0.####", CultureInfo.InvariantCulture);
-            }
+            Size = ControlSize.Small,
+            Minimum = minimum ?? double.NegativeInfinity,
+            Maximum = maximum ?? double.PositiveInfinity,
+            Step = 0.05,
+            FineStep = 0.005,
+            CoarseStep = 0.5,
+            Precision = 4,
+            PixelsPerStep = 2,
+            Value = initialValue,
+            Label = StudioInspectorWidgets.CreateAxisHandleContent(null, null),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        if (isDelayed)
+        {
+            scrub.ValueCommitted += (_, e) => onChanged((float)e.NewValue);
         }
-
-        box.LostFocus += (_, _) => Commit();
-        box.KeyDown += (_, e) => { if (e.Key == Key.Enter) { Commit(); e.Handled = true; } };
-        return box;
+        else
+        {
+            scrub.ValueChanged += (_, e) =>
+            {
+                if (e.ChangeSource != ScrubInputChangeSource.Programmatic)
+                {
+                    onChanged((float)e.NewValue);
+                }
+            };
+        }
+        return scrub;
     }
 
-    private static Control BuildVectorBox(float[] values, string[] labels, bool isColor, bool hasAlpha, Action<float[]> onChanged)
+    private static Control BuildVectorBox(float[] values, string[] labels, bool isColor, bool hasAlpha, Action<float[]> onChanged, bool isHdr = false, bool showAlphaChannel = true, bool isDelayed = false)
     {
-        var grid = new Grid { ColumnSpacing = 4 };
-        for (var i = 0; i < labels.Length; i++)
-        {
-            grid.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
-        }
-
-        if (isColor)
-        {
-            grid.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
-        }
-
-        var boxes = new TextBox[labels.Length];
-        for (var i = 0; i < labels.Length; i++)
-        {
-            var idx = i;
-            var box = new TextBox { Text = values[idx].ToString("0.###", CultureInfo.InvariantCulture), PlaceholderText = labels[idx] };
-            boxes[idx] = box;
-
-            void Commit()
-            {
-                if (float.TryParse(box.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) && float.IsFinite(parsed))
-                {
-                    values[idx] = parsed;
-                    box.Text = parsed.ToString("0.###", CultureInfo.InvariantCulture);
-                    onChanged(values);
-                }
-                else
-                {
-                    box.Text = values[idx].ToString("0.###", CultureInfo.InvariantCulture);
-                }
-            }
-
-            box.LostFocus += (_, _) => Commit();
-            box.KeyDown += (_, e) => { if (e.Key == Key.Enter) { Commit(); e.Handled = true; } };
-            Grid.SetColumn(box, idx);
-            grid.Children.Add(box);
-        }
-
-        if (isColor)
-        {
-            Color ReadColor() => Color.FromArgb(
-                hasAlpha ? (byte)Math.Clamp(MathF.Round(values[3] * 255.0f), 0.0f, 255.0f) : (byte)255,
-                (byte)Math.Clamp(MathF.Round(values[0] * 255.0f), 0.0f, 255.0f),
-                (byte)Math.Clamp(MathF.Round(values[1] * 255.0f), 0.0f, 255.0f),
-                (byte)Math.Clamp(MathF.Round(values[2] * 255.0f), 0.0f, 255.0f));
-
-            var swatch = new Border
-            {
-                Width = 24,
-                Height = 22,
-                CornerRadius = new CornerRadius(3),
-                BorderThickness = new Thickness(1),
-                Background = new SolidColorBrush(ReadColor()),
-                Cursor = new Cursor(StandardCursorType.Hand),
-            };
-            swatch[!Border.BorderBrushProperty] = new DynamicResourceExtension("StudioBorderSubtleBrush");
-
-            swatch.PointerPressed += (_, _) =>
-            {
-                var c = ReadColor();
-                var preview = new Border { Height = 22, CornerRadius = new CornerRadius(3), Background = new SolidColorBrush(c) };
-                var rSlider = new Slider { Minimum = 0, Maximum = 255, Value = c.R };
-                var gSlider = new Slider { Minimum = 0, Maximum = 255, Value = c.G };
-                var bSlider = new Slider { Minimum = 0, Maximum = 255, Value = c.B };
-                var aSlider = new Slider { Minimum = 0, Maximum = 255, Value = c.A };
-
-                void Sync()
-                {
-                    values[0] = (float)(rSlider.Value / 255.0);
-                    values[1] = (float)(gSlider.Value / 255.0);
-                    values[2] = (float)(bSlider.Value / 255.0);
-                    if (hasAlpha)
-                    {
-                        values[3] = (float)(aSlider.Value / 255.0);
-                    }
-
-                    for (var k = 0; k < boxes.Length; k++)
-                    {
-                        boxes[k].Text = values[k].ToString("0.###", CultureInfo.InvariantCulture);
-                    }
-
-                    var nextCol = ReadColor();
-                    preview.Background = new SolidColorBrush(nextCol);
-                    swatch.Background = new SolidColorBrush(nextCol);
-                    onChanged(values);
-                }
-
-                rSlider.PropertyChanged += (_, a) => { if (a.Property == RangeBase.ValueProperty) { Sync(); } };
-                gSlider.PropertyChanged += (_, a) => { if (a.Property == RangeBase.ValueProperty) { Sync(); } };
-                bSlider.PropertyChanged += (_, a) => { if (a.Property == RangeBase.ValueProperty) { Sync(); } };
-                aSlider.PropertyChanged += (_, a) => { if (a.Property == RangeBase.ValueProperty) { Sync(); } };
-
-                var stack = new StackPanel { Width = 210, Spacing = 4 };
-                stack.Children.Add(preview);
-                stack.Children.Add(new TextBlock { Text = "Red", FontSize = 11 });
-                stack.Children.Add(rSlider);
-                stack.Children.Add(new TextBlock { Text = "Green", FontSize = 11 });
-                stack.Children.Add(gSlider);
-                stack.Children.Add(new TextBlock { Text = "Blue", FontSize = 11 });
-                stack.Children.Add(bSlider);
-                if (hasAlpha)
-                {
-                    stack.Children.Add(new TextBlock { Text = "Alpha", FontSize = 11 });
-                    stack.Children.Add(aSlider);
-                }
-
-                var flyout = new Flyout { Content = stack, Placement = PlacementMode.BottomEdgeAlignedRight };
-                flyout.ShowAt(swatch);
-            };
-
-            Grid.SetColumn(swatch, labels.Length);
-            grid.Children.Add(swatch);
-        }
-
-        return grid;
+        return StudioInspectorWidgets.CreateVectorOrColorRow(values, labels, isColor, hasAlpha, onChanged, isHdr, showAlphaChannel, isByteColor: false, isDelayed: isDelayed);
     }
 
-    private static Grid BuildRow(string label, Control editor)
+    private static Grid BuildRow(string label, InspectorPropertyMetadata meta, Control editor)
     {
-        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("150,*"), ColumnSpacing = 10 };
+        var display = string.IsNullOrEmpty(meta.DisplayName) ? StudioInspectorWidgets.HumanizeIdentifier(label) : meta.DisplayName;
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("42*,58*"), ColumnSpacing = 10 };
         var labelText = new TextBlock
         {
-            Text = label,
+            Text = display,
             FontSize = 12,
-            Opacity = 0.9,
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
+        ArcTokens.Bind(labelText, TextBlock.ForegroundProperty, meta.IsReadOnly ? ArcDesignTokenKind.TextMuted : ArcDesignTokenKind.TextSecondary);
+        var defaultTip = string.Equals(display, label, StringComparison.Ordinal) ? label : $"{display} ({label})";
+        ToolTip.SetTip(labelText, string.IsNullOrEmpty(meta.Tooltip) ? defaultTip : $"{meta.Tooltip}\n[{label}]");
         Grid.SetColumn(labelText, 0);
         Grid.SetColumn(editor, 1);
         row.Children.Add(labelText);
@@ -696,18 +859,10 @@ public sealed class MaterialEditorControl : UserControl, IAssetDocumentTab
         return row;
     }
 
-    private static Expander CreateSectionExpander(string header, Control content)
+    private Control CreateSection(string header, Control content, Geometry icon, ArcDesignTokenKind iconToken)
     {
-        var expander = new Expander
-        {
-            Header = new TextBlock { Text = header, FontSize = 12, FontWeight = FontWeight.SemiBold },
-            Content = content,
-            IsExpanded = true,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            Padding = new Thickness(4),
-        };
-        expander[!Expander.BackgroundProperty] = new DynamicResourceExtension("StudioPanelElevatedBrush");
-        return expander;
+        var expanded = !_sectionExpandedStates.TryGetValue(header, out var stored) || stored;
+        return StudioInspectorWidgets.CreateFlatCollapsibleSection(header, content, icon, iconToken, expanded, next => _sectionExpandedStates[header] = next);
     }
 
     private object? ResolveCurrentValue(PropertySemantic prop)
@@ -750,14 +905,6 @@ public sealed class MaterialEditorControl : UserControl, IAssetDocumentTab
         }
 
         return _assetPath;
-    }
-
-    private static bool IsColorProperty(string name)
-    {
-        return name.Contains("color", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("tint", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("albedo", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("emissive", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string SerializeDocument(MaterialAssetDocument doc)

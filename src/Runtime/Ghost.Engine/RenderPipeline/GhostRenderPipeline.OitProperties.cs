@@ -83,6 +83,6 @@ internal partial class GhostRenderPipeline
         public uint binIndex;
         public uint opaqueAtlasResolution;
         public uint transAtlasResolution;
-        public uint _pad0;
+        public uint directionalTransmittanceDepthUav;
     }
 }

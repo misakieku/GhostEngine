@@ -84,7 +84,6 @@ compute "Internal/MeshletCullGraph"
             uint3 dispatchThreadId : SV_DispatchThreadID,
             [NodeId("HierarchyTraverseNode")] [MaxRecords(64)] NodeOutput<HierarchyNodeRecord> hierarchyQueue)
         {
-
             uint instanceIndex = dispatchThreadId.x;
 
             bool isVisible = false;

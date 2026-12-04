@@ -13,6 +13,8 @@ using Ghost.Studio.Services;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using TKCode.Arc;
+using ArcButton = TKCode.Arc.Button;
 
 namespace Ghost.Studio.Controls;
 
@@ -28,10 +30,10 @@ public sealed class AssetPickerControl : UserControl
         public string Subtitle { get; init; } = string.Empty;
     }
 
-    private readonly Button _pillButton;
+    private readonly ArcButton _pillButton;
     private readonly TextBlock _pillText;
-    private readonly Button _pickButton;
-    private readonly Button _clearButton;
+    private readonly ArcButton _pickButton;
+    private readonly ArcButton _clearButton;
     private readonly List<EditorAssetCatalog.Entry> _catalogScratch = new List<EditorAssetCatalog.Entry>();
 
     private StudioWorkspaceContext? _workspace;
@@ -92,30 +94,51 @@ public sealed class AssetPickerControl : UserControl
             FontSize = 12,
         };
 
-        _pillButton = new Button
+        _pillButton = new ArcButton
         {
             Content = _pillText,
+            Variant = ButtonVariant.Secondary,
+            Size = ControlSize.Small,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Left,
-            Padding = new Thickness(6, 2),
-            MinHeight = 24,
+            Padding = new Thickness(8, 0),
         };
         _pillButton.Click += HandlePillClicked;
 
-        _pickButton = new Button
+        _pickButton = new ArcButton
         {
-            Content = "Pick",
-            Padding = new Thickness(6, 2),
-            MinHeight = 24,
+            Variant = ButtonVariant.Secondary,
+            Size = ControlSize.Small,
+            Width = 24,
+            Height = 24,
+            Padding = new Thickness(0),
+            Content = new ArcGlyph
+            {
+                Data = ArcIcons.Search,
+                Size = 12,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            },
         };
+        ToolTip.SetTip(_pickButton, "Pick Asset");
         _pickButton.Click += HandlePickClicked;
 
-        _clearButton = new Button
+        _clearButton = new ArcButton
         {
-            Content = "X",
-            Padding = new Thickness(6, 2),
-            MinHeight = 24,
+            Variant = ButtonVariant.Ghost,
+            Size = ControlSize.Small,
+            Width = 24,
+            Height = 24,
+            Padding = new Thickness(0),
+            Content = new ArcGlyph
+            {
+                Data = ArcIcons.X,
+                Size = 12,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            },
         };
+        ToolTip.SetTip(_clearButton, "Clear");
         _clearButton.Click += HandleClearClicked;
 
         var grid = new Grid
@@ -209,7 +232,13 @@ public sealed class AssetPickerControl : UserControl
         var allChoices = BuildChoices();
         var filteredChoices = new List<AssetChoiceItem>(allChoices);
 
-        var searchBox = new TextBox { PlaceholderText = $"Search {_expectedAssetType}...", Margin = new Thickness(0, 0, 0, 6) };
+        var searchBox = new SearchField
+        {
+            IsLabelVisible = false,
+            Placeholder = $"Search {_expectedAssetType}...",
+            Size = ControlSize.Small,
+            Margin = new Thickness(0, 0, 0, 6),
+        };
         var listBox = new ListBox
         {
             Width = 300,

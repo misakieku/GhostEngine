@@ -58,6 +58,12 @@ compute "Oit/IntegrateExtinction"
 
             if (flags == 0u)
             {
+                uint clearSlices = min(header.physicalSliceCount + 1u, lutD);
+                for (uint s = 0u; s < clearSlices; s++)
+                {
+                    integralLut[uint3(oitCoord, s)] = float4(1.0f, 1.0f, 1.0f, 1.0f);
+                }
+
                 zeroTransDepth[oitCoord] = 0.0f;
                 return;
             }

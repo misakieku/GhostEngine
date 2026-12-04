@@ -236,7 +236,7 @@ TransparentForwardOutput PSMain(TransparentForwardPixelInput input, bool isFront
         : saturate(tData.opacity * (1.0f - saturate(tData.transmittanceColor)));
 
     TransparentForwardOutput output;
-    output.mrt0 = float4(unlitColor * tData.opacity * weight, 1.0f);
+    output.mrt0 = float4(unlitColor * alphaRGB * weight, 1.0f);
     output.mrt1 = float4(alphaRGB * weight, 1.0f);
     output.mrt2 = float4(OitAlphaToRawExtinction(alphaRGB), 1.0f);
     return output;

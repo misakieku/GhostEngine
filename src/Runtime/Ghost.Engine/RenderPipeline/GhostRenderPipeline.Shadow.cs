@@ -58,6 +58,20 @@ internal unsafe partial class GhostRenderPipeline
         public float4 cascadeSplits;
     }
 
+    private struct GenerateTransparentShadowOccludersPassData
+    {
+        public Identifier<RGBuffer> visibleMeshlets;
+        public Identifier<RGBuffer> counterBuffer;
+        public Identifier<RGBuffer> indirectArgsBuffer;
+        public Identifier<RGTexture> occluderMap;
+        public Handle<ComputeShader> shader;
+        public ICommandSignature commandSignature;
+        public uint directionalShadowViewsBufferSrv;
+        public uint maxVisibleMeshlets;
+        public uint cascadeCount;
+        public float4 cascadeSplits;
+    }
+
     private struct BuildShadowOccluderHZBPassData
     {
         public Identifier<RGTexture> occluderMap;
@@ -143,6 +157,7 @@ internal unsafe partial class GhostRenderPipeline
     private struct TransparentDirectionalShadowRasterPassData
     {
         public Identifier<RGTexture> transmittanceAtlas;
+        public Identifier<RGTexture> transmittanceDepthAtlas;
         public Identifier<RGTexture> opaqueShadowAtlas;
         public Identifier<RGBuffer> binnedMeshlets;
         public Identifier<RGBuffer> binOffsetsBuffer;
@@ -152,6 +167,28 @@ internal unsafe partial class GhostRenderPipeline
         public uint opaqueAtlasResolution;
         public uint transAtlasResolution;
         public ShaderVariantRegistry variantRegistry;
+    }
+
+    private readonly struct DirectionalShadowMapResult
+    {
+        public Identifier<RGTexture> directionalAtlas { get; init; }
+        public Identifier<RGTexture> transmittanceAtlas { get; init; }
+        public Identifier<RGTexture> transmittanceDepthAtlas { get; init; }
+        public uint coloredCascadeCount { get; init; }
+        public float transTexelSize { get; init; }
+
+        public static DirectionalShadowMapResult Invalid => new()
+        {
+            directionalAtlas = Identifier<RGTexture>.Invalid,
+            transmittanceAtlas = Identifier<RGTexture>.Invalid,
+            transmittanceDepthAtlas = Identifier<RGTexture>.Invalid
+        };
+    }
+
+    private readonly struct TransparentDirectionalShadowResult
+    {
+        public Identifier<RGTexture> transmittanceAtlas { get; init; }
+        public Identifier<RGTexture> transmittanceDepthAtlas { get; init; }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -858,32 +895,7 @@ internal unsafe partial class GhostRenderPipeline
                 var shadowAtlasUav = unsafeCtx.GetActualBindlessIndex(passData.shadowAtlas, BindlessAccess.UnorderedAccess);
                 var actualIndirectBuf = unsafeCtx.GetActualBuffer(passData.indirectArgs);
 
-                var dispatchVariants = passData.variantRegistry.GetDispatchVariants(PassSemantic.Shadow);
-                if (dispatchVariants.Length == 0)
-                {
-                    return;
-                }
-
-                // Slot 0: Opaque shadow caster (HW Bin 0)
-                ref readonly var opaqueVariant = ref dispatchVariants[0];
-                if (opaqueVariant.Shader.IsValid && unsafeCtx.TrySetActiveShaderPass(opaqueVariant.Shader, PassSemantic.Shadow))
-                {
-                    unsafeCtx.SetUserData(binnedMeshletsSrv, passData.shadowViewsBufferSrv, binOffsetsSrv, shadowAtlasUav << 8);
-                    unsafeCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, 0);
-                }
-
-                // Slots 1..N-1: Alpha-tested / masked shadow variants (HW Bins 2..N)
-                // Note: Bin 1 is SW Opaque, so alpha variants start at targetVariant = 2.
-                for (var i = 1; i < dispatchVariants.Length; i++)
-                {
-                    ref readonly var variant = ref dispatchVariants[i];
-                    if (variant.Shader.IsValid && unsafeCtx.TrySetActiveShaderPass(variant.Shader, PassSemantic.Shadow))
-                    {
-                        var targetVariant = (uint)(i + 1);
-                        unsafeCtx.SetUserData(binnedMeshletsSrv, passData.shadowViewsBufferSrv, binOffsetsSrv, (shadowAtlasUav << 8) | (targetVariant & 0xFFu));
-                        unsafeCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, (ulong)targetVariant * INDIRECT_ARGS_STRIDE);
-                    }
-                }
+                DispatchShadowGeometryBins(unsafeCtx, passData.variantRegistry, passData.commandSignature, actualIndirectBuf, binnedMeshletsSrv, passData.shadowViewsBufferSrv, binOffsetsSrv, shadowAtlasUav);
             });
         }
 
@@ -1160,6 +1172,100 @@ internal unsafe partial class GhostRenderPipeline
         }
     }
 
+    private void AddGenerateTransparentShadowOccludersPass(RenderGraph rg, in TransparentVisibilityData transVis, Identifier<RGTexture> occluderMap, uint directionalShadowViewsBufferSrv, uint cascadeCount, float4 cascadeSplits)
+    {
+        var argsDesc = new BufferDesc
+        {
+            Size = 16u,
+            Stride = sizeof(uint),
+            Usage = BufferUsage.IndirectArgument | BufferUsage.Raw | BufferUsage.UnorderedAccess | BufferUsage.ShaderResource
+        };
+        var argsBuffer = rg.CreateBuffer(in argsDesc, "TransparentShadowOccluderArgs");
+        var maxVisibleMeshlets = _settings.MaxVisibleMeshletsOnScreen;
+
+        using (var prepBuilder = rg.AddComputeRenderPass<OitPrepareOccupancyArgsPassData>("PrepareTransparentShadowOccluderArgs"))
+        {
+            prepBuilder.UseBuffer(transVis.counterBuffer, AccessFlags.Read);
+            prepBuilder.UseBuffer(argsBuffer, AccessFlags.Write);
+
+            prepBuilder.SetPassData(new OitPrepareOccupancyArgsPassData
+            {
+                counterBuffer = transVis.counterBuffer,
+                indirectArgsBuffer = argsBuffer,
+                shader = _oitPipelineResource.prepareOccupancyArgsShader,
+                maxVisibleMeshlets = maxVisibleMeshlets
+            });
+
+            prepBuilder.SetRenderFunc<OitPrepareOccupancyArgsPassData>(static (ref readonly passData, computeCtx) =>
+            {
+                var props = new OitPrepareOccupancyArgsShaderProperties
+                {
+                    counterBufferSrv = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.ShaderResource),
+                    indirectArgsBufferUav = computeCtx.GetActualBindlessIndex(passData.indirectArgsBuffer, BindlessAccess.UnorderedAccess),
+                    maxVisibleMeshlets = passData.maxVisibleMeshlets
+                };
+
+                computeCtx.SetActiveCompute(passData.shader, 0);
+                computeCtx.SetUserDataWithProperties(in props);
+                computeCtx.DispatchCompute(1u, 1u, 1u);
+            });
+        }
+
+        using var builder = rg.AddComputeRenderPass<GenerateTransparentShadowOccludersPassData>("GenerateTransparentShadowOccluders");
+        builder.UseBuffer(transVis.visibleMeshlets, AccessFlags.Read);
+        builder.UseBuffer(transVis.counterBuffer, AccessFlags.Read);
+        builder.UseBuffer(argsBuffer, AccessFlags.Read);
+        builder.UseTexture(occluderMap, AccessFlags.ReadWrite);
+
+        builder.SetPassData(new GenerateTransparentShadowOccludersPassData
+        {
+            visibleMeshlets = transVis.visibleMeshlets,
+            counterBuffer = transVis.counterBuffer,
+            indirectArgsBuffer = argsBuffer,
+            occluderMap = occluderMap,
+            shader = _lightingPipelineResource.generateTransparentShadowOccludersShader,
+            commandSignature = _dispatchCommandSignature,
+            directionalShadowViewsBufferSrv = directionalShadowViewsBufferSrv,
+            maxVisibleMeshlets = maxVisibleMeshlets,
+            cascadeCount = cascadeCount,
+            cascadeSplits = cascadeSplits
+        });
+
+        builder.SetRenderFunc<GenerateTransparentShadowOccludersPassData>(static (ref readonly passData, computeCtx) =>
+        {
+            var occluderActual = computeCtx.GetActualTexture(passData.occluderMap);
+            var occluderRes = occluderActual.AsResource();
+
+            Span<uint> uavs = stackalloc uint[4];
+            for (var c = 0u; c < 4u; c++)
+            {
+                uavs[(int)c] = c < passData.cascadeCount
+                    ? computeCtx.ResourceDatabase.GetBindlessIndex(occluderRes, BindlessAccess.UnorderedAccess, c * 7u)
+                    : RHIUtility.INVALID_BINDLESS_INDEX;
+            }
+
+            var props = new InternalGenerateTransparentShadowOccludersShaderProperties
+            {
+                visibleMeshletsBufferSrv = computeCtx.GetActualBindlessIndex(passData.visibleMeshlets, BindlessAccess.ShaderResource),
+                counterBufferSrv = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.ShaderResource),
+                directionalShadowViewsBuffer = passData.directionalShadowViewsBufferSrv,
+                occluderUav0 = uavs[0],
+                occluderUav1 = uavs[1],
+                occluderUav2 = uavs[2],
+                occluderUav3 = uavs[3],
+                maxVisibleMeshlets = passData.maxVisibleMeshlets,
+                cascadeCount = passData.cascadeCount,
+                cascadeSplits = passData.cascadeSplits
+            };
+
+            computeCtx.SetActiveCompute(passData.shader, 0);
+            computeCtx.SetUserDataWithProperties(in props);
+
+            var actualArgs = computeCtx.GetActualBuffer(passData.indirectArgsBuffer);
+            computeCtx.ExecuteIndirect(passData.commandSignature, 1, actualArgs, 0);
+        });
+    }
+
     private void AddBuildShadowOccluderHZBPass(RenderGraph rg, Identifier<RGTexture> occluderMap, uint cascadeCount)
     {
         using var builder = rg.AddComputeRenderPass<BuildShadowOccluderHZBPassData>("BuildShadowOccluderHZB");
@@ -1207,23 +1313,32 @@ internal unsafe partial class GhostRenderPipeline
 
         var occluderMap = rg.CreateTexture(in occluderMapDesc, "CascadeOccluderMap");
         AddGenerateShadowOccludersPass(rg, depthTexture, occluderMap, directionalShadowViewsBufferSrv, renderSize, cascadeCount, cascadeSplits);
+        if (_lightingPipelineResource.generateTransparentShadowOccludersShader.IsValid && _oitPipelineResource.prepareOccupancyArgsShader.IsValid)
+        {
+            ref readonly var transVis = ref rg.Blackboard.TryGet<TransparentVisibilityData>(out var hasTransVis);
+            if (hasTransVis && transVis.isValid)
+            {
+                AddGenerateTransparentShadowOccludersPass(rg, in transVis, occluderMap, directionalShadowViewsBufferSrv, cascadeCount, cascadeSplits);
+            }
+        }
+
         AddBuildShadowOccluderHZBPass(rg, occluderMap, cascadeCount);
         return occluderMap;
     }
 
-    private (Identifier<RGTexture> directionalAtlas, Identifier<RGTexture> transmittanceAtlas, uint coloredCascadeCount, float transTexelSize) AddDirectionalShadowMapPass(
+    private DirectionalShadowMapResult AddDirectionalShadowMapPass(
         RenderGraph rg, uint instanceCount, Identifier<RGTexture> occluderMap, uint directionalShadowViewsBufferSrv, uint cascadeCount, uint atlasResolution, uint maxColoredShadowCascades)
     {
         if (cascadeCount == 0 || instanceCount == 0)
         {
-            return (Identifier<RGTexture>.Invalid, Identifier<RGTexture>.Invalid, 0u, 0.0f);
+            return DirectionalShadowMapResult.Invalid;
         }
 
         _meshPipelineResource.EnsureWorkGraphProgram(_renderEngine);
         var shadowProgram = _meshPipelineResource.directionalShadowCullWorkGraphProgram;
         if (shadowProgram == null)
         {
-            return (Identifier<RGTexture>.Invalid, Identifier<RGTexture>.Invalid, 0u, 0.0f);
+            return DirectionalShadowMapResult.Invalid;
         }
 
         var entrypointIndex = shadowProgram.GetEntrypointIndex("InstanceCullNode");
@@ -1575,29 +1690,7 @@ internal unsafe partial class GhostRenderPipeline
                 var shadowAtlasUav = unsafeCtx.GetActualBindlessIndex(passData.shadowAtlas, BindlessAccess.UnorderedAccess);
                 var actualIndirectBuf = unsafeCtx.GetActualBuffer(passData.indirectArgs);
 
-                var dispatchVariants = passData.variantRegistry.GetDispatchVariants(PassSemantic.Shadow);
-                if (dispatchVariants.Length == 0)
-                {
-                    return;
-                }
-
-                ref readonly var opaqueVariant = ref dispatchVariants[0];
-                if (opaqueVariant.Shader.IsValid && unsafeCtx.TrySetActiveShaderPass(opaqueVariant.Shader, PassSemantic.Shadow))
-                {
-                    unsafeCtx.SetUserData(binnedMeshletsSrv, passData.shadowViewsBufferSrv, binOffsetsSrv, shadowAtlasUav << 8);
-                    unsafeCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, 0);
-                }
-
-                for (var i = 1; i < dispatchVariants.Length; i++)
-                {
-                    ref readonly var variant = ref dispatchVariants[i];
-                    if (variant.Shader.IsValid && unsafeCtx.TrySetActiveShaderPass(variant.Shader, PassSemantic.Shadow))
-                    {
-                        var targetVariant = (uint)(i + 1);
-                        unsafeCtx.SetUserData(binnedMeshletsSrv, passData.shadowViewsBufferSrv, binOffsetsSrv, (shadowAtlasUav << 8) | (targetVariant & 0xFFu));
-                        unsafeCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, (ulong)targetVariant * INDIRECT_ARGS_STRIDE);
-                    }
-                }
+                DispatchShadowGeometryBins(unsafeCtx, passData.variantRegistry, passData.commandSignature, actualIndirectBuf, binnedMeshletsSrv, passData.shadowViewsBufferSrv, binOffsetsSrv, shadowAtlasUav);
             });
         }
 
@@ -1645,20 +1738,30 @@ internal unsafe partial class GhostRenderPipeline
         }
 
         var transmittanceAtlas = Identifier<RGTexture>.Invalid;
+        var transmittanceDepthAtlas = Identifier<RGTexture>.Invalid;
         var transTexelSize = 0.0f;
         if (coloredShadowCascadeCount > 0u)
         {
             var transAtlasResolution = Math.Max(1u, atlasResolution / 2u);
             transTexelSize = 1.0f / transAtlasResolution;
-            transmittanceAtlas = AddTransparentDirectionalShadowPasses(
+            var transResult = AddTransparentDirectionalShadowPasses(
                 rg, transUnbinnedMeshlets, transCounterBuffer, directionalAtlas, directionalShadowViewsBufferSrv,
                 atlasResolution, transAtlasResolution, maxVariants);
+            transmittanceAtlas = transResult.transmittanceAtlas;
+            transmittanceDepthAtlas = transResult.transmittanceDepthAtlas;
         }
 
-        return (directionalAtlas, transmittanceAtlas, coloredShadowCascadeCount, transTexelSize);
+        return new DirectionalShadowMapResult
+        {
+            directionalAtlas = directionalAtlas,
+            transmittanceAtlas = transmittanceAtlas,
+            transmittanceDepthAtlas = transmittanceDepthAtlas,
+            coloredCascadeCount = coloredShadowCascadeCount,
+            transTexelSize = transTexelSize
+        };
     }
 
-    private Identifier<RGTexture> AddTransparentDirectionalShadowPasses(
+    private TransparentDirectionalShadowResult AddTransparentDirectionalShadowPasses(
         RenderGraph rg, Identifier<RGBuffer> transUnbinnedMeshlets, Identifier<RGBuffer> transCounterBuffer,
         Identifier<RGTexture> opaqueShadowAtlas, uint directionalShadowViewsBufferSrv,
         uint opaqueAtlasResolution, uint transAtlasResolution, uint maxVariants)
@@ -1794,9 +1897,44 @@ internal unsafe partial class GhostRenderPipeline
 
         var transmittanceAtlas = rg.CreateTexture(in transDesc, "DirectionalTransmittanceAtlas");
 
+        var transDepthDesc = RGTextureDesc.Absolute(
+            transAtlasResolution,
+            transAtlasResolution,
+            TextureFormat.R32_Typeless,
+            clearAtFirstUse: false,
+            discardAtLastUse: true,
+            usage: TextureUsage.UnorderedAccess | TextureUsage.ShaderResource,
+            typelessViewFormat: new TypelessFormatDesc { Srv = TextureFormat.R32_Float, Uav = TextureFormat.R32_UInt });
+
+        var transmittanceDepthAtlas = rg.CreateTexture(in transDepthDesc, "DirectionalTransmittanceDepthAtlas");
+
+        using (var clearDepthBuilder = rg.AddComputeRenderPass<ClearShadowAtlasPassData>("ClearDirectionalTransmittanceDepthAtlas"))
+        {
+            clearDepthBuilder.UseTexture(transmittanceDepthAtlas, AccessFlags.Write);
+            clearDepthBuilder.SetPassData(new ClearShadowAtlasPassData
+            {
+                shadowAtlas = transmittanceDepthAtlas,
+                shader = _lightingPipelineResource.clearShadowAtlasShader,
+                atlasResolution = transAtlasResolution
+            });
+            clearDepthBuilder.SetRenderFunc<ClearShadowAtlasPassData>(static (ref readonly passData, computeCtx) =>
+            {
+                var props = new InternalClearShadowAtlasShaderProperties
+                {
+                    shadowAtlasIndex = computeCtx.GetActualBindlessIndex(passData.shadowAtlas, BindlessAccess.UnorderedAccess),
+                    atlasResolution = passData.atlasResolution
+                };
+                computeCtx.SetActiveCompute(passData.shader, 0);
+                computeCtx.SetUserDataWithProperties(in props);
+                var groups = Math.Max(1u, (passData.atlasResolution + 15u) / 16u);
+                computeCtx.DispatchCompute(groups, groups, 1);
+            });
+        }
+
         using (var builder = rg.AddRasterRenderPass<TransparentDirectionalShadowRasterPassData>("TransparentDirectionalShadowRaster"))
         {
             builder.SetColorAttachment(transmittanceAtlas, 0, AccessFlags.Write);
+            builder.UseRandomAccessTexture(transmittanceDepthAtlas);
             builder.UseTexture(opaqueShadowAtlas, AccessFlags.Read);
             builder.UseBuffer(binnedMeshlets, AccessFlags.Read);
             builder.UseBuffer(binOffsets, AccessFlags.Read);
@@ -1805,6 +1943,7 @@ internal unsafe partial class GhostRenderPipeline
             builder.SetPassData(new TransparentDirectionalShadowRasterPassData
             {
                 transmittanceAtlas = transmittanceAtlas,
+                transmittanceDepthAtlas = transmittanceDepthAtlas,
                 opaqueShadowAtlas = opaqueShadowAtlas,
                 binnedMeshlets = binnedMeshlets,
                 binOffsetsBuffer = binOffsets,
@@ -1821,6 +1960,7 @@ internal unsafe partial class GhostRenderPipeline
                 var binnedSrv = rasterCtx.GetActualBindlessIndex(passData.binnedMeshlets, BindlessAccess.ShaderResource);
                 var binOffsetsSrv = rasterCtx.GetActualBindlessIndex(passData.binOffsetsBuffer, BindlessAccess.ShaderResource);
                 var opaqueAtlasSrv = rasterCtx.GetActualBindlessIndex(passData.opaqueShadowAtlas, BindlessAccess.ShaderResource);
+                var transDepthUav = rasterCtx.GetActualBindlessIndex(passData.transmittanceDepthAtlas, BindlessAccess.UnorderedAccess);
                 var actualIndirectBuf = rasterCtx.GetActualBuffer(passData.indirectArgs);
 
                 var variants = passData.variantRegistry.GetVariants(PassSemantic.TransparentShadow);
@@ -1844,6 +1984,7 @@ internal unsafe partial class GhostRenderPipeline
                         binIndex = bin,
                         opaqueAtlasResolution = passData.opaqueAtlasResolution,
                         transAtlasResolution = passData.transAtlasResolution,
+                        directionalTransmittanceDepthUav = transDepthUav,
                     };
 
                     rasterCtx.SetUserDataWithProperties(in props, target: DataTarget.Graphics);
@@ -1852,7 +1993,11 @@ internal unsafe partial class GhostRenderPipeline
             });
         }
 
-        return transmittanceAtlas;
+        return new TransparentDirectionalShadowResult
+        {
+            transmittanceAtlas = transmittanceAtlas,
+            transmittanceDepthAtlas = transmittanceDepthAtlas
+        };
     }
 
     private readonly List<ShadowCacheKey> _dirtyShadowKeysScratch = new();
@@ -1883,6 +2028,7 @@ internal unsafe partial class GhostRenderPipeline
 
         var directionalShadowAtlas = Identifier<RGTexture>.Invalid;
         var directionalTransmittanceAtlas = Identifier<RGTexture>.Invalid;
+        var directionalTransmittanceDepthAtlas = Identifier<RGTexture>.Invalid;
         var directionalShadowViewsBufferSrv = RHIUtility.INVALID_BINDLESS_INDEX;
         var cascadeCount = 0u;
         var coloredShadowCascadeCount = 0u;
@@ -1907,8 +2053,12 @@ internal unsafe partial class GhostRenderPipeline
 
                 var maxColoredCascades = enableColoredShadow ? (uint)Math.Clamp(shadowSettings.coloredShadowMaxCascades.GetValueOrDefault(2), 1, 4) : 0u;
                 var occluderMap = AddCascadeOccluderMapPasses(renderGraph, depthTexture, directionalShadowViewsBufferSrv, renderSize, cascadeCount, cascadeSplits);
-                (directionalShadowAtlas, directionalTransmittanceAtlas, coloredShadowCascadeCount, coloredShadowAtlasTexelSize) =
-                    AddDirectionalShadowMapPass(renderGraph, ghostPayload.InstanceCount, occluderMap, directionalShadowViewsBufferSrv, cascadeCount, setupResult.atlasResolution, maxColoredCascades);
+                var shadowMapResult = AddDirectionalShadowMapPass(renderGraph, ghostPayload.InstanceCount, occluderMap, directionalShadowViewsBufferSrv, cascadeCount, setupResult.atlasResolution, maxColoredCascades);
+                directionalShadowAtlas = shadowMapResult.directionalAtlas;
+                directionalTransmittanceAtlas = shadowMapResult.transmittanceAtlas;
+                directionalTransmittanceDepthAtlas = shadowMapResult.transmittanceDepthAtlas;
+                coloredShadowCascadeCount = shadowMapResult.coloredCascadeCount;
+                coloredShadowAtlasTexelSize = shadowMapResult.transTexelSize;
             }
         }
 
@@ -1919,6 +2069,7 @@ internal unsafe partial class GhostRenderPipeline
             shadowIndicesBufferSrv = shadowIndicesBufferSrv,
             directionalShadowAtlas = directionalShadowAtlas,
             directionalTransmittanceAtlas = directionalTransmittanceAtlas,
+            directionalTransmittanceDepthAtlas = directionalTransmittanceDepthAtlas,
             directionalShadowViewsBufferSrv = directionalShadowViewsBufferSrv,
             cascadeCount = cascadeCount,
             coloredShadowCascadeCount = coloredShadowCascadeCount,
@@ -1930,5 +2081,50 @@ internal unsafe partial class GhostRenderPipeline
         };
 
         renderGraph.Blackboard.Add(ref shadowMapData);
+    }
+
+    private static void DispatchShadowGeometryBins(IUnsafeRenderContext unsafeCtx, ShaderVariantRegistry variantRegistry, ICommandSignature commandSignature, Handle<GPUBuffer> actualIndirectBuf, uint binnedMeshletsSrv, uint shadowViewsBufferSrv, uint binOffsetsSrv, uint shadowAtlasUav)
+    {
+        var variants = variantRegistry.GetVariants(PassSemantic.Shadow);
+        if (variants.Length == 0)
+        {
+            return;
+        }
+
+        // Bin 0: HW opaque shadow casters using any ready Shadow shader (targetVariant = 0 skips alpha clip).
+        for (var i = 0; i < variants.Length; i++)
+        {
+            var variantIndex = variants[i];
+            if (!variantRegistry.IsBytecodeReady(variantIndex))
+            {
+                continue;
+            }
+
+            ref readonly var opaqueVariant = ref variantRegistry.GetVariant(variantIndex);
+            if (opaqueVariant.Shader.IsValid && unsafeCtx.TrySetActiveShaderPass(opaqueVariant.Shader, PassSemantic.Shadow))
+            {
+                unsafeCtx.SetUserData(binnedMeshletsSrv, shadowViewsBufferSrv, binOffsetsSrv, shadowAtlasUav << 8);
+                unsafeCtx.ExecuteIndirect(commandSignature, 1, actualIndirectBuf, 0);
+                break;
+            }
+        }
+
+        // Bins 2 + variantIndex: alpha-clipped shadow casters (Bin 1 is SW Opaque).
+        for (var i = 0; i < variants.Length; i++)
+        {
+            var variantIndex = variants[i];
+            if (!variantRegistry.IsBytecodeReady(variantIndex))
+            {
+                continue;
+            }
+
+            ref readonly var variant = ref variantRegistry.GetVariant(variantIndex);
+            if (variant.Shader.IsValid && unsafeCtx.TrySetActiveShaderPass(variant.Shader, PassSemantic.Shadow))
+            {
+                var targetVariant = 2u + (uint)variantIndex.Value;
+                unsafeCtx.SetUserData(binnedMeshletsSrv, shadowViewsBufferSrv, binOffsetsSrv, (shadowAtlasUav << 8) | (targetVariant & 0xFFu));
+                unsafeCtx.ExecuteIndirect(commandSignature, 1, actualIndirectBuf, (ulong)targetVariant * INDIRECT_ARGS_STRIDE);
+            }
+        }
     }
 }

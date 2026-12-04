@@ -32,12 +32,24 @@ propertiesBlock:
         propertyStatement*
     RBRACE;
 
+propertyAttributeBlock:
+    LBRACK propertyAttribute (COMMA propertyAttribute)* RBRACK;
+
+propertyAttribute:
+    IDENTIFIER (LPAREN propertyAttributeArguments? RPAREN)?;
+
+propertyAttributeArguments:
+    propertyAttributeArgument (COMMA propertyAttributeArgument)*;
+
+propertyAttributeArgument:
+    MINUS? NUMBER | STRING_LITERAL | IDENTIFIER;
+
 propertyStatement:
-    IDENTIFIER IDENTIFIER (EQUALS propertyDefaultValue)? SEMICOLON;
+    propertyAttributeBlock* IDENTIFIER IDENTIFIER (EQUALS propertyDefaultValue)? SEMICOLON;
 
 propertyDefaultValue:
     IDENTIFIER LPAREN propertyDefaultArguments? RPAREN
-    | NUMBER
+    | MINUS? NUMBER
     | STRING_LITERAL
     | IDENTIFIER;
 
@@ -45,7 +57,7 @@ propertyDefaultArguments:
     propertyDefaultArgument (COMMA propertyDefaultArgument)*;
 
 propertyDefaultArgument:
-    NUMBER | IDENTIFIER | STRING_LITERAL;
+    MINUS? NUMBER | IDENTIFIER | STRING_LITERAL;
 
 definesBlock:
     DEFINES LBRACE

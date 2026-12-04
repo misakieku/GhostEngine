@@ -542,6 +542,7 @@ public sealed unsafe class VolumeOverridesPropertyNode : PropertyNode
             var valueNode = valueType.IsGenericType && valueType.GetGenericTypeDefinition() == typeof(Handle<>)
                 ? new AssetPropertyNode(f.Name, valueType, ComponentNode, initVal, onChange, _bridge, displayName: displayName)
                 : (PropertyNode)new ValuePropertyNode(f.Name, valueType, ComponentNode, initVal, onChange, displayName: displayName);
+            valueNode.FieldInfo = f;
 
             fields.Add(new VolumeOverrideField(f, displayName, valueType, isNullable, isHardcut, defaultVal, isOverridden, valueNode));
         }

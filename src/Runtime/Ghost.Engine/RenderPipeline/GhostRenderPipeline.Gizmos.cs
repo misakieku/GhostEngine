@@ -46,6 +46,18 @@ internal unsafe partial class GhostRenderPipeline
         public uint overlayTriCount;
     }
 
+    private struct SelectionOutlinePassData
+    {
+        public Handle<Shader> shader;
+        public Identifier<RGTexture> visBuffer;
+        public Identifier<RGBuffer> visibleMeshlets0;
+        public Identifier<RGBuffer> visibleMeshlets1;
+        public Identifier<RGTexture> transparentIdTex;
+        public uint selectedIdsSrv;
+        public uint selectedIdCount;
+        public uint2 renderSize;
+    }
+
     private EditorGizmoPipelineResource _gizmoPipelineResource = null!;
 
     private void InitializeGizmos(AssetManager assetManager)
@@ -58,6 +70,100 @@ internal unsafe partial class GhostRenderPipeline
     {
         _gizmoPipelineResource?.Dispose();
         _gizmoPipelineResource = null!;
+    }
+
+    private void AddSelectionOutlinePasses(RenderGraph rg, in ResourceContext ctx, GhostRenderPayload ghostPayload, Identifier<RGTexture> colorTarget, Identifier<RGTexture> depthTexture, uint2 renderSize)
+    {
+        if (renderSize.x == 0u || renderSize.y == 0u || !_gizmoPipelineResource.selectionOutlineShader.IsValid)
+        {
+            return;
+        }
+
+        var selectedIds = ghostPayload.SelectedPickingEntityIds;
+        if (selectedIds.Length == 0)
+        {
+            return;
+        }
+
+        ref readonly var visData = ref rg.Blackboard.TryGet<GeometryVisibilityData>(out var hasVisData);
+        if (!hasVisData)
+        {
+            return;
+        }
+
+        var selectedIdsSrv = UploadGizmoBuffer(in ctx, selectedIds, "SelectionOutlineIds", out var selectedIdCount);
+        if (selectedIdCount == 0u || selectedIdsSrv == RHIUtility.INVALID_BINDLESS_INDEX)
+        {
+            return;
+        }
+
+        var transparentIdTex = Identifier<RGTexture>.Invalid;
+        if (ghostPayload.HasTransparentSelection && _oitPipelineResource.copySceneDepthShader.IsValid && _assetManager.ShaderVariants.GetVariants(PassSemantic.TransparentPicking).Length > 0)
+        {
+            ref readonly var transVis = ref rg.Blackboard.TryGet<TransparentVisibilityData>(out var hasTransVis);
+            if (hasTransVis && transVis.isValid)
+            {
+                var idDesc = RGTextureDesc.Absolute(renderSize.x, renderSize.y, TextureFormat.R32_UInt, clearAtFirstUse: true, discardAtLastUse: true, usage: TextureUsage.RenderTarget | TextureUsage.ShaderResource);
+                transparentIdTex = rg.CreateTexture(in idDesc, "SelectionTransparentIdTex");
+
+                var depthDesc = RGTextureDesc.AbsoluteDepth(renderSize.x, renderSize.y, TextureFormat.D32_Float, clearDepth: 0.0f, clearAtFirstUse: true, discardAtLastUse: true, usage: TextureUsage.DepthStencil);
+                var selectionDepthTex = rg.CreateTexture(in depthDesc, "SelectionTransparentDepthTex");
+
+                AddPickingCopyDepthPass(rg, depthTexture, selectionDepthTex, renderSize);
+                AddTransparentPickingPass(rg, in transVis, transparentIdTex, selectionDepthTex, uint2.zero, renderSize, renderSize, 0.001f);
+            }
+        }
+
+        using var builder = rg.AddRasterRenderPass<SelectionOutlinePassData>("EditorSelectionOutline");
+        builder.SetColorAttachment(colorTarget, 0, AccessFlags.ReadWrite);
+        builder.UseTexture(visData.visBuffer, AccessFlags.Read);
+        builder.UseBuffer(visData.visibleMeshlets0, AccessFlags.Read);
+        builder.UseBuffer(visData.visibleMeshlets1, AccessFlags.Read);
+        if (transparentIdTex.IsValid)
+        {
+            builder.UseTexture(transparentIdTex, AccessFlags.Read);
+        }
+
+        builder.SetPassData(new SelectionOutlinePassData
+        {
+            shader = _gizmoPipelineResource.selectionOutlineShader,
+            visBuffer = visData.visBuffer,
+            visibleMeshlets0 = visData.visibleMeshlets0,
+            visibleMeshlets1 = visData.visibleMeshlets1,
+            transparentIdTex = transparentIdTex,
+            selectedIdsSrv = selectedIdsSrv,
+            selectedIdCount = selectedIdCount,
+            renderSize = renderSize
+        });
+
+        builder.SetRenderFunc<SelectionOutlinePassData>(static (ref readonly passData, rasterCtx) =>
+        {
+            if (!passData.shader.IsValid || !rasterCtx.TrySetActiveShaderPass(passData.shader, 0))
+            {
+                return;
+            }
+
+            var visSrv = rasterCtx.GetActualBindlessIndex(passData.visBuffer, BindlessAccess.ShaderResource);
+            var vis0Srv = rasterCtx.GetActualBindlessIndex(passData.visibleMeshlets0, BindlessAccess.ShaderResource);
+            var vis1Srv = rasterCtx.GetActualBindlessIndex(passData.visibleMeshlets1, BindlessAccess.ShaderResource);
+            var transSrv = passData.transparentIdTex.IsValid ? rasterCtx.GetActualBindlessIndex(passData.transparentIdTex, BindlessAccess.ShaderResource) : RHIUtility.INVALID_BINDLESS_INDEX;
+
+            var props = new EditorSelectionOutlineShaderProperties
+            {
+                outlineColor = new float4(1.0f, 0.584f, 0.141f, 0.95f),
+                visBufferIndex = visSrv,
+                visibleMeshletsPass1 = vis0Srv,
+                visibleMeshletsPass2 = vis1Srv,
+                transparentIdTexIndex = transSrv,
+                selectedIdsBufferIndex = passData.selectedIdsSrv,
+                selectedIdCount = passData.selectedIdCount,
+                renderWidth = passData.renderSize.x,
+                renderHeight = passData.renderSize.y
+            };
+
+            rasterCtx.SetUserDataWithProperties(in props, target: DataTarget.Graphics);
+            rasterCtx.DispatchMesh(1u, 1u, 1u);
+        });
     }
 
     private void AddEditorGizmosPasses(RenderGraph rg, in ResourceContext ctx, GhostRenderPayload ghostPayload, Identifier<RGTexture> colorTarget, Identifier<RGTexture> depthTexture, uint2 renderSize, in float4x4 viewProjMatrix)

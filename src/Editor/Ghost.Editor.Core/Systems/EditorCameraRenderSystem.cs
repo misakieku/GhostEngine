@@ -1,5 +1,7 @@
 using Ghost.Core;
 using Ghost.Editor.Core.Rendering;
+using Ghost.Editor.Core.Selection;
+using Ghost.Editor.Core.Sync;
 using Ghost.Engine.Components;
 using Ghost.Engine.RenderPipeline;
 using Ghost.Engine.Systems;
@@ -98,6 +100,8 @@ public sealed class EditorCameraRenderSystem : SystemBase
         _inputState?.PickingCoordinator.SubmitPendingForView(payload, editorCam.viewId);
 
 #if GHOST_EDITOR
+        SubmitSelectionOutlineEntities(em, payload);
+
         if (_inputState?.CollectGizmosCallback != null)
         {
             payload.EnableGizmos = _inputState.ShowGizmos || _inputState.ShowGrid;
@@ -109,4 +113,48 @@ public sealed class EditorCameraRenderSystem : SystemBase
         }
 #endif
     }
+
+#if GHOST_EDITOR
+    private void SubmitSelectionOutlineEntities(EntityManager em, GhostRenderPayload payload)
+    {
+        var selectedObjects = EditorSelection.Instance.SelectedObjects;
+        if (selectedObjects.Count == 0)
+        {
+            return;
+        }
+
+        var rm = _renderEngine.ResourceManager;
+        foreach (var obj in selectedObjects)
+        {
+            if (obj is not EntityNode node)
+            {
+                continue;
+            }
+
+            var entity = node.EcsEntity;
+            if (!entity.IsValid || entity.ID < 0 || !em.Exists(entity) || !em.HasComponent<MeshInstance>(entity))
+            {
+                continue;
+            }
+
+            var isTransparent = false;
+            ref readonly var meshInstance = ref em.GetComponent<MeshInstance>(entity);
+            if (meshInstance.materialPalette.IsValid)
+            {
+                var palette = rm.GetMaterialPaletteInfo(meshInstance.materialPalette);
+                for (var i = 0; i < palette.materials.Count; i++)
+                {
+                    var matRef = rm.GetMaterialReference(palette.materials[i]);
+                    if (matRef.IsSuccess && matRef.Value.IsTransparent)
+                    {
+                        isTransparent = true;
+                        break;
+                    }
+                }
+            }
+
+            payload.AddSelectedPickingEntity((uint)entity.ID + 1u, isTransparent);
+        }
+    }
+#endif
 }

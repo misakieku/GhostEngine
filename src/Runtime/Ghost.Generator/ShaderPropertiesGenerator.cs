@@ -16,6 +16,7 @@ namespace Ghost.Generator
             public string name = string.Empty;
             public string defaultValue = string.Empty;
             public bool isFromTemplate;
+            public List<TemplatePropertyAttributeDef> attributes = new List<TemplatePropertyAttributeDef>();
         }
 
         private sealed class ParsedShader
@@ -49,7 +50,7 @@ namespace Ghost.Generator
 
         private static ParsedShader? ParseShaderProperties(string content)
         {
-            var cleanText = Regex.Replace(content, @"//.*?$|/\*.*?\*/", "", RegexOptions.Multiline | RegexOptions.Singleline);
+            var cleanText = StripCommentsPreservingStrings(content);
 
             var shaderDeclMatch = Regex.Match(cleanText, @"(?:shader|compute)\s+""([^""]+)""(?:\s*:\s*""([^""]+)"")?");
             if (!shaderDeclMatch.Success)
@@ -63,24 +64,374 @@ namespace Ghost.Generator
                 templateName = shaderDeclMatch.Groups[2].Success ? shaderDeclMatch.Groups[2].Value : string.Empty
             };
 
-            var propertiesMatch = Regex.Match(cleanText, @"properties\s*\{([^}]*)\}", RegexOptions.Singleline);
-            if (propertiesMatch.Success)
+            if (TryExtractPropertiesBlock(cleanText, out var propsBlock))
             {
-                var propsBlock = propertiesMatch.Groups[1].Value;
-                var propStatements = Regex.Matches(propsBlock, @"([a-zA-Z0-9_]+)\s+([a-zA-Z0-9_]+)(?:\s*=\s*([^;]+))?\s*;");
-                foreach (Match stmt in propStatements)
-                {
-                    shader.properties.Add(new PropertyModel
-                    {
-                        type = stmt.Groups[1].Value,
-                        name = stmt.Groups[2].Value,
-                        defaultValue = stmt.Groups[3].Success ? stmt.Groups[3].Value.Trim() : string.Empty,
-                        isFromTemplate = false
-                    });
-                }
+                ParsePropertyStatements(propsBlock, shader.properties);
             }
 
             return shader;
+        }
+
+        private static string StripCommentsPreservingStrings(string text)
+        {
+            var sb = new StringBuilder(text.Length);
+            var inString = false;
+            var i = 0;
+            while (i < text.Length)
+            {
+                var c = text[i];
+                if (inString)
+                {
+                    sb.Append(c);
+                    if (c == '\\' && i + 1 < text.Length)
+                    {
+                        sb.Append(text[i + 1]);
+                        i += 2;
+                        continue;
+                    }
+
+                    if (c == '"')
+                    {
+                        inString = false;
+                    }
+
+                    i++;
+                    continue;
+                }
+
+                if (c == '"')
+                {
+                    inString = true;
+                    sb.Append(c);
+                    i++;
+                    continue;
+                }
+
+                if (c == '/' && i + 1 < text.Length && text[i + 1] == '/')
+                {
+                    i += 2;
+                    while (i < text.Length && text[i] != '\n' && text[i] != '\r')
+                    {
+                        i++;
+                    }
+                    continue;
+                }
+
+                if (c == '/' && i + 1 < text.Length && text[i + 1] == '*')
+                {
+                    i += 2;
+                    while (i + 1 < text.Length && !(text[i] == '*' && text[i + 1] == '/'))
+                    {
+                        i++;
+                    }
+                    i = Math.Min(text.Length, i + 2);
+                    continue;
+                }
+
+                sb.Append(c);
+                i++;
+            }
+
+            return sb.ToString();
+        }
+
+        private static bool TryExtractPropertiesBlock(string text, out string blockContent)
+        {
+            var match = Regex.Match(text, @"\bproperties\s*\{");
+            if (!match.Success)
+            {
+                blockContent = string.Empty;
+                return false;
+            }
+
+            var openBrace = match.Index + match.Length - 1;
+            var depth = 0;
+            var inString = false;
+            for (var i = openBrace; i < text.Length; i++)
+            {
+                var c = text[i];
+                if (inString)
+                {
+                    if (c == '\\' && i + 1 < text.Length)
+                    {
+                        i++;
+                        continue;
+                    }
+
+                    if (c == '"')
+                    {
+                        inString = false;
+                    }
+                    continue;
+                }
+
+                if (c == '"')
+                {
+                    inString = true;
+                    continue;
+                }
+
+                if (c == '{')
+                {
+                    depth++;
+                }
+                else if (c == '}')
+                {
+                    depth--;
+                    if (depth == 0)
+                    {
+                        blockContent = text.Substring(openBrace + 1, i - openBrace - 1);
+                        return true;
+                    }
+                }
+            }
+
+            blockContent = string.Empty;
+            return false;
+        }
+
+        private static void ParsePropertyStatements(string propsBlock, List<PropertyModel> output)
+        {
+            var stmtStart = 0;
+            var inString = false;
+            for (var i = 0; i < propsBlock.Length; i++)
+            {
+                var c = propsBlock[i];
+                if (inString)
+                {
+                    if (c == '\\' && i + 1 < propsBlock.Length)
+                    {
+                        i++;
+                        continue;
+                    }
+
+                    if (c == '"')
+                    {
+                        inString = false;
+                    }
+                    continue;
+                }
+
+                if (c == '"')
+                {
+                    inString = true;
+                    continue;
+                }
+
+                if (c == ';')
+                {
+                    var stmt = propsBlock.Substring(stmtStart, i - stmtStart).Trim();
+                    stmtStart = i + 1;
+                    if (!string.IsNullOrEmpty(stmt) && TryParseSinglePropertyStatement(stmt, out var model))
+                    {
+                        output.Add(model);
+                    }
+                }
+            }
+        }
+
+        private static bool TryParseSinglePropertyStatement(string stmt, out PropertyModel model)
+        {
+            model = new PropertyModel();
+            var idx = 0;
+            var attrs = new List<TemplatePropertyAttributeDef>();
+
+            while (idx < stmt.Length)
+            {
+                while (idx < stmt.Length && char.IsWhiteSpace(stmt[idx]))
+                {
+                    idx++;
+                }
+
+                if (idx >= stmt.Length || stmt[idx] != '[')
+                {
+                    break;
+                }
+
+                var closeIdx = FindMatchingBracket(stmt, idx);
+                if (closeIdx < 0)
+                {
+                    return false;
+                }
+
+                var attrBody = stmt.Substring(idx + 1, closeIdx - idx - 1);
+                var specs = SplitTopLevelComma(attrBody);
+                var parsed = BuiltInTemplateProperties.ParseAttributeSpecs(specs);
+                attrs.AddRange(parsed);
+                idx = closeIdx + 1;
+            }
+
+            var declPart = stmt.Substring(idx).Trim();
+            if (string.IsNullOrEmpty(declPart))
+            {
+                return false;
+            }
+
+            var eqIdx = FindTopLevelEquals(declPart);
+            var lhs = (eqIdx >= 0 ? declPart.Substring(0, eqIdx) : declPart).Trim();
+            var rhs = eqIdx >= 0 ? declPart.Substring(eqIdx + 1).Trim() : string.Empty;
+
+            var parts = Regex.Match(lhs, @"^([a-zA-Z0-9_]+)\s+([a-zA-Z0-9_]+)$");
+            if (!parts.Success)
+            {
+                return false;
+            }
+
+            model.type = parts.Groups[1].Value;
+            model.name = parts.Groups[2].Value;
+            model.defaultValue = rhs;
+            model.isFromTemplate = false;
+            model.attributes = attrs;
+            return true;
+        }
+
+        private static int FindMatchingBracket(string text, int openIndex)
+        {
+            var depth = 0;
+            var inString = false;
+            for (var i = openIndex; i < text.Length; i++)
+            {
+                var c = text[i];
+                if (inString)
+                {
+                    if (c == '\\' && i + 1 < text.Length)
+                    {
+                        i++;
+                        continue;
+                    }
+                    if (c == '"')
+                    {
+                        inString = false;
+                    }
+                    continue;
+                }
+
+                if (c == '"')
+                {
+                    inString = true;
+                }
+                else if (c == '[')
+                {
+                    depth++;
+                }
+                else if (c == ']')
+                {
+                    depth--;
+                    if (depth == 0)
+                    {
+                        return i;
+                    }
+                }
+            }
+
+            return -1;
+        }
+
+        private static int FindTopLevelEquals(string text)
+        {
+            var inString = false;
+            var parenDepth = 0;
+            for (var i = 0; i < text.Length; i++)
+            {
+                var c = text[i];
+                if (inString)
+                {
+                    if (c == '\\' && i + 1 < text.Length)
+                    {
+                        i++;
+                        continue;
+                    }
+                    if (c == '"')
+                    {
+                        inString = false;
+                    }
+                    continue;
+                }
+
+                if (c == '"')
+                {
+                    inString = true;
+                }
+                else if (c == '(')
+                {
+                    parenDepth++;
+                }
+                else if (c == ')')
+                {
+                    parenDepth = Math.Max(0, parenDepth - 1);
+                }
+                else if (c == '=' && parenDepth == 0)
+                {
+                    return i;
+                }
+            }
+
+            return -1;
+        }
+
+        private static string[] SplitTopLevelComma(string text)
+        {
+            var items = new List<string>();
+            var sb = new StringBuilder();
+            var inString = false;
+            var parenDepth = 0;
+
+            for (var i = 0; i < text.Length; i++)
+            {
+                var c = text[i];
+                if (inString)
+                {
+                    sb.Append(c);
+                    if (c == '\\' && i + 1 < text.Length)
+                    {
+                        sb.Append(text[i + 1]);
+                        i++;
+                        continue;
+                    }
+                    if (c == '"')
+                    {
+                        inString = false;
+                    }
+                    continue;
+                }
+
+                if (c == '"')
+                {
+                    inString = true;
+                    sb.Append(c);
+                }
+                else if (c == '(')
+                {
+                    parenDepth++;
+                    sb.Append(c);
+                }
+                else if (c == ')')
+                {
+                    parenDepth = Math.Max(0, parenDepth - 1);
+                    sb.Append(c);
+                }
+                else if (c == ',' && parenDepth == 0)
+                {
+                    var s = sb.ToString().Trim();
+                    if (s.Length > 0)
+                    {
+                        items.Add(s);
+                    }
+                    sb.Clear();
+                }
+                else
+                {
+                    sb.Append(c);
+                }
+            }
+
+            var tail = sb.ToString().Trim();
+            if (tail.Length > 0)
+            {
+                items.Add(tail);
+            }
+
+            return items.ToArray();
         }
 
         private static void GenerateShaderPropertyStructs(SourceProductionContext context, ImmutableArray<ParsedShader?> shaders)
@@ -111,7 +462,8 @@ namespace Ghost.Generator
                             type = prop.type,
                             name = prop.name,
                             defaultValue = prop.defaultValue ?? string.Empty,
-                            isFromTemplate = true
+                            isFromTemplate = true,
+                            attributes = prop.attributes != null ? new List<TemplatePropertyAttributeDef>(prop.attributes) : new List<TemplatePropertyAttributeDef>()
                         });
                     }
                 }
@@ -165,6 +517,15 @@ namespace Ghost.Generator
                     }
 
                     var defVal = FormatDefaultValueToCSharp(prop.type, csType, prop.defaultValue);
+                    for (var a = 0; a < prop.attributes.Count; a++)
+                    {
+                        var attrLine = FormatAttributeToCSharp(prop.attributes[a]);
+                        if (!string.IsNullOrEmpty(attrLine))
+                        {
+                            fieldsSb.AppendLine($"        {attrLine}");
+                        }
+                    }
+
                     fieldsSb.AppendLine($"        [FieldOffset({fieldOffset})]");
                     if (!string.IsNullOrEmpty(defVal))
                     {
@@ -203,6 +564,184 @@ namespace Ghost.Engine.ShaderProperties
 
                 context.AddSource($"{structName}.g.cs", SourceText.From(code, Encoding.UTF8));
             }
+        }
+
+        private static string FormatAttributeToCSharp(TemplatePropertyAttributeDef attr)
+        {
+            if (string.IsNullOrWhiteSpace(attr.name))
+            {
+                return string.Empty;
+            }
+
+            var name = attr.name.Trim();
+            if (name.EndsWith("Attribute", StringComparison.Ordinal) && name.Length > "Attribute".Length)
+            {
+                name = name.Substring(0, name.Length - "Attribute".Length);
+            }
+
+            switch (name.ToLowerInvariant())
+            {
+                case "color":
+                    return attr.arguments.Length == 0
+                        ? "[global::Ghost.Core.Color]"
+                        : $"[global::Ghost.Core.Color({FormatBoolArg(attr.arguments[0])})]";
+
+                case "hdrcolor":
+                case "hdr_color":
+                    return attr.arguments.Length == 0
+                        ? "[global::Ghost.Core.HDRColor]"
+                        : $"[global::Ghost.Core.HDRColor({FormatBoolArg(attr.arguments[0])})]";
+
+                case "slider":
+                    return attr.arguments.Length >= 2
+                        ? $"[global::Ghost.Core.Slider({FormatDoubleArg(attr.arguments[0])}, {FormatDoubleArg(attr.arguments[1])})]"
+                        : string.Empty;
+
+                case "range":
+                    return attr.arguments.Length >= 2
+                        ? $"[global::Ghost.Core.Range({FormatDoubleArg(attr.arguments[0])}, {FormatDoubleArg(attr.arguments[1])})]"
+                        : string.Empty;
+
+                case "min":
+                    return attr.arguments.Length >= 1
+                        ? $"[global::Ghost.Core.Min({FormatDoubleArg(attr.arguments[0])})]"
+                        : string.Empty;
+
+                case "max":
+                    return attr.arguments.Length >= 1
+                        ? $"[global::Ghost.Core.Max({FormatDoubleArg(attr.arguments[0])})]"
+                        : string.Empty;
+
+                case "tooltip":
+                    return attr.arguments.Length >= 1
+                        ? $"[global::Ghost.Core.Tooltip({EnsureQuotedLiteral(attr.arguments[0])})]"
+                        : string.Empty;
+
+                case "hideininspector":
+                    return "[global::Ghost.Core.HideInInspector]";
+
+                case "readonlyininspector":
+                    return "[global::Ghost.Core.ReadOnlyInInspector]";
+
+                case "inspectorname":
+                    return attr.arguments.Length >= 1
+                        ? $"[global::Ghost.Core.InspectorName({EnsureQuotedLiteral(attr.arguments[0])})]"
+                        : string.Empty;
+
+                case "inspectorgroup":
+                case "header":
+                    return attr.arguments.Length >= 1
+                        ? $"[global::Ghost.Core.InspectorGroup({EnsureQuotedLiteral(attr.arguments[0])})]"
+                        : string.Empty;
+
+                case "space":
+                    return attr.arguments.Length == 0
+                        ? "[global::Ghost.Core.Space]"
+                        : $"[global::Ghost.Core.Space({FormatDoubleArg(attr.arguments[0])})]";
+
+                case "multiline":
+                    return attr.arguments.Length == 0
+                        ? "[global::Ghost.Core.Multiline]"
+                        : $"[global::Ghost.Core.Multiline({FormatIntArg(attr.arguments[0])})]";
+
+                case "delayed":
+                    return "[global::Ghost.Core.Delayed]";
+
+                case "toggle":
+                    return attr.arguments.Length == 0
+                        ? "[global::Ghost.Core.Toggle]"
+                        : $"[global::Ghost.Core.Toggle({EnsureQuotedLiteral(attr.arguments[0])})]";
+
+                case "enum":
+                case "enumoptions":
+                    if (attr.arguments.Length == 0)
+                    {
+                        return string.Empty;
+                    }
+                    return $"[global::Ghost.Core.EnumOptions({string.Join(", ", attr.arguments.Select(EnsureQuotedLiteral))})]";
+
+                case "showwhen":
+                    if (attr.arguments.Length < 2)
+                    {
+                        return string.Empty;
+                    }
+                    return $"[global::Ghost.Core.ShowWhen({EnsureQuotedLiteral(attr.arguments[0])}, {FormatObjectLiteral(attr.arguments[1])})]";
+
+                default:
+                    return string.Empty;
+            }
+        }
+
+        private static string EnsureQuotedLiteral(string raw)
+        {
+            var t = raw.Trim();
+            if (t.Length >= 2 && t.StartsWith("\"", StringComparison.Ordinal) && t.EndsWith("\"", StringComparison.Ordinal))
+            {
+                return t;
+            }
+
+            var escaped = t.Replace("\\", "\\\\").Replace("\"", "\\\"");
+            return $"\"{escaped}\"";
+        }
+
+        private static string FormatBoolArg(string raw)
+        {
+            var t = raw.Trim();
+            if (string.Equals(t, "true", StringComparison.OrdinalIgnoreCase))
+            {
+                return "true";
+            }
+            if (string.Equals(t, "false", StringComparison.OrdinalIgnoreCase))
+            {
+                return "false";
+            }
+            return t;
+        }
+
+        private static string FormatDoubleArg(string raw)
+        {
+            var t = raw.Trim();
+            if (t.EndsWith("f", StringComparison.OrdinalIgnoreCase))
+            {
+                t = t.Substring(0, t.Length - 1);
+            }
+            if (!t.Contains(".") && !t.Contains("e") && !t.Contains("E"))
+            {
+                t += ".0";
+            }
+            return t;
+        }
+
+        private static string FormatIntArg(string raw)
+        {
+            var t = raw.Trim();
+            return int.TryParse(t, out var val) ? val.ToString() : "3";
+        }
+
+        private static string FormatObjectLiteral(string raw)
+        {
+            var t = raw.Trim();
+            if (string.Equals(t, "true", StringComparison.OrdinalIgnoreCase))
+            {
+                return "true";
+            }
+            if (string.Equals(t, "false", StringComparison.OrdinalIgnoreCase))
+            {
+                return "false";
+            }
+            if (t.Length >= 2 && t.StartsWith("\"", StringComparison.Ordinal) && t.EndsWith("\"", StringComparison.Ordinal))
+            {
+                return t;
+            }
+            if (double.TryParse(t.TrimEnd('f', 'F'), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _))
+            {
+                if (t.Contains("."))
+                {
+                    return t.EndsWith("f", StringComparison.OrdinalIgnoreCase) ? t : t + "f";
+                }
+                return t;
+            }
+            return EnsureQuotedLiteral(t);
         }
 
         private static int GetRawHlslTypeSize(string hlslType)

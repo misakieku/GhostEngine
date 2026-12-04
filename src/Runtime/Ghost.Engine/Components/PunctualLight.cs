@@ -1,3 +1,4 @@
+using Ghost.Core;
 using Ghost.Entities;
 using Misaki.HighPerformance.Mathematics;
 using System.Runtime.InteropServices;
@@ -42,16 +43,19 @@ public struct PunctualLight : IComponentData
     /// <summary>
     /// Linear RGB light color.
     /// </summary>
+    [Color]
     public float3 color;
 
     /// <summary>
     /// Light intensity in the unit specified by <see cref="unit"/> (default Lumen).
     /// </summary>
+    [Min(0.0)]
     public float intensity;
 
     /// <summary>
     /// Attenuation cutoff radius in meters.
     /// </summary>
+    [Min(0.0)]
     public float range;
 
     /// <summary>

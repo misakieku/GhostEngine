@@ -187,26 +187,30 @@ public static class ComponentNodeFactory
         };
 
         var fieldType = field.FieldType;
+        PropertyNode createdNode;
         if (fieldType.IsGenericType && fieldType.GetGenericTypeDefinition() == typeof(Handle<>))
         {
             var initialGuid = template is AssetPropertyNode assetTpl ? assetTpl.AssetGuid : default;
-            return new AssetPropertyNode(field.Name, fieldType, compNode, fieldValue, onChange, bridge, isReadOnly, displayName, groupName, initialGuid);
+            createdNode = new AssetPropertyNode(field.Name, fieldType, compNode, fieldValue, onChange, bridge, isReadOnly, displayName, groupName, initialGuid);
         }
-
-        if (fieldType == typeof(Identifier<MaterialPalette>))
+        else if (fieldType == typeof(Identifier<MaterialPalette>))
         {
             var initialGuids = template is MaterialPalettePropertyNode paletteTpl ? paletteTpl.MaterialGuids : null;
-            return new MaterialPalettePropertyNode(field.Name, fieldType, compNode, fieldValue, onChange, bridge, isReadOnly, displayName, groupName, initialGuids);
+            createdNode = new MaterialPalettePropertyNode(field.Name, fieldType, compNode, fieldValue, onChange, bridge, isReadOnly, displayName, groupName, initialGuids);
         }
-
-        if (fieldType == typeof(Entity))
+        else if (fieldType == typeof(Entity))
         {
             var targetGuid = template is EntityRefPropertyNode entTpl ? entTpl.TargetEditorGuid : default;
             var targetId = template is EntityRefPropertyNode entTplId ? entTplId.TargetNodeId : 0;
-            return new EntityRefPropertyNode(field.Name, fieldType, compNode, fieldValue, onChange, bridge, isReadOnly, displayName, groupName, targetGuid, targetId);
+            createdNode = new EntityRefPropertyNode(field.Name, fieldType, compNode, fieldValue, onChange, bridge, isReadOnly, displayName, groupName, targetGuid, targetId);
+        }
+        else
+        {
+            createdNode = new ValuePropertyNode(field.Name, fieldType, compNode, fieldValue, onChange, isReadOnly, displayName, groupName);
         }
 
-        return new ValuePropertyNode(field.Name, fieldType, compNode, fieldValue, onChange, isReadOnly, displayName, groupName);
+        createdNode.FieldInfo = field;
+        return createdNode;
     }
 
     /// <summary>

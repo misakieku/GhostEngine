@@ -3,11 +3,11 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
-using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 using Ghost.AssetForge.Core.Bakers;
 using Ghost.AssetForge.Core.Models;
 using Ghost.Core;
+using Ghost.Core.Graphics;
 using Ghost.Studio.Controls;
 using Ghost.Studio.Services;
 using Misaki.HighPerformance.Mathematics;
@@ -19,7 +19,10 @@ using System.IO;
 using System.Linq;
 using System.Numerics;
 using System.Reflection;
-using System.Text;
+using TKCode.Arc;
+using TKCode.Arc.DesignTokens;
+using ArcButton = TKCode.Arc.Button;
+using ArcSlider = TKCode.Arc.Slider;
 
 namespace Ghost.Studio.Documents;
 
@@ -34,10 +37,11 @@ public sealed class AssetImportSettingsControl : UserControl, IAssetDocumentTab
     private readonly TextBlock _headerPath;
     private readonly TextBlock _headerMetaInfo;
     private readonly StackPanel _bodyContent;
-    private readonly Button _revertBtn;
-    private readonly Button _applyBtn;
+    private readonly ArcButton _revertBtn;
+    private readonly ArcButton _applyBtn;
     private readonly TextBlock _statusText;
 
+    private readonly Dictionary<string, bool> _sectionExpandedStates = new Dictionary<string, bool>(StringComparer.Ordinal);
     private string _assetFilePath = string.Empty;
     private string _displayRelativePath = string.Empty;
     private AssetMetadata? _editingMetadata;
@@ -58,9 +62,11 @@ public sealed class AssetImportSettingsControl : UserControl, IAssetDocumentTab
     {
         _workspace = workspace;
 
-        _headerTitle = new TextBlock { FontSize = 15, FontWeight = FontWeight.SemiBold };
-        _headerPath = new TextBlock { FontSize = 11, Opacity = 0.72, TextTrimming = TextTrimming.CharacterEllipsis };
-        _headerMetaInfo = new TextBlock { FontSize = 11, Opacity = 0.58, FontFamily = new FontFamily("JetBrainsMono NFM, Consolas, Monospace") };
+        _headerTitle = new TextBlock { FontSize = 14, FontWeight = FontWeight.SemiBold };
+        _headerPath = new TextBlock { FontSize = 11.5, TextTrimming = TextTrimming.CharacterEllipsis };
+        _headerMetaInfo = new TextBlock { FontSize = 11, FontFamily = new FontFamily("JetBrainsMono NFM, Consolas, Monospace") };
+        ArcTokens.Bind(_headerPath, TextBlock.ForegroundProperty, ArcDesignTokenKind.TextSecondary);
+        ArcTokens.Bind(_headerMetaInfo, TextBlock.ForegroundProperty, ArcDesignTokenKind.TextMuted);
 
         var headerStack = new StackPanel { Spacing = 2, Margin = new Thickness(12, 10, 12, 8) };
         headerStack.Children.Add(_headerTitle);
@@ -68,10 +74,10 @@ public sealed class AssetImportSettingsControl : UserControl, IAssetDocumentTab
         headerStack.Children.Add(_headerMetaInfo);
 
         var headerBorder = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Child = headerStack };
-        headerBorder[!Border.BackgroundProperty] = new DynamicResourceExtension("StudioHeaderBarBrush");
-        headerBorder[!Border.BorderBrushProperty] = new DynamicResourceExtension("StudioBorderBrush");
+        ArcTokens.Bind(headerBorder, Border.BackgroundProperty, ArcDesignTokenKind.SurfaceMuted);
+        ArcTokens.Bind(headerBorder, Border.BorderBrushProperty, ArcDesignTokenKind.BorderSubtle);
 
-        _bodyContent = new StackPanel { Spacing = 8, Margin = new Thickness(12, 10) };
+        _bodyContent = new StackPanel { Spacing = 0 };
         var bodyScroll = new ScrollViewer
         {
             Content = _bodyContent,
@@ -79,16 +85,16 @@ public sealed class AssetImportSettingsControl : UserControl, IAssetDocumentTab
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
         };
 
-        var resetBtn = new Button { Content = "Reset Defaults" };
+        var resetBtn = new ArcButton { Content = "Reset Defaults", Variant = ButtonVariant.Ghost, Size = ControlSize.Small };
         resetBtn.Click += (_, _) => HandleResetDefaults();
 
-        _revertBtn = new Button { Content = "Revert" };
+        _revertBtn = new ArcButton { Content = "Revert", Variant = ButtonVariant.Secondary, Size = ControlSize.Small };
         _revertBtn.Click += (_, _) => Revert();
 
-        _applyBtn = new Button { Content = "Apply" };
+        _applyBtn = new ArcButton { Content = "Apply", Variant = ButtonVariant.Secondary, Size = ControlSize.Small };
         _applyBtn.Click += (_, _) => Save();
 
-        var applyReimportBtn = new Button { Content = "Apply & Reimport" };
+        var applyReimportBtn = new ArcButton { Content = "Apply & Reimport", Variant = ButtonVariant.Primary, Size = ControlSize.Small };
         applyReimportBtn.Click += (_, _) => HandleApplyAndReimport();
 
         var footerButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
@@ -97,15 +103,16 @@ public sealed class AssetImportSettingsControl : UserControl, IAssetDocumentTab
         footerButtons.Children.Add(_applyBtn);
         footerButtons.Children.Add(applyReimportBtn);
 
-        _statusText = new TextBlock { FontSize = 11, Opacity = 0.75, TextTrimming = TextTrimming.CharacterEllipsis };
+        _statusText = new TextBlock { FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis };
+        ArcTokens.Bind(_statusText, TextBlock.ForegroundProperty, ArcDesignTokenKind.TextMuted);
 
         var footerStack = new StackPanel { Spacing = 4, Margin = new Thickness(12, 8) };
         footerStack.Children.Add(footerButtons);
         footerStack.Children.Add(_statusText);
 
         var footerBorder = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Child = footerStack };
-        footerBorder[!Border.BackgroundProperty] = new DynamicResourceExtension("StudioHeaderBarBrush");
-        footerBorder[!Border.BorderBrushProperty] = new DynamicResourceExtension("StudioBorderBrush");
+        ArcTokens.Bind(footerBorder, Border.BackgroundProperty, ArcDesignTokenKind.SurfaceMuted);
+        ArcTokens.Bind(footerBorder, Border.BorderBrushProperty, ArcDesignTokenKind.BorderSubtle);
 
         var dock = new DockPanel { LastChildFill = true };
         DockPanel.SetDock(headerBorder, global::Avalonia.Controls.Dock.Top);
@@ -115,7 +122,7 @@ public sealed class AssetImportSettingsControl : UserControl, IAssetDocumentTab
         dock.Children.Add(bodyScroll);
 
         Content = dock;
-        this[!BackgroundProperty] = new DynamicResourceExtension("StudioPanelBrush");
+        ArcTokens.Bind(this, BackgroundProperty, ArcDesignTokenKind.Surface);
     }
 
     public AssetImportSettingsControl(string assetPath, StudioWorkspaceContext workspace)
@@ -301,11 +308,12 @@ public sealed class AssetImportSettingsControl : UserControl, IAssetDocumentTab
 
         if (_editingMetadata?.Settings == null)
         {
-            _bodyContent.Children.Add(new TextBlock
+            _bodyContent.Children.Add(new EmptyState
             {
-                Text = "This asset has no configurable bake settings.",
-                Opacity = 0.6,
-                FontSize = 12,
+                Margin = new Thickness(16, 32),
+                Icon = new ArcGlyph { Data = ArcIcons.SlidersHorizontal, Size = 22 },
+                Title = "No Import Settings",
+                Description = "This asset has no configurable bake settings.",
             });
             return;
         }
@@ -313,28 +321,25 @@ public sealed class AssetImportSettingsControl : UserControl, IAssetDocumentTab
         if (_editingMetadata.Settings is MeshBakeSettings meshSettings)
         {
             _bodyContent.Children.Add(BuildMeshExtractionSection(meshSettings));
-            _bodyContent.Children.Add(new Separator());
         }
 
         var drawnAny = AppendSettingsObject(_bodyContent, _editingMetadata.Settings, isRoot: true);
         if (!drawnAny)
         {
-            _bodyContent.Children.Add(new TextBlock
+            _bodyContent.Children.Add(new EmptyState
             {
-                Text = "No configurable import settings for this asset type.",
-                Opacity = 0.6,
-                FontSize = 12,
+                Margin = new Thickness(16, 32),
+                Icon = new ArcGlyph { Data = ArcIcons.SlidersHorizontal, Size = 22 },
+                Title = "No Configurable Settings",
+                Description = "No configurable import settings for this asset type.",
             });
         }
     }
 
     private Control BuildMeshExtractionSection(MeshBakeSettings meshSettings)
     {
-        var stack = new StackPanel { Spacing = 6 };
-        stack.Children.Add(new TextBlock { Text = "Sub-Asset Extraction", FontSize = 12, FontWeight = FontWeight.SemiBold, Opacity = 0.8 });
-
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var extractMatBtn = new Button { Content = "Extract Materials" };
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(12, 8, 12, 10) };
+        var extractMatBtn = new ArcButton { Content = "Extract Materials", Variant = ButtonVariant.Secondary, Size = ControlSize.Small };
         extractMatBtn.Click += (_, _) =>
         {
             meshSettings.ExtractMaterials = true;
@@ -345,7 +350,7 @@ public sealed class AssetImportSettingsControl : UserControl, IAssetDocumentTab
             DirtyStateChanged?.Invoke();
         };
 
-        var extractTexBtn = new Button { Content = "Extract Embedded Textures" };
+        var extractTexBtn = new ArcButton { Content = "Extract Embedded Textures", Variant = ButtonVariant.Secondary, Size = ControlSize.Small };
         extractTexBtn.Click += (_, _) =>
         {
             meshSettings.ExtractEmbeddedTextures = true;
@@ -358,8 +363,10 @@ public sealed class AssetImportSettingsControl : UserControl, IAssetDocumentTab
 
         row.Children.Add(extractMatBtn);
         row.Children.Add(extractTexBtn);
-        stack.Children.Add(row);
-        return stack;
+
+        const string key = "__MeshExtraction";
+        var expanded = !_sectionExpandedStates.TryGetValue(key, out var stored) || stored;
+        return StudioInspectorWidgets.CreateFlatCollapsibleSection("Sub-Asset Extraction", row, ArcIcons.Package, ArcDesignTokenKind.Accent, expanded, next => _sectionExpandedStates[key] = next);
     }
 
     private bool AppendSettingsObject(StackPanel parent, object target, bool isRoot)
@@ -406,30 +413,39 @@ public sealed class AssetImportSettingsControl : UserControl, IAssetDocumentTab
         var drawnAny = false;
         if (scalarProps.Count > 0)
         {
-            var propStack = new StackPanel { Spacing = 5 };
+            var propStack = new StackPanel { Spacing = 6, Margin = isRoot ? new Thickness(12, 10) : new Thickness(0) };
             string? lastGroup = null;
 
             for (var i = 0; i < scalarProps.Count; i++)
             {
                 var prop = scalarProps[i];
-                var groupName = prop.GetCustomAttribute<InspectorGroupAttribute>()?.GroupName;
+                var meta = InspectorPropertyMetadata.FromMember(prop, prop.PropertyType);
+                var groupName = meta.GroupName;
                 if (!string.IsNullOrEmpty(groupName) && !string.Equals(groupName, lastGroup, StringComparison.Ordinal))
                 {
                     lastGroup = groupName;
-                    propStack.Children.Add(new TextBlock
-                    {
-                        Text = groupName,
-                        FontSize = 11,
-                        FontWeight = FontWeight.SemiBold,
-                        Opacity = 0.72,
-                        Margin = new Thickness(0, 6, 0, 2),
-                    });
+                    propStack.Children.Add(StudioInspectorWidgets.CreateGroupHeader(groupName, new Thickness(0, i == 0 ? 0 : 6, 0, 2)));
                 }
 
-                propStack.Children.Add(BuildPropertyRow(target, prop));
+                if (meta.SpaceHeight > 0.0)
+                {
+                    propStack.Children.Add(new Border { Height = meta.SpaceHeight });
+                }
+
+                propStack.Children.Add(BuildPropertyRow(target, prop, meta));
             }
 
-            parent.Children.Add(propStack);
+            if (isRoot && nestedProps.Count > 0)
+            {
+                var rootBorder = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Child = propStack };
+                ArcTokens.Bind(rootBorder, Border.BorderBrushProperty, ArcDesignTokenKind.BorderSubtle);
+                parent.Children.Add(rootBorder);
+            }
+            else
+            {
+                parent.Children.Add(propStack);
+            }
+
             drawnAny = true;
         }
 
@@ -443,57 +459,86 @@ public sealed class AssetImportSettingsControl : UserControl, IAssetDocumentTab
             }
 
             var headerLabel = nestedProp.GetCustomAttribute<InspectorNameAttribute>()?.Name ?? FormatDisplayName(nestedProp.Name);
-            var nestedStack = new StackPanel { Spacing = 6, Margin = new Thickness(4, 4) };
+            var nestedStack = new StackPanel { Spacing = 6, Margin = new Thickness(12, 8, 12, 10) };
             AppendSettingsObject(nestedStack, nestedObj, isRoot: false);
 
-            var expander = new Expander
-            {
-                Header = new TextBlock { Text = headerLabel, FontWeight = FontWeight.SemiBold, FontSize = 12 },
-                Content = nestedStack,
-                IsExpanded = true,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-            };
-            expander[!Expander.BackgroundProperty] = new DynamicResourceExtension("StudioPanelElevatedBrush");
-            parent.Children.Add(expander);
+            var key = nestedProp.Name;
+            var expanded = !_sectionExpandedStates.TryGetValue(key, out var stored) || stored;
+            parent.Children.Add(StudioInspectorWidgets.CreateFlatCollapsibleSection(headerLabel, nestedStack, ArcIcons.SlidersHorizontal, ArcDesignTokenKind.TextSecondary, expanded, next => _sectionExpandedStates[key] = next));
             drawnAny = true;
         }
 
         return drawnAny;
     }
 
-    private Control BuildPropertyRow(object target, PropertyInfo prop)
+    private Control BuildPropertyRow(object target, PropertyInfo prop, InspectorPropertyMetadata meta)
     {
-        var isReadOnly = !prop.CanWrite || prop.GetCustomAttribute<ReadOnlyInInspectorAttribute>() != null;
-        var label = prop.GetCustomAttribute<InspectorNameAttribute>()?.Name ?? FormatDisplayName(prop.Name);
+        var isReadOnly = !prop.CanWrite || meta.IsReadOnly;
+        var label = string.IsNullOrEmpty(meta.DisplayName) ? FormatDisplayName(prop.Name) : meta.DisplayName;
         var val = prop.GetValue(target);
 
-        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("180,*"), ColumnSpacing = 10 };
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("42*,58*"), ColumnSpacing = 10 };
         var labelText = new TextBlock
         {
             Text = label,
             FontSize = 12,
-            Opacity = isReadOnly ? 0.58 : 0.92,
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
-        ToolTip.SetTip(labelText, prop.Name);
+        ArcTokens.Bind(labelText, TextBlock.ForegroundProperty, isReadOnly ? ArcDesignTokenKind.TextMuted : ArcDesignTokenKind.TextSecondary);
+        ToolTip.SetTip(labelText, string.IsNullOrEmpty(meta.Tooltip) ? prop.Name : $"{meta.Tooltip}\n[{prop.Name}]");
         Grid.SetColumn(labelText, 0);
         row.Children.Add(labelText);
 
-        var editor = isReadOnly ? BuildReadOnlyControl(val) : BuildEditableControl(target, prop, val);
+        var editor = isReadOnly ? BuildReadOnlyControl(val) : BuildEditableControl(target, prop, val, meta);
         Grid.SetColumn(editor, 1);
         row.Children.Add(editor);
         return row;
     }
 
-    private Control BuildEditableControl(object target, PropertyInfo prop, object? val)
+    private Control BuildEditableControl(object target, PropertyInfo prop, object? val, InspectorPropertyMetadata meta)
     {
         var type = prop.PropertyType;
-        var slider = prop.GetCustomAttribute<SliderAttribute>();
+
+        if (type == typeof(Color32) && val is Color32 c32)
+        {
+            return StudioInspectorWidgets.CreateVectorOrColorRow(
+                new float[] { c32.r, c32.g, c32.b, c32.a },
+                new[] { "R", "G", "B", "A" },
+                isColor: true,
+                hasAlpha: true,
+                arr =>
+                {
+                    prop.SetValue(target, new Color32((byte)Math.Clamp(MathF.Round(arr[0]), 0.0f, 255.0f), (byte)Math.Clamp(MathF.Round(arr[1]), 0.0f, 255.0f), (byte)Math.Clamp(MathF.Round(arr[2]), 0.0f, 255.0f), (byte)Math.Clamp(MathF.Round(arr[3]), 0.0f, 255.0f)));
+                    NotifySettingMutated();
+                },
+                isHdr: false,
+                showAlphaChannel: meta.ShowAlpha,
+                isByteColor: true,
+                isDelayed: meta.IsDelayed);
+        }
+
+        if (type == typeof(Color128) && val is Color128 c128)
+        {
+            return StudioInspectorWidgets.CreateVectorOrColorRow(
+                new[] { c128.r, c128.g, c128.b, c128.a },
+                new[] { "R", "G", "B", "A" },
+                isColor: true,
+                hasAlpha: true,
+                arr =>
+                {
+                    prop.SetValue(target, new Color128(arr[0], arr[1], arr[2], arr[3]));
+                    NotifySettingMutated();
+                },
+                isHdr: meta.IsHdr,
+                showAlphaChannel: meta.ShowAlpha,
+                isByteColor: false,
+                isDelayed: meta.IsDelayed);
+        }
 
         if (type == typeof(bool) && val is bool bVal)
         {
-            var cb = new CheckBox { IsChecked = bVal, MinHeight = 22 };
+            var cb = new Checkbox { IsChecked = bVal, VerticalAlignment = VerticalAlignment.Center };
             cb.IsCheckedChanged += (_, _) =>
             {
                 prop.SetValue(target, cb.IsChecked == true);
@@ -502,33 +547,78 @@ public sealed class AssetImportSettingsControl : UserControl, IAssetDocumentTab
             return cb;
         }
 
+        if ((type == typeof(int) || type == typeof(uint)) && meta.IsToggle)
+        {
+            var isUnsigned = type == typeof(uint);
+            var cur = isUnsigned ? (val is uint uv && uv != 0) : (val is int iv && iv != 0);
+            var cb = new Checkbox { IsChecked = cur, VerticalAlignment = VerticalAlignment.Center };
+            cb.IsCheckedChanged += (_, _) =>
+            {
+                var next = cb.IsChecked == true;
+                prop.SetValue(target, isUnsigned ? (next ? 1u : 0u) : (next ? 1 : 0));
+                NotifySettingMutated(rebuildTree: true);
+            };
+            return cb;
+        }
+
+        if ((type == typeof(int) || type == typeof(uint)) && meta.EnumOptions is { Length: > 0 } enumOpts)
+        {
+            var isUnsigned = type == typeof(uint);
+            var indices = new List<int>(enumOpts.Length);
+            for (var i = 0; i < enumOpts.Length; i++)
+            {
+                indices.Add(i);
+            }
+
+            var curIdx = Math.Clamp(isUnsigned ? (val is uint uv ? (int)Math.Min(uv, int.MaxValue) : 0) : (val is int iv ? iv : 0), 0, enumOpts.Length - 1);
+            var select = new Select
+            {
+                ItemsSource = indices,
+                SelectedItem = curIdx,
+                Size = ControlSize.Small,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                TextSelector = v => v is int idx && idx >= 0 && idx < enumOpts.Length ? enumOpts[idx] : string.Empty,
+            };
+            select.SelectionChanged += (_, _) =>
+            {
+                if (select.SelectedItem is int nextIdx)
+                {
+                    prop.SetValue(target, isUnsigned ? (uint)Math.Max(0, nextIdx) : nextIdx);
+                    NotifySettingMutated(rebuildTree: true);
+                }
+            };
+            return select;
+        }
+
         if (type == typeof(byte) && val is byte byteVal)
         {
-            return BuildNumericEditor(byteVal, slider != null ? Math.Clamp(slider.Min, 0.0, 255.0) : null, slider != null ? Math.Clamp(slider.Max, 0.0, 255.0) : null, isInteger: true,
+            var minB = meta.Min.HasValue ? Math.Clamp(meta.Min.Value, 0.0, 255.0) : (meta.HasSlider ? 0.0 : (double?)null);
+            var maxB = meta.Max.HasValue ? Math.Clamp(meta.Max.Value, 0.0, 255.0) : (meta.HasSlider ? 255.0 : (double?)null);
+            return BuildNumericEditor(byteVal, minB, maxB, meta.HasSlider, meta.IsDelayed, isInteger: true,
                 v => { prop.SetValue(target, (byte)Math.Clamp(Math.Round(v), 0, 255)); NotifySettingMutated(); });
         }
 
         if (type == typeof(int) && val is int iVal)
         {
-            return BuildNumericEditor(iVal, slider?.Min, slider?.Max, isInteger: true,
-                v => { prop.SetValue(target, (int)Math.Round(v)); NotifySettingMutated(); });
+            return BuildNumericEditor(iVal, meta.Min, meta.Max, meta.HasSlider, meta.IsDelayed, isInteger: true,
+                v => { prop.SetValue(target, (int)Math.Round(v)); NotifySettingMutated(rebuildTree: true); });
         }
 
         if (type == typeof(uint) && val is uint uVal)
         {
-            return BuildNumericEditor(uVal, slider != null ? Math.Max(0.0, slider.Min) : null, slider?.Max, isInteger: true,
-                v => { prop.SetValue(target, (uint)Math.Max(0.0, Math.Round(v))); NotifySettingMutated(); });
+            return BuildNumericEditor(uVal, Math.Max(0.0, meta.Min ?? 0.0), meta.Max, meta.HasSlider, meta.IsDelayed, isInteger: true,
+                v => { prop.SetValue(target, (uint)Math.Max(0.0, Math.Round(v))); NotifySettingMutated(rebuildTree: true); });
         }
 
         if (type == typeof(float) && val is float fVal)
         {
-            return BuildNumericEditor(fVal, slider?.Min, slider?.Max, isInteger: false,
+            return BuildNumericEditor(fVal, meta.Min, meta.Max, meta.HasSlider, meta.IsDelayed, isInteger: false,
                 v => { prop.SetValue(target, (float)v); NotifySettingMutated(); });
         }
 
         if (type == typeof(double) && val is double dVal)
         {
-            return BuildNumericEditor(dVal, slider?.Min, slider?.Max, isInteger: false,
+            return BuildNumericEditor(dVal, meta.Min, meta.Max, meta.HasSlider, meta.IsDelayed, isInteger: false,
                 v => { prop.SetValue(target, v); NotifySettingMutated(); });
         }
 
@@ -539,55 +629,63 @@ public sealed class AssetImportSettingsControl : UserControl, IAssetDocumentTab
             {
                 prop.SetValue(target, new float2(arr[0], arr[1]));
                 NotifySettingMutated();
-            });
+            }, isDelayed: meta.IsDelayed);
         }
 
         if (type == typeof(float3) && val is float3 f3Val)
         {
             var cur = f3Val;
-            return BuildVectorFloatEditor(new[] { cur.x, cur.y, cur.z }, new[] { "X", "Y", "Z" }, IsColorProperty(prop.Name), hasAlpha: false, arr =>
+            return BuildVectorFloatEditor(new[] { cur.x, cur.y, cur.z }, new[] { "X", "Y", "Z" }, meta.IsColor, hasAlpha: false, arr =>
             {
                 prop.SetValue(target, new float3(arr[0], arr[1], arr[2]));
                 NotifySettingMutated();
-            });
+            }, meta.IsHdr, meta.ShowAlpha, meta.IsDelayed);
         }
 
         if (type == typeof(float4) && val is float4 f4Val)
         {
             var cur = f4Val;
-            return BuildVectorFloatEditor(new[] { cur.x, cur.y, cur.z, cur.w }, new[] { "X", "Y", "Z", "W" }, IsColorProperty(prop.Name), hasAlpha: true, arr =>
+            return BuildVectorFloatEditor(new[] { cur.x, cur.y, cur.z, cur.w }, new[] { "X", "Y", "Z", "W" }, meta.IsColor, hasAlpha: true, arr =>
             {
                 prop.SetValue(target, new float4(arr[0], arr[1], arr[2], arr[3]));
                 NotifySettingMutated();
-            });
+            }, meta.IsHdr, meta.ShowAlpha, meta.IsDelayed);
         }
 
         if (type == typeof(int4) && val is int4 i4Val)
         {
             var arr = new[] { i4Val.x, i4Val.y, i4Val.z, i4Val.w };
+            var axisLabels = new[] { "X", "Y", "Z", "W" };
+            var axisColors = new[] { StudioInspectorWidgets.AxisXColor, StudioInspectorWidgets.AxisYColor, StudioInspectorWidgets.AxisZColor, StudioInspectorWidgets.AxisWColor };
             var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*,*,*"), ColumnSpacing = 4 };
             for (var c = 0; c < 4; c++)
             {
                 var idx = c;
-                var box = new TextBox { Text = arr[idx].ToString(CultureInfo.InvariantCulture) };
-                void Commit()
+                var scrub = new ScrubInput
                 {
-                    if (int.TryParse(box.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
+                    Size = ControlSize.Small,
+                    Step = 1,
+                    FineStep = 1,
+                    CoarseStep = 10,
+                    Precision = 0,
+                    PixelsPerStep = 4,
+                    Value = arr[idx],
+                    Label = StudioInspectorWidgets.CreateAxisHandleContent(axisLabels[idx], axisColors[idx]),
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                };
+                scrub.ValueChanged += (_, e) =>
+                {
+                    if (e.ChangeSource == ScrubInputChangeSource.Programmatic)
                     {
-                        arr[idx] = parsed;
-                        prop.SetValue(target, new int4(arr[0], arr[1], arr[2], arr[3]));
-                        NotifySettingMutated();
+                        return;
                     }
-                    else
-                    {
-                        box.Text = arr[idx].ToString(CultureInfo.InvariantCulture);
-                    }
-                }
 
-                box.LostFocus += (_, _) => Commit();
-                box.KeyDown += (_, e) => { if (e.Key == Key.Enter) { Commit(); e.Handled = true; } };
-                Grid.SetColumn(box, idx);
-                grid.Children.Add(box);
+                    arr[idx] = (int)Math.Round(e.NewValue);
+                    prop.SetValue(target, new int4(arr[0], arr[1], arr[2], arr[3]));
+                    NotifySettingMutated();
+                };
+                Grid.SetColumn(scrub, idx);
+                grid.Children.Add(scrub);
             }
 
             return grid;
@@ -600,12 +698,60 @@ public sealed class AssetImportSettingsControl : UserControl, IAssetDocumentTab
 
         if (type == typeof(string))
         {
-            var box = new TextBox { Text = val as string ?? string.Empty };
-            box.TextChanged += (_, _) =>
+            if (meta.MultilineLines > 0)
             {
-                prop.SetValue(target, box.Text ?? string.Empty);
-                NotifySettingMutated();
-            };
+                var textarea = new Textarea
+                {
+                    IsLabelVisible = false,
+                    Size = ControlSize.Small,
+                    FrameMinHeight = meta.MultilineLines * 20 + 16,
+                    Text = val as string ?? string.Empty,
+                };
+                if (meta.IsDelayed)
+                {
+                    textarea.LostFocus += (_, _) =>
+                    {
+                        prop.SetValue(target, textarea.Text ?? string.Empty);
+                        NotifySettingMutated();
+                    };
+                }
+                else
+                {
+                    textarea.TextChanged += (_, _) =>
+                    {
+                        prop.SetValue(target, textarea.Text ?? string.Empty);
+                        NotifySettingMutated();
+                    };
+                }
+                return textarea;
+            }
+
+            var box = new Input { IsLabelVisible = false, Size = ControlSize.Small, Text = val as string ?? string.Empty };
+            if (meta.IsDelayed)
+            {
+                box.KeyDown += (_, e) =>
+                {
+                    if (e.Key == Key.Enter)
+                    {
+                        prop.SetValue(target, box.Text ?? string.Empty);
+                        NotifySettingMutated();
+                        e.Handled = true;
+                    }
+                };
+                box.LostFocus += (_, _) =>
+                {
+                    prop.SetValue(target, box.Text ?? string.Empty);
+                    NotifySettingMutated();
+                };
+            }
+            else
+            {
+                box.TextChanged += (_, _) =>
+                {
+                    prop.SetValue(target, box.Text ?? string.Empty);
+                    NotifySettingMutated();
+                };
+            }
             return box;
         }
 
@@ -622,205 +768,56 @@ public sealed class AssetImportSettingsControl : UserControl, IAssetDocumentTab
         return BuildReadOnlyControl(val);
     }
 
-    private Control BuildNumericEditor(double initialValue, double? min, double? max, bool isInteger, Action<double> onChanged)
+    private Control BuildNumericEditor(double initialValue, double? min, double? max, bool hasSlider, bool isDelayed, bool isInteger, Action<double> onChanged)
     {
-        string FormatVal(double v) => isInteger
-            ? Math.Round(v).ToString(CultureInfo.InvariantCulture)
-            : v.ToString("0.####", CultureInfo.InvariantCulture);
-
-        var box = new TextBox { Text = FormatVal(initialValue), MinWidth = 68 };
-        var current = initialValue;
-
-        if (min.HasValue && max.HasValue && max.Value > min.Value)
+        var hasBoundedRange = hasSlider && min.HasValue && max.HasValue && max.Value > min.Value;
+        if (hasBoundedRange)
         {
-            var slider = new Slider
-            {
-                Minimum = min.Value,
-                Maximum = max.Value,
-                Value = Math.Clamp(initialValue, min.Value, max.Value),
-                VerticalAlignment = VerticalAlignment.Center,
-            };
+            return StudioInspectorWidgets.CreateBoundedSliderControl(
+                initialValue, min!.Value, max!.Value, isInteger, isDelayed, null,
+                v => onChanged(v),
+                (_, endVal) => onChanged(endVal));
+        }
 
-            var updating = false;
-            slider.PropertyChanged += (_, a) =>
+        var step = isInteger ? 1.0 : 0.05;
+        var scrub = new ScrubInput
+        {
+            Size = ControlSize.Small,
+            Minimum = min ?? double.NegativeInfinity,
+            Maximum = max ?? double.PositiveInfinity,
+            Step = step,
+            FineStep = isInteger ? 1.0 : step * 0.1,
+            CoarseStep = step * 10.0,
+            Precision = isInteger ? 0 : 4,
+            PixelsPerStep = isInteger ? 4 : 2,
+            Value = initialValue,
+            Label = StudioInspectorWidgets.CreateAxisHandleContent(null, null),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+
+        if (isDelayed)
+        {
+            scrub.ValueCommitted += (_, e) => onChanged(isInteger ? Math.Round(e.NewValue) : e.NewValue);
+        }
+        else
+        {
+            scrub.ValueChanged += (_, e) =>
             {
-                if (updating || a.Property != RangeBase.ValueProperty)
+                if (e.ChangeSource == ScrubInputChangeSource.Programmatic)
                 {
                     return;
                 }
 
-                updating = true;
-                current = isInteger ? Math.Round(slider.Value) : slider.Value;
-                box.Text = FormatVal(current);
-                onChanged(current);
-                updating = false;
+                onChanged(isInteger ? Math.Round(e.NewValue) : e.NewValue);
             };
-
-            void CommitBox()
-            {
-                if (updating)
-                {
-                    return;
-                }
-
-                if (double.TryParse(box.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) && double.IsFinite(parsed))
-                {
-                    updating = true;
-                    current = Math.Clamp(isInteger ? Math.Round(parsed) : parsed, min.Value, max.Value);
-                    slider.Value = current;
-                    box.Text = FormatVal(current);
-                    onChanged(current);
-                    updating = false;
-                }
-                else
-                {
-                    box.Text = FormatVal(current);
-                }
-            }
-
-            box.LostFocus += (_, _) => CommitBox();
-            box.KeyDown += (_, e) => { if (e.Key == Key.Enter) { CommitBox(); e.Handled = true; } };
-
-            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,76"), ColumnSpacing = 8 };
-            Grid.SetColumn(slider, 0);
-            Grid.SetColumn(box, 1);
-            grid.Children.Add(slider);
-            grid.Children.Add(box);
-            return grid;
         }
 
-        void CommitPlain()
-        {
-            if (double.TryParse(box.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) && double.IsFinite(parsed))
-            {
-                current = isInteger ? Math.Round(parsed) : parsed;
-                box.Text = FormatVal(current);
-                onChanged(current);
-            }
-            else
-            {
-                box.Text = FormatVal(current);
-            }
-        }
-
-        box.LostFocus += (_, _) => CommitPlain();
-        box.KeyDown += (_, e) => { if (e.Key == Key.Enter) { CommitPlain(); e.Handled = true; } };
-        return box;
+        return scrub;
     }
 
-    private Control BuildVectorFloatEditor(float[] values, string[] labels, bool isColor, bool hasAlpha, Action<float[]> onChanged)
+    private Control BuildVectorFloatEditor(float[] values, string[] labels, bool isColor, bool hasAlpha, Action<float[]> onChanged, bool isHdr = false, bool showAlphaChannel = true, bool isDelayed = false)
     {
-        var grid = new Grid { ColumnSpacing = 4 };
-        for (var i = 0; i < labels.Length; i++)
-        {
-            grid.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
-        }
-
-        if (isColor)
-        {
-            grid.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
-        }
-
-        var boxes = new TextBox[labels.Length];
-        for (var i = 0; i < labels.Length; i++)
-        {
-            var idx = i;
-            var box = new TextBox { Text = values[idx].ToString("0.###", CultureInfo.InvariantCulture), PlaceholderText = labels[idx] };
-            boxes[idx] = box;
-
-            void Commit()
-            {
-                if (float.TryParse(box.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) && float.IsFinite(parsed))
-                {
-                    values[idx] = parsed;
-                    box.Text = parsed.ToString("0.###", CultureInfo.InvariantCulture);
-                    onChanged(values);
-                }
-                else
-                {
-                    box.Text = values[idx].ToString("0.###", CultureInfo.InvariantCulture);
-                }
-            }
-
-            box.LostFocus += (_, _) => Commit();
-            box.KeyDown += (_, e) => { if (e.Key == Key.Enter) { Commit(); e.Handled = true; } };
-            Grid.SetColumn(box, idx);
-            grid.Children.Add(box);
-        }
-
-        if (isColor)
-        {
-            Color ReadColor() => Color.FromArgb(
-                hasAlpha ? (byte)Math.Clamp(MathF.Round(values[3] * 255.0f), 0.0f, 255.0f) : (byte)255,
-                (byte)Math.Clamp(MathF.Round(values[0] * 255.0f), 0.0f, 255.0f),
-                (byte)Math.Clamp(MathF.Round(values[1] * 255.0f), 0.0f, 255.0f),
-                (byte)Math.Clamp(MathF.Round(values[2] * 255.0f), 0.0f, 255.0f));
-
-            var swatch = new Border
-            {
-                Width = 24,
-                Height = 22,
-                CornerRadius = new CornerRadius(3),
-                BorderThickness = new Thickness(1),
-                Background = new SolidColorBrush(ReadColor()),
-                Cursor = new Cursor(StandardCursorType.Hand),
-            };
-            swatch[!Border.BorderBrushProperty] = new DynamicResourceExtension("StudioBorderSubtleBrush");
-
-            swatch.PointerPressed += (_, _) =>
-            {
-                var c = ReadColor();
-                var rSlider = new Slider { Minimum = 0, Maximum = 255, Value = c.R };
-                var gSlider = new Slider { Minimum = 0, Maximum = 255, Value = c.G };
-                var bSlider = new Slider { Minimum = 0, Maximum = 255, Value = c.B };
-                var aSlider = new Slider { Minimum = 0, Maximum = 255, Value = c.A };
-
-                void Sync()
-                {
-                    values[0] = (float)(rSlider.Value / 255.0);
-                    values[1] = (float)(gSlider.Value / 255.0);
-                    values[2] = (float)(bSlider.Value / 255.0);
-                    if (hasAlpha)
-                    {
-                        values[3] = (float)(aSlider.Value / 255.0);
-                    }
-
-                    for (var k = 0; k < boxes.Length; k++)
-                    {
-                        boxes[k].Text = values[k].ToString("0.###", CultureInfo.InvariantCulture);
-                    }
-
-                    swatch.Background = new SolidColorBrush(ReadColor());
-                    onChanged(values);
-                }
-
-                rSlider.PropertyChanged += (_, a) => { if (a.Property == RangeBase.ValueProperty) { Sync(); } };
-                gSlider.PropertyChanged += (_, a) => { if (a.Property == RangeBase.ValueProperty) { Sync(); } };
-                bSlider.PropertyChanged += (_, a) => { if (a.Property == RangeBase.ValueProperty) { Sync(); } };
-                aSlider.PropertyChanged += (_, a) => { if (a.Property == RangeBase.ValueProperty) { Sync(); } };
-
-                var stack = new StackPanel { Width = 200, Spacing = 4 };
-                stack.Children.Add(new TextBlock { Text = "Red", FontSize = 11 });
-                stack.Children.Add(rSlider);
-                stack.Children.Add(new TextBlock { Text = "Green", FontSize = 11 });
-                stack.Children.Add(gSlider);
-                stack.Children.Add(new TextBlock { Text = "Blue", FontSize = 11 });
-                stack.Children.Add(bSlider);
-                if (hasAlpha)
-                {
-                    stack.Children.Add(new TextBlock { Text = "Alpha", FontSize = 11 });
-                    stack.Children.Add(aSlider);
-                }
-
-                var flyout = new Flyout { Content = stack, Placement = PlacementMode.BottomEdgeAlignedRight };
-                flyout.ShowAt(swatch);
-            };
-
-            Grid.SetColumn(swatch, labels.Length);
-            grid.Children.Add(swatch);
-        }
-
-        return grid;
+        return StudioInspectorWidgets.CreateVectorOrColorRow(values, labels, isColor, hasAlpha, onChanged, isHdr, showAlphaChannel, isByteColor: false, isDelayed: isDelayed);
     }
 
     private Control BuildEnumEditor(object target, PropertyInfo prop, Type enumType, object val)
@@ -828,43 +825,64 @@ public sealed class AssetImportSettingsControl : UserControl, IAssetDocumentTab
         if (enumType.GetCustomAttribute<FlagsAttribute>() != null)
         {
             var raw = Convert.ToUInt64(val);
-            var previewBtn = new Button
+            var labelText = new TextBlock
             {
-                Content = raw == 0 ? "None" : val.ToString() ?? string.Empty,
+                Text = raw == 0 ? "None" : val.ToString() ?? string.Empty,
+                FontSize = 12,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            var chevronGlyph = new ArcGlyph { Data = ArcIcons.ChevronDown, Size = 11, VerticalAlignment = VerticalAlignment.Center };
+            ArcTokens.Bind(chevronGlyph, ArcGlyph.ForegroundProperty, ArcDesignTokenKind.TextMuted);
+
+            var contentGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 6 };
+            Grid.SetColumn(labelText, 0);
+            Grid.SetColumn(chevronGlyph, 1);
+            contentGrid.Children.Add(labelText);
+            contentGrid.Children.Add(chevronGlyph);
+
+            var previewBtn = new ArcButton
+            {
+                Content = contentGrid,
+                Variant = ButtonVariant.Secondary,
+                Size = ControlSize.Small,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Left,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(8, 0),
             };
 
-            previewBtn.Click += (_, _) =>
+            var panel = new StackPanel { Spacing = 2, Width = 220, Margin = new Thickness(4) };
+            var names = Enum.GetNames(enumType);
+            var values = Enum.GetValues(enumType);
+            for (var i = 0; i < values.Length; i++)
             {
-                var panel = new StackPanel { Spacing = 4, Width = 220 };
-                var names = Enum.GetNames(enumType);
-                var values = Enum.GetValues(enumType);
-                for (var i = 0; i < values.Length; i++)
+                var flagVal = Convert.ToUInt64(values.GetValue(i)!);
+                if (flagVal == 0)
                 {
-                    var flagVal = Convert.ToUInt64(values.GetValue(i)!);
-                    if (flagVal == 0)
-                    {
-                        continue;
-                    }
-
-                    var flagName = names[i];
-                    var cb = new CheckBox { Content = flagName, IsChecked = (raw & flagVal) == flagVal };
-                    cb.IsCheckedChanged += (_, _) =>
-                    {
-                        raw = cb.IsChecked == true ? (raw | flagVal) : (raw & ~flagVal);
-                        var boxed = Enum.ToObject(enumType, raw);
-                        prop.SetValue(target, boxed);
-                        previewBtn.Content = raw == 0 ? "None" : boxed.ToString() ?? string.Empty;
-                        NotifySettingMutated();
-                    };
-                    panel.Children.Add(cb);
+                    continue;
                 }
 
-                var flyout = new Flyout { Content = panel, Placement = PlacementMode.BottomEdgeAlignedLeft };
-                flyout.ShowAt(previewBtn);
-            };
+                var flagName = names[i];
+                var cb = new Checkbox { Content = FormatDisplayName(flagName), IsChecked = (raw & flagVal) == flagVal, MinHeight = 24 };
+                cb.IsCheckedChanged += (_, _) =>
+                {
+                    raw = cb.IsChecked == true ? (raw | flagVal) : (raw & ~flagVal);
+                    var boxed = Enum.ToObject(enumType, raw);
+                    prop.SetValue(target, boxed);
+                    labelText.Text = raw == 0 ? "None" : boxed.ToString() ?? string.Empty;
+                    NotifySettingMutated();
+                };
+                panel.Children.Add(cb);
+            }
 
+            var popover = new Popover
+            {
+                Placement = PopoverPlacement.Bottom,
+                Alignment = PopoverAlignment.Start,
+                TriggerMode = PopoverTriggerMode.Click,
+                Content = panel,
+            };
+            Popover.SetAttach(previewBtn, popover);
             return previewBtn;
         }
 
@@ -877,11 +895,14 @@ public sealed class AssetImportSettingsControl : UserControl, IAssetDocumentTab
             }
         }
 
-        var combo = new ComboBox
+        var combo = new Select
         {
             ItemsSource = items,
             SelectedItem = val,
+            Size = ControlSize.Small,
+            MinWidth = 0,
             HorizontalAlignment = HorizontalAlignment.Stretch,
+            TextSelector = v => v == null ? string.Empty : FormatDisplayName(v.ToString() ?? string.Empty),
         };
         combo.SelectionChanged += (_, _) =>
         {
@@ -899,7 +920,7 @@ public sealed class AssetImportSettingsControl : UserControl, IAssetDocumentTab
         var items = array ?? Array.Empty<string>();
         var stack = new StackPanel { Spacing = 4 };
 
-        var addBtn = new Button { Content = $"+ Add ({items.Length})", HorizontalAlignment = HorizontalAlignment.Left };
+        var addBtn = new ArcButton { Content = $"+ Add ({items.Length})", Variant = ButtonVariant.Secondary, Size = ControlSize.Small, HorizontalAlignment = HorizontalAlignment.Left };
         addBtn.Click += (_, _) =>
         {
             var expanded = new string[items.Length + 1];
@@ -914,7 +935,7 @@ public sealed class AssetImportSettingsControl : UserControl, IAssetDocumentTab
         {
             var idx = i;
             var itemRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 4 };
-            var tb = new TextBox { Text = items[idx] ?? string.Empty };
+            var tb = new Input { IsLabelVisible = false, Size = ControlSize.Small, Text = items[idx] ?? string.Empty };
             tb.TextChanged += (_, _) =>
             {
                 var updated = (string[])items.Clone();
@@ -924,7 +945,16 @@ public sealed class AssetImportSettingsControl : UserControl, IAssetDocumentTab
                 NotifySettingMutated();
             };
 
-            var delBtn = new Button { Content = "X", Padding = new Thickness(6, 2) };
+            var delBtn = new ArcButton
+            {
+                Variant = ButtonVariant.Ghost,
+                Size = ControlSize.Small,
+                Width = 24,
+                Height = 24,
+                Padding = new Thickness(0),
+                Content = new ArcGlyph { Data = ArcIcons.X, Size = 12, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+            };
+            ToolTip.SetTip(delBtn, "Remove");
             delBtn.Click += (_, _) =>
             {
                 var list = new List<string>(items);
@@ -951,8 +981,8 @@ public sealed class AssetImportSettingsControl : UserControl, IAssetDocumentTab
         var stack = new StackPanel { Spacing = 4 };
 
         var addRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 4 };
-        var slotBox = new TextBox { Text = _newRemapSlotName, PlaceholderText = "Material slot name" };
-        var addBtn = new Button { Content = "+ Add" };
+        var slotBox = new Input { IsLabelVisible = false, Size = ControlSize.Small, Text = _newRemapSlotName, Placeholder = "Material slot name" };
+        var addBtn = new ArcButton { Content = "+ Add", Variant = ButtonVariant.Secondary, Size = ControlSize.Small };
 
         void UpdateAddEnabled()
         {
@@ -1009,7 +1039,16 @@ public sealed class AssetImportSettingsControl : UserControl, IAssetDocumentTab
                 NotifySettingMutated();
             };
 
-            var delBtn = new Button { Content = "X", Padding = new Thickness(6, 2) };
+            var delBtn = new ArcButton
+            {
+                Variant = ButtonVariant.Ghost,
+                Size = ControlSize.Small,
+                Width = 24,
+                Height = 24,
+                Padding = new Thickness(0),
+                Content = new ArcGlyph { Data = ArcIcons.X, Size = 12, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+            };
+            ToolTip.SetTip(delBtn, "Remove");
             delBtn.Click += (_, _) =>
             {
                 dict.Remove(key);
@@ -1094,19 +1133,25 @@ public sealed class AssetImportSettingsControl : UserControl, IAssetDocumentTab
 
         foreach (var attr in attrs)
         {
+            object? depValue = null;
+            var found = false;
             var depProp = type.GetProperty(attr.PropertyName, BindingFlags.Instance | BindingFlags.Public);
             if (depProp != null)
             {
-                if (!Equals(depProp.GetValue(target), attr.Value))
+                depValue = depProp.GetValue(target);
+                found = true;
+            }
+            else
+            {
+                var depField = type.GetField(attr.PropertyName, BindingFlags.Instance | BindingFlags.Public);
+                if (depField != null)
                 {
-                    return false;
+                    depValue = depField.GetValue(target);
+                    found = true;
                 }
-
-                continue;
             }
 
-            var depField = type.GetField(attr.PropertyName, BindingFlags.Instance | BindingFlags.Public);
-            if (depField != null && !Equals(depField.GetValue(target), attr.Value))
+            if (found && !InspectorPropertyMetadata.ValuesMatch(depValue, attr.Value))
             {
                 return false;
             }
@@ -1128,7 +1173,8 @@ public sealed class AssetImportSettingsControl : UserControl, IAssetDocumentTab
         }
 
         if (type == typeof(float2) || type == typeof(float3) || type == typeof(float4) || type == typeof(int4)
-            || type == typeof(Vector2) || type == typeof(Vector3) || type == typeof(Vector4))
+            || type == typeof(Vector2) || type == typeof(Vector3) || type == typeof(Vector4)
+            || type == typeof(Color32) || type == typeof(Color128))
         {
             return false;
         }
@@ -1136,35 +1182,5 @@ public sealed class AssetImportSettingsControl : UserControl, IAssetDocumentTab
         return type.IsClass;
     }
 
-    private static bool IsColorProperty(string propertyName)
-    {
-        return propertyName.Contains("color", StringComparison.OrdinalIgnoreCase)
-            || propertyName.Contains("tint", StringComparison.OrdinalIgnoreCase)
-            || propertyName.Contains("albedo", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static string FormatDisplayName(string name)
-    {
-        if (string.IsNullOrEmpty(name))
-        {
-            return string.Empty;
-        }
-
-        var sb = new StringBuilder(name.Length + 4);
-        sb.Append(name[0]);
-        for (var i = 1; i < name.Length; i++)
-        {
-            var c = name[i];
-            var prev = name[i - 1];
-            var nextLower = i + 1 < name.Length && char.IsLower(name[i + 1]);
-            if (char.IsUpper(c) && (char.IsLower(prev) || (char.IsUpper(prev) && nextLower)))
-            {
-                sb.Append(' ');
-            }
-
-            sb.Append(c);
-        }
-
-        return sb.ToString();
-    }
+    private static string FormatDisplayName(string name) => StudioInspectorWidgets.HumanizeIdentifier(name);
 }

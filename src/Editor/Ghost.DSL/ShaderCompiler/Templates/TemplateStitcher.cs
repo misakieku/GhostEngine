@@ -396,12 +396,24 @@ public static class TemplateStitcher
         {
             if (seenProperties.Add(prop.name))
             {
-                allProperties.Add(new PropertySemantic
+                var propSem = new PropertySemantic
                 {
                     type = prop.type,
                     name = prop.name,
                     defaultValue = prop.defaultValue
-                });
+                };
+                if (prop.attributes != null)
+                {
+                    foreach (var attr in prop.attributes)
+                    {
+                        propSem.attributes.Add(new PropertyAttributeSemantic
+                        {
+                            name = attr.name,
+                            arguments = new List<string>(attr.arguments)
+                        });
+                    }
+                }
+                allProperties.Add(propSem);
             }
         }
         foreach (var prop in semantics.properties)
