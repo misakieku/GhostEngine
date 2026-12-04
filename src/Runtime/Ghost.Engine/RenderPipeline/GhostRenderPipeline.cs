@@ -509,13 +509,14 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             renderGraph.AddBlitPass(post, colorTarget, _meshPipelineResource.blitShader, false, blitDitherScale);
 
 #if GHOST_EDITOR
+            AddSelectionOutlinePasses(renderGraph, ctx, ghostPayload, colorTarget, depthTexture, viewPort.Size);
             if (ghostPayload.EnableGizmos)
             {
                 AddEditorGizmosPasses(renderGraph, ctx, ghostPayload, colorTarget, depthTexture, viewPort.Size, in viewProjMatrix);
             }
 #endif
 
-            var result = renderGraph.CompileAndExecute(executionContext, viewPort, RGFlags.Default);
+            var result = renderGraph.CompileAndExecute(executionContext, viewPort, RGFlags.GenerateDump);
             if (result.IsFailure)
             {
                 return Result.Failure($"Render graph execution failed: {result.Error}");

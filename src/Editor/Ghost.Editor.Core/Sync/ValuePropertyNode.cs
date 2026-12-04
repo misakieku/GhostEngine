@@ -23,6 +23,9 @@ public sealed class ValuePropertyNode : PropertyNode
 
     public override PropertyNode Clone(ComponentNode targetComponent)
     {
-        return new ValuePropertyNode(Name, PropertyType, targetComponent, Value, OnChange, IsReadOnly, DisplayName, GroupName);
+        return new ValuePropertyNode(Name, PropertyType, targetComponent, Value, OnChange, IsReadOnly, DisplayName, GroupName)
+        {
+            FieldInfo = FieldInfo
+        };
     }
 }

@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
 using Avalonia.Input;
@@ -18,13 +19,18 @@ using Ghost.Editor.Core.Services;
 using Ghost.Engine;
 using Ghost.Studio.Services;
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
-using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using TKCode.Arc;
+using TKCode.Arc.DesignTokens;
+using ArcButton = TKCode.Arc.Button;
+using ArcProgress = TKCode.Arc.Progress;
+using ArcTreeView = TKCode.Arc.TreeView;
 
 namespace Ghost.Studio.Panels;
 
@@ -47,87 +53,63 @@ public sealed class ProjectBrowserPanelControl : UserControl
         public bool IsDirectory { get; }
         public string Extension { get; }
         public long SizeBytes { get; }
-        public string IconGlyph { get; }
-        public string? DynamicColorResourceKey { get; }
-        public IBrush? StaticColorBrush { get; }
+        public Geometry IconGeometry { get; }
+        public ArcDesignTokenKind IconToken { get; }
         public string TypeLabel { get; }
 
-        public AssetEntryInfo(string name, string fullPath, bool isDirectory, string extension, long sizeBytes, string iconGlyph, string? colorKey, IBrush? staticBrush, string typeLabel)
+        public AssetEntryInfo(string name, string fullPath, bool isDirectory, string extension, long sizeBytes, Geometry iconGeometry, ArcDesignTokenKind iconToken, string typeLabel)
         {
             Name = name;
             FullPath = fullPath;
             IsDirectory = isDirectory;
             Extension = extension;
             SizeBytes = sizeBytes;
-            IconGlyph = iconGlyph;
-            DynamicColorResourceKey = colorKey;
-            StaticColorBrush = staticBrush;
+            IconGeometry = iconGeometry;
+            IconToken = iconToken;
             TypeLabel = typeLabel;
         }
     }
 
-    private sealed class FolderNode : INotifyPropertyChanged
+    private sealed class FolderNode : IEquatable<FolderNode>
     {
-        private bool _isExpanded;
-
         public string Name { get; }
         public string FullPath { get; }
         public ObservableCollection<FolderNode> Children { get; } = new();
 
-        public bool IsExpanded
-        {
-            get => _isExpanded;
-            set
-            {
-                if (_isExpanded == value)
-                {
-                    return;
-                }
-
-                _isExpanded = value;
-                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsExpanded)));
-                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IconGlyph)));
-            }
-        }
-
-        public string IconGlyph => _isExpanded && Children.Count > 0 ? EditorIcons.FOLDER_OPEN : EditorIcons.FOLDER;
-
-        public event PropertyChangedEventHandler? PropertyChanged;
-
-        public FolderNode(string name, string fullPath, bool isExpanded)
+        public FolderNode(string name, string fullPath)
         {
             Name = name;
             FullPath = fullPath;
-            _isExpanded = isExpanded;
         }
+
+        public bool Equals(FolderNode? other) => other is not null && string.Equals(FullPath, other.FullPath, StringComparison.OrdinalIgnoreCase);
+
+        public override bool Equals(object? obj) => obj is FolderNode other && Equals(other);
+
+        public override int GetHashCode() => StringComparer.OrdinalIgnoreCase.GetHashCode(FullPath);
     }
 
     private const double DRAG_START_THRESHOLD_DIP = 5.0;
-
-    private static readonly FontFamily s_nerdFont = new("avares://Ghost.Studio/Resources/Fonts/JetBrainsMonoNerdFontMono-Regular.ttf#JetBrainsMono NFM, Consolas, Monospace");
-    private static readonly IBrush s_materialBrush = new SolidColorBrush(Color.FromRgb(0xD4, 0x8A, 0xE8)).ToImmutable();
-    private static readonly IBrush s_meshBrush = new SolidColorBrush(Color.FromRgb(0x6C, 0xB8, 0xFF)).ToImmutable();
 
     private readonly List<AssetEntryInfo> _currentItems = new();
     private readonly ObservableCollection<AssetEntryInfo> _displayedItems = new();
     private readonly ObservableCollection<FolderNode> _rootFolderNodes = new();
     private readonly HashSet<string> _expandedDirectories = new(StringComparer.OrdinalIgnoreCase);
 
-    private readonly Button _upButton;
-    private readonly Button _refreshButton;
-    private readonly ToggleButton _metaToggleButton;
-    private readonly ToggleButton _viewModeToggleButton;
+    private const string OPT_META = "meta";
+    private const string OPT_GRID = "grid";
+
+    private readonly ArcButton _upButton;
+    private readonly ArcButton _refreshButton;
+    private readonly ToggleGroup _optionsToggleGroup;
     private readonly StackPanel _breadcrumbPanel;
-    private readonly TextBox _searchTextBox;
-    private readonly Button _clearSearchButton;
-    private readonly TreeView _folderTree;
+    private readonly SearchField _searchTextBox;
+    private readonly ArcTreeView _folderTree;
     private readonly ListBox _assetListBox;
-    private readonly TextBlock _emptyLabel;
+    private readonly EmptyState _emptyState;
     private readonly Border _importProgressBorder;
-    private readonly ProgressBar _importProgressBar;
+    private readonly ArcProgress _importProgressBar;
     private readonly TextBlock _importProgressText;
-    private readonly ContextMenu _assetContextMenu;
-    private readonly ContextMenu _treeContextMenu;
     private readonly IDataTemplate _listItemTemplate;
     private readonly IDataTemplate _gridItemTemplate;
 
@@ -160,37 +142,24 @@ public sealed class ProjectBrowserPanelControl : UserControl
     /// </summary>
     public ProjectBrowserPanelControl()
     {
-        this[!BackgroundProperty] = new DynamicResourceExtension("StudioPanelBrush");
+        ArcTokens.Bind(this, BackgroundProperty, ArcDesignTokenKind.Surface);
 
-        _upButton = CreateToolbarIconButton(EditorIcons.ARROW_UP, "Parent Folder");
+        _upButton = CreateToolbarIconButton(ArcIcons.ArrowUp, "Parent Folder");
         _upButton.Click += OnUpClicked;
 
-        _refreshButton = CreateToolbarIconButton(EditorIcons.REFRESH, "Refresh");
+        _refreshButton = CreateToolbarIconButton(ArcIcons.RefreshCw, "Refresh");
         _refreshButton.Click += OnRefreshClicked;
 
-        _metaToggleButton = new ToggleButton
+        _optionsToggleGroup = new ToggleGroup
         {
-            Content = ".meta",
-            FontSize = 11.5,
-            Padding = new Thickness(7, 3),
-            MinHeight = 24,
-            CornerRadius = new CornerRadius(4),
-            VerticalContentAlignment = VerticalAlignment.Center,
+            Label = "Project browser options",
+            Mode = ToggleGroupMode.Multiple,
+            Size = ControlSize.Small,
+            VerticalAlignment = VerticalAlignment.Center,
         };
-        ToolTip.SetTip(_metaToggleButton, "Show .meta files");
-        _metaToggleButton.IsCheckedChanged += OnMetaToggleChanged;
-
-        _viewModeToggleButton = new ToggleButton
-        {
-            Content = "Grid",
-            FontSize = 11.5,
-            Padding = new Thickness(7, 3),
-            MinHeight = 24,
-            CornerRadius = new CornerRadius(4),
-            VerticalContentAlignment = VerticalAlignment.Center,
-        };
-        ToolTip.SetTip(_viewModeToggleButton, "Toggle List / Grid view");
-        _viewModeToggleButton.IsCheckedChanged += OnViewModeToggleChanged;
+        _optionsToggleGroup.Items.Add(new ToggleGroupOption(OPT_META, "Show .meta files", ArcIcons.Eye) { Content = ".meta" });
+        _optionsToggleGroup.Items.Add(new ToggleGroupOption(OPT_GRID, "Toggle List / Grid view", ArcIcons.LayoutGrid) { Content = "Grid" });
+        _optionsToggleGroup.ValueChanged += OnOptionsToggleChanged;
 
         _breadcrumbPanel = new StackPanel
         {
@@ -207,45 +176,16 @@ public sealed class ProjectBrowserPanelControl : UserControl
             Content = _breadcrumbPanel,
         };
 
-        _searchTextBox = new TextBox
+        _searchTextBox = new SearchField
         {
-            PlaceholderText = "Search assets...",
-            FontSize = 12,
-            MinWidth = 110,
+            IsLabelVisible = false,
+            Placeholder = "Search assets...",
+            Size = ControlSize.Small,
+            MinWidth = 130,
             MaxWidth = 220,
-            MinHeight = 24,
-            Padding = new Thickness(6, 3, 24, 3),
-            VerticalContentAlignment = VerticalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
         };
         _searchTextBox.TextChanged += OnSearchTextChanged;
-
-        _clearSearchButton = new Button
-        {
-            Content = EditorIcons.CLOSE,
-            FontFamily = s_nerdFont,
-            FontSize = 11,
-            Padding = new Thickness(4, 2),
-            MinWidth = 20,
-            MinHeight = 20,
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 2, 0),
-            IsVisible = false,
-        };
-        _clearSearchButton[!ForegroundProperty] = new DynamicResourceExtension("StudioTextSecondaryBrush");
-        ToolTip.SetTip(_clearSearchButton, "Clear search");
-        _clearSearchButton.Click += OnClearSearchClicked;
-
-        var searchContainer = new Grid
-        {
-            MinWidth = 110,
-            MaxWidth = 220,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        searchContainer.Children.Add(_searchTextBox);
-        searchContainer.Children.Add(_clearSearchButton);
 
         var toolbarGrid = new Grid
         {
@@ -261,42 +201,47 @@ public sealed class ProjectBrowserPanelControl : UserControl
         };
         leftButtons.Children.Add(_upButton);
         leftButtons.Children.Add(_refreshButton);
-        leftButtons.Children.Add(_metaToggleButton);
-        leftButtons.Children.Add(_viewModeToggleButton);
+        leftButtons.Children.Add(_optionsToggleGroup);
 
         Grid.SetColumn(leftButtons, 0);
         Grid.SetColumn(breadcrumbScroll, 4);
         breadcrumbScroll.Margin = new Thickness(8, 0);
-        Grid.SetColumn(searchContainer, 5);
+        Grid.SetColumn(_searchTextBox, 5);
 
         toolbarGrid.Children.Add(leftButtons);
         toolbarGrid.Children.Add(breadcrumbScroll);
-        toolbarGrid.Children.Add(searchContainer);
+        toolbarGrid.Children.Add(_searchTextBox);
 
         var toolbarBorder = new Border
         {
             BorderThickness = new Thickness(0, 0, 0, 1),
             Child = toolbarGrid,
         };
-        toolbarBorder[!Border.BackgroundProperty] = new DynamicResourceExtension("StudioHeaderBarBrush");
-        toolbarBorder[!Border.BorderBrushProperty] = new DynamicResourceExtension("StudioBorderBrush");
+        ArcTokens.Bind(toolbarBorder, Border.BackgroundProperty, ArcDesignTokenKind.SurfaceRaised);
+        ArcTokens.Bind(toolbarBorder, Border.BorderBrushProperty, ArcDesignTokenKind.Border);
 
-        _treeContextMenu = new ContextMenu();
-        _treeContextMenu.Opening += OnTreeContextMenuOpening;
-
-        _folderTree = new TreeView
+        _folderTree = new ArcTreeView
         {
             ItemsSource = _rootFolderNodes,
-            SelectionMode = SelectionMode.Single,
-            Padding = new Thickness(4),
-            ContextMenu = _treeContextMenu,
-            ItemTemplate = new FuncTreeDataTemplate<FolderNode>(BuildFolderTreeItemContent, node => node.Children),
+            ChildrenSelector = static item => ((FolderNode)item).Children,
+            HeaderSelector = static item => ((FolderNode)item).Name,
+            ItemTemplate = new FuncDataTemplate<FolderNode>((node, _) => new TextBlock
+            {
+                Text = node?.Name ?? string.Empty,
+                FontSize = 12,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            }, supportsRecycling: true),
+            RowHeight = 24,
+            ShowIndentGuides = true,
+            ShowIcons = true,
+            BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(0),
         };
-        _folderTree[!BackgroundProperty] = new DynamicResourceExtension("StudioRecessedBrush");
-        _folderTree.ContainerPrepared += OnFolderTreeContainerPrepared;
-        _folderTree.ContainerClearing += OnFolderTreeContainerClearing;
+        ArcTokens.Bind(_folderTree, BackgroundProperty, ArcDesignTokenKind.Background);
         _folderTree.SelectionChanged += OnFolderTreeSelectionChanged;
-        _folderTree.DoubleTapped += OnFolderTreeDoubleTapped;
+        _folderTree.ItemExpanded += OnFolderTreeItemExpanded;
+        _folderTree.ItemCollapsed += OnFolderTreeItemCollapsed;
         _folderTree.AddHandler(PointerPressedEvent, OnFolderTreePointerPressedTunnel, RoutingStrategies.Tunnel);
 
         var treeBorder = new Border
@@ -304,20 +249,17 @@ public sealed class ProjectBrowserPanelControl : UserControl
             BorderThickness = new Thickness(0, 0, 1, 0),
             Child = _folderTree,
         };
-        treeBorder[!Border.BorderBrushProperty] = new DynamicResourceExtension("StudioBorderBrush");
+        ArcTokens.Bind(treeBorder, Border.BorderBrushProperty, ArcDesignTokenKind.Border);
 
         var splitter = new GridSplitter
         {
             Width = 4,
             ResizeDirection = GridResizeDirection.Columns,
         };
-        splitter[!BackgroundProperty] = new DynamicResourceExtension("StudioBorderBrush");
+        ArcTokens.Bind(splitter, BackgroundProperty, ArcDesignTokenKind.Border);
 
         _listItemTemplate = new FuncDataTemplate<AssetEntryInfo>(BuildAssetListRow, supportsRecycling: false);
         _gridItemTemplate = new FuncDataTemplate<AssetEntryInfo>(BuildAssetGridTile, supportsRecycling: false);
-
-        _assetContextMenu = new ContextMenu();
-        _assetContextMenu.Opening += OnAssetContextMenuOpening;
 
         _assetListBox = new ListBox
         {
@@ -326,9 +268,8 @@ public sealed class ProjectBrowserPanelControl : UserControl
             Padding = new Thickness(4),
             ItemsPanel = new FuncTemplate<Panel?>(() => new VirtualizingStackPanel()),
             ItemTemplate = _listItemTemplate,
-            ContextMenu = _assetContextMenu,
         };
-        _assetListBox[!BackgroundProperty] = new DynamicResourceExtension("StudioPanelBrush");
+        ArcTokens.Bind(_assetListBox, BackgroundProperty, ArcDesignTokenKind.Surface);
         ConfigureAssetListStyles(_assetListBox);
         _assetListBox.SelectionChanged += OnAssetListSelectionChanged;
         _assetListBox.DoubleTapped += OnAssetListDoubleTapped;
@@ -336,20 +277,21 @@ public sealed class ProjectBrowserPanelControl : UserControl
         _assetListBox.AddHandler(PointerMovedEvent, OnAssetListPointerMoved, RoutingStrategies.Bubble | RoutingStrategies.Tunnel);
         _assetListBox.AddHandler(PointerReleasedEvent, OnAssetListPointerReleased, RoutingStrategies.Bubble | RoutingStrategies.Tunnel);
 
-        _emptyLabel = new TextBlock
+        _emptyState = new EmptyState
         {
-            Text = "Empty folder (drop files anywhere to import)",
-            FontSize = 12,
+            Size = ControlSize.Small,
+            Icon = ArcIcons.FolderOpen,
+            Title = "Empty folder",
+            Description = "Drop files anywhere to import",
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
             IsHitTestVisible = false,
             IsVisible = false,
         };
-        _emptyLabel[!ForegroundProperty] = new DynamicResourceExtension("StudioTextDisabledBrush");
 
         var rightPaneGrid = new Grid();
         rightPaneGrid.Children.Add(_assetListBox);
-        rightPaneGrid.Children.Add(_emptyLabel);
+        rightPaneGrid.Children.Add(_emptyState);
 
         var splitGrid = new Grid
         {
@@ -364,13 +306,13 @@ public sealed class ProjectBrowserPanelControl : UserControl
         splitGrid.Children.Add(splitter);
         splitGrid.Children.Add(rightPaneGrid);
 
-        _importProgressBar = new ProgressBar
+        _importProgressBar = new ArcProgress
         {
             Minimum = 0,
             Maximum = 1,
             Value = 0,
-            Height = 14,
             MinWidth = 120,
+            VerticalAlignment = VerticalAlignment.Center,
         };
 
         _importProgressText = new TextBlock
@@ -605,12 +547,25 @@ public sealed class ProjectBrowserPanelControl : UserControl
 
         var rootNode = BuildFolderNodeRecursive(_rootDirectory, "Assets");
         _rootFolderNodes.Add(rootNode);
+        SyncFolderTreeExpansion(rootNode);
+    }
+
+    private void SyncFolderTreeExpansion(FolderNode node)
+    {
+        if (_expandedDirectories.Contains(node.FullPath) && !_folderTree.IsItemExpanded(node))
+        {
+            _folderTree.Expand(node);
+        }
+
+        for (var i = 0; i < node.Children.Count; i++)
+        {
+            SyncFolderTreeExpansion(node.Children[i]);
+        }
     }
 
     private FolderNode BuildFolderNodeRecursive(string directoryPath, string label)
     {
-        var isExpanded = _expandedDirectories.Contains(directoryPath);
-        var node = new FolderNode(label, directoryPath, isExpanded);
+        var node = new FolderNode(label, directoryPath);
 
         try
         {
@@ -647,8 +602,8 @@ public sealed class ProjectBrowserPanelControl : UserControl
             for (var i = 0; i < dirs.Length; i++)
             {
                 var dir = dirs[i];
-                ResolveVisual(dir, string.Empty, isDirectory: true, out var glyph, out var colorKey, out var staticBrush, out var typeLabel);
-                _currentItems.Add(new AssetEntryInfo(Path.GetFileName(dir), dir, isDirectory: true, string.Empty, 0, glyph, colorKey, staticBrush, typeLabel));
+                ResolveVisual(dir, string.Empty, isDirectory: true, out var iconGeom, out var iconToken, out var typeLabel);
+                _currentItems.Add(new AssetEntryInfo(Path.GetFileName(dir), dir, isDirectory: true, string.Empty, 0, iconGeom, iconToken, typeLabel));
             }
 
             var files = Directory.GetFiles(CurrentDirectory);
@@ -663,8 +618,8 @@ public sealed class ProjectBrowserPanelControl : UserControl
                 }
 
                 var length = new FileInfo(file).Length;
-                ResolveVisual(file, ext, isDirectory: false, out var glyph, out var colorKey, out var staticBrush, out var typeLabel);
-                _currentItems.Add(new AssetEntryInfo(Path.GetFileName(file), file, isDirectory: false, ext, length, glyph, colorKey, staticBrush, typeLabel));
+                ResolveVisual(file, ext, isDirectory: false, out var iconGeom, out var iconToken, out var typeLabel);
+                _currentItems.Add(new AssetEntryInfo(Path.GetFileName(file), file, isDirectory: false, ext, length, iconGeom, iconToken, typeLabel));
             }
         }
         catch (Exception ex)
@@ -687,7 +642,9 @@ public sealed class ProjectBrowserPanelControl : UserControl
             }
         }
 
-        _emptyLabel.IsVisible = _displayedItems.Count == 0;
+        _emptyState.IsVisible = _displayedItems.Count == 0;
+        _emptyState.Title = string.IsNullOrWhiteSpace(_searchQuery) ? "Empty folder" : "No matching assets";
+        _emptyState.Description = string.IsNullOrWhiteSpace(_searchQuery) ? "Drop files anywhere to import" : "Try a different search query";
         SyncSelectionInAssetList();
     }
 
@@ -848,18 +805,17 @@ public sealed class ProjectBrowserPanelControl : UserControl
 
             var (label, targetPath) = segments[i];
             var isLast = i == segments.Count - 1;
-            var crumbButton = new Button
+            var crumbButton = new ArcButton
             {
                 Content = label,
-                FontSize = 11.5,
+                Variant = ButtonVariant.Ghost,
+                Size = ControlSize.Small,
                 FontWeight = isLast ? FontWeight.SemiBold : FontWeight.Normal,
-                Padding = new Thickness(4, 2),
-                MinHeight = 20,
-                Background = Brushes.Transparent,
-                BorderThickness = new Thickness(0),
-                CornerRadius = new CornerRadius(3),
+                Padding = new Thickness(6, 0),
+                MinHeight = 22,
+                Height = 22,
             };
-            crumbButton[!ForegroundProperty] = new DynamicResourceExtension(isLast ? "StudioTextPrimaryBrush" : "StudioTextSecondaryBrush");
+            ArcTokens.Bind(crumbButton, ForegroundProperty, isLast ? ArcDesignTokenKind.Foreground : ArcDesignTokenKind.TextSecondary);
             crumbButton.Click += (_, _) => NavigateToDirectory(targetPath);
             _breadcrumbPanel.Children.Add(crumbButton);
         }
@@ -888,13 +844,12 @@ public sealed class ProjectBrowserPanelControl : UserControl
             : $"{progress.CurrentItemName} ({progress.CompletedFiles}/{progress.TotalFiles})";
     }
 
-    private void ResolveVisual(string fullPath, string extension, bool isDirectory, out string iconGlyph, out string? dynamicColorKey, out IBrush? staticBrush, out string typeLabel)
+    private void ResolveVisual(string fullPath, string extension, bool isDirectory, out Geometry iconGeometry, out ArcDesignTokenKind iconToken, out string typeLabel)
     {
         if (isDirectory)
         {
-            iconGlyph = EditorIcons.FOLDER;
-            dynamicColorKey = "StudioWarningBrush";
-            staticBrush = null;
+            iconGeometry = ArcIcons.Folder;
+            iconToken = ArcDesignTokenKind.Warning;
             typeLabel = "Folder";
             return;
         }
@@ -912,33 +867,29 @@ public sealed class ProjectBrowserPanelControl : UserControl
         switch (extension.ToLowerInvariant())
         {
             case ".gmat":
-                iconGlyph = EditorIcons.ASSET_MATERIAL;
-                dynamicColorKey = null;
-                staticBrush = s_materialBrush;
+                iconGeometry = ArcIcons.SlidersHorizontal;
+                iconToken = ArcDesignTokenKind.Accent;
                 typeLabel = "Material";
                 return;
             case ".gscene":
-                iconGlyph = EditorIcons.LAYERS;
-                dynamicColorKey = "StudioWarningBrush";
-                staticBrush = null;
+                iconGeometry = ArcIcons.Layers;
+                iconToken = ArcDesignTokenKind.Warning;
                 typeLabel = "Scene";
                 return;
             case ".gshdr":
             case ".gcomp":
             case ".ggraph":
             case ".hlsl":
-                iconGlyph = EditorIcons.ASSET_SHADER;
-                dynamicColorKey = "StudioAccentHoveredBrush";
-                staticBrush = null;
+                iconGeometry = ArcIcons.FileCode2;
+                iconToken = ArcDesignTokenKind.Accent;
                 typeLabel = "Shader";
                 return;
             case ".obj":
             case ".fbx":
             case ".gltf":
             case ".glb":
-                iconGlyph = EditorIcons.ASSET_MESH;
-                dynamicColorKey = null;
-                staticBrush = s_meshBrush;
+                iconGeometry = ArcIcons.Box;
+                iconToken = ArcDesignTokenKind.Accent;
                 typeLabel = "Mesh";
                 return;
             case ".png":
@@ -948,31 +899,27 @@ public sealed class ProjectBrowserPanelControl : UserControl
             case ".dds":
             case ".hdr":
             case ".exr":
-                iconGlyph = EditorIcons.ASSET_TEXTURE;
-                dynamicColorKey = "StudioSuccessBrush";
-                staticBrush = null;
+                iconGeometry = ArcIcons.FileImage;
+                iconToken = ArcDesignTokenKind.Success;
                 typeLabel = "Texture";
                 return;
             case ".wav":
             case ".ogg":
             case ".mp3":
             case ".bank":
-                iconGlyph = EditorIcons.ASSET_AUDIO;
-                dynamicColorKey = "StudioWarningBrush";
-                staticBrush = null;
+                iconGeometry = ArcIcons.Volume2;
+                iconToken = ArcDesignTokenKind.Warning;
                 typeLabel = "Audio";
                 return;
             case ".json":
             case ".xml":
-                iconGlyph = EditorIcons.ASSET_CONFIG;
-                dynamicColorKey = "StudioTextSecondaryBrush";
-                staticBrush = null;
+                iconGeometry = ArcIcons.FileText;
+                iconToken = ArcDesignTokenKind.TextSecondary;
                 typeLabel = "Config";
                 return;
             case ".meta":
-                iconGlyph = EditorIcons.ASSET_META;
-                dynamicColorKey = "StudioTextDisabledBrush";
-                staticBrush = null;
+                iconGeometry = ArcIcons.FileText;
+                iconToken = ArcDesignTokenKind.TextMuted;
                 typeLabel = "Meta";
                 return;
         }
@@ -980,109 +927,60 @@ public sealed class ProjectBrowserPanelControl : UserControl
         switch (assetType)
         {
             case AssetType.Material:
-                iconGlyph = EditorIcons.ASSET_MATERIAL;
-                dynamicColorKey = null;
-                staticBrush = s_materialBrush;
+                iconGeometry = ArcIcons.SlidersHorizontal;
+                iconToken = ArcDesignTokenKind.Accent;
                 typeLabel = "Material";
                 return;
             case AssetType.Scene:
-                iconGlyph = EditorIcons.LAYERS;
-                dynamicColorKey = "StudioWarningBrush";
-                staticBrush = null;
+                iconGeometry = ArcIcons.Layers;
+                iconToken = ArcDesignTokenKind.Warning;
                 typeLabel = "Scene";
                 return;
             case AssetType.Shader:
             case AssetType.ComputeShader:
             case AssetType.WorkGraph:
-                iconGlyph = EditorIcons.ASSET_SHADER;
-                dynamicColorKey = "StudioAccentHoveredBrush";
-                staticBrush = null;
+                iconGeometry = ArcIcons.FileCode2;
+                iconToken = ArcDesignTokenKind.Accent;
                 typeLabel = "Shader";
                 return;
             case AssetType.Mesh:
-                iconGlyph = EditorIcons.ASSET_MESH;
-                dynamicColorKey = null;
-                staticBrush = s_meshBrush;
+                iconGeometry = ArcIcons.Box;
+                iconToken = ArcDesignTokenKind.Accent;
                 typeLabel = "Mesh";
                 return;
             case AssetType.Texture:
-                iconGlyph = EditorIcons.ASSET_TEXTURE;
-                dynamicColorKey = "StudioSuccessBrush";
-                staticBrush = null;
+                iconGeometry = ArcIcons.FileImage;
+                iconToken = ArcDesignTokenKind.Success;
                 typeLabel = "Texture";
                 return;
             case AssetType.Audio:
-                iconGlyph = EditorIcons.ASSET_AUDIO;
-                dynamicColorKey = "StudioWarningBrush";
-                staticBrush = null;
+                iconGeometry = ArcIcons.Volume2;
+                iconToken = ArcDesignTokenKind.Warning;
                 typeLabel = "Audio";
                 return;
             case AssetType.EntityPrefab:
-                iconGlyph = EditorIcons.CUBE;
-                dynamicColorKey = null;
-                staticBrush = s_meshBrush;
+                iconGeometry = ArcIcons.Package;
+                iconToken = ArcDesignTokenKind.Accent;
                 typeLabel = "Prefab";
                 return;
             default:
-                iconGlyph = EditorIcons.FILE;
-                dynamicColorKey = "StudioTextSecondaryBrush";
-                staticBrush = null;
+                iconGeometry = ArcIcons.File;
+                iconToken = ArcDesignTokenKind.TextSecondary;
                 typeLabel = "Asset";
                 return;
         }
     }
 
-    private Control BuildFolderTreeItemContent(FolderNode node, INameScope scope)
-    {
-        var iconBlock = new TextBlock
-        {
-            Text = node.IconGlyph,
-            FontFamily = s_nerdFont,
-            FontSize = 13,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 6, 0),
-        };
-        iconBlock[!ForegroundProperty] = new DynamicResourceExtension("StudioWarningBrush");
-
-        node.PropertyChanged += (_, args) =>
-        {
-            if (args.PropertyName == nameof(FolderNode.IconGlyph))
-            {
-                iconBlock.Text = node.IconGlyph;
-            }
-        };
-
-        var labelBlock = new TextBlock
-        {
-            Text = node.Name,
-            FontSize = 12,
-            VerticalAlignment = VerticalAlignment.Center,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-        };
-        labelBlock[!ForegroundProperty] = new DynamicResourceExtension("StudioTextPrimaryBrush");
-
-        var panel = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Margin = new Thickness(2, 1),
-        };
-        panel.Children.Add(iconBlock);
-        panel.Children.Add(labelBlock);
-        return panel;
-    }
-
     private Control BuildAssetListRow(AssetEntryInfo item, INameScope scope)
     {
-        var iconBlock = new TextBlock
+        var iconGlyph = new ArcGlyph
         {
-            Text = item.IconGlyph,
-            FontFamily = s_nerdFont,
-            FontSize = 14,
+            Data = item.IconGeometry,
+            Size = 15,
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Center,
-            Width = 18,
         };
-        ApplyEntryBrush(iconBlock, item);
+        ArcTokens.Bind(iconGlyph, ArcGlyph.ForegroundProperty, item.IconToken);
 
         var nameBlock = new TextBlock
         {
@@ -1091,28 +989,28 @@ public sealed class ProjectBrowserPanelControl : UserControl
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
-        nameBlock[!ForegroundProperty] = new DynamicResourceExtension("StudioTextPrimaryBrush");
+        ArcTokens.Bind(nameBlock, TextBlock.ForegroundProperty, ArcDesignTokenKind.Foreground);
 
         var metaBlock = new TextBlock
         {
-            Text = item.IsDirectory ? string.Empty : FormatSize(item.SizeBytes),
+            Text = item.IsDirectory ? "Folder" : $"{item.TypeLabel} · {FormatSize(item.SizeBytes)}",
             FontSize = 11,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(8, 0, 0, 0),
         };
-        metaBlock[!ForegroundProperty] = new DynamicResourceExtension("StudioTextDisabledBrush");
+        ArcTokens.Bind(metaBlock, TextBlock.ForegroundProperty, ArcDesignTokenKind.TextMuted);
 
         var grid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
-            ColumnSpacing = 6,
-            Height = 22,
+            ColumnSpacing = 8,
+            Height = 24,
             Margin = new Thickness(4, 0),
         };
-        Grid.SetColumn(iconBlock, 0);
+        Grid.SetColumn(iconGlyph, 0);
         Grid.SetColumn(nameBlock, 1);
         Grid.SetColumn(metaBlock, 2);
-        grid.Children.Add(iconBlock);
+        grid.Children.Add(iconGlyph);
         grid.Children.Add(nameBlock);
         grid.Children.Add(metaBlock);
         return grid;
@@ -1120,53 +1018,52 @@ public sealed class ProjectBrowserPanelControl : UserControl
 
     private Control BuildAssetGridTile(AssetEntryInfo item, INameScope scope)
     {
-        var iconBlock = new TextBlock
+        var iconGlyph = new ArcGlyph
         {
-            Text = item.IconGlyph,
-            FontFamily = s_nerdFont,
-            FontSize = 26,
+            Data = item.IconGeometry,
+            Size = 22,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 6, 0, 4),
         };
-        ApplyEntryBrush(iconBlock, item);
+        ArcTokens.Bind(iconGlyph, ArcGlyph.ForegroundProperty, item.IconToken);
+
+        var iconFrame = new Border
+        {
+            Width = 44,
+            Height = 44,
+            BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 4, 0, 4),
+            Child = iconGlyph,
+        };
+        ArcTokens.Bind(iconFrame, Border.BackgroundProperty, ArcDesignTokenKind.SurfaceMuted);
+        ArcTokens.Bind(iconFrame, Border.BorderBrushProperty, ArcDesignTokenKind.BorderSubtle);
+        ArcTokens.Bind(iconFrame, Border.CornerRadiusProperty, ArcDesignTokenKind.RadiusControl);
 
         var nameBlock = new TextBlock
         {
             Text = item.Name,
-            FontSize = 11,
+            FontSize = 11.5,
             TextAlignment = TextAlignment.Center,
             TextWrapping = TextWrapping.Wrap,
             TextTrimming = TextTrimming.CharacterEllipsis,
             MaxLines = 2,
             HorizontalAlignment = HorizontalAlignment.Center,
         };
-        nameBlock[!ForegroundProperty] = new DynamicResourceExtension("StudioTextPrimaryBrush");
+        ArcTokens.Bind(nameBlock, TextBlock.ForegroundProperty, ArcDesignTokenKind.Foreground);
 
         var stack = new StackPanel
         {
             Orientation = Orientation.Vertical,
             Width = 82,
-            Height = 82,
+            Height = 84,
             Margin = new Thickness(2),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        stack.Children.Add(iconBlock);
+        stack.Children.Add(iconFrame);
         stack.Children.Add(nameBlock);
         return stack;
-    }
-
-    private static void ApplyEntryBrush(TextBlock textBlock, in AssetEntryInfo item)
-    {
-        if (!string.IsNullOrEmpty(item.DynamicColorResourceKey))
-        {
-            textBlock[!TextBlock.ForegroundProperty] = new DynamicResourceExtension(item.DynamicColorResourceKey);
-        }
-        else if (item.StaticColorBrush != null)
-        {
-            textBlock.Foreground = item.StaticColorBrush;
-        }
     }
 
     private static void ConfigureAssetListStyles(ListBox listBox)
@@ -1174,19 +1071,32 @@ public sealed class ProjectBrowserPanelControl : UserControl
         var itemStyle = new Style(x => x.OfType<ListBoxItem>());
         itemStyle.Setters.Add(new Setter(Layoutable.MarginProperty, new Thickness(0, 1)));
         itemStyle.Setters.Add(new Setter(TemplatedControl.PaddingProperty, new Thickness(4, 1)));
-        itemStyle.Setters.Add(new Setter(TemplatedControl.CornerRadiusProperty, new CornerRadius(3)));
+        itemStyle.Setters.Add(new Setter(TemplatedControl.CornerRadiusProperty, new DynamicResourceExtension(ArcDesignTokenKind.RadiusStep15)));
 
-        var selectedStyle = new Style(x => x.OfType<ListBoxItem>().Class(":selected"));
-        selectedStyle.Setters.Add(new Setter(TemplatedControl.BackgroundProperty, new DynamicResourceExtension("StudioAccentSubtleBrush")));
+        var hoverContentStyle = new Style(x => x.OfType<ListBoxItem>().Class(":pointerover").Template().OfType<ContentPresenter>());
+        hoverContentStyle.Setters.Add(new Setter(ContentPresenter.BackgroundProperty, new DynamicResourceExtension(ArcDesignTokenKind.SurfaceMuted)));
+        hoverContentStyle.Setters.Add(new Setter(ContentPresenter.CornerRadiusProperty, new DynamicResourceExtension(ArcDesignTokenKind.RadiusStep15)));
+
+        var selectedContentStyle = new Style(x => x.OfType<ListBoxItem>().Class(":selected").Template().OfType<ContentPresenter>());
+        selectedContentStyle.Setters.Add(new Setter(ContentPresenter.BackgroundProperty, new DynamicResourceExtension("StudioSelectionBrush")));
+        selectedContentStyle.Setters.Add(new Setter(ContentPresenter.BorderBrushProperty, new DynamicResourceExtension("StudioSelectionBorderBrush")));
+        selectedContentStyle.Setters.Add(new Setter(ContentPresenter.BorderThicknessProperty, new Thickness(1)));
+        selectedContentStyle.Setters.Add(new Setter(ContentPresenter.CornerRadiusProperty, new DynamicResourceExtension(ArcDesignTokenKind.RadiusStep15)));
+
+        var selectedHoverContentStyle = new Style(x => x.OfType<ListBoxItem>().Class(":selected").Class(":pointerover").Template().OfType<ContentPresenter>());
+        selectedHoverContentStyle.Setters.Add(new Setter(ContentPresenter.BackgroundProperty, new DynamicResourceExtension("StudioSelectionBrush")));
 
         var gridItemStyle = new Style(x => x.OfType<ListBox>().Class("grid").Descendant().OfType<ListBoxItem>());
         gridItemStyle.Setters.Add(new Setter(Layoutable.WidthProperty, 92.0));
-        gridItemStyle.Setters.Add(new Setter(Layoutable.HeightProperty, 92.0));
+        gridItemStyle.Setters.Add(new Setter(Layoutable.HeightProperty, 94.0));
         gridItemStyle.Setters.Add(new Setter(Layoutable.MarginProperty, new Thickness(3)));
         gridItemStyle.Setters.Add(new Setter(TemplatedControl.PaddingProperty, new Thickness(4)));
+        gridItemStyle.Setters.Add(new Setter(TemplatedControl.CornerRadiusProperty, new DynamicResourceExtension(ArcDesignTokenKind.RadiusControl)));
 
         listBox.Styles.Add(itemStyle);
-        listBox.Styles.Add(selectedStyle);
+        listBox.Styles.Add(hoverContentStyle);
+        listBox.Styles.Add(selectedContentStyle);
+        listBox.Styles.Add(selectedHoverContentStyle);
         listBox.Styles.Add(gridItemStyle);
     }
 
@@ -1211,84 +1121,74 @@ public sealed class ProjectBrowserPanelControl : UserControl
         RefreshIfNeeded();
     }
 
-    private void OnMetaToggleChanged(object? sender, RoutedEventArgs e)
+    private void OnOptionsToggleChanged(object? sender, ToggleGroupValueChangedEventArgs e)
     {
-        _showMetaFiles = _metaToggleButton.IsChecked == true;
-        _dirty = true;
-        RefreshIfNeeded();
-    }
-
-    private void OnViewModeToggleChanged(object? sender, RoutedEventArgs e)
-    {
-        _viewMode = _viewModeToggleButton.IsChecked == true ? AssetViewMode.Grid : AssetViewMode.List;
-        _viewModeToggleButton.Content = _viewMode == AssetViewMode.Grid ? "Grid" : "List";
-        _assetListBox.Classes.Set("grid", _viewMode == AssetViewMode.Grid);
-
-        if (_viewMode == AssetViewMode.Grid)
+        var values = _optionsToggleGroup.SelectedValues;
+        var nextMeta = false;
+        var nextGrid = false;
+        for (var i = 0; i < values.Count; i++)
         {
-            _assetListBox.ItemsPanel = new FuncTemplate<Panel?>(() => new WrapPanel { Orientation = Orientation.Horizontal });
-            _assetListBox.ItemTemplate = _gridItemTemplate;
-        }
-        else
-        {
-            _assetListBox.ItemsPanel = new FuncTemplate<Panel?>(() => new VirtualizingStackPanel());
-            _assetListBox.ItemTemplate = _listItemTemplate;
+            if (Equals(values[i], OPT_META))
+            {
+                nextMeta = true;
+            }
+            else if (Equals(values[i], OPT_GRID))
+            {
+                nextGrid = true;
+            }
         }
 
-        SyncSelectionInAssetList();
+        if (_showMetaFiles != nextMeta)
+        {
+            _showMetaFiles = nextMeta;
+            _dirty = true;
+            RefreshIfNeeded();
+        }
+
+        var nextViewMode = nextGrid ? AssetViewMode.Grid : AssetViewMode.List;
+        if (_viewMode != nextViewMode)
+        {
+            _viewMode = nextViewMode;
+            _assetListBox.Classes.Set("grid", _viewMode == AssetViewMode.Grid);
+
+            if (_viewMode == AssetViewMode.Grid)
+            {
+                _assetListBox.ItemsPanel = new FuncTemplate<Panel?>(() => new WrapPanel { Orientation = Orientation.Horizontal });
+                _assetListBox.ItemTemplate = _gridItemTemplate;
+            }
+            else
+            {
+                _assetListBox.ItemsPanel = new FuncTemplate<Panel?>(() => new VirtualizingStackPanel());
+                _assetListBox.ItemTemplate = _listItemTemplate;
+            }
+
+            SyncSelectionInAssetList();
+        }
     }
 
     private void OnSearchTextChanged(object? sender, TextChangedEventArgs e)
     {
         _searchQuery = _searchTextBox.Text ?? string.Empty;
-        _clearSearchButton.IsVisible = !string.IsNullOrEmpty(_searchQuery);
         RebuildFilter();
     }
 
-    private void OnClearSearchClicked(object? sender, RoutedEventArgs e)
+    private void OnFolderTreeItemExpanded(object? sender, TreeViewItemEventArgs e)
     {
-        _searchTextBox.Text = string.Empty;
-        _searchQuery = string.Empty;
-        _clearSearchButton.IsVisible = false;
-        RebuildFilter();
-    }
-
-    private void OnFolderTreeContainerPrepared(object? sender, ContainerPreparedEventArgs e)
-    {
-        if (e.Container is TreeViewItem tvi && tvi.DataContext is FolderNode node)
-        {
-            tvi.IsExpanded = node.IsExpanded;
-            tvi.PropertyChanged += OnTreeViewItemPropertyChanged;
-        }
-    }
-
-    private void OnFolderTreeContainerClearing(object? sender, ContainerClearingEventArgs e)
-    {
-        if (e.Container is TreeViewItem tvi)
-        {
-            tvi.PropertyChanged -= OnTreeViewItemPropertyChanged;
-        }
-    }
-
-    private void OnTreeViewItemPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
-    {
-        if (e.Property != TreeViewItem.IsExpandedProperty || sender is not TreeViewItem tvi || tvi.DataContext is not FolderNode node)
-        {
-            return;
-        }
-
-        node.IsExpanded = tvi.IsExpanded;
-        if (tvi.IsExpanded)
+        if (e.Item is FolderNode node)
         {
             _expandedDirectories.Add(node.FullPath);
         }
-        else
+    }
+
+    private void OnFolderTreeItemCollapsed(object? sender, TreeViewItemEventArgs e)
+    {
+        if (e.Item is FolderNode node)
         {
             _expandedDirectories.Remove(node.FullPath);
         }
     }
 
-    private void OnFolderTreeSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    private void OnFolderTreeSelectionChanged(object? sender, TreeViewSelectionChangedEventArgs e)
     {
         if (_suppressTreeSelection)
         {
@@ -1303,21 +1203,6 @@ public sealed class ProjectBrowserPanelControl : UserControl
         }
     }
 
-    private void OnFolderTreeDoubleTapped(object? sender, TappedEventArgs e)
-    {
-        if (e.Source is not Visual visual)
-        {
-            return;
-        }
-
-        var tvi = visual.FindAncestorOfType<TreeViewItem>(includeSelf: true);
-        if (tvi?.DataContext is FolderNode node && node.Children.Count > 0)
-        {
-            tvi.IsExpanded = !tvi.IsExpanded;
-            e.Handled = true;
-        }
-    }
-
     private void OnFolderTreePointerPressedTunnel(object? sender, PointerPressedEventArgs e)
     {
         if (!e.GetCurrentPoint(_folderTree).Properties.IsRightButtonPressed)
@@ -1325,55 +1210,82 @@ public sealed class ProjectBrowserPanelControl : UserControl
             return;
         }
 
-        _contextTargetFolderNode = null;
-        if (e.Source is Visual visual)
+        _contextTargetFolderNode = FindFolderNodeAtVisual(e.Source as Visual);
+        if (_contextTargetFolderNode != null)
         {
-            var tvi = visual.FindAncestorOfType<TreeViewItem>(includeSelf: true);
-            if (tvi?.DataContext is FolderNode node)
-            {
-                _contextTargetFolderNode = node;
-                _folderTree.SelectedItem = node;
-            }
+            _folderTree.SelectedItem = _contextTargetFolderNode;
         }
+
+        OpenTreeContextMenu(e.GetPosition(_folderTree));
+        e.Handled = true;
     }
 
-    private void OnTreeContextMenuOpening(object? sender, CancelEventArgs e)
+    private static FolderNode? FindFolderNodeAtVisual(Visual? visual)
     {
-        _treeContextMenu.Items.Clear();
+        for (var cur = visual; cur != null; cur = cur.GetVisualParent())
+        {
+            if (cur.DataContext is FolderNode node)
+            {
+                return node;
+            }
 
+            if (string.Equals(cur.GetType().Name, "TreeViewRow", StringComparison.Ordinal))
+            {
+                foreach (var child in cur.GetVisualChildren())
+                {
+                    if (child is Avalonia.Controls.Presenters.ContentPresenter cp && cp.Content is FolderNode contentNode)
+                    {
+                        return contentNode;
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private void OpenTreeContextMenu(Point pointerPosition)
+    {
         var targetDir = _contextTargetFolderNode?.FullPath ?? CurrentDirectory;
         if (string.IsNullOrEmpty(targetDir))
         {
-            e.Cancel = true;
             return;
         }
 
-        var openItem = new MenuItem { Header = "Open" };
+        var menu = new MenuSurface
+        {
+            Variant = MenuSurfaceVariant.Context,
+            ClosesOnViewportChange = true,
+        };
+
+        var openItem = new MenuEntry { Header = "Open" };
         openItem.Click += (_, _) => NavigateToDirectory(targetDir);
-        _treeContextMenu.Items.Add(openItem);
+        menu.Items.Add(openItem);
 
-        var createSceneItem = new MenuItem { Header = "Scene" };
+        var createSceneItem = new MenuEntry { Header = "Scene" };
         createSceneItem.Click += (_, _) => CreateSceneInDirectory(targetDir);
-        var createMenu = new MenuItem { Header = "Create" };
+        var createMenu = new MenuEntry { Header = "Create" };
         createMenu.Items.Add(createSceneItem);
-        _treeContextMenu.Items.Add(createMenu);
+        menu.Items.Add(createMenu);
 
-        var refreshItem = new MenuItem { Header = "Refresh" };
+        var refreshItem = new MenuEntry { Header = "Refresh" };
         refreshItem.Click += (_, _) =>
         {
             _workspace?.AssetCatalog?.MarkDirty();
             _dirty = true;
             RefreshIfNeeded();
         };
-        _treeContextMenu.Items.Add(refreshItem);
+        menu.Items.Add(refreshItem);
 
         if (OperatingSystem.IsWindows())
         {
-            _treeContextMenu.Items.Add(new Separator());
-            var revealItem = new MenuItem { Header = "Show in Explorer" };
+            menu.Items.Add(new MenuEntrySeparator());
+            var revealItem = new MenuEntry { Header = "Show in Explorer" };
             revealItem.Click += (_, _) => OpenDirectoryInExplorer(targetDir);
-            _treeContextMenu.Items.Add(revealItem);
+            menu.Items.Add(revealItem);
         }
+
+        menu.OpenAt(_folderTree, pointerPosition);
     }
 
     private void OnAssetListSelectionChanged(object? sender, SelectionChangedEventArgs e)
@@ -1430,6 +1342,8 @@ public sealed class ProjectBrowserPanelControl : UserControl
 
             _pendingDragItem = null;
             _pendingDragPointerArgs = null;
+            OpenAssetContextMenu(e.GetPosition(_assetListBox));
+            e.Handled = true;
             return;
         }
 
@@ -1496,32 +1410,36 @@ public sealed class ProjectBrowserPanelControl : UserControl
         }
     }
 
-    private void OnAssetContextMenuOpening(object? sender, CancelEventArgs e)
+    private void OpenAssetContextMenu(Point pointerPosition)
     {
-        _assetContextMenu.Items.Clear();
+        var menu = new MenuSurface
+        {
+            Variant = MenuSurfaceVariant.Context,
+            ClosesOnViewportChange = true,
+        };
 
         if (_contextTargetItem is { } item)
         {
             if (item.IsDirectory)
             {
-                var openItem = new MenuItem { Header = "Open" };
+                var openItem = new MenuEntry { Header = "Open" };
                 openItem.Click += (_, _) => NavigateToDirectory(item.FullPath);
-                _assetContextMenu.Items.Add(openItem);
+                menu.Items.Add(openItem);
 
-                var refreshItem = new MenuItem { Header = "Refresh" };
+                var refreshItem = new MenuEntry { Header = "Refresh" };
                 refreshItem.Click += (_, _) =>
                 {
                     _workspace?.AssetCatalog?.MarkDirty();
                     _dirty = true;
                     RefreshIfNeeded();
                 };
-                _assetContextMenu.Items.Add(refreshItem);
+                menu.Items.Add(refreshItem);
             }
             else
             {
                 var hasBaker = _workspace?.ProjectService.BakerRegistry.HasBaker(item.Extension) ?? false;
 
-                var importSettingsItem = new MenuItem
+                var importSettingsItem = new MenuEntry
                 {
                     Header = "Import Settings...",
                     IsEnabled = hasBaker,
@@ -1531,9 +1449,9 @@ public sealed class ProjectBrowserPanelControl : UserControl
                     ToolTip.SetTip(importSettingsItem, $"No baker registered for '{item.Extension}'.");
                 }
                 importSettingsItem.Click += (_, _) => _workspace?.OpenImportSettings?.Invoke(item.FullPath);
-                _assetContextMenu.Items.Add(importSettingsItem);
+                menu.Items.Add(importSettingsItem);
 
-                var reimportItem = new MenuItem
+                var reimportItem = new MenuEntry
                 {
                     Header = "Reimport",
                     IsEnabled = hasBaker,
@@ -1543,50 +1461,52 @@ public sealed class ProjectBrowserPanelControl : UserControl
                     ToolTip.SetTip(reimportItem, $"No baker registered for '{item.Extension}'.");
                 }
                 reimportItem.Click += (_, _) => _workspace?.RequestReimportAsset?.Invoke(item.FullPath);
-                _assetContextMenu.Items.Add(reimportItem);
+                menu.Items.Add(reimportItem);
             }
 
             if (OperatingSystem.IsWindows())
             {
-                _assetContextMenu.Items.Add(new Separator());
-                var revealItem = new MenuItem { Header = "Show in Explorer" };
+                menu.Items.Add(new MenuEntrySeparator());
+                var revealItem = new MenuEntry { Header = "Show in Explorer" };
                 revealItem.Click += (_, _) => RevealInExplorer(item.FullPath);
-                _assetContextMenu.Items.Add(revealItem);
+                menu.Items.Add(revealItem);
             }
 
+            menu.OpenAt(_assetListBox, pointerPosition);
             return;
         }
 
         if (string.IsNullOrEmpty(CurrentDirectory))
         {
-            e.Cancel = true;
             return;
         }
 
-        var createSceneMenuItem = new MenuItem { Header = "Scene" };
+        var createSceneMenuItem = new MenuEntry { Header = "Scene" };
         var targetDirectory = CurrentDirectory;
         createSceneMenuItem.Click += (_, _) => CreateSceneInDirectory(targetDirectory);
 
-        var createSubMenu = new MenuItem { Header = "Create" };
+        var createSubMenu = new MenuEntry { Header = "Create" };
         createSubMenu.Items.Add(createSceneMenuItem);
-        _assetContextMenu.Items.Add(createSubMenu);
+        menu.Items.Add(createSubMenu);
 
-        var bgRefreshItem = new MenuItem { Header = "Refresh" };
+        var bgRefreshItem = new MenuEntry { Header = "Refresh" };
         bgRefreshItem.Click += (_, _) =>
         {
             _workspace?.AssetCatalog?.MarkDirty();
             _dirty = true;
             RefreshIfNeeded();
         };
-        _assetContextMenu.Items.Add(bgRefreshItem);
+        menu.Items.Add(bgRefreshItem);
 
         if (OperatingSystem.IsWindows())
         {
-            _assetContextMenu.Items.Add(new Separator());
-            var bgRevealItem = new MenuItem { Header = "Show in Explorer" };
+            menu.Items.Add(new MenuEntrySeparator());
+            var bgRevealItem = new MenuEntry { Header = "Show in Explorer" };
             bgRevealItem.Click += (_, _) => OpenDirectoryInExplorer(targetDirectory);
-            _assetContextMenu.Items.Add(bgRevealItem);
+            menu.Items.Add(bgRevealItem);
         }
+
+        menu.OpenAt(_assetListBox, pointerPosition);
     }
 
     private void OnDragOver(object? sender, DragEventArgs e)
@@ -1693,18 +1613,22 @@ public sealed class ProjectBrowserPanelControl : UserControl
         return listBoxItem?.DataContext is AssetEntryInfo entry ? entry : null;
     }
 
-    private static Button CreateToolbarIconButton(string glyph, string tooltip)
+    private static ArcButton CreateToolbarIconButton(Geometry glyph, string tooltip)
     {
-        var button = new Button
+        var button = new ArcButton
         {
-            Content = glyph,
-            FontFamily = s_nerdFont,
-            FontSize = 13,
-            Padding = new Thickness(7, 3),
-            MinHeight = 24,
-            CornerRadius = new CornerRadius(4),
-            VerticalContentAlignment = VerticalAlignment.Center,
-            HorizontalContentAlignment = HorizontalAlignment.Center,
+            Variant = ButtonVariant.Secondary,
+            Size = ControlSize.Small,
+            Width = 26,
+            Height = 24,
+            Padding = new Thickness(0),
+            Content = new ArcGlyph
+            {
+                Data = glyph,
+                Size = 13,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
+            },
         };
         ToolTip.SetTip(button, tooltip);
         return button;

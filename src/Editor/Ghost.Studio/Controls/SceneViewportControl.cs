@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Presenters;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Rendering.Composition;
@@ -30,6 +31,9 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Numerics;
+using TKCode.Arc;
+using TKCode.Arc.DesignTokens;
+using ArcButton = TKCode.Arc.Button;
 
 namespace Ghost.Studio.Controls;
 
@@ -55,18 +59,18 @@ public sealed class SceneViewportControl : Panel
         semanticWarning: GizmoThemeColors.FromRgba(0xE6, 0xB8, 0x3A),
         textPrimary: GizmoThemeColors.FromRgba(0xE4, 0xE4, 0xE4));
 
+    private const string OPT_LOCAL = "local";
+    private const string OPT_SNAP = "snap";
+    private const string OPT_GRID = "grid";
+    private const string OPT_GIZMOS = "gizmos";
+
     private readonly Control _surfaceHost;
     private readonly GizmoIconOverlayLayer _iconOverlayLayer;
     private readonly Border _toolbarBorder;
-    private readonly ToggleButton _moveButton;
-    private readonly ToggleButton _rotateButton;
-    private readonly ToggleButton _scaleButton;
-    private readonly ToggleButton _spaceButton;
-    private readonly ToggleButton _snapButton;
-    private readonly ToggleButton _gridButton;
-    private readonly ToggleButton _gizmosButton;
-    private readonly Button _moreButton;
-    private readonly StackPanel _flyoutPanel;
+    private readonly ToggleGroup _gizmoToggleGroup;
+    private readonly ToggleGroup _optionsToggleGroup;
+    private readonly ArcButton _moreButton;
+    private readonly MenuSurface _moreMenuSurface;
     private readonly ViewCubeControl _viewCube;
     private readonly TextBlock _hudTextBlock;
     private readonly Border _hudBorder;
@@ -83,9 +87,13 @@ public sealed class SceneViewportControl : Panel
     private CompositionSurfaceVisual? _surfaceVisual;
     private TopLevel? _topLevel;
     private EditorEngineHost? _host;
+    private Action<TimeSpan>? _attachedFrameCallback;
 
+    private int _attachEpoch;
     private bool _interopInitialized;
+    private bool _isAttachedToVisualTree;
     private bool _animationLoopActive;
+    private bool _animationFramePending;
     private bool _isLeftDown;
     private bool _isRightDown;
     private bool _isMiddleDown;
@@ -204,49 +212,57 @@ public sealed class SceneViewportControl : Panel
             IsHitTestVisible = false,
         };
 
-        _moveButton = CreateToolbarToggle("Move", "Translate (W)");
-        _rotateButton = CreateToolbarToggle("Rotate", "Rotate (E)");
-        _scaleButton = CreateToolbarToggle("Scale", "Scale (R)");
-        _spaceButton = CreateToolbarToggle("World", "Toggle World / Local Space (X)");
-        _snapButton = CreateToolbarToggle("Snap", "Toggle Transform Snapping");
-        _gridButton = CreateToolbarToggle("Grid", "Toggle Viewport Grid (G)");
-        _gizmosButton = CreateToolbarToggle("Gizmos", "Toggle Scene Gizmos");
-
-        _flyoutPanel = new StackPanel
+        _gizmoToggleGroup = new ToggleGroup
         {
-            Spacing = 4,
-            MinWidth = 150,
+            Label = "Transform tool",
+            Mode = ToggleGroupMode.Single,
+            Size = ControlSize.Small,
+            VerticalAlignment = VerticalAlignment.Center,
+            SelectedValues = new object?[] { InputState.GizmoOperation },
         };
+        _gizmoToggleGroup.Items.Add(new ToggleGroupOption(GizmoOperation.Translate, "Translate (W)", ArcIcons.Move) { Content = "Move" });
+        _gizmoToggleGroup.Items.Add(new ToggleGroupOption(GizmoOperation.Rotate, "Rotate (E)", ArcIcons.RotateCw) { Content = "Rotate" });
+        _gizmoToggleGroup.Items.Add(new ToggleGroupOption(GizmoOperation.Scale, "Scale (R)", ArcIcons.Maximize2) { Content = "Scale" });
 
-        var flyout = new Flyout
+        _optionsToggleGroup = new ToggleGroup
         {
-            Placement = PlacementMode.BottomEdgeAlignedRight,
-            Content = _flyoutPanel,
-        };
-        flyout.Opening += HandleCategoryFlyoutOpening;
-        flyout.Opened += HandleCategoryFlyoutOpened;
-        flyout.Closed += HandleCategoryFlyoutClosed;
-
-        _moreButton = new Button
-        {
-            Content = "▾",
-            FontSize = 11,
-            Padding = new Thickness(7, 3),
-            MinHeight = 24,
-            MinWidth = 24,
-            CornerRadius = new CornerRadius(4),
-            Flyout = flyout,
-        };
-        ToolTip.SetTip(_moreButton, "Gizmo Categories & Picking Options");
-
-        var separator = new Border
-        {
-            Width = 1,
-            Height = 16,
-            Margin = new Thickness(2, 0),
-            Background = new SolidColorBrush(Color.FromArgb(80, 255, 255, 255)),
+            Label = "Viewport options",
+            Mode = ToggleGroupMode.Multiple,
+            Size = ControlSize.Small,
             VerticalAlignment = VerticalAlignment.Center,
         };
+        _optionsToggleGroup.Items.Add(new ToggleGroupOption(OPT_LOCAL, "Local space (World when off) (X)") { Content = "Local" });
+        _optionsToggleGroup.Items.Add(new ToggleGroupOption(OPT_SNAP, "Toggle Transform Snapping") { Content = "Snap" });
+        _optionsToggleGroup.Items.Add(new ToggleGroupOption(OPT_GRID, "Toggle Viewport Grid (G)") { Content = "Grid" });
+        _optionsToggleGroup.Items.Add(new ToggleGroupOption(OPT_GIZMOS, "Toggle Scene Gizmos") { Content = "Gizmos" });
+
+        _moreMenuSurface = new MenuSurface
+        {
+            Alignment = MenuAlignment.End,
+            AnchorGap = 6,
+            ClosesOnViewportChange = true,
+        };
+        _moreMenuSurface.Opened += HandleCategoryMenuOpened;
+        _moreMenuSurface.Closed += HandleCategoryMenuClosed;
+
+        _moreButton = new ArcButton
+        {
+            Variant = ButtonVariant.Ghost,
+            Size = ControlSize.Small,
+            Width = 24,
+            Height = 24,
+            Padding = new Thickness(0),
+            Content = new ArcGlyph
+            {
+                Data = ArcIcons.SlidersHorizontal,
+                Size = 13,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            },
+        };
+        _moreButton.AddHandler(PointerPressedEvent, (_, _) => PopulateCategoryMenuItems(), RoutingStrategies.Tunnel);
+        DropdownMenu.SetMenu(_moreButton, _moreMenuSurface);
+        ToolTip.SetTip(_moreButton, "Gizmo Categories & Picking Options");
 
         var toolbarStack = new StackPanel
         {
@@ -254,29 +270,22 @@ public sealed class SceneViewportControl : Panel
             Spacing = 4,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        toolbarStack.Children.Add(_moveButton);
-        toolbarStack.Children.Add(_rotateButton);
-        toolbarStack.Children.Add(_scaleButton);
-        toolbarStack.Children.Add(separator);
-        toolbarStack.Children.Add(_spaceButton);
-        toolbarStack.Children.Add(_snapButton);
-        toolbarStack.Children.Add(_gridButton);
-        toolbarStack.Children.Add(_gizmosButton);
+        toolbarStack.Children.Add(_gizmoToggleGroup);
+        toolbarStack.Children.Add(_optionsToggleGroup);
         toolbarStack.Children.Add(_moreButton);
 
         _toolbarBorder = new Border
         {
-            Background = new SolidColorBrush(Color.FromArgb(212, 26, 26, 30)),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(85, 255, 255, 255)),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(6, 4),
+            Padding = new Thickness(4),
             Margin = new Thickness(10),
             HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Top,
             Child = toolbarStack,
         };
-        ConfigureToolbarStyles(_toolbarBorder);
+        ArcTokens.Bind(_toolbarBorder, Border.BackgroundProperty, ArcDesignTokenKind.SurfaceRaised);
+        ArcTokens.Bind(_toolbarBorder, Border.BorderBrushProperty, ArcDesignTokenKind.BorderStrong);
+        ArcTokens.Bind(_toolbarBorder, Border.CornerRadiusProperty, ArcDesignTokenKind.RadiusPanel);
         _toolbarBorder.PointerEntered += HandleToolbarPointerEntered;
         _toolbarBorder.PointerExited += HandleToolbarPointerExited;
         _toolbarBorder.PointerPressed += HandleToolbarPointerPressed;
@@ -295,24 +304,24 @@ public sealed class SceneViewportControl : Panel
         _hudTextBlock = new TextBlock
         {
             Text = "Initializing Scene Viewport...",
-            Foreground = new SolidColorBrush(Color.FromArgb(230, 220, 220, 220)),
             FontFamily = new FontFamily("avares://Ghost.Studio/Resources/Fonts/JetBrainsMonoNerdFontMono-Regular.ttf#JetBrainsMono Nerd Font Mono, Consolas, Monospace"),
-            FontSize = 12,
+            FontSize = 11.5,
         };
+        ArcTokens.Bind(_hudTextBlock, TextBlock.ForegroundProperty, ArcDesignTokenKind.Foreground);
 
         _hudBorder = new Border
         {
-            Background = new SolidColorBrush(Color.FromArgb(204, 24, 24, 28)),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(90, 255, 255, 255)),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(10, 6),
+            Padding = new Thickness(8, 5),
             Margin = new Thickness(10),
             HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Bottom,
             IsHitTestVisible = false,
             Child = _hudTextBlock,
         };
+        ArcTokens.Bind(_hudBorder, Border.BackgroundProperty, ArcDesignTokenKind.SurfaceRaised);
+        ArcTokens.Bind(_hudBorder, Border.BorderBrushProperty, ArcDesignTokenKind.BorderStrong);
+        ArcTokens.Bind(_hudBorder, Border.CornerRadiusProperty, ArcDesignTokenKind.RadiusControl);
 
         Children.Add(_surfaceHost);
         Children.Add(_iconOverlayLayer);
@@ -352,6 +361,8 @@ public sealed class SceneViewportControl : Panel
     public void DetachHost()
     {
         _animationLoopActive = false;
+        _animationFramePending = false;
+        _attachEpoch++;
 
         if (_host != null && _gizmoController.IsDragging)
         {
@@ -397,6 +408,12 @@ public sealed class SceneViewportControl : Panel
     {
         base.OnAttachedToVisualTree(e);
 
+        _isAttachedToVisualTree = true;
+        _animationFramePending = false;
+        var epoch = ++_attachEpoch;
+        _attachedFrameCallback = ts => OnAnimationFrame(ts, epoch);
+        ViewportTarget.SetSurfaceAttached(true);
+
         _topLevel = TopLevel.GetTopLevel(this);
         if (_topLevel != null)
         {
@@ -407,6 +424,15 @@ public sealed class SceneViewportControl : Panel
         if (_interopInitialized)
         {
             UpdateSurfaceSize();
+            _surfaceHost.InvalidateVisual();
+            if (_animationLoopActive && !_isRenderingPaused)
+            {
+                _lastFrameSeconds = _fpsStopwatch.Elapsed.TotalSeconds;
+                _hudLastSampleSeconds = _lastFrameSeconds;
+                _hudFrameCounter = 0;
+                RequestNextAnimationFrame();
+            }
+
             return;
         }
 
@@ -442,11 +468,25 @@ public sealed class SceneViewportControl : Panel
 
         UpdateSurfaceSize();
         InteropReady?.Invoke(luid);
+        RequestNextAnimationFrame();
     }
 
     /// <inheritdoc />
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
+        _attachEpoch++;
+        _isAttachedToVisualTree = false;
+        _animationFramePending = false;
+        _attachedFrameCallback = null;
+        ViewportTarget.SetSurfaceAttached(false);
+
+        if (_gizmoController.IsDragging && _host != null)
+        {
+            _gizmoController.EndDrag(_host.EditorWorld.EntityManager);
+        }
+
+        ClearTransientInputState();
+
         if (_topLevel != null)
         {
             _topLevel.ScalingChanged -= HandleScalingChanged;
@@ -710,6 +750,11 @@ public sealed class SceneViewportControl : Panel
             _gizmoController.EndDrag(_host.EditorWorld.EntityManager);
         }
 
+        ClearTransientInputState();
+    }
+
+    private void ClearTransientInputState()
+    {
         InputState.IsFocused = false;
         InputState.IsGizmoBlocking = false;
         _heldKeys.Clear();
@@ -768,18 +813,30 @@ public sealed class SceneViewportControl : Panel
 
     private void RequestNextAnimationFrame()
     {
-        if (!_animationLoopActive || _isRenderingPaused)
+        if (!_animationLoopActive || _isRenderingPaused || !_isAttachedToVisualTree || _animationFramePending)
         {
             return;
         }
 
         var topLevel = _topLevel ?? TopLevel.GetTopLevel(this);
-        topLevel?.RequestAnimationFrame(OnAnimationFrame);
+        if (topLevel == null || _attachedFrameCallback == null)
+        {
+            return;
+        }
+
+        _animationFramePending = true;
+        topLevel.RequestAnimationFrame(_attachedFrameCallback);
     }
 
-    private void OnAnimationFrame(TimeSpan timestamp)
+    private void OnAnimationFrame(TimeSpan timestamp, int epoch)
     {
-        if (!_animationLoopActive || _host == null)
+        if (epoch != _attachEpoch)
+        {
+            return;
+        }
+
+        _animationFramePending = false;
+        if (!_animationLoopActive || _host == null || !_isAttachedToVisualTree)
         {
             return;
         }
@@ -1106,52 +1163,57 @@ public sealed class SceneViewportControl : Panel
 
     private void WireToolbarHandlers()
     {
-        _moveButton.IsCheckedChanged += (_, _) =>
+        _gizmoToggleGroup.ValueChanged += (_, _) =>
         {
-            if (_syncingToolbar) { return; }
-            InputState.GizmoOperation = GizmoOperation.Translate;
+            if (_syncingToolbar)
+            {
+                return;
+            }
+
+            if (_gizmoToggleGroup.SelectedValues.Count > 0 && _gizmoToggleGroup.SelectedValues[0] is GizmoOperation op)
+            {
+                InputState.GizmoOperation = op;
+            }
+
             SyncToolbarStates();
         };
 
-        _rotateButton.IsCheckedChanged += (_, _) =>
+        _optionsToggleGroup.ValueChanged += (_, _) =>
         {
-            if (_syncingToolbar) { return; }
-            InputState.GizmoOperation = GizmoOperation.Rotate;
-            SyncToolbarStates();
-        };
+            if (_syncingToolbar)
+            {
+                return;
+            }
 
-        _scaleButton.IsCheckedChanged += (_, _) =>
-        {
-            if (_syncingToolbar) { return; }
-            InputState.GizmoOperation = GizmoOperation.Scale;
-            SyncToolbarStates();
-        };
+            var values = _optionsToggleGroup.SelectedValues;
+            var isLocal = false;
+            var snap = false;
+            var grid = false;
+            var gizmos = false;
+            for (var i = 0; i < values.Count; i++)
+            {
+                if (Equals(values[i], OPT_LOCAL))
+                {
+                    isLocal = true;
+                }
+                else if (Equals(values[i], OPT_SNAP))
+                {
+                    snap = true;
+                }
+                else if (Equals(values[i], OPT_GRID))
+                {
+                    grid = true;
+                }
+                else if (Equals(values[i], OPT_GIZMOS))
+                {
+                    gizmos = true;
+                }
+            }
 
-        _spaceButton.IsCheckedChanged += (_, _) =>
-        {
-            if (_syncingToolbar) { return; }
-            InputState.GizmoMode = InputState.GizmoMode == GizmoSpace.World ? GizmoSpace.Local : GizmoSpace.World;
-            SyncToolbarStates();
-        };
-
-        _snapButton.IsCheckedChanged += (_, _) =>
-        {
-            if (_syncingToolbar) { return; }
-            InputState.SnapEnabled = _snapButton.IsChecked == true;
-            SyncToolbarStates();
-        };
-
-        _gridButton.IsCheckedChanged += (_, _) =>
-        {
-            if (_syncingToolbar) { return; }
-            InputState.ShowGrid = _gridButton.IsChecked == true;
-            SyncToolbarStates();
-        };
-
-        _gizmosButton.IsCheckedChanged += (_, _) =>
-        {
-            if (_syncingToolbar) { return; }
-            InputState.ShowGizmos = _gizmosButton.IsChecked == true;
+            InputState.GizmoMode = isLocal ? GizmoSpace.Local : GizmoSpace.World;
+            InputState.SnapEnabled = snap;
+            InputState.ShowGrid = grid;
+            InputState.ShowGizmos = gizmos;
             SyncToolbarStates();
         };
     }
@@ -1161,22 +1223,17 @@ public sealed class SceneViewportControl : Panel
         _syncingToolbar = true;
         try
         {
-            var isMove = InputState.GizmoOperation == GizmoOperation.Translate;
-            var isRotate = InputState.GizmoOperation == GizmoOperation.Rotate;
-            var isScale = InputState.GizmoOperation == GizmoOperation.Scale;
-            var isLocal = InputState.GizmoMode == GizmoSpace.Local;
+            if (_gizmoToggleGroup.SelectedValues.Count != 1 || !Equals(_gizmoToggleGroup.SelectedValues[0], InputState.GizmoOperation))
+            {
+                _gizmoToggleGroup.SelectedValues = new object?[] { InputState.GizmoOperation };
+            }
 
-            if (_moveButton.IsChecked != isMove) { _moveButton.IsChecked = isMove; }
-            if (_rotateButton.IsChecked != isRotate) { _rotateButton.IsChecked = isRotate; }
-            if (_scaleButton.IsChecked != isScale) { _scaleButton.IsChecked = isScale; }
-
-            var spaceLabel = isLocal ? "Local" : "World";
-            if (!Equals(_spaceButton.Content, spaceLabel)) { _spaceButton.Content = spaceLabel; }
-            if (_spaceButton.IsChecked != isLocal) { _spaceButton.IsChecked = isLocal; }
-
-            if (_snapButton.IsChecked != InputState.SnapEnabled) { _snapButton.IsChecked = InputState.SnapEnabled; }
-            if (_gridButton.IsChecked != InputState.ShowGrid) { _gridButton.IsChecked = InputState.ShowGrid; }
-            if (_gizmosButton.IsChecked != InputState.ShowGizmos) { _gizmosButton.IsChecked = InputState.ShowGizmos; }
+            var options = new List<object?>(4);
+            if (InputState.GizmoMode == GizmoSpace.Local) { options.Add(OPT_LOCAL); }
+            if (InputState.SnapEnabled) { options.Add(OPT_SNAP); }
+            if (InputState.ShowGrid) { options.Add(OPT_GRID); }
+            if (InputState.ShowGizmos) { options.Add(OPT_GIZMOS); }
+            _optionsToggleGroup.SelectedValues = options.ToArray();
         }
         finally
         {
@@ -1184,54 +1241,49 @@ public sealed class SceneViewportControl : Panel
         }
     }
 
-    private void HandleCategoryFlyoutOpening(object? sender, EventArgs e)
+    private void PopulateCategoryMenuItems()
     {
-        _flyoutPanel.Children.Clear();
-
-        var header = new TextBlock
-        {
-            Text = "Gizmo Categories",
-            FontSize = 11,
-            FontWeight = FontWeight.SemiBold,
-            Foreground = new SolidColorBrush(Color.FromRgb(180, 180, 185)),
-            Margin = new Thickness(0, 0, 0, 2),
-        };
-        _flyoutPanel.Children.Add(header);
+        _moreMenuSurface.Items.Clear();
+        _moreMenuSurface.Items.Add(new MenuEntryLabel { Text = "Gizmo Categories" });
 
         var categories = EditorGizmoRegistry.Default.GetCategories();
         for (var i = 0; i < categories.Count; i++)
         {
             var category = categories[i];
-            var cb = new CheckBox
+            var entry = new MenuEntry
             {
-                Content = category,
+                Header = category,
+                ToggleType = MenuEntryToggleType.CheckBox,
                 IsChecked = InputState.IsGizmoCategoryVisible(category),
-                FontSize = 12,
-                MinHeight = 22,
+                StaysOpenOnClick = true,
             };
-            cb.IsCheckedChanged += (_, _) => InputState.SetGizmoCategoryVisible(category, cb.IsChecked == true);
-            _flyoutPanel.Children.Add(cb);
+            entry.Click += (_, _) => InputState.SetGizmoCategoryVisible(category, entry.IsChecked);
+            _moreMenuSurface.Items.Add(entry);
         }
 
-        _flyoutPanel.Children.Add(new Separator { Margin = new Thickness(0, 2) });
-
-        var translucentCb = new CheckBox
+        var translucentEntry = new MenuEntry
         {
-            Content = "Translucent Pick",
+            Header = "Translucent Pick",
+            ToggleType = MenuEntryToggleType.CheckBox,
             IsChecked = InputState.AllowTranslucentPicking,
-            FontSize = 12,
-            MinHeight = 22,
+            HasSeparatorBefore = true,
+            StaysOpenOnClick = true,
         };
-        translucentCb.IsCheckedChanged += (_, _) => InputState.AllowTranslucentPicking = translucentCb.IsChecked == true;
-        _flyoutPanel.Children.Add(translucentCb);
+        translucentEntry.Click += (_, _) => InputState.AllowTranslucentPicking = translucentEntry.IsChecked;
+        _moreMenuSurface.Items.Add(translucentEntry);
     }
 
-    private void HandleCategoryFlyoutOpened(object? sender, EventArgs e)
+    private void HandleCategoryMenuOpened(object? sender, RoutedEventArgs e)
     {
+        if (_moreMenuSurface.Items.Count == 0)
+        {
+            PopulateCategoryMenuItems();
+        }
+
         _isCategoryFlyoutOpen = true;
     }
 
-    private void HandleCategoryFlyoutClosed(object? sender, EventArgs e)
+    private void HandleCategoryMenuClosed(object? sender, RoutedEventArgs e)
     {
         _isCategoryFlyoutOpen = false;
     }
@@ -1249,59 +1301,6 @@ public sealed class SceneViewportControl : Panel
     private void HandleToolbarPointerPressed(object? sender, PointerPressedEventArgs e)
     {
         e.Handled = true;
-    }
-
-    private static ToggleButton CreateToolbarToggle(string label, string tooltip)
-    {
-        var btn = new ToggleButton
-        {
-            Content = label,
-            FontSize = 11.5,
-            Padding = new Thickness(8, 3),
-            MinHeight = 24,
-            CornerRadius = new CornerRadius(4),
-        };
-        ToolTip.SetTip(btn, tooltip);
-        return btn;
-    }
-
-    private static void ConfigureToolbarStyles(Border toolbar)
-    {
-        var normalBg = new SolidColorBrush(Color.FromArgb(180, 48, 48, 54));
-        var hoverBg = new SolidColorBrush(Color.FromArgb(220, 68, 68, 76));
-        var checkedBg = new SolidColorBrush(Color.FromRgb(0x2F, 0x6F, 0xC8));
-        var checkedHoverBg = new SolidColorBrush(Color.FromRgb(0x3F, 0x82, 0xDF));
-        var normalFg = new SolidColorBrush(Color.FromRgb(0xD8, 0xD8, 0xD8));
-
-        var toggleNormal = new Style(x => x.OfType<ToggleButton>());
-        toggleNormal.Setters.Add(new Setter(TemplatedControl.BackgroundProperty, normalBg));
-        toggleNormal.Setters.Add(new Setter(TemplatedControl.ForegroundProperty, normalFg));
-        toggleNormal.Setters.Add(new Setter(TemplatedControl.BorderThicknessProperty, new Thickness(0)));
-
-        var toggleHover = new Style(x => x.OfType<ToggleButton>().Class(":pointerover").Template().OfType<ContentPresenter>());
-        toggleHover.Setters.Add(new Setter(ContentPresenter.BackgroundProperty, hoverBg));
-
-        var toggleChecked = new Style(x => x.OfType<ToggleButton>().Class(":checked").Template().OfType<ContentPresenter>());
-        toggleChecked.Setters.Add(new Setter(ContentPresenter.BackgroundProperty, checkedBg));
-        toggleChecked.Setters.Add(new Setter(ContentPresenter.ForegroundProperty, Brushes.White));
-
-        var toggleCheckedHover = new Style(x => x.OfType<ToggleButton>().Class(":checked").Class(":pointerover").Template().OfType<ContentPresenter>());
-        toggleCheckedHover.Setters.Add(new Setter(ContentPresenter.BackgroundProperty, checkedHoverBg));
-
-        var buttonNormal = new Style(x => x.OfType<Button>());
-        buttonNormal.Setters.Add(new Setter(TemplatedControl.BackgroundProperty, normalBg));
-        buttonNormal.Setters.Add(new Setter(TemplatedControl.ForegroundProperty, normalFg));
-        buttonNormal.Setters.Add(new Setter(TemplatedControl.BorderThicknessProperty, new Thickness(0)));
-
-        var buttonHover = new Style(x => x.OfType<Button>().Class(":pointerover").Template().OfType<ContentPresenter>());
-        buttonHover.Setters.Add(new Setter(ContentPresenter.BackgroundProperty, hoverBg));
-
-        toolbar.Styles.Add(toggleNormal);
-        toolbar.Styles.Add(toggleHover);
-        toolbar.Styles.Add(toggleChecked);
-        toolbar.Styles.Add(toggleCheckedHover);
-        toolbar.Styles.Add(buttonNormal);
-        toolbar.Styles.Add(buttonHover);
     }
 
     private static void BuildCameraMatrices(in EditorCamera editorCam, float width, float height, out float4x4 view, out float4x4 projection)

@@ -3,36 +3,39 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
 using Avalonia.Input;
-using Avalonia.Interactivity;
 using Avalonia.Layout;
-using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 using Ghost.Core;
 using Ghost.Editor.Core.Commands;
-using Ghost.Editor.Core.Icons;
 using Ghost.Editor.Core.Selection;
 using Ghost.Editor.Core.Sync;
 using Ghost.Engine.Components;
-using Ghost.Engine.Utilities;
 using Ghost.Studio.Controls;
 using Ghost.Studio.Services;
 using Misaki.HighPerformance.Mathematics;
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Numerics;
+using System.Reflection;
+using TKCode.Arc;
+using TKCode.Arc.DesignTokens;
+using ArcButton = TKCode.Arc.Button;
+using ArcInput = TKCode.Arc.Input;
+using MenuEntry = TKCode.Arc.MenuEntry;
 
 namespace Ghost.Studio.Panels;
 
 /// <summary>
-/// Renders Scene and Entity property inspectors, collapsible component cards, typed property editors with drag-scrubbing and Undo/Redo, and Volume Overrides.
+/// Renders Scene and Entity property inspectors with flat collapsible component sections, custom &amp; recursive property
+/// drawers, <see cref="ScrubInput"/> vector/scalar editing with Undo/Redo, and Volume Overrides.
 /// </summary>
 public sealed partial class InspectorPanelControl : UserControl
 {
     private readonly ScrollViewer _scrollViewer;
     private readonly StackPanel _rootContent;
     private readonly Dictionary<PropertyNode, Vector3> _eulerCache = new Dictionary<PropertyNode, Vector3>();
+    private readonly Dictionary<Type, bool> _componentExpandedStates = new Dictionary<Type, bool>();
     private readonly List<Action> _liveRefreshers = new List<Action>();
 
     private StudioWorkspaceContext? _workspace;
@@ -40,14 +43,16 @@ public sealed partial class InspectorPanelControl : UserControl
     private long _lastObservedRevision = -1;
     private int _lastObservedComponentCount = -1;
     private int _lastObservedSelectionCount = -1;
+    private string _propertyFilter = string.Empty;
     private bool _isAttached;
 
     public InspectorPanelControl()
     {
+        InitializeCustomDrawers();
+
         _rootContent = new StackPanel
         {
-            Spacing = 6,
-            Margin = new Thickness(8),
+            Spacing = 0,
         };
 
         _scrollViewer = new ScrollViewer
@@ -58,7 +63,7 @@ public sealed partial class InspectorPanelControl : UserControl
         };
 
         Content = _scrollViewer;
-        this[!BackgroundProperty] = new DynamicResourceExtension("StudioPanelBrush");
+        ArcTokens.Bind(this, BackgroundProperty, ArcDesignTokenKind.Surface);
     }
 
     public InspectorPanelControl(StudioWorkspaceContext workspace)
@@ -131,6 +136,7 @@ public sealed partial class InspectorPanelControl : UserControl
     private void HandleProjectSwitched()
     {
         _eulerCache.Clear();
+        _propertyFilter = string.Empty;
         RebuildInspector();
     }
 
@@ -159,11 +165,20 @@ public sealed partial class InspectorPanelControl : UserControl
 
     private void RebuildInspector()
     {
+        var selection = EditorSelection.Instance;
+        var nextObject = selection.ActiveObject as HierarchyNode;
+        var sameTarget = ReferenceEquals(nextObject, _inspectedObject);
+        var preservedOffset = sameTarget ? _scrollViewer.Offset : default;
+
+        if (!sameTarget)
+        {
+            _propertyFilter = string.Empty;
+        }
+
         _rootContent.Children.Clear();
         _liveRefreshers.Clear();
 
-        var selection = EditorSelection.Instance;
-        _inspectedObject = selection.ActiveObject as HierarchyNode;
+        _inspectedObject = nextObject;
         _lastObservedRevision = EditorSyncBridge.Instance.Revision;
         _lastObservedSelectionCount = selection.SelectedObjects.Count;
 
@@ -171,6 +186,7 @@ public sealed partial class InspectorPanelControl : UserControl
         {
             _lastObservedComponentCount = -1;
             BuildSceneInspector(sceneNode);
+            RestoreScrollOffsetIfSameTarget(sameTarget, preservedOffset);
             return;
         }
 
@@ -178,67 +194,87 @@ public sealed partial class InspectorPanelControl : UserControl
         {
             _lastObservedComponentCount = entity.Components.Count;
             BuildEntityInspector(entity, selection.SelectedObjects.Count);
+            RestoreScrollOffsetIfSameTarget(sameTarget, preservedOffset);
             return;
         }
 
         _lastObservedComponentCount = -1;
-        _rootContent.Children.Add(new TextBlock
+        _rootContent.Children.Add(new EmptyState
         {
-            Text = "Select an entity or scene to inspect its properties.",
-            Opacity = 0.6,
-            FontSize = 12,
-            Margin = new Thickness(4, 12),
-            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(12, 32),
+            Icon = new ArcGlyph { Data = ArcIcons.Layers, Size = 22 },
+            Title = "Nothing Selected",
+            Description = "Select an entity or scene in the Hierarchy to inspect its components and properties.",
         });
+    }
+
+    private void RestoreScrollOffsetIfSameTarget(bool sameTarget, global::Avalonia.Vector preservedOffset)
+    {
+        if (!sameTarget || preservedOffset == default)
+        {
+            return;
+        }
+
+        global::Avalonia.Threading.Dispatcher.UIThread.Post(() => _scrollViewer.Offset = preservedOffset, global::Avalonia.Threading.DispatcherPriority.Loaded);
     }
 
     private void BuildSceneInspector(SceneNode sceneNode)
     {
-        var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-        var iconText = new TextBlock
-        {
-            Text = EditorIcons.SCENE,
-            FontSize = 15,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        if (this.TryFindResource("NerdIconFont", out var iconFontObj) && iconFontObj is FontFamily iconFont)
-        {
-            iconText.FontFamily = iconFont;
-        }
+        var headerStack = new StackPanel { Spacing = 8, Margin = new Thickness(12, 10) };
 
-        iconText[!TextBlock.ForegroundProperty] = new DynamicResourceExtension("StudioWarningBrush");
-        header.Children.Add(iconText);
-        header.Children.Add(new TextBlock
+        var titleRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 8 };
+        var sceneGlyph = new ArcGlyph { Data = ArcIcons.Layers, Size = 15, VerticalAlignment = VerticalAlignment.Center };
+        ArcTokens.Bind(sceneGlyph, ArcGlyph.ForegroundProperty, ArcDesignTokenKind.Warning);
+
+        var titleText = new TextBlock
         {
             Text = sceneNode.IsDirty ? $"{sceneNode.Name}*" : sceneNode.Name,
-            FontSize = 14,
+            FontSize = 13,
             FontWeight = FontWeight.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
-        });
-        header.Children.Add(new TextBlock
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        var idBadge = new Badge
         {
-            Text = $"#Scene {sceneNode.SceneId}",
-            FontSize = 11,
-            Opacity = 0.65,
+            Size = BadgeSize.Small,
+            Tone = BadgeTone.Neutral,
+            Content = $"Scene #{sceneNode.SceneId}",
             VerticalAlignment = VerticalAlignment.Center,
-        });
-        _rootContent.Children.Add(header);
+        };
+        Grid.SetColumn(sceneGlyph, 0);
+        Grid.SetColumn(titleText, 1);
+        Grid.SetColumn(idBadge, 2);
+        titleRow.Children.Add(sceneGlyph);
+        titleRow.Children.Add(titleText);
+        titleRow.Children.Add(idBadge);
+        headerStack.Children.Add(titleRow);
 
         var badges = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        badges.Children.Add(CreateBadge(sceneNode.IsDirty ? "Modified" : "Clean", sceneNode.IsDirty ? "StudioWarningBrush" : "StudioSuccessBrush"));
+        badges.Children.Add(new Badge
+        {
+            Size = BadgeSize.Small,
+            Tone = sceneNode.IsDirty ? BadgeTone.Warning : BadgeTone.Success,
+            Content = sceneNode.IsDirty ? "Modified" : "Saved",
+        });
         if (EditorSyncBridge.Instance.ActiveSceneId == sceneNode.SceneId)
         {
-            badges.Children.Add(CreateBadge("Active", "StudioAccentBrush"));
+            badges.Children.Add(new Badge { Size = BadgeSize.Small, Tone = BadgeTone.Info, Content = "Active" });
         }
 
-        badges.Children.Add(CreateBadge($"{sceneNode.SceneEntityCount} Entities", "StudioTextSecondaryBrush"));
-        _rootContent.Children.Add(badges);
+        badges.Children.Add(new Badge { Size = BadgeSize.Small, Tone = BadgeTone.Neutral, Content = $"{sceneNode.SceneEntityCount} Entities" });
+        headerStack.Children.Add(badges);
 
-        _rootContent.Children.Add(new Separator { Margin = new Thickness(0, 4) });
+        var headerBorder = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Child = headerStack };
+        ArcTokens.Bind(headerBorder, Border.BackgroundProperty, ArcDesignTokenKind.SurfaceMuted);
+        ArcTokens.Bind(headerBorder, Border.BorderBrushProperty, ArcDesignTokenKind.BorderSubtle);
+        _rootContent.Children.Add(headerBorder);
+
+        var body = new StackPanel { Spacing = 10, Margin = new Thickness(12, 10) };
 
         var hasFile = !string.IsNullOrEmpty(sceneNode.ScenePath) && File.Exists(sceneNode.ScenePath);
-        var assetRow = new Grid { ColumnDefinitions = new ColumnDefinitions("70,*,Auto"), ColumnSpacing = 6 };
-        assetRow.Children.Add(new TextBlock { Text = "Asset", FontSize = 12, Opacity = 0.75, VerticalAlignment = VerticalAlignment.Center });
+        var assetRow = new Grid { ColumnDefinitions = new ColumnDefinitions("76,*,Auto"), ColumnSpacing = 8 };
+        var assetLbl = new TextBlock { Text = "Asset", FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
+        ArcTokens.Bind(assetLbl, TextBlock.ForegroundProperty, ArcDesignTokenKind.TextSecondary);
 
         var relPath = hasFile ? MakeProjectRelativePath(sceneNode.ScenePath!) : "Unsaved Scene";
         var pathText = new TextBlock
@@ -247,28 +283,39 @@ public sealed partial class InspectorPanelControl : UserControl
             FontSize = 12,
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
-            Opacity = hasFile ? 1.0 : 0.55,
         };
+        ArcTokens.Bind(pathText, TextBlock.ForegroundProperty, hasFile ? ArcDesignTokenKind.Foreground : ArcDesignTokenKind.TextMuted);
         if (hasFile)
         {
             ToolTip.SetTip(pathText, sceneNode.ScenePath);
         }
 
+        Grid.SetColumn(assetLbl, 0);
         Grid.SetColumn(pathText, 1);
+        assetRow.Children.Add(assetLbl);
         assetRow.Children.Add(pathText);
 
         if (hasFile)
         {
-            var pingBtn = new Button { Content = "Select", Padding = new Thickness(6, 2) };
+            var pingBtn = new ArcButton
+            {
+                Variant = ButtonVariant.Ghost,
+                Size = ControlSize.Small,
+                Width = 24,
+                Height = 24,
+                Padding = new Thickness(0),
+                Content = new ArcGlyph { Data = ArcIcons.ExternalLink, Size = 12, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+            };
+            ToolTip.SetTip(pingBtn, "Reveal in Project");
             pingBtn.Click += (_, _) => _workspace?.PingAssetInProject?.Invoke(sceneNode.ScenePath!);
             Grid.SetColumn(pingBtn, 2);
             assetRow.Children.Add(pingBtn);
         }
 
-        _rootContent.Children.Add(assetRow);
+        body.Children.Add(assetRow);
 
-        var actions = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
-        var saveBtn = new Button { Content = "Save Scene", Margin = new Thickness(0, 0, 6, 6) };
+        var actions = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
+        var saveBtn = new ArcButton { Content = "Save Scene", Variant = ButtonVariant.Primary, Size = ControlSize.Small };
         saveBtn.Click += async (_, _) =>
         {
             if (_workspace?.SaveSceneAsync != null)
@@ -277,7 +324,7 @@ public sealed partial class InspectorPanelControl : UserControl
             }
         };
 
-        var saveAsBtn = new Button { Content = "Save As...", Margin = new Thickness(0, 0, 6, 6) };
+        var saveAsBtn = new ArcButton { Content = "Save As...", Variant = ButtonVariant.Secondary, Size = ControlSize.Small };
         saveAsBtn.Click += async (_, _) =>
         {
             if (_workspace?.SaveSceneAsync != null)
@@ -286,11 +333,12 @@ public sealed partial class InspectorPanelControl : UserControl
             }
         };
 
-        var setActiveBtn = new Button
+        var setActiveBtn = new ArcButton
         {
             Content = "Set Active",
+            Variant = ButtonVariant.Secondary,
+            Size = ControlSize.Small,
             IsEnabled = EditorSyncBridge.Instance.ActiveSceneId != sceneNode.SceneId,
-            Margin = new Thickness(0, 0, 6, 6),
         };
         setActiveBtn.Click += (_, _) =>
         {
@@ -298,11 +346,12 @@ public sealed partial class InspectorPanelControl : UserControl
             RebuildInspector();
         };
 
-        var unloadBtn = new Button
+        var unloadBtn = new ArcButton
         {
             Content = "Unload",
+            Variant = ButtonVariant.Ghost,
+            Size = ControlSize.Small,
             IsEnabled = EditorSyncBridge.Instance.GetRegisteredSceneIds().Count > 1,
-            Margin = new Thickness(0, 0, 6, 6),
         };
         unloadBtn.Click += async (_, _) =>
         {
@@ -319,7 +368,7 @@ public sealed partial class InspectorPanelControl : UserControl
 
         if (hasFile && _workspace?.ProjectService.CurrentProject != null)
         {
-            var setDefaultBtn = new Button { Content = "Set as Default Scene", Margin = new Thickness(0, 0, 6, 6) };
+            var setDefaultBtn = new ArcButton { Content = "Set as Default", Variant = ButtonVariant.Secondary, Size = ControlSize.Small };
             setDefaultBtn.Click += (_, _) =>
             {
                 var proj = _workspace.ProjectService.CurrentProject;
@@ -332,23 +381,38 @@ public sealed partial class InspectorPanelControl : UserControl
             actions.Children.Add(setDefaultBtn);
         }
 
-        _rootContent.Children.Add(actions);
+        body.Children.Add(actions);
+        _rootContent.Children.Add(body);
     }
 
     private void BuildEntityInspector(EntityNode entity, int selectedCount)
     {
+        var headerStack = new StackPanel { Spacing = 6, Margin = new Thickness(10, 8) };
+
         if (selectedCount > 1)
         {
-            _rootContent.Children.Add(new TextBlock
+            headerStack.Children.Add(new Badge
             {
-                Text = $"Active of {selectedCount} selected entities",
-                FontSize = 11,
-                Opacity = 0.7,
+                Size = BadgeSize.Small,
+                Tone = BadgeTone.Info,
+                Content = $"Active of {selectedCount} selected",
+                HorizontalAlignment = HorizontalAlignment.Left,
             });
         }
 
-        var headerGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 6 };
-        var nameBox = new TextBox { Text = entity.Name, FontWeight = FontWeight.SemiBold };
+        var nameRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 6 };
+        var entityGlyph = new ArcGlyph { Data = ResolveEntityIconGeometry(entity), Size = 15, VerticalAlignment = VerticalAlignment.Center };
+        ArcTokens.Bind(entityGlyph, ArcGlyph.ForegroundProperty, ArcDesignTokenKind.Accent);
+
+        var nameBox = new ArcInput
+        {
+            IsLabelVisible = false,
+            Size = ControlSize.Small,
+            Text = entity.Name,
+            FontWeight = FontWeight.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+
         void CommitRename()
         {
             var next = nameBox.Text?.Trim() ?? string.Empty;
@@ -377,23 +441,33 @@ public sealed partial class InspectorPanelControl : UserControl
         };
         nameBox.LostFocus += (_, _) => CommitRename();
 
-        var idBadge = new TextBlock
+        var idBadge = new Badge
         {
-            Text = entity.EcsEntity.IsValid ? $"#{entity.EcsEntity.ID}" : $"#{entity.Id}",
-            FontSize = 11,
-            Opacity = 0.65,
+            Size = BadgeSize.Small,
+            Tone = BadgeTone.Neutral,
+            Content = entity.EcsEntity.IsValid ? $"#{entity.EcsEntity.ID}" : $"#{entity.Id}",
+            FontFamily = new FontFamily("JetBrainsMono NFM, Consolas, Monospace"),
             VerticalAlignment = VerticalAlignment.Center,
         };
-        Grid.SetColumn(nameBox, 0);
-        Grid.SetColumn(idBadge, 1);
-        headerGrid.Children.Add(nameBox);
-        headerGrid.Children.Add(idBadge);
-        _rootContent.Children.Add(headerGrid);
+
+        Grid.SetColumn(entityGlyph, 0);
+        Grid.SetColumn(nameBox, 1);
+        Grid.SetColumn(idBadge, 2);
+        nameRow.Children.Add(entityGlyph);
+        nameRow.Children.Add(nameBox);
+        nameRow.Children.Add(idBadge);
+        headerStack.Children.Add(nameRow);
 
         if (entity.PrefabLink != null)
         {
             var prefabRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 6 };
-            prefabRow.Children.Add(CreateBadge("Prefab", "StudioAccentHoveredBrush"));
+            prefabRow.Children.Add(new Badge
+            {
+                Size = BadgeSize.Small,
+                Tone = BadgeTone.Info,
+                Content = "Prefab",
+                VerticalAlignment = VerticalAlignment.Center,
+            });
 
             var prefabName = entity.PrefabLink.PrefabAssetGuid.ToString("N")[..10];
             string? prefabSourcePath = null;
@@ -410,127 +484,397 @@ public sealed partial class InspectorPanelControl : UserControl
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center,
             };
+            ArcTokens.Bind(prefabLabel, TextBlock.ForegroundProperty, ArcDesignTokenKind.TextSecondary);
             Grid.SetColumn(prefabLabel, 1);
             prefabRow.Children.Add(prefabLabel);
 
             if (!string.IsNullOrEmpty(prefabSourcePath))
             {
-                var selectBtn = new Button { Content = "Select", Padding = new Thickness(6, 2) };
                 var capturedPath = prefabSourcePath;
+                var selectBtn = new ArcButton
+                {
+                    Variant = ButtonVariant.Ghost,
+                    Size = ControlSize.Small,
+                    Height = 22,
+                    Padding = new Thickness(6, 0),
+                    Content = new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 4,
+                        Children =
+                        {
+                            new ArcGlyph { Data = ArcIcons.ExternalLink, Size = 11, VerticalAlignment = VerticalAlignment.Center },
+                            new TextBlock { Text = "Locate", FontSize = 11, VerticalAlignment = VerticalAlignment.Center },
+                        },
+                    },
+                };
                 selectBtn.Click += (_, _) => _workspace?.PingAssetInProject?.Invoke(capturedPath);
                 Grid.SetColumn(selectBtn, 2);
                 prefabRow.Children.Add(selectBtn);
             }
 
-            _rootContent.Children.Add(prefabRow);
+            headerStack.Children.Add(prefabRow);
         }
 
-        _rootContent.Children.Add(new Separator { Margin = new Thickness(0, 2) });
+        var componentsHost = new StackPanel { Spacing = 0 };
+
+        var filterRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 4 };
+        var filterBox = new SearchField
+        {
+            IsLabelVisible = false,
+            Size = ControlSize.Small,
+            Placeholder = "Filter components or properties...",
+            Text = _propertyFilter,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        filterBox.TextChanged += (_, _) =>
+        {
+            _propertyFilter = filterBox.Text?.Trim() ?? string.Empty;
+            PopulateEntityComponents(entity, componentsHost);
+        };
+
+        var expandAllBtn = new ArcButton
+        {
+            Variant = ButtonVariant.Ghost,
+            Size = ControlSize.Small,
+            Width = 24,
+            Height = 24,
+            Padding = new Thickness(0),
+            Content = new ArcGlyph { Data = ArcIcons.Maximize2, Size = 12, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+        };
+        ToolTip.SetTip(expandAllBtn, "Expand All Components");
+        expandAllBtn.Click += (_, _) => SetAllComponentsExpanded(entity, componentsHost, true);
+
+        var collapseAllBtn = new ArcButton
+        {
+            Variant = ButtonVariant.Ghost,
+            Size = ControlSize.Small,
+            Width = 24,
+            Height = 24,
+            Padding = new Thickness(0),
+            Content = new ArcGlyph { Data = ArcIcons.Minimize2, Size = 12, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+        };
+        ToolTip.SetTip(collapseAllBtn, "Collapse All Components");
+        collapseAllBtn.Click += (_, _) => SetAllComponentsExpanded(entity, componentsHost, false);
+
+        Grid.SetColumn(filterBox, 0);
+        Grid.SetColumn(expandAllBtn, 1);
+        Grid.SetColumn(collapseAllBtn, 2);
+        filterRow.Children.Add(filterBox);
+        filterRow.Children.Add(expandAllBtn);
+        filterRow.Children.Add(collapseAllBtn);
+        headerStack.Children.Add(filterRow);
+
+        var headerBorder = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Child = headerStack };
+        ArcTokens.Bind(headerBorder, Border.BackgroundProperty, ArcDesignTokenKind.SurfaceMuted);
+        ArcTokens.Bind(headerBorder, Border.BorderBrushProperty, ArcDesignTokenKind.BorderSubtle);
+        _rootContent.Children.Add(headerBorder);
+
+        PopulateEntityComponents(entity, componentsHost);
+        _rootContent.Children.Add(componentsHost);
+
+        var footerWrap = new Border { Padding = new Thickness(10, 10, 10, 14), Child = BuildAddComponentFooter(entity) };
+        _rootContent.Children.Add(footerWrap);
+    }
+
+    private void PopulateEntityComponents(EntityNode entity, StackPanel componentsHost)
+    {
+        componentsHost.Children.Clear();
+        var query = _propertyFilter;
+        var hasQuery = !string.IsNullOrWhiteSpace(query);
 
         for (var i = 0; i < entity.Components.Count; i++)
         {
-            _rootContent.Children.Add(BuildComponentCard(entity, entity.Components[i]));
+            var section = BuildComponentSection(entity, entity.Components[i], query, hasQuery, componentsHost);
+            if (section != null)
+            {
+                componentsHost.Children.Add(section);
+            }
         }
 
-        _rootContent.Children.Add(new Separator { Margin = new Thickness(0, 4) });
-        _rootContent.Children.Add(BuildAddComponentFooter(entity));
+        if (hasQuery && componentsHost.Children.Count == 0)
+        {
+            componentsHost.Children.Add(new EmptyState
+            {
+                Margin = new Thickness(12, 20),
+                Icon = new ArcGlyph { Data = ArcIcons.Search, Size = 18 },
+                Title = "No Matches",
+                Description = $"No components or properties matched '{query}'.",
+            });
+        }
     }
 
-    private Control BuildComponentCard(EntityNode entity, ComponentNode comp)
+    private void SetAllComponentsExpanded(EntityNode entity, StackPanel componentsHost, bool expanded)
     {
-        var headerGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 6 };
-        headerGrid.Children.Add(new TextBlock
+        for (var i = 0; i < entity.Components.Count; i++)
         {
-            Text = comp.TypeName,
-            FontWeight = FontWeight.SemiBold,
-            FontSize = 12,
-            VerticalAlignment = VerticalAlignment.Center,
-        });
+            _componentExpandedStates[entity.Components[i].ComponentType] = expanded;
+        }
 
-        var removeBtn = new Button
-        {
-            Content = "X",
-            Padding = new Thickness(5, 1),
-            MinHeight = 20,
-            FontSize = 10,
-        };
-        ToolTip.SetTip(removeBtn, $"Remove {comp.TypeName}");
-        removeBtn.Click += (_, e) =>
-        {
-            e.Handled = true;
-            CommandHistory.Instance.Execute(new RemoveComponentCommand(entity, comp));
-        };
-        Grid.SetColumn(removeBtn, 1);
-        headerGrid.Children.Add(removeBtn);
+        PopulateEntityComponents(entity, componentsHost);
+    }
 
-        var body = new StackPanel { Spacing = 5, Margin = new Thickness(4, 4, 2, 4) };
+    private Control? BuildComponentSection(EntityNode entity, ComponentNode comp, string query, bool hasQuery, StackPanel componentsHost)
+    {
+        var displayTitle = HumanizeIdentifier(comp.TypeName);
+        var componentMatched = !hasQuery
+            || comp.TypeName.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || displayTitle.Contains(query, StringComparison.OrdinalIgnoreCase);
 
-        string? currentGroup = null;
+        var matchingProps = new List<PropertyNode>(comp.Properties.Count);
         for (var i = 0; i < comp.Properties.Count; i++)
         {
             var prop = comp.Properties[i];
+            if (componentMatched || PropertyMatchesFilter(prop, query))
+            {
+                matchingProps.Add(prop);
+            }
+        }
+
+        if (hasQuery && !componentMatched && matchingProps.Count == 0)
+        {
+            return null;
+        }
+
+        if (!_componentExpandedStates.TryGetValue(comp.ComponentType, out var isExpanded))
+        {
+            isExpanded = comp.ComponentType != typeof(LocalToWorld);
+        }
+
+        if (hasQuery && matchingProps.Count > 0 && !componentMatched)
+        {
+            isExpanded = true;
+        }
+
+        var chevronGlyph = new ArcGlyph
+        {
+            Data = isExpanded ? ArcIcons.ChevronDown : ArcIcons.ChevronRight,
+            Size = 12,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        ArcTokens.Bind(chevronGlyph, ArcGlyph.ForegroundProperty, ArcDesignTokenKind.TextSecondary);
+
+        var compGlyph = new ArcGlyph
+        {
+            Data = ResolveComponentIconGeometry(comp.ComponentType),
+            Size = 13,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        ArcTokens.Bind(compGlyph, ArcGlyph.ForegroundProperty, ResolveComponentIconToken(comp.ComponentType));
+
+        var titleText = new TextBlock
+        {
+            Text = displayTitle,
+            FontWeight = FontWeight.SemiBold,
+            FontSize = 12,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+
+        var summaryPreview = new TextBlock
+        {
+            FontSize = 11,
+            FontFamily = new FontFamily("JetBrainsMono NFM, Consolas, Monospace"),
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(6, 0),
+        };
+        ArcTokens.Bind(summaryPreview, TextBlock.ForegroundProperty, ArcDesignTokenKind.TextMuted);
+
+        if (comp.ComponentType == typeof(LocalToWorld) && comp.Properties.Count > 0)
+        {
+            var matProp = comp.Properties[0];
+            void UpdateMatrixPreview()
+            {
+                summaryPreview.IsVisible = !isExpanded;
+                summaryPreview.Text = FormatReadOnlyValue(matProp.Value);
+            }
+
+            UpdateMatrixPreview();
+            _liveRefreshers.Add(UpdateMatrixPreview);
+        }
+        else
+        {
+            summaryPreview.IsVisible = false;
+        }
+
+        var titleArea = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto,*"), ColumnSpacing = 6 };
+        Grid.SetColumn(chevronGlyph, 0);
+        Grid.SetColumn(compGlyph, 1);
+        Grid.SetColumn(titleText, 2);
+        Grid.SetColumn(summaryPreview, 3);
+        titleArea.Children.Add(chevronGlyph);
+        titleArea.Children.Add(compGlyph);
+        titleArea.Children.Add(titleText);
+        titleArea.Children.Add(summaryPreview);
+
+        var moreMenu = BuildComponentMenuSurface(entity, comp, componentsHost);
+        var moreBtn = new ArcButton
+        {
+            Variant = ButtonVariant.Ghost,
+            Size = ControlSize.Small,
+            Width = 22,
+            Height = 22,
+            Padding = new Thickness(0),
+            Content = new ArcGlyph { Data = ArcIcons.Ellipsis, Size = 13, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+        };
+        DropdownMenu.SetMenu(moreBtn, moreMenu);
+        ToolTip.SetTip(moreBtn, $"{displayTitle} Actions");
+
+        var headerRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 4 };
+        Grid.SetColumn(titleArea, 0);
+        Grid.SetColumn(moreBtn, 1);
+        headerRow.Children.Add(titleArea);
+        headerRow.Children.Add(moreBtn);
+
+        var headerBorder = new Border
+        {
+            Padding = new Thickness(8, 3, 6, 3),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Child = headerRow,
+        };
+        ArcTokens.Bind(headerBorder, Border.BackgroundProperty, ArcDesignTokenKind.SurfaceMuted);
+        headerBorder.PointerEntered += (_, _) => ArcTokens.Bind(headerBorder, Border.BackgroundProperty, ArcDesignTokenKind.SurfaceRaised);
+        headerBorder.PointerExited += (_, _) => ArcTokens.Bind(headerBorder, Border.BackgroundProperty, ArcDesignTokenKind.SurfaceMuted);
+
+        var body = new StackPanel
+        {
+            Spacing = 6,
+            Margin = new Thickness(12, 8, 10, 10),
+            IsVisible = isExpanded,
+        };
+
+        string? currentGroup = null;
+        for (var i = 0; i < matchingProps.Count; i++)
+        {
+            var prop = matchingProps[i];
             if (prop is VolumeOverridesPropertyNode volumeProp)
             {
                 body.Children.Add(BuildVolumeOverridesSection(entity, volumeProp));
                 continue;
             }
 
+            var meta = InspectorPropertyMetadata.FromMember(prop.FieldInfo, prop.PropertyType);
             if (!string.IsNullOrEmpty(prop.GroupName) && !string.Equals(prop.GroupName, currentGroup, StringComparison.Ordinal))
             {
                 currentGroup = prop.GroupName;
-                body.Children.Add(new TextBlock
-                {
-                    Text = currentGroup,
-                    FontSize = 11,
-                    FontWeight = FontWeight.SemiBold,
-                    Opacity = 0.72,
-                    Margin = new Thickness(0, 4, 0, 1),
-                });
+                var groupHeader = StudioInspectorWidgets.CreateGroupHeader(currentGroup, new Thickness(0, i == 0 ? 0 : 4, 0, 1));
+                body.Children.Add(groupHeader);
             }
 
-            body.Children.Add(BuildPropertyRow(prop));
+            if (meta.SpaceHeight > 0.0)
+            {
+                body.Children.Add(new Border { Height = meta.SpaceHeight });
+            }
+
+            var row = BuildPropertyRow(prop, meta);
+            if (meta.ShowWhenConditions is { Count: > 0 })
+            {
+                var capturedMeta = meta;
+                var capturedComp = comp;
+                row.IsVisible = EvaluateComponentShowWhen(capturedComp, capturedMeta);
+                _liveRefreshers.Add(() => row.IsVisible = EvaluateComponentShowWhen(capturedComp, capturedMeta));
+            }
+
+            body.Children.Add(row);
         }
 
-        var expander = new Expander
+        headerBorder.PointerPressed += (_, e) =>
         {
-            Header = headerGrid,
-            Content = body,
-            IsExpanded = true,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            Padding = new Thickness(4),
+            if (e.GetCurrentPoint(headerBorder).Properties.IsRightButtonPressed)
+            {
+                return;
+            }
+
+            isExpanded = !isExpanded;
+            _componentExpandedStates[comp.ComponentType] = isExpanded;
+            body.IsVisible = isExpanded;
+            chevronGlyph.Data = isExpanded ? ArcIcons.ChevronDown : ArcIcons.ChevronRight;
+            if (comp.ComponentType == typeof(LocalToWorld))
+            {
+                summaryPreview.IsVisible = !isExpanded;
+            }
+
+            e.Handled = true;
         };
-        expander[!Expander.BackgroundProperty] = new DynamicResourceExtension("StudioPanelElevatedBrush");
-        return expander;
+
+        var sectionStack = new StackPanel { Spacing = 0 };
+        sectionStack.Children.Add(headerBorder);
+        sectionStack.Children.Add(body);
+
+        var sectionBorder = new Border
+        {
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Child = sectionStack,
+        };
+        ArcTokens.Bind(sectionBorder, Border.BorderBrushProperty, ArcDesignTokenKind.BorderSubtle);
+        return sectionBorder;
     }
 
-    private Control BuildPropertyRow(PropertyNode prop)
+    private MenuSurface BuildComponentMenuSurface(EntityNode entity, ComponentNode comp, StackPanel componentsHost)
+    {
+        var menu = new MenuSurface { Alignment = MenuAlignment.End };
+
+        var expandAllItem = new MenuEntry
+        {
+            Header = "Expand All",
+            Icon = new ArcGlyph { Data = ArcIcons.Maximize2, Size = 13 },
+        };
+        expandAllItem.Click += (_, _) => SetAllComponentsExpanded(entity, componentsHost, true);
+        menu.Items.Add(expandAllItem);
+
+        var collapseAllItem = new MenuEntry
+        {
+            Header = "Collapse All",
+            Icon = new ArcGlyph { Data = ArcIcons.Minimize2, Size = 13 },
+        };
+        collapseAllItem.Click += (_, _) => SetAllComponentsExpanded(entity, componentsHost, false);
+        menu.Items.Add(collapseAllItem);
+
+        var removeItem = new MenuEntry
+        {
+            Header = "Remove Component",
+            HasSeparatorBefore = true,
+            IsDestructive = true,
+            Icon = new ArcGlyph { Data = ArcIcons.Trash2, Size = 13 },
+        };
+        removeItem.Click += (_, _) => CommandHistory.Instance.Execute(new RemoveComponentCommand(entity, comp));
+        menu.Items.Add(removeItem);
+
+        return menu;
+    }
+
+    private Control BuildPropertyRow(PropertyNode prop, InspectorPropertyMetadata? meta = null)
     {
         if (prop is MaterialPalettePropertyNode paletteProp)
         {
             return BuildMaterialPaletteEditor(paletteProp);
         }
 
-        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("118,*"), ColumnSpacing = 8 };
+        meta ??= InspectorPropertyMetadata.FromMember(prop.FieldInfo, prop.PropertyType);
+        var rawLabel = string.IsNullOrEmpty(prop.DisplayName) ? HumanizeIdentifier(prop.Name) : prop.DisplayName;
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("42*,58*"), ColumnSpacing = 8 };
         var label = new TextBlock
         {
-            Text = string.IsNullOrEmpty(prop.DisplayName) ? prop.Name : prop.DisplayName,
+            Text = rawLabel,
             FontSize = 12,
-            Opacity = prop.IsReadOnly ? 0.65 : 0.9,
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        ToolTip.SetTip(label, prop.Name);
+        ArcTokens.Bind(label, TextBlock.ForegroundProperty, (prop.IsReadOnly || meta.IsReadOnly) ? ArcDesignTokenKind.TextMuted : ArcDesignTokenKind.TextSecondary);
+        var baseTip = string.Equals(rawLabel, prop.Name, StringComparison.Ordinal) ? prop.Name : $"{rawLabel} ({prop.Name})";
+        ToolTip.SetTip(label, string.IsNullOrEmpty(meta.Tooltip) ? baseTip : $"{meta.Tooltip}\n[{prop.Name}]");
+
+        var editor = BuildPropertyEditorControl(prop, meta);
         Grid.SetColumn(label, 0);
-        row.Children.Add(label);
-
-        var editor = BuildPropertyEditorControl(prop);
         Grid.SetColumn(editor, 1);
+        row.Children.Add(label);
         row.Children.Add(editor);
-
         return row;
     }
 
-    private Control BuildPropertyEditorControl(PropertyNode prop)
+    private Control BuildPropertyEditorControl(PropertyNode prop, InspectorPropertyMetadata meta)
     {
         if (prop is AssetPropertyNode assetProp)
         {
@@ -583,7 +927,7 @@ public sealed partial class InspectorPanelControl : UserControl
             return picker;
         }
 
-        if (prop.IsReadOnly)
+        if (prop.IsReadOnly || meta.IsReadOnly)
         {
             return BuildReadOnlyValueControl(() => prop.Value);
         }
@@ -600,22 +944,51 @@ public sealed partial class InspectorPanelControl : UserControl
                     CommandHistory.Instance.Execute(new ModifyPropertyCommand(prop, oldVal, newVal));
                 }
             },
-            prop);
+            prop,
+            metadata: meta);
     }
 
     private Control BuildMaterialPaletteEditor(MaterialPalettePropertyNode paletteProp)
     {
-        var panel = new StackPanel { Spacing = 4 };
-        var headerRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        headerRow.Children.Add(new TextBlock
-        {
-            Text = $"{(string.IsNullOrEmpty(paletteProp.DisplayName) ? paletteProp.Name : paletteProp.DisplayName)} ({paletteProp.MaterialGuids.Count})",
-            FontSize = 12,
-            Opacity = 0.9,
-            VerticalAlignment = VerticalAlignment.Center,
-        });
+        var panel = new StackPanel { Spacing = 5 };
 
-        var addBtn = new Button { Content = "+ Slot", Padding = new Thickness(6, 1), MinHeight = 22 };
+        var headerRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*"), ColumnSpacing = 6 };
+        var title = new TextBlock
+        {
+            Text = string.IsNullOrEmpty(paletteProp.DisplayName) ? HumanizeIdentifier(paletteProp.Name) : paletteProp.DisplayName,
+            FontSize = 12,
+            FontWeight = FontWeight.Medium,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        ArcTokens.Bind(title, TextBlock.ForegroundProperty, ArcDesignTokenKind.TextSecondary);
+
+        var countBadge = new Badge
+        {
+            Size = BadgeSize.Small,
+            Tone = BadgeTone.Neutral,
+            Content = paletteProp.MaterialGuids.Count.ToString(),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        var addBtn = new ArcButton
+        {
+            Variant = ButtonVariant.Ghost,
+            Size = ControlSize.Small,
+            Height = 22,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Padding = new Thickness(6, 0),
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 4,
+                Children =
+                {
+                    new ArcGlyph { Data = ArcIcons.Plus, Size = 11, VerticalAlignment = VerticalAlignment.Center },
+                    new TextBlock { Text = "Slot", FontSize = 11, VerticalAlignment = VerticalAlignment.Center },
+                },
+            },
+        };
+        ToolTip.SetTip(addBtn, "Add Material Slot");
         addBtn.Click += (_, _) =>
         {
             var oldArr = paletteProp.MaterialGuids.ToArray();
@@ -624,7 +997,12 @@ public sealed partial class InspectorPanelControl : UserControl
             nextArr[^1] = Guid.Empty;
             CommandHistory.Instance.Execute(new ModifyPropertyCommand(paletteProp, oldArr, nextArr));
         };
-        Grid.SetColumn(addBtn, 1);
+
+        Grid.SetColumn(title, 0);
+        Grid.SetColumn(countBadge, 1);
+        Grid.SetColumn(addBtn, 2);
+        headerRow.Children.Add(title);
+        headerRow.Children.Add(countBadge);
         headerRow.Children.Add(addBtn);
         panel.Children.Add(headerRow);
 
@@ -632,14 +1010,17 @@ public sealed partial class InspectorPanelControl : UserControl
         {
             var slotIndex = idx;
             var slotGuid = paletteProp.MaterialGuids[slotIndex];
-            var slotRow = new Grid { ColumnDefinitions = new ColumnDefinitions("34,*,Auto,Auto"), ColumnSpacing = 4 };
-            slotRow.Children.Add(new TextBlock
+            var slotRow = new Grid { ColumnDefinitions = new ColumnDefinitions("26,*,Auto,Auto"), ColumnSpacing = 4 };
+
+            var indexText = new TextBlock
             {
-                Text = $"[{slotIndex}]",
+                Text = $"{slotIndex}",
                 FontSize = 11,
-                Opacity = 0.65,
+                FontFamily = new FontFamily("JetBrainsMono NFM, Consolas, Monospace"),
+                HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
-            });
+            };
+            ArcTokens.Bind(indexText, TextBlock.ForegroundProperty, ArcDesignTokenKind.TextMuted);
 
             var picker = new AssetPickerControl
             {
@@ -659,15 +1040,23 @@ public sealed partial class InspectorPanelControl : UserControl
                 nextArr[slotIndex] = nextGuid;
                 CommandHistory.Instance.Execute(new ModifyPropertyCommand(paletteProp, oldArr, nextArr));
             };
-            Grid.SetColumn(picker, 1);
-            slotRow.Children.Add(picker);
 
-            var editBtn = new Button { Content = "Edit", Padding = new Thickness(5, 1), MinHeight = 22 };
             var hasEditablePath = _workspace?.AssetCatalog != null
                 && _workspace.AssetCatalog.TryGetByGuid(slotGuid, out var matEntry)
                 && !string.IsNullOrEmpty(matEntry.FullSourcePath)
                 && matEntry.FullSourcePath.EndsWith(".gmat", StringComparison.OrdinalIgnoreCase);
-            editBtn.IsEnabled = hasEditablePath;
+
+            var editBtn = new ArcButton
+            {
+                Variant = ButtonVariant.Ghost,
+                Size = ControlSize.Small,
+                Width = 24,
+                Height = 24,
+                Padding = new Thickness(0),
+                IsEnabled = hasEditablePath,
+                Content = new ArcGlyph { Data = ArcIcons.Pencil, Size = 12, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+            };
+            ToolTip.SetTip(editBtn, hasEditablePath ? "Edit Material (.gmat)" : "Built-in material (read-only)");
             editBtn.Click += (_, _) =>
             {
                 if (_workspace?.AssetCatalog != null
@@ -677,10 +1066,17 @@ public sealed partial class InspectorPanelControl : UserControl
                     _workspace.OpenAssetInEditor?.Invoke(entry.FullSourcePath);
                 }
             };
-            Grid.SetColumn(editBtn, 2);
-            slotRow.Children.Add(editBtn);
 
-            var delBtn = new Button { Content = "X", Padding = new Thickness(5, 1), MinHeight = 22 };
+            var delBtn = new ArcButton
+            {
+                Variant = ButtonVariant.Ghost,
+                Size = ControlSize.Small,
+                Width = 24,
+                Height = 24,
+                Padding = new Thickness(0),
+                Content = new ArcGlyph { Data = ArcIcons.X, Size = 12, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+            };
+            ToolTip.SetTip(delBtn, "Remove Material Slot");
             delBtn.Click += (_, _) =>
             {
                 var oldArr = paletteProp.MaterialGuids.ToArray();
@@ -693,7 +1089,14 @@ public sealed partial class InspectorPanelControl : UserControl
                 nextList.RemoveAt(slotIndex);
                 CommandHistory.Instance.Execute(new ModifyPropertyCommand(paletteProp, oldArr, nextList.ToArray()));
             };
+
+            Grid.SetColumn(indexText, 0);
+            Grid.SetColumn(picker, 1);
+            Grid.SetColumn(editBtn, 2);
             Grid.SetColumn(delBtn, 3);
+            slotRow.Children.Add(indexText);
+            slotRow.Children.Add(picker);
+            slotRow.Children.Add(editBtn);
             slotRow.Children.Add(delBtn);
 
             panel.Children.Add(slotRow);
@@ -702,710 +1105,169 @@ public sealed partial class InspectorPanelControl : UserControl
         return panel;
     }
 
-    internal Control BuildTypedValueEditor(Type valueType, string fieldName, Func<object?> getter, Action<object?> applyLive, Action<object?, object?> commitChange, PropertyNode? cacheKey = null)
+    private Control BuildAddComponentFooter(EntityNode entity)
     {
-        if (valueType == typeof(bool))
+        var addBtn = new ArcButton
         {
-            var cb = new CheckBox { IsChecked = getter() is bool b && b, MinHeight = 22 };
-            var suppress = false;
-            cb.IsCheckedChanged += (_, _) =>
+            Variant = ButtonVariant.Secondary,
+            Size = ControlSize.Small,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            Content = new StackPanel
             {
-                if (suppress)
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                Children =
                 {
-                    return;
-                }
-
-                var oldVal = getter() is bool prev && prev;
-                var newVal = cb.IsChecked == true;
-                if (oldVal != newVal)
-                {
-                    commitChange(oldVal, newVal);
-                }
-            };
-            _liveRefreshers.Add(() =>
-            {
-                var cur = getter() is bool bVal && bVal;
-                if (cb.IsChecked != cur)
-                {
-                    suppress = true;
-                    cb.IsChecked = cur;
-                    suppress = false;
-                }
-            });
-            return cb;
-        }
-
-        if (valueType.IsEnum)
-        {
-            var enumValues = Enum.GetValues(valueType);
-            var list = new List<object>(enumValues.Length);
-            foreach (var v in enumValues)
-            {
-                if (v != null)
-                {
-                    list.Add(v);
-                }
-            }
-
-            var combo = new ComboBox
-            {
-                ItemsSource = list,
-                SelectedItem = getter(),
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-            };
-            var suppress = false;
-            combo.SelectionChanged += (_, _) =>
-            {
-                if (suppress || combo.SelectedItem == null)
-                {
-                    return;
-                }
-
-                var oldVal = getter();
-                var newVal = combo.SelectedItem;
-                if (!Equals(oldVal, newVal))
-                {
-                    commitChange(oldVal, newVal);
-                }
-            };
-            _liveRefreshers.Add(() =>
-            {
-                var cur = getter();
-                if (!Equals(combo.SelectedItem, cur))
-                {
-                    suppress = true;
-                    combo.SelectedItem = cur;
-                    suppress = false;
-                }
-            });
-            return combo;
-        }
-
-        if (valueType == typeof(string))
-        {
-            var box = new TextBox { Text = getter() as string ?? string.Empty };
-            void Commit()
-            {
-                var oldVal = getter() as string ?? string.Empty;
-                var nextVal = box.Text ?? string.Empty;
-                if (!string.Equals(oldVal, nextVal, StringComparison.Ordinal))
-                {
-                    commitChange(oldVal, nextVal);
-                }
-            }
-
-            box.KeyDown += (_, e) =>
-            {
-                if (e.Key == Key.Enter)
-                {
-                    Commit();
-                    e.Handled = true;
-                }
-            };
-            box.LostFocus += (_, _) => Commit();
-            _liveRefreshers.Add(() =>
-            {
-                if (!box.IsFocused)
-                {
-                    var cur = getter() as string ?? string.Empty;
-                    if (!string.Equals(box.Text, cur, StringComparison.Ordinal))
-                    {
-                        box.Text = cur;
-                    }
-                }
-            });
-            return box;
-        }
-
-        if (valueType == typeof(float))
-        {
-            return CreateScrubFloatControl(null, null, 0.05f, () => getter() is float f ? f : 0.0f,
-                v => applyLive(v),
-                (start, end) => commitChange(start, end));
-        }
-
-        if (valueType == typeof(double))
-        {
-            return CreateScrubFloatControl(null, null, 0.05f, () => getter() is double d ? (float)d : 0.0f,
-                v => applyLive((double)v),
-                (start, end) => commitChange((double)start, (double)end));
-        }
-
-        if (valueType == typeof(int))
-        {
-            return CreateScrubIntControl(null, null, () => getter() is int iv ? iv : 0,
-                v => applyLive(v),
-                (start, end) => commitChange(start, end));
-        }
-
-        if (valueType == typeof(uint))
-        {
-            return CreateScrubIntControl(null, null, () => getter() is uint uv ? (int)Math.Min(uv, int.MaxValue) : 0,
-                v => applyLive((uint)Math.Max(0, v)),
-                (start, end) => commitChange((uint)Math.Max(0, start), (uint)Math.Max(0, end)));
-        }
-
-        if (valueType == typeof(float2) || valueType == typeof(Vector2))
-        {
-            var isMath = valueType == typeof(float2);
-            float GetComp(int idx)
-            {
-                var raw = getter();
-                if (raw is float2 f2) { return idx == 0 ? f2.x : f2.y; }
-                if (raw is Vector2 v2) { return idx == 0 ? v2.X : v2.Y; }
-                return 0.0f;
-            }
-
-            object MakeVec(float x, float y) => isMath ? new float2(x, y) : new Vector2(x, y);
-            return CreateMultiFloatEditor(new[] { "X", "Y" }, new[] { Color.Parse("#D94A4A"), Color.Parse("#4DB865") }, 0.05f, GetComp,
-                (idx, val) => applyLive(MakeVec(idx == 0 ? val : GetComp(0), idx == 1 ? val : GetComp(1))),
-                (idx, startComp, endComp) =>
-                {
-                    var x0 = idx == 0 ? startComp : GetComp(0);
-                    var y0 = idx == 1 ? startComp : GetComp(1);
-                    var x1 = idx == 0 ? endComp : GetComp(0);
-                    var y1 = idx == 1 ? endComp : GetComp(1);
-                    commitChange(MakeVec(x0, y0), MakeVec(x1, y1));
+                    new ArcGlyph { Data = ArcIcons.Plus, Size = 13, VerticalAlignment = VerticalAlignment.Center },
+                    new TextBlock { Text = "Add Component", FontSize = 12, VerticalAlignment = VerticalAlignment.Center },
                 },
-                isColor: false, hasAlpha: false, getter, applyLive, commitChange);
-        }
-
-        if (valueType == typeof(float3) || valueType == typeof(Vector3))
-        {
-            var isMath = valueType == typeof(float3);
-            var isColor = IsColorFieldName(fieldName);
-            float GetComp(int idx)
-            {
-                var raw = getter();
-                if (raw is float3 f3) { return idx == 0 ? f3.x : (idx == 1 ? f3.y : f3.z); }
-                if (raw is Vector3 v3) { return idx == 0 ? v3.X : (idx == 1 ? v3.Y : v3.Z); }
-                return 0.0f;
-            }
-
-            object MakeVec(float x, float y, float z) => isMath ? new float3(x, y, z) : new Vector3(x, y, z);
-            return CreateMultiFloatEditor(new[] { "X", "Y", "Z" }, new[] { Color.Parse("#D94A4A"), Color.Parse("#4DB865"), Color.Parse("#4A90E2") }, 0.05f, GetComp,
-                (idx, val) => applyLive(MakeVec(idx == 0 ? val : GetComp(0), idx == 1 ? val : GetComp(1), idx == 2 ? val : GetComp(2))),
-                (idx, startComp, endComp) =>
-                {
-                    var x0 = idx == 0 ? startComp : GetComp(0);
-                    var y0 = idx == 1 ? startComp : GetComp(1);
-                    var z0 = idx == 2 ? startComp : GetComp(2);
-                    var x1 = idx == 0 ? endComp : GetComp(0);
-                    var y1 = idx == 1 ? endComp : GetComp(1);
-                    var z1 = idx == 2 ? endComp : GetComp(2);
-                    commitChange(MakeVec(x0, y0, z0), MakeVec(x1, y1, z1));
-                },
-                isColor, hasAlpha: false, getter, applyLive, commitChange);
-        }
-
-        if (valueType == typeof(float4) || valueType == typeof(Vector4))
-        {
-            var isMath = valueType == typeof(float4);
-            var isColor = IsColorFieldName(fieldName);
-            float GetComp(int idx)
-            {
-                var raw = getter();
-                if (raw is float4 f4) { return idx == 0 ? f4.x : (idx == 1 ? f4.y : (idx == 2 ? f4.z : f4.w)); }
-                if (raw is Vector4 v4) { return idx == 0 ? v4.X : (idx == 1 ? v4.Y : (idx == 2 ? v4.Z : v4.W)); }
-                return 0.0f;
-            }
-
-            object MakeVec(float x, float y, float z, float w) => isMath ? new float4(x, y, z, w) : new Vector4(x, y, z, w);
-            return CreateMultiFloatEditor(new[] { "X", "Y", "Z", "W" }, new[] { Color.Parse("#D94A4A"), Color.Parse("#4DB865"), Color.Parse("#4A90E2"), Color.Parse("#8A8A8A") }, 0.05f, GetComp,
-                (idx, val) => applyLive(MakeVec(idx == 0 ? val : GetComp(0), idx == 1 ? val : GetComp(1), idx == 2 ? val : GetComp(2), idx == 3 ? val : GetComp(3))),
-                (idx, startComp, endComp) =>
-                {
-                    var x0 = idx == 0 ? startComp : GetComp(0);
-                    var y0 = idx == 1 ? startComp : GetComp(1);
-                    var z0 = idx == 2 ? startComp : GetComp(2);
-                    var w0 = idx == 3 ? startComp : GetComp(3);
-                    var x1 = idx == 0 ? endComp : GetComp(0);
-                    var y1 = idx == 1 ? endComp : GetComp(1);
-                    var z1 = idx == 2 ? endComp : GetComp(2);
-                    var w1 = idx == 3 ? endComp : GetComp(3);
-                    commitChange(MakeVec(x0, y0, z0, w0), MakeVec(x1, y1, z1, w1));
-                },
-                isColor, hasAlpha: true, getter, applyLive, commitChange);
-        }
-
-        if (valueType == typeof(quaternion))
-        {
-            Vector3 GetEulerDegrees()
-            {
-                var q = getter() is quaternion qVal ? qVal : quaternion.identity;
-                if (cacheKey != null && _eulerCache.TryGetValue(cacheKey, out var cached))
-                {
-                    var fromCached = quaternion.EulerXYZ(math.radians(cached.X), math.radians(cached.Y), math.radians(cached.Z));
-                    if (MathF.Abs(math.dot(q.value, fromCached.value)) > 0.9998f)
-                    {
-                        return cached;
-                    }
-                }
-
-                var deg = QuaternionToEulerDegrees(q);
-                if (cacheKey != null)
-                {
-                    _eulerCache[cacheKey] = deg;
-                }
-
-                return deg;
-            }
-
-            float GetAxis(int idx)
-            {
-                var e = GetEulerDegrees();
-                return idx == 0 ? e.X : (idx == 1 ? e.Y : e.Z);
-            }
-
-            quaternion FromDeg(Vector3 deg) => quaternion.EulerXYZ(math.radians(deg.X), math.radians(deg.Y), math.radians(deg.Z));
-
-            return CreateMultiFloatEditor(new[] { "X", "Y", "Z" }, new[] { Color.Parse("#D94A4A"), Color.Parse("#4DB865"), Color.Parse("#4A90E2") }, 0.35f, GetAxis,
-                (idx, val) =>
-                {
-                    var deg = GetEulerDegrees();
-                    var next = new Vector3(idx == 0 ? val : deg.X, idx == 1 ? val : deg.Y, idx == 2 ? val : deg.Z);
-                    if (cacheKey != null)
-                    {
-                        _eulerCache[cacheKey] = next;
-                    }
-
-                    applyLive(FromDeg(next));
-                },
-                (idx, startDeg, endDeg) =>
-                {
-                    var cur = GetEulerDegrees();
-                    var oldVec = new Vector3(idx == 0 ? startDeg : cur.X, idx == 1 ? startDeg : cur.Y, idx == 2 ? startDeg : cur.Z);
-                    var newVec = new Vector3(idx == 0 ? endDeg : cur.X, idx == 1 ? endDeg : cur.Y, idx == 2 ? endDeg : cur.Z);
-                    if (cacheKey != null)
-                    {
-                        _eulerCache[cacheKey] = newVec;
-                    }
-
-                    commitChange(FromDeg(oldVec), FromDeg(newVec));
-                },
-                isColor: false, hasAlpha: false, getter, applyLive, commitChange);
-        }
-
-        return BuildReadOnlyValueControl(getter);
-    }
-
-    private Control CreateMultiFloatEditor(string[] labels, Color[] chipColors, float dragSpeed, Func<int, float> getComp, Action<int, float> applyComp, Action<int, float, float> commitComp, bool isColor, bool hasAlpha, Func<object?> rawGetter, Action<object?> applyRaw, Action<object?, object?> commitRaw)
-    {
-        var grid = new Grid { ColumnSpacing = 4 };
-        for (var i = 0; i < labels.Length; i++)
-        {
-            grid.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
-        }
-
-        if (isColor)
-        {
-            grid.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
-        }
-
-        for (var i = 0; i < labels.Length; i++)
-        {
-            var idx = i;
-            var ctrl = CreateScrubFloatControl(labels[idx], chipColors[idx], dragSpeed,
-                () => getComp(idx),
-                v => applyComp(idx, v),
-                (s, e) => commitComp(idx, s, e));
-            Grid.SetColumn(ctrl, idx);
-            grid.Children.Add(ctrl);
-        }
-
-        if (isColor)
-        {
-            var swatchBorder = new Border
-            {
-                Width = 24,
-                Height = 22,
-                CornerRadius = new CornerRadius(3),
-                BorderThickness = new Thickness(1),
-                Cursor = new Cursor(StandardCursorType.Hand),
-            };
-            swatchBorder[!Border.BorderBrushProperty] = new DynamicResourceExtension("StudioBorderSubtleBrush");
-
-            Color ReadColor()
-            {
-                var r = (byte)Math.Clamp(MathF.Round(getComp(0) * 255.0f), 0.0f, 255.0f);
-                var g = (byte)Math.Clamp(MathF.Round(getComp(1) * 255.0f), 0.0f, 255.0f);
-                var b = (byte)Math.Clamp(MathF.Round(getComp(2) * 255.0f), 0.0f, 255.0f);
-                var a = hasAlpha ? (byte)Math.Clamp(MathF.Round(getComp(3) * 255.0f), 0.0f, 255.0f) : (byte)255;
-                return Color.FromArgb(a, r, g, b);
-            }
-
-            swatchBorder.Background = new SolidColorBrush(ReadColor());
-            _liveRefreshers.Add(() =>
-            {
-                var c = ReadColor();
-                if (swatchBorder.Background is not SolidColorBrush sb || sb.Color != c)
-                {
-                    swatchBorder.Background = new SolidColorBrush(c);
-                }
-            });
-
-            swatchBorder.PointerPressed += (_, _) =>
-            {
-                var startRaw = rawGetter();
-                var cur = ReadColor();
-                object ColorToValue(Color c)
-                {
-                    var rf = c.R / 255.0f;
-                    var gf = c.G / 255.0f;
-                    var bf = c.B / 255.0f;
-                    var af = c.A / 255.0f;
-                    if (startRaw is float3) { return new float3(rf, gf, bf); }
-                    if (startRaw is Vector3) { return new Vector3(rf, gf, bf); }
-                    if (startRaw is float4) { return new float4(rf, gf, bf, af); }
-                    return new Vector4(rf, gf, bf, af);
-                }
-
-                var preview = new Border { Height = 24, CornerRadius = new CornerRadius(3), Background = new SolidColorBrush(cur) };
-                var rSlider = new Slider { Minimum = 0, Maximum = 255, Value = cur.R };
-                var gSlider = new Slider { Minimum = 0, Maximum = 255, Value = cur.G };
-                var bSlider = new Slider { Minimum = 0, Maximum = 255, Value = cur.B };
-                var aSlider = new Slider { Minimum = 0, Maximum = 255, Value = cur.A };
-
-                Color CurrentSliderColor() => Color.FromArgb(
-                    hasAlpha ? (byte)Math.Round(aSlider.Value) : (byte)255,
-                    (byte)Math.Round(rSlider.Value),
-                    (byte)Math.Round(gSlider.Value),
-                    (byte)Math.Round(bSlider.Value));
-
-                void PushColor()
-                {
-                    var c = CurrentSliderColor();
-                    preview.Background = new SolidColorBrush(c);
-                    swatchBorder.Background = new SolidColorBrush(c);
-                    applyRaw(ColorToValue(c));
-                }
-
-                rSlider.PropertyChanged += (_, a) => { if (a.Property == RangeBase.ValueProperty) { PushColor(); } };
-                gSlider.PropertyChanged += (_, a) => { if (a.Property == RangeBase.ValueProperty) { PushColor(); } };
-                bSlider.PropertyChanged += (_, a) => { if (a.Property == RangeBase.ValueProperty) { PushColor(); } };
-                aSlider.PropertyChanged += (_, a) => { if (a.Property == RangeBase.ValueProperty) { PushColor(); } };
-
-                var pickerStack = new StackPanel { Width = 220, Spacing = 4 };
-                pickerStack.Children.Add(preview);
-                pickerStack.Children.Add(new TextBlock { Text = "Red", FontSize = 11 });
-                pickerStack.Children.Add(rSlider);
-                pickerStack.Children.Add(new TextBlock { Text = "Green", FontSize = 11 });
-                pickerStack.Children.Add(gSlider);
-                pickerStack.Children.Add(new TextBlock { Text = "Blue", FontSize = 11 });
-                pickerStack.Children.Add(bSlider);
-                if (hasAlpha)
-                {
-                    pickerStack.Children.Add(new TextBlock { Text = "Alpha", FontSize = 11 });
-                    pickerStack.Children.Add(aSlider);
-                }
-
-                var flyout = new Flyout { Content = pickerStack, Placement = PlacementMode.BottomEdgeAlignedRight };
-                flyout.Closed += (_, _) =>
-                {
-                    var finalRaw = ColorToValue(CurrentSliderColor());
-                    if (!Equals(startRaw, finalRaw))
-                    {
-                        commitRaw(startRaw, finalRaw);
-                    }
-                };
-                flyout.ShowAt(swatchBorder);
-            };
-
-            Grid.SetColumn(swatchBorder, labels.Length);
-            grid.Children.Add(swatchBorder);
-        }
-
-        return grid;
-    }
-
-    private Control CreateScrubFloatControl(string? chipLabel, Color? chipColor, float dragSpeed, Func<float> getter, Action<float> applyLive, Action<float, float> commitChange)
-    {
-        var box = new TextBox
-        {
-            Text = FormatFloat(getter()),
-            MinWidth = 36,
-            Padding = new Thickness(4, 2),
-        };
-
-        void CommitBoxText()
-        {
-            var oldVal = getter();
-            if (float.TryParse(box.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) && float.IsFinite(parsed))
-            {
-                if (MathF.Abs(parsed - oldVal) > 1e-6f)
-                {
-                    commitChange(oldVal, parsed);
-                }
-
-                box.Text = FormatFloat(parsed);
-            }
-            else
-            {
-                box.Text = FormatFloat(oldVal);
-            }
-        }
-
-        box.KeyDown += (_, e) =>
-        {
-            if (e.Key == Key.Enter)
-            {
-                CommitBoxText();
-                e.Handled = true;
-            }
-            else if (e.Key == Key.Escape)
-            {
-                box.Text = FormatFloat(getter());
-                e.Handled = true;
-            }
-        };
-        box.LostFocus += (_, _) => CommitBoxText();
-
-        _liveRefreshers.Add(() =>
-        {
-            if (!box.IsFocused)
-            {
-                var expected = FormatFloat(getter());
-                if (!string.Equals(box.Text, expected, StringComparison.Ordinal))
-                {
-                    box.Text = expected;
-                }
-            }
-        });
-
-        if (string.IsNullOrEmpty(chipLabel))
-        {
-            return box;
-        }
-
-        var chip = new Border
-        {
-            Background = new SolidColorBrush(chipColor ?? Colors.Gray),
-            CornerRadius = new CornerRadius(3, 0, 0, 3),
-            Padding = new Thickness(5, 0),
-            Cursor = new Cursor(StandardCursorType.SizeWestEast),
-            Child = new TextBlock
-            {
-                Text = chipLabel,
-                FontSize = 11,
-                FontWeight = FontWeight.Bold,
-                Foreground = Brushes.White,
-                VerticalAlignment = VerticalAlignment.Center,
             },
         };
 
-        var isScrubbing = false;
-        var scrubStartX = 0.0;
-        var scrubStartValue = 0.0f;
-        var scrubLastValue = 0.0f;
+        var allTypes = ComponentNodeFactory.DiscoverComponentTypes();
+        var hasRenderVolume = HasComponentType(entity, typeof(RenderVolume));
 
-        chip.PointerPressed += (_, e) =>
+        var searchBox = new SearchField
         {
-            if (!e.GetCurrentPoint(chip).Properties.IsLeftButtonPressed)
-            {
-                return;
-            }
-
-            isScrubbing = true;
-            scrubStartX = e.GetPosition(this).X;
-            scrubStartValue = getter();
-            scrubLastValue = scrubStartValue;
-            e.Pointer.Capture(chip);
-            e.Handled = true;
+            IsLabelVisible = false,
+            Size = ControlSize.Small,
+            Placeholder = "Search components...",
+        };
+        var listBox = new ListBox
+        {
+            Width = 280,
+            MaxHeight = 300,
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
         };
 
-        chip.PointerMoved += (_, e) =>
+        void Populate(string query)
         {
-            if (!isScrubbing)
+            var items = new List<Type>();
+            for (var i = 0; i < allTypes.Count; i++)
             {
-                return;
-            }
-
-            var dx = (float)(e.GetPosition(this).X - scrubStartX);
-            var step = e.KeyModifiers.HasFlag(KeyModifiers.Shift) ? dragSpeed * 0.1f : dragSpeed;
-            scrubLastValue = scrubStartValue + dx * step;
-            applyLive(scrubLastValue);
-            box.Text = FormatFloat(scrubLastValue);
-            e.Handled = true;
-        };
-
-        chip.PointerReleased += (_, e) =>
-        {
-            if (!isScrubbing)
-            {
-                return;
-            }
-
-            isScrubbing = false;
-            e.Pointer.Capture(null);
-            if (MathF.Abs(scrubLastValue - scrubStartValue) > 1e-6f)
-            {
-                commitChange(scrubStartValue, scrubLastValue);
-            }
-
-            e.Handled = true;
-        };
-
-        var container = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
-        Grid.SetColumn(chip, 0);
-        Grid.SetColumn(box, 1);
-        container.Children.Add(chip);
-        container.Children.Add(box);
-        return container;
-    }
-
-    private Control CreateScrubIntControl(string? chipLabel, Color? chipColor, Func<int> getter, Action<int> applyLive, Action<int, int> commitChange)
-    {
-        var box = new TextBox
-        {
-            Text = getter().ToString(CultureInfo.InvariantCulture),
-            MinWidth = 40,
-            Padding = new Thickness(4, 2),
-        };
-
-        void CommitBoxText()
-        {
-            var oldVal = getter();
-            if (int.TryParse(box.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
-            {
-                if (parsed != oldVal)
+                var t = allTypes[i];
+                if (HasComponentType(entity, t))
                 {
-                    commitChange(oldVal, parsed);
+                    continue;
                 }
 
-                box.Text = parsed.ToString(CultureInfo.InvariantCulture);
+                if (string.IsNullOrWhiteSpace(query)
+                    || t.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
+                    || HumanizeIdentifier(t.Name).Contains(query, StringComparison.OrdinalIgnoreCase))
+                {
+                    items.Add(t);
+                }
             }
-            else
-            {
-                box.Text = oldVal.ToString(CultureInfo.InvariantCulture);
-            }
+
+            listBox.ItemsSource = items;
         }
 
-        box.KeyDown += (_, e) =>
+        listBox.ItemTemplate = new FuncDataTemplate<Type>((t, _) =>
         {
-            if (e.Key == Key.Enter)
+            if (t == null)
             {
-                CommitBoxText();
-                e.Handled = true;
+                return new Border();
             }
-        };
-        box.LostFocus += (_, _) => CommitBoxText();
 
-        _liveRefreshers.Add(() =>
-        {
-            if (!box.IsFocused)
+            var disabled = t == typeof(RenderVolumeDataContainer) && !hasRenderVolume;
+            var row = new StackPanel
             {
-                var expected = getter().ToString(CultureInfo.InvariantCulture);
-                if (!string.Equals(box.Text, expected, StringComparison.Ordinal))
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                Opacity = disabled ? 0.45 : 1.0,
+                Margin = new Thickness(2, 1),
+            };
+
+            var glyph = new ArcGlyph { Data = ResolveComponentIconGeometry(t), Size = 13, VerticalAlignment = VerticalAlignment.Center };
+            ArcTokens.Bind(glyph, ArcGlyph.ForegroundProperty, ResolveComponentIconToken(t));
+            row.Children.Add(glyph);
+            row.Children.Add(new TextBlock
+            {
+                Text = disabled ? $"{HumanizeIdentifier(t.Name)} (requires RenderVolume)" : HumanizeIdentifier(t.Name),
+                FontSize = 12,
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+            return row;
+        });
+
+        var container = new StackPanel { Width = 288, Spacing = 6, Margin = new Thickness(2) };
+        container.Children.Add(searchBox);
+        container.Children.Add(listBox);
+
+        var popover = new Popover
+        {
+            Placement = PopoverPlacement.Top,
+            Alignment = PopoverAlignment.Center,
+            TriggerMode = PopoverTriggerMode.Manual,
+            Content = container,
+        };
+        Popover.SetAttach(addBtn, popover);
+
+        searchBox.TextChanged += (_, _) => Populate(searchBox.Text?.Trim() ?? string.Empty);
+        listBox.SelectionChanged += (_, _) =>
+        {
+            if (listBox.SelectedItem is Type chosen)
+            {
+                if (chosen == typeof(RenderVolumeDataContainer) && !hasRenderVolume)
                 {
-                    box.Text = expected;
+                    return;
                 }
+
+                popover.IsOpen = false;
+                CommandHistory.Instance.Execute(new AddComponentCommand(entity, chosen));
             }
-        });
-
-        return box;
-    }
-
-    private Control BuildReadOnlyValueControl(Func<object?> getter)
-    {
-        var text = new TextBlock
-        {
-            Text = FormatReadOnlyValue(getter()),
-            FontSize = 11,
-            Opacity = 0.72,
-            VerticalAlignment = VerticalAlignment.Center,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-        };
-        _liveRefreshers.Add(() =>
-        {
-            var formatted = FormatReadOnlyValue(getter());
-            if (!string.Equals(text.Text, formatted, StringComparison.Ordinal))
-            {
-                text.Text = formatted;
-            }
-        });
-        return text;
-    }
-
-    private Control BuildAddComponentFooter(EntityNode entity)
-    {
-        var addBtn = new Button
-        {
-            Content = "Add Component",
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, 4, 0, 8),
         };
 
         addBtn.Click += (_, _) =>
         {
-            var allTypes = ComponentNodeFactory.DiscoverComponentTypes();
-            var hasRenderVolume = HasComponentType(entity, typeof(RenderVolume));
-
-            var searchBox = new TextBox { PlaceholderText = "Search components...", Margin = new Thickness(0, 0, 0, 6) };
-            var listBox = new ListBox { Width = 280, MaxHeight = 320 };
-            var flyout = new Flyout { Placement = PlacementMode.Top };
-
-            void Populate(string query)
-            {
-                var items = new List<Type>();
-                for (var i = 0; i < allTypes.Count; i++)
-                {
-                    var t = allTypes[i];
-                    if (HasComponentType(entity, t))
-                    {
-                        continue;
-                    }
-
-                    if (string.IsNullOrWhiteSpace(query) || t.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
-                    {
-                        items.Add(t);
-                    }
-                }
-
-                listBox.ItemsSource = items;
-            }
-
-            listBox.ItemTemplate = new FuncDataTemplate<Type>((t, _) =>
-            {
-                if (t == null)
-                {
-                    return new Border();
-                }
-
-                var disabled = t == typeof(RenderVolumeDataContainer) && !hasRenderVolume;
-                return new TextBlock
-                {
-                    Text = disabled ? $"{t.Name} (requires RenderVolume)" : t.Name,
-                    FontSize = 12,
-                    Opacity = disabled ? 0.45 : 1.0,
-                };
-            });
-
+            searchBox.Text = string.Empty;
             Populate(string.Empty);
-            searchBox.TextChanged += (_, _) => Populate(searchBox.Text?.Trim() ?? string.Empty);
-            listBox.SelectionChanged += (_, _) =>
+            popover.IsOpen = !popover.IsOpen;
+            if (popover.IsOpen)
             {
-                if (listBox.SelectedItem is Type chosen)
-                {
-                    if (chosen == typeof(RenderVolumeDataContainer) && !hasRenderVolume)
-                    {
-                        return;
-                    }
-
-                    flyout.Hide();
-                    CommandHistory.Instance.Execute(new AddComponentCommand(entity, chosen));
-                }
-            };
-
-            var container = new StackPanel { Width = 292 };
-            container.Children.Add(searchBox);
-            container.Children.Add(listBox);
-            flyout.Content = container;
-            flyout.ShowAt(addBtn);
-            searchBox.Focus();
+                global::Avalonia.Threading.Dispatcher.UIThread.Post(() => searchBox.Focus(), global::Avalonia.Threading.DispatcherPriority.Input);
+            }
         };
 
         return addBtn;
+    }
+
+    private static bool PropertyMatchesFilter(PropertyNode prop, string query)
+    {
+        if (prop.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || HumanizeIdentifier(prop.Name).Contains(query, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrEmpty(prop.DisplayName) && prop.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (prop is VolumeOverridesPropertyNode volumeProp)
+        {
+            for (var i = 0; i < volumeProp.Overrides.Count; i++)
+            {
+                var ovr = volumeProp.Overrides[i];
+                if (ovr.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+
+                for (var f = 0; f < ovr.Fields.Count; f++)
+                {
+                    if (ovr.Fields[f].DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
     }
 
     private static bool HasComponentType(EntityNode entity, Type componentType)
@@ -1421,16 +1283,29 @@ public sealed partial class InspectorPanelControl : UserControl
         return false;
     }
 
-    private static bool IsColorFieldName(string name)
+    private static bool EvaluateComponentShowWhen(ComponentNode comp, InspectorPropertyMetadata meta)
     {
-        return name.Contains("color", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("tint", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("albedo", StringComparison.OrdinalIgnoreCase);
-    }
+        return InspectorPropertyMetadata.EvaluateShowWhen(meta.ShowWhenConditions, propName =>
+        {
+            for (var i = 0; i < comp.Properties.Count; i++)
+            {
+                if (string.Equals(comp.Properties[i].Name, propName, StringComparison.Ordinal))
+                {
+                    return comp.Properties[i].Value;
+                }
+            }
 
-    private static string FormatFloat(float v)
-    {
-        return MathF.Abs(v) < 1e-6f ? "0" : v.ToString("0.###", CultureInfo.InvariantCulture);
+            if (comp.LiveValue != null)
+            {
+                var field = comp.ComponentType.GetField(propName, BindingFlags.Public | BindingFlags.Instance);
+                if (field != null)
+                {
+                    return field.GetValue(comp.LiveValue);
+                }
+            }
+
+            return null;
+        });
     }
 
     private static string FormatReadOnlyValue(object? val)
@@ -1446,6 +1321,91 @@ public sealed partial class InspectorPanelControl : UserControl
         }
 
         return val.ToString() ?? string.Empty;
+    }
+
+    private static Geometry ResolveEntityIconGeometry(EntityNode entity)
+    {
+        if (HasComponentType(entity, typeof(Camera)))
+        {
+            return ArcIcons.Camera;
+        }
+
+        if (HasComponentType(entity, typeof(DirectionalLight)))
+        {
+            return ArcIcons.Sun;
+        }
+
+        if (HasComponentType(entity, typeof(PunctualLight)))
+        {
+            return ArcIcons.Lightbulb;
+        }
+
+        if (HasComponentType(entity, typeof(RenderVolume)))
+        {
+            return ArcIcons.Layers;
+        }
+
+        if (HasComponentType(entity, typeof(MeshInstance)))
+        {
+            return ArcIcons.Box;
+        }
+
+        return entity.PrefabLink != null ? ArcIcons.Package : ArcIcons.Box;
+    }
+
+    private static Geometry ResolveComponentIconGeometry(Type componentType)
+    {
+        if (componentType == typeof(LocalTransform) || componentType == typeof(LocalToWorld) || componentType == typeof(Hierarchy))
+        {
+            return ArcIcons.Move;
+        }
+
+        if (componentType == typeof(MeshInstance))
+        {
+            return ArcIcons.Box;
+        }
+
+        if (componentType == typeof(Camera))
+        {
+            return ArcIcons.Camera;
+        }
+
+        if (componentType == typeof(DirectionalLight))
+        {
+            return ArcIcons.Sun;
+        }
+
+        if (componentType == typeof(PunctualLight))
+        {
+            return ArcIcons.Lightbulb;
+        }
+
+        if (componentType == typeof(RenderVolume) || componentType == typeof(RenderVolumeDataContainer))
+        {
+            return ArcIcons.Layers;
+        }
+
+        return ArcIcons.SlidersHorizontal;
+    }
+
+    private static ArcDesignTokenKind ResolveComponentIconToken(Type componentType)
+    {
+        if (componentType == typeof(DirectionalLight) || componentType == typeof(PunctualLight))
+        {
+            return ArcDesignTokenKind.Warning;
+        }
+
+        if (componentType == typeof(RenderVolume) || componentType == typeof(RenderVolumeDataContainer))
+        {
+            return ArcDesignTokenKind.Success;
+        }
+
+        if (componentType == typeof(MeshInstance) || componentType == typeof(Camera))
+        {
+            return ArcDesignTokenKind.Accent;
+        }
+
+        return ArcDesignTokenKind.TextSecondary;
     }
 
     private string MakeProjectRelativePath(string fullPath)
@@ -1506,20 +1466,5 @@ public sealed partial class InspectorPanelControl : UserControl
 
         const float radToDeg = 180.0f / MathF.PI;
         return new Vector3(rx * radToDeg, ry * radToDeg, rz * radToDeg);
-    }
-
-    private static Border CreateBadge(string text, string foregroundResourceKey)
-    {
-        var label = new TextBlock { Text = text, FontSize = 10, FontWeight = FontWeight.SemiBold };
-        label[!TextBlock.ForegroundProperty] = new DynamicResourceExtension(foregroundResourceKey);
-
-        var border = new Border
-        {
-            CornerRadius = new CornerRadius(3),
-            Padding = new Thickness(6, 2),
-            Child = label,
-        };
-        border[!Border.BackgroundProperty] = new DynamicResourceExtension("StudioControlBrush");
-        return border;
     }
 }

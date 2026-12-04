@@ -69,7 +69,7 @@ struct DeferredLightingShaderProperties
     uint directionalTransmittanceAtlasSrv;
     uint coloredShadowCascadeCount;
     float coloredShadowAtlasTexelSize;
-    uint _padShadow0;
+    uint directionalTransmittanceDepthAtlasSrv;
     uint _padShadow1;
 };
 
@@ -173,7 +173,7 @@ struct TransparentShadowShaderProperties
     uint binIndex;
     uint opaqueAtlasResolution;
     uint transAtlasResolution;
-    uint _pad0;
+    uint directionalTransmittanceDepthUav;
 };
 
 

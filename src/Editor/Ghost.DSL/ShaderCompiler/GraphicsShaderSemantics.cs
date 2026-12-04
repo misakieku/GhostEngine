@@ -25,11 +25,18 @@ public class PipelineSemantic
     public ColorWriteMask? colorMask;
 }
 
+public sealed class PropertyAttributeSemantic
+{
+    public string name = string.Empty;
+    public List<string> arguments = new List<string>();
+}
+
 public class PropertySemantic
 {
     public string type = string.Empty;
     public string name = string.Empty;
     public string? defaultValue;
+    public List<PropertyAttributeSemantic> attributes = new List<PropertyAttributeSemantic>();
 }
 
 public class ShaderPassSemantic

@@ -1,17 +1,19 @@
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
+using Avalonia.Input;
 using Avalonia.Layout;
-using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 using Ghost.Editor.Core.Commands;
-using Ghost.Editor.Core.Icons;
 using Ghost.Editor.Core.Sync;
 using Ghost.Engine.Components;
 using Ghost.Studio.Controls;
 using System;
 using System.Collections.Generic;
+using TKCode.Arc;
+using TKCode.Arc.DesignTokens;
+using ArcButton = TKCode.Arc.Button;
+using MenuEntry = TKCode.Arc.MenuEntry;
 
 namespace Ghost.Studio.Panels;
 
@@ -19,42 +21,64 @@ public sealed partial class InspectorPanelControl
 {
     private Control BuildVolumeOverridesSection(EntityNode entity, VolumeOverridesPropertyNode volumeProp)
     {
-        var container = new StackPanel { Spacing = 6 };
+        var container = new StackPanel { Spacing = 8 };
 
         if (!HasComponentType(entity, typeof(RenderVolume)))
         {
+            var warnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            var warnIcon = new ArcGlyph { Data = ArcIcons.TriangleAlert, Size = 13, VerticalAlignment = VerticalAlignment.Center };
+            ArcTokens.Bind(warnIcon, ArcGlyph.ForegroundProperty, ArcDesignTokenKind.Warning);
+
             var warnText = new TextBlock
             {
-                Text = $"{EditorIcons.WARNING} Requires RenderVolume on this entity.",
-                FontSize = 11,
+                Text = "Requires a Render Volume component on this entity.",
+                FontSize = 11.5,
                 TextWrapping = TextWrapping.Wrap,
+                VerticalAlignment = VerticalAlignment.Center,
             };
-            warnText[!TextBlock.ForegroundProperty] = new DynamicResourceExtension("StudioWarningBrush");
-            container.Children.Add(warnText);
+            ArcTokens.Bind(warnText, TextBlock.ForegroundProperty, ArcDesignTokenKind.Warning);
+
+            warnRow.Children.Add(warnIcon);
+            warnRow.Children.Add(warnText);
+            container.Children.Add(warnRow);
         }
 
         if (volumeProp.Overrides.Count == 0)
         {
-            container.Children.Add(new TextBlock
+            var emptyText = new TextBlock
             {
                 Text = "No volume overrides added.",
-                FontSize = 11,
-                Opacity = 0.6,
-            });
+                FontSize = 11.5,
+                Margin = new Thickness(2, 2),
+            };
+            ArcTokens.Bind(emptyText, TextBlock.ForegroundProperty, ArcDesignTokenKind.TextMuted);
+            container.Children.Add(emptyText);
         }
         else
         {
+            var overridesList = new StackPanel { Spacing = 0 };
             for (var i = 0; i < volumeProp.Overrides.Count; i++)
             {
-                container.Children.Add(BuildVolumeOverrideCard(volumeProp, volumeProp.Overrides[i]));
+                overridesList.Children.Add(BuildVolumeOverrideSection(volumeProp, volumeProp.Overrides[i], isLast: i == volumeProp.Overrides.Count - 1));
             }
+
+            var listHost = new Border
+            {
+                BorderThickness = new Thickness(1),
+                ClipToBounds = true,
+                Child = overridesList,
+            };
+            ArcTokens.Bind(listHost, Border.BackgroundProperty, ArcDesignTokenKind.SurfaceMuted);
+            ArcTokens.Bind(listHost, Border.BorderBrushProperty, ArcDesignTokenKind.BorderSubtle);
+            ArcTokens.Bind(listHost, Border.CornerRadiusProperty, ArcDesignTokenKind.RadiusControl);
+            container.Children.Add(listHost);
         }
 
         container.Children.Add(BuildAddVolumeOverrideButton(volumeProp));
         return container;
     }
 
-    private Control BuildVolumeOverrideCard(VolumeOverridesPropertyNode volumeProp, VolumeOverrideEntry entry)
+    private Control BuildVolumeOverrideSection(VolumeOverridesPropertyNode volumeProp, VolumeOverrideEntry entry, bool isLast)
     {
         var activeCount = 0;
         for (var f = 0; f < entry.Fields.Count; f++)
@@ -65,99 +89,176 @@ public sealed partial class InspectorPanelControl
             }
         }
 
-        var headerGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 4 };
-        headerGrid.Children.Add(new TextBlock
+        var chevronGlyph = new ArcGlyph
         {
-            Text = $"{entry.DisplayName} ({activeCount}/{entry.Fields.Count})",
+            Data = entry.IsExpanded ? ArcIcons.ChevronDown : ArcIcons.ChevronRight,
+            Size = 11,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        ArcTokens.Bind(chevronGlyph, ArcGlyph.ForegroundProperty, ArcDesignTokenKind.TextSecondary);
+
+        var titleText = new TextBlock
+        {
+            Text = HumanizeIdentifier(entry.DisplayName),
             FontSize = 12,
             FontWeight = FontWeight.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
-        });
-
-        var gearBtn = new Button
-        {
-            Content = EditorIcons.SETTINGS,
-            Padding = new Thickness(5, 1),
-            MinHeight = 20,
-            FontSize = 11,
+            TextTrimming = TextTrimming.CharacterEllipsis,
         };
-        if (this.TryFindResource("NerdIconFont", out var iconFontObj) && iconFontObj is FontFamily iconFont)
-        {
-            gearBtn.FontFamily = iconFont;
-        }
 
-        var menu = new ContextMenu();
-        var allItem = new MenuItem { Header = "All" };
+        var countBadge = new Badge
+        {
+            Size = BadgeSize.Small,
+            Tone = activeCount > 0 ? BadgeTone.Info : BadgeTone.Neutral,
+            Content = $"{activeCount}/{entry.Fields.Count}",
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        var titleArea = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        titleArea.Children.Add(chevronGlyph);
+        titleArea.Children.Add(titleText);
+        titleArea.Children.Add(countBadge);
+
+        var menu = new MenuSurface { Alignment = MenuAlignment.End };
+
+        var allItem = new MenuEntry { Header = "Enable All", Icon = new ArcGlyph { Data = ArcIcons.Check, Size = 13 } };
         allItem.Click += (_, _) =>
         {
             var nextBoxed = BuildAllOverriddenBoxed(entry);
             CommandHistory.Instance.Execute(new SetVolumeOverrideBoxedCommand(volumeProp, entry.SettingsType, entry.BoxedValue, nextBoxed, $"Enable All {entry.DisplayName}"));
         };
+        menu.Items.Add(allItem);
 
-        var noneItem = new MenuItem { Header = "None" };
+        var noneItem = new MenuEntry { Header = "Clear All", Icon = new ArcGlyph { Data = ArcIcons.X, Size = 13 } };
         noneItem.Click += (_, _) =>
         {
             CommandHistory.Instance.Execute(new SetVolumeOverrideBoxedCommand(volumeProp, entry.SettingsType, entry.BoxedValue, entry.Accessor.EmptyValue, $"Clear {entry.DisplayName}"));
         };
+        menu.Items.Add(noneItem);
 
-        var resetItem = new MenuItem { Header = "Reset to Defaults" };
+        var resetItem = new MenuEntry { Header = "Reset to Defaults", Icon = new ArcGlyph { Data = ArcIcons.RotateCcw, Size = 13 } };
         resetItem.Click += (_, _) =>
         {
             CommandHistory.Instance.Execute(new SetVolumeOverrideBoxedCommand(volumeProp, entry.SettingsType, entry.BoxedValue, entry.Accessor.DefaultValue, $"Reset {entry.DisplayName}"));
         };
+        menu.Items.Add(resetItem);
 
-        var removeItem = new MenuItem { Header = "Remove" };
+        var removeItem = new MenuEntry
+        {
+            Header = "Remove Override",
+            HasSeparatorBefore = true,
+            IsDestructive = true,
+            Icon = new ArcGlyph { Data = ArcIcons.Trash2, Size = 13 },
+        };
         removeItem.Click += (_, _) =>
         {
             CommandHistory.Instance.Execute(new RemoveVolumeOverrideCommand(volumeProp, entry.SettingsType));
         };
-
-        menu.Items.Add(allItem);
-        menu.Items.Add(noneItem);
-        menu.Items.Add(resetItem);
-        menu.Items.Add(new Separator());
         menu.Items.Add(removeItem);
 
-        gearBtn.Click += (_, e) =>
+        var moreBtn = new ArcButton
         {
-            e.Handled = true;
-            menu.Open(gearBtn);
+            Variant = ButtonVariant.Ghost,
+            Size = ControlSize.Small,
+            Width = 22,
+            Height = 22,
+            Padding = new Thickness(0),
+            Content = new ArcGlyph { Data = ArcIcons.Ellipsis, Size = 12, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
         };
+        DropdownMenu.SetMenu(moreBtn, menu);
+        ToolTip.SetTip(moreBtn, $"{entry.DisplayName} Actions");
 
-        Grid.SetColumn(gearBtn, 1);
-        headerGrid.Children.Add(gearBtn);
+        var headerRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 4 };
+        Grid.SetColumn(titleArea, 0);
+        Grid.SetColumn(moreBtn, 1);
+        headerRow.Children.Add(titleArea);
+        headerRow.Children.Add(moreBtn);
 
-        var fieldsStack = new StackPanel { Spacing = 4, Margin = new Thickness(2, 4) };
+        var headerBorder = new Border
+        {
+            Padding = new Thickness(8, 4, 6, 4),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Child = headerRow,
+        };
+        ArcTokens.Bind(headerBorder, Border.BackgroundProperty, ArcDesignTokenKind.Surface);
+        headerBorder.PointerEntered += (_, _) => ArcTokens.Bind(headerBorder, Border.BackgroundProperty, ArcDesignTokenKind.SurfaceRaised);
+        headerBorder.PointerExited += (_, _) => ArcTokens.Bind(headerBorder, Border.BackgroundProperty, ArcDesignTokenKind.Surface);
+
+        var fieldsStack = new StackPanel
+        {
+            Spacing = 5,
+            Margin = new Thickness(8, 6, 8, 8),
+            IsVisible = entry.IsExpanded,
+        };
         for (var f = 0; f < entry.Fields.Count; f++)
         {
-            fieldsStack.Children.Add(BuildVolumeFieldRow(volumeProp, entry, entry.Fields[f]));
+            var volField = entry.Fields[f];
+            var meta = InspectorPropertyMetadata.FromMember(volField.Field, volField.ValueType);
+            if (meta.HideInInspector)
+            {
+                continue;
+            }
+
+            if (meta.SpaceHeight > 0.0)
+            {
+                fieldsStack.Children.Add(new Border { Height = meta.SpaceHeight });
+            }
+
+            var row = BuildVolumeFieldRow(volumeProp, entry, volField, meta);
+            if (meta.ShowWhenConditions is { Count: > 0 })
+            {
+                var capturedMeta = meta;
+                var capturedEntry = entry;
+                row.IsVisible = EvaluateVolumeShowWhen(capturedEntry, capturedMeta);
+                _liveRefreshers.Add(() => row.IsVisible = EvaluateVolumeShowWhen(capturedEntry, capturedMeta));
+            }
+
+            fieldsStack.Children.Add(row);
         }
 
-        var expander = new Expander
+        headerBorder.PointerPressed += (_, e) =>
         {
-            Header = headerGrid,
-            Content = fieldsStack,
-            IsExpanded = entry.IsExpanded,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            Padding = new Thickness(4),
+            if (e.GetCurrentPoint(headerBorder).Properties.IsRightButtonPressed)
+            {
+                return;
+            }
+
+            entry.IsExpanded = !entry.IsExpanded;
+            fieldsStack.IsVisible = entry.IsExpanded;
+            chevronGlyph.Data = entry.IsExpanded ? ArcIcons.ChevronDown : ArcIcons.ChevronRight;
+            e.Handled = true;
         };
-        expander.Expanded += (_, _) => entry.IsExpanded = true;
-        expander.Collapsed += (_, _) => entry.IsExpanded = false;
-        expander[!Expander.BackgroundProperty] = new DynamicResourceExtension("StudioRecessedBrush");
-        return expander;
+
+        var stack = new StackPanel { Spacing = 0 };
+        stack.Children.Add(headerBorder);
+        stack.Children.Add(fieldsStack);
+
+        var sectionBorder = new Border
+        {
+            BorderThickness = isLast ? new Thickness(0) : new Thickness(0, 0, 0, 1),
+            Child = stack,
+        };
+        ArcTokens.Bind(sectionBorder, Border.BorderBrushProperty, ArcDesignTokenKind.BorderSubtle);
+        return sectionBorder;
     }
 
-    private Control BuildVolumeFieldRow(VolumeOverridesPropertyNode volumeProp, VolumeOverrideEntry entry, VolumeOverrideField field)
+    private Control BuildVolumeFieldRow(VolumeOverridesPropertyNode volumeProp, VolumeOverrideEntry entry, VolumeOverrideField field, InspectorPropertyMetadata meta)
     {
-        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("24,104,*"), ColumnSpacing = 4 };
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("22,38*,62*"), ColumnSpacing = 6 };
 
         if (field.IsNullable)
         {
-            var ovrCheck = new CheckBox
+            var ovrCheck = new Checkbox
             {
                 IsChecked = field.IsOverridden,
                 VerticalAlignment = VerticalAlignment.Center,
-                MinHeight = 20,
+                MinHeight = 22,
+                Height = 22,
             };
             ovrCheck.IsCheckedChanged += (_, _) =>
             {
@@ -176,18 +277,17 @@ public sealed partial class InspectorPanelControl
             row.Children.Add(ovrCheck);
         }
 
+        var rawDisplay = string.IsNullOrEmpty(meta.DisplayName) ? HumanizeIdentifier(field.DisplayName) : meta.DisplayName;
         var label = new TextBlock
         {
-            Text = field.DisplayName,
-            FontSize = 11,
-            Opacity = field.IsOverridden ? 0.95 : 0.45,
+            Text = rawDisplay,
+            FontSize = 11.5,
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
-        if (field.IsHardcut)
-        {
-            ToolTip.SetTip(label, "Hardcut parameter (no smooth blending across volume weights)");
-        }
+        ArcTokens.Bind(label, TextBlock.ForegroundProperty, field.IsOverridden ? ArcDesignTokenKind.TextSecondary : ArcDesignTokenKind.TextMuted);
+        var defaultTip = field.IsHardcut ? $"{rawDisplay}\nHardcut parameter (no smooth blending across volume weights)" : rawDisplay;
+        ToolTip.SetTip(label, string.IsNullOrEmpty(meta.Tooltip) ? defaultTip : (field.IsHardcut ? $"{meta.Tooltip}\nHardcut parameter" : meta.Tooltip));
 
         Grid.SetColumn(label, 1);
         row.Children.Add(label);
@@ -200,7 +300,7 @@ public sealed partial class InspectorPanelControl
                 Workspace = _workspace,
                 ExpectedAssetType = assetField.ExpectedAssetType,
                 SelectedGuid = assetField.AssetGuid,
-                IsReadOnly = !field.IsOverridden,
+                IsReadOnly = !field.IsOverridden || meta.IsReadOnly,
             };
             picker.AssetChanged += nextGuid =>
             {
@@ -210,6 +310,10 @@ public sealed partial class InspectorPanelControl
                 }
             };
             valueEditor = picker;
+        }
+        else if (meta.IsReadOnly)
+        {
+            valueEditor = BuildReadOnlyValueControl(() => field.ValueNode.Value ?? field.DefaultFieldValue);
         }
         else
         {
@@ -225,7 +329,8 @@ public sealed partial class InspectorPanelControl
                         CommandHistory.Instance.Execute(new ModifyVolumeFieldCommand(volumeProp, entry.SettingsType, field.Name, field.IsOverridden, oldVal, true, newVal));
                     }
                 },
-                field.ValueNode);
+                field.ValueNode,
+                metadata: meta);
         }
 
         valueEditor.IsEnabled = field.IsOverridden;
@@ -234,75 +339,120 @@ public sealed partial class InspectorPanelControl
         return row;
     }
 
+    private static bool EvaluateVolumeShowWhen(VolumeOverrideEntry entry, InspectorPropertyMetadata meta)
+    {
+        return InspectorPropertyMetadata.EvaluateShowWhen(meta.ShowWhenConditions, propName =>
+        {
+            var dep = entry.FindField(propName);
+            return dep != null ? (dep.ValueNode.Value ?? dep.DefaultFieldValue) : null;
+        });
+    }
+
     private Control BuildAddVolumeOverrideButton(VolumeOverridesPropertyNode volumeProp)
     {
-        var btn = new Button
+        var btn = new ArcButton
         {
-            Content = "Add Override",
+            Variant = ButtonVariant.Secondary,
+            Size = ControlSize.Small,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Center,
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                Children =
+                {
+                    new ArcGlyph { Data = ArcIcons.Plus, Size = 12, VerticalAlignment = VerticalAlignment.Center },
+                    new TextBlock { Text = "Add Override", FontSize = 12, VerticalAlignment = VerticalAlignment.Center },
+                },
+            },
+        };
+
+        var allVolumeTypes = VolumeTypeRegistry.DiscoverVolumeTypes();
+        var searchBox = new SearchField
+        {
+            IsLabelVisible = false,
+            Size = ControlSize.Small,
+            Placeholder = "Search volume overrides...",
+        };
+        var listBox = new ListBox
+        {
+            Width = 260,
+            MaxHeight = 280,
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+        };
+
+        void Populate(string query)
+        {
+            var items = new List<IVolumeOverrideAccessor>();
+            for (var i = 0; i < allVolumeTypes.Count; i++)
+            {
+                var accessor = allVolumeTypes[i];
+                if (volumeProp.HasOverride(accessor.SettingsType))
+                {
+                    continue;
+                }
+
+                if (string.IsNullOrWhiteSpace(query)
+                    || accessor.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase)
+                    || HumanizeIdentifier(accessor.DisplayName).Contains(query, StringComparison.OrdinalIgnoreCase)
+                    || accessor.SettingsType.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
+                {
+                    items.Add(accessor);
+                }
+            }
+
+            listBox.ItemsSource = items;
+        }
+
+        listBox.ItemTemplate = new FuncDataTemplate<IVolumeOverrideAccessor>((accessor, _) =>
+        {
+            if (accessor == null)
+            {
+                return new Border();
+            }
+
+            return new TextBlock
+            {
+                Text = HumanizeIdentifier(accessor.DisplayName),
+                FontSize = 12,
+                Margin = new Thickness(2, 1),
+            };
+        });
+
+        var container = new StackPanel { Width = 268, Spacing = 6, Margin = new Thickness(2) };
+        container.Children.Add(searchBox);
+        container.Children.Add(listBox);
+
+        var popover = new Popover
+        {
+            Placement = PopoverPlacement.Top,
+            Alignment = PopoverAlignment.Center,
+            TriggerMode = PopoverTriggerMode.Manual,
+            Content = container,
+        };
+        Popover.SetAttach(btn, popover);
+
+        searchBox.TextChanged += (_, _) => Populate(searchBox.Text?.Trim() ?? string.Empty);
+        listBox.SelectionChanged += (_, _) =>
+        {
+            if (listBox.SelectedItem is IVolumeOverrideAccessor chosen)
+            {
+                popover.IsOpen = false;
+                CommandHistory.Instance.Execute(new AddVolumeOverrideCommand(volumeProp, chosen.SettingsType));
+            }
         };
 
         btn.Click += (_, _) =>
         {
-            var allVolumeTypes = VolumeTypeRegistry.DiscoverVolumeTypes();
-            var searchBox = new TextBox { PlaceholderText = "Search volume overrides...", Margin = new Thickness(0, 0, 0, 6) };
-            var listBox = new ListBox { Width = 260, MaxHeight = 280 };
-            var flyout = new Flyout { Placement = PlacementMode.Top };
-
-            void Populate(string query)
-            {
-                var items = new List<IVolumeOverrideAccessor>();
-                for (var i = 0; i < allVolumeTypes.Count; i++)
-                {
-                    var accessor = allVolumeTypes[i];
-                    if (volumeProp.HasOverride(accessor.SettingsType))
-                    {
-                        continue;
-                    }
-
-                    if (string.IsNullOrWhiteSpace(query)
-                        || accessor.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase)
-                        || accessor.SettingsType.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
-                    {
-                        items.Add(accessor);
-                    }
-                }
-
-                listBox.ItemsSource = items;
-            }
-
-            listBox.ItemTemplate = new FuncDataTemplate<IVolumeOverrideAccessor>((accessor, _) =>
-            {
-                if (accessor == null)
-                {
-                    return new Border();
-                }
-
-                return new TextBlock
-                {
-                    Text = accessor.DisplayName,
-                    FontSize = 12,
-                };
-            });
-
+            searchBox.Text = string.Empty;
             Populate(string.Empty);
-            searchBox.TextChanged += (_, _) => Populate(searchBox.Text?.Trim() ?? string.Empty);
-            listBox.SelectionChanged += (_, _) =>
+            popover.IsOpen = !popover.IsOpen;
+            if (popover.IsOpen)
             {
-                if (listBox.SelectedItem is IVolumeOverrideAccessor chosen)
-                {
-                    flyout.Hide();
-                    CommandHistory.Instance.Execute(new AddVolumeOverrideCommand(volumeProp, chosen.SettingsType));
-                }
-            };
-
-            var container = new StackPanel { Width = 272 };
-            container.Children.Add(searchBox);
-            container.Children.Add(listBox);
-            flyout.Content = container;
-            flyout.ShowAt(btn);
-            searchBox.Focus();
+                global::Avalonia.Threading.Dispatcher.UIThread.Post(() => searchBox.Focus(), global::Avalonia.Threading.DispatcherPriority.Input);
+            }
         };
 
         return btn;

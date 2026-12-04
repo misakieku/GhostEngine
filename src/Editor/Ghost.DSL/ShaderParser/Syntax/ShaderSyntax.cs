@@ -39,11 +39,18 @@ public class PropertiesBlockSyntax
     public List<PropertyStatementSyntax> Properties { get; set; } = new();
 }
 
+public class PropertyAttributeSyntax
+{
+    public string Name { get; set; } = string.Empty;
+    public List<string> Arguments { get; set; } = new();
+}
+
 public class PropertyStatementSyntax
 {
     public string Type { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string? DefaultValue { get; set; }
+    public List<PropertyAttributeSyntax> Attributes { get; set; } = new();
 }
 
 public class PipelineBlockSyntax

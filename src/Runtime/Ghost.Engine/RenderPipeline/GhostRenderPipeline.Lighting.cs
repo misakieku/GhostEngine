@@ -306,7 +306,7 @@ internal unsafe partial class GhostRenderPipeline
         public uint directionalTransmittanceAtlasSrv;
         public uint coloredShadowCascadeCount;
         public float coloredShadowAtlasTexelSize;
-        public uint _padShadow0;
+        public uint directionalTransmittanceDepthAtlasSrv;
         public uint _padShadow1;
     }
 
@@ -362,6 +362,7 @@ internal unsafe partial class GhostRenderPipeline
         public uint shadowIndicesBufferSrv;
         public Identifier<RGTexture> directionalShadowAtlas;
         public Identifier<RGTexture> directionalTransmittanceAtlas;
+        public Identifier<RGTexture> directionalTransmittanceDepthAtlas;
         public uint directionalShadowViewsBufferSrv;
         public uint cascadeCount;
         public uint coloredShadowCascadeCount;
@@ -398,6 +399,7 @@ internal unsafe partial class GhostRenderPipeline
         var shadowIndicesBufferSrv = hasShadowMap ? shadowMap.shadowIndicesBufferSrv : RHIUtility.INVALID_BINDLESS_INDEX;
         var directionalShadowAtlas = hasShadowMap ? shadowMap.directionalShadowAtlas : Identifier<RGTexture>.Invalid;
         var directionalTransmittanceAtlas = hasShadowMap ? shadowMap.directionalTransmittanceAtlas : Identifier<RGTexture>.Invalid;
+        var directionalTransmittanceDepthAtlas = hasShadowMap ? shadowMap.directionalTransmittanceDepthAtlas : Identifier<RGTexture>.Invalid;
         var directionalShadowViewsBufferSrv = hasShadowMap ? shadowMap.directionalShadowViewsBufferSrv : RHIUtility.INVALID_BINDLESS_INDEX;
         var cascadeCount = hasShadowMap ? shadowMap.cascadeCount : 0u;
         var coloredShadowCascadeCount = hasShadowMap ? shadowMap.coloredShadowCascadeCount : 0u;
@@ -445,6 +447,10 @@ internal unsafe partial class GhostRenderPipeline
         {
             builder.UseTexture(directionalTransmittanceAtlas, AccessFlags.Read);
         }
+        if (directionalTransmittanceDepthAtlas.IsValid)
+        {
+            builder.UseTexture(directionalTransmittanceDepthAtlas, AccessFlags.Read);
+        }
         builder.UseTexture(risResolvedDiffuse, AccessFlags.Read);
         builder.UseTexture(risResolvedSpecular, AccessFlags.Read);
         builder.UseTexture(skyContext.skyboxTexture, AccessFlags.Read);
@@ -473,6 +479,7 @@ internal unsafe partial class GhostRenderPipeline
             shadowIndicesBufferSrv = shadowIndicesBufferSrv,
             directionalShadowAtlas = directionalShadowAtlas,
             directionalTransmittanceAtlas = directionalTransmittanceAtlas,
+            directionalTransmittanceDepthAtlas = directionalTransmittanceDepthAtlas,
             directionalShadowViewsBufferSrv = directionalShadowViewsBufferSrv,
             cascadeCount = cascadeCount,
             coloredShadowCascadeCount = coloredShadowCascadeCount,
@@ -509,6 +516,9 @@ internal unsafe partial class GhostRenderPipeline
                 : RHIUtility.INVALID_BINDLESS_INDEX;
             var directionalTransmittanceAtlasSrv = passData.directionalTransmittanceAtlas.IsValid
                 ? computeCtx.GetActualBindlessIndex(passData.directionalTransmittanceAtlas, BindlessAccess.ShaderResource)
+                : RHIUtility.INVALID_BINDLESS_INDEX;
+            var directionalTransmittanceDepthAtlasSrv = passData.directionalTransmittanceDepthAtlas.IsValid
+                ? computeCtx.GetActualBindlessIndex(passData.directionalTransmittanceDepthAtlas, BindlessAccess.ShaderResource)
                 : RHIUtility.INVALID_BINDLESS_INDEX;
             var tileShadingModelMaskSrv = computeCtx.GetActualBindlessIndex(passData.tileShadingModelMaskBuffer, BindlessAccess.ShaderResource);
             var skyboxSrv = computeCtx.GetActualBindlessIndex(passData.skyContext.skyboxTexture, BindlessAccess.ShaderResource);
@@ -572,6 +582,7 @@ internal unsafe partial class GhostRenderPipeline
                     directionalTransmittanceAtlasSrv = directionalTransmittanceAtlasSrv,
                     coloredShadowCascadeCount = passData.coloredShadowCascadeCount,
                     coloredShadowAtlasTexelSize = passData.coloredShadowAtlasTexelSize,
+                    directionalTransmittanceDepthAtlasSrv = directionalTransmittanceDepthAtlasSrv,
                     skyboxMipCount = passData.skyContext.skyboxMipCount,
                     skyboxTintAndIntensity = passData.skyContext.skyTintAndIntensity,
                     skyboxRotationSinCos = passData.skyContext.skyRotationSinCos,

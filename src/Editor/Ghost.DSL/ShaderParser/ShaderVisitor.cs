@@ -85,6 +85,28 @@ public class ShaderVisitor : GhostShaderParserBaseVisitor<object>
                 Name = stmt.IDENTIFIER(1).GetText(),
                 DefaultValue = stmt.propertyDefaultValue()?.GetText()
             };
+
+            foreach (var attrBlock in stmt.propertyAttributeBlock())
+            {
+                foreach (var attr in attrBlock.propertyAttribute())
+                {
+                    var attrSyntax = new PropertyAttributeSyntax
+                    {
+                        Name = attr.IDENTIFIER().GetText()
+                    };
+                    var args = attr.propertyAttributeArguments();
+                    if (args != null)
+                    {
+                        foreach (var arg in args.propertyAttributeArgument())
+                        {
+                            attrSyntax.Arguments.Add(arg.GetText());
+                        }
+                    }
+
+                    prop.Attributes.Add(attrSyntax);
+                }
+            }
+
             properties.Properties.Add(prop);
         }
 

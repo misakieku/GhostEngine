@@ -39,6 +39,7 @@ public sealed unsafe partial class GhostRenderPayload
     private UnsafeList<GizmoLineSegment> _overlayLines;
     private UnsafeList<GizmoSolidTriangle> _depthTriangles;
     private UnsafeList<GizmoSolidTriangle> _overlayTriangles;
+    private UnsafeList<uint> _selectedPickingEntityIds;
     private readonly object _gizmoLock = new();
 
     /// <summary>
@@ -51,11 +52,17 @@ public sealed unsafe partial class GhostRenderPayload
     /// </summary>
     public bool EnableEditorGrid { get; set; }
 
+    /// <summary>
+    /// True when at least one selected entity uses a transparent material on this frame.
+    /// </summary>
+    public bool HasTransparentSelection { get; set; }
+
     internal ReadOnlySpan<GizmoLineSegment> DepthLines => _depthLines.IsCreated ? _depthLines : ReadOnlySpan<GizmoLineSegment>.Empty;
     internal ReadOnlySpan<GizmoLineSegment> XRayLines => _xrayLines.IsCreated ? _xrayLines : ReadOnlySpan<GizmoLineSegment>.Empty;
     internal ReadOnlySpan<GizmoLineSegment> OverlayLines => _overlayLines.IsCreated ? _overlayLines : ReadOnlySpan<GizmoLineSegment>.Empty;
     internal ReadOnlySpan<GizmoSolidTriangle> DepthTriangles => _depthTriangles.IsCreated ? _depthTriangles : ReadOnlySpan<GizmoSolidTriangle>.Empty;
     internal ReadOnlySpan<GizmoSolidTriangle> OverlayTriangles => _overlayTriangles.IsCreated ? _overlayTriangles : ReadOnlySpan<GizmoSolidTriangle>.Empty;
+    internal ReadOnlySpan<uint> SelectedPickingEntityIds => _selectedPickingEntityIds.IsCreated ? _selectedPickingEntityIds : ReadOnlySpan<uint>.Empty;
 
     /// <summary>
     /// Enqueues a 3D editor gizmo line segment for rendering this frame.
@@ -141,10 +148,49 @@ public sealed unsafe partial class GhostRenderPayload
         }
     }
 
+    /// <summary>
+    /// Registers a selected entity's 1-based picking ID for editor silhouette highlighting on this frame.
+    /// </summary>
+    public void AddSelectedPickingEntity(uint pickingEntityId, bool isTransparent = false)
+    {
+        if (pickingEntityId == 0u)
+        {
+            return;
+        }
+
+        lock (_gizmoLock)
+        {
+            if (!_selectedPickingEntityIds.IsCreated)
+            {
+                _selectedPickingEntityIds = new UnsafeList<uint>(8, AllocationHandle.Persistent);
+            }
+
+            for (var i = 0; i < _selectedPickingEntityIds.Count; i++)
+            {
+                if (_selectedPickingEntityIds[i] == pickingEntityId)
+                {
+                    if (isTransparent)
+                    {
+                        HasTransparentSelection = true;
+                    }
+
+                    return;
+                }
+            }
+
+            _selectedPickingEntityIds.Add(pickingEntityId);
+            if (isTransparent)
+            {
+                HasTransparentSelection = true;
+            }
+        }
+    }
+
     private void ResetGizmos()
     {
         EnableGizmos = false;
         EnableEditorGrid = false;
+        HasTransparentSelection = false;
 
         lock (_gizmoLock)
         {
@@ -171,6 +217,11 @@ public sealed unsafe partial class GhostRenderPayload
             if (_overlayTriangles.IsCreated)
             {
                 _overlayTriangles.Clear();
+            }
+
+            if (_selectedPickingEntityIds.IsCreated)
+            {
+                _selectedPickingEntityIds.Clear();
             }
         }
     }
@@ -202,6 +253,11 @@ public sealed unsafe partial class GhostRenderPayload
             if (_overlayTriangles.IsCreated)
             {
                 _overlayTriangles.Dispose();
+            }
+
+            if (_selectedPickingEntityIds.IsCreated)
+            {
+                _selectedPickingEntityIds.Dispose();
             }
         }
     }

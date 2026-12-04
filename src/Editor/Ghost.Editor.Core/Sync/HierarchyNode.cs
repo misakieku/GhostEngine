@@ -130,6 +130,11 @@ public abstract class PropertyNode
     public string Name { get; }
     public string DisplayName { get; }
     public Type PropertyType { get; }
+    public FieldInfo? FieldInfo
+    {
+        get => field ??= ComponentNode?.ComponentType?.GetField(Name, BindingFlags.Public | BindingFlags.Instance);
+        internal set;
+    }
     public ComponentNode ComponentNode { get; set; }
     public object? Value { get; set; }
     public bool IsReadOnly { get; }

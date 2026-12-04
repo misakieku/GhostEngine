@@ -24,11 +24,14 @@ Solution file: `GhostEngine.slnx`
 > When running `dotnet build`, always use `-v q --nologo /clp:WarningsOnly` instead of `/clp:ErrorsOnly`. `/clp:WarningsOnly` prints **both warnings and errors** without noisy build logs, ensuring built-in and custom analyzer diagnostics (performance, memory safety such as `CA2014`, etc.) are not hidden. Add `--no-incremental` if you need to re-surface analyzer warnings on already-built targets.
 
 ```shell
-# Build entire solution showing warnings and errors (x64, Debug)
-dotnet build GhostEngine.slnx -c Debug -p:Platform=x64 -v q --nologo /clp:WarningsOnly
+# Build entire solution showing warnings and errors (x64, Debug). Use GHOST_BYPASS_EDITOR to bypass the build errors when compiling editor project without Debug_Editor configuration
+dotnet build GhostEngine.slnx -c Debug -p:DefineConstants=GHOST_BYPASS_EDITOR -p:Platform=x64 -v q --nologo
 
 # Build entire solution (Release)
-dotnet build GhostEngine.slnx -c Release -p:Platform=x64 -v q --nologo /clp:WarningsOnly
+dotnet build GhostEngine.slnx -c Release -p:DefineConstants=GHOST_BYPASS_EDITOR -p:Platform=x64 -v q --nologo
+
+#Build entire solution with Editor
+dotnet build GhostEngine.slnx -c Debug_Editor -p:Platform=x64 -v q --nologo /clp:WarningsOnly
 
 # Build a single project (use --no-incremental to re-check analyzer warnings on cached outputs)
 dotnet build src/Runtime/Ghost.Entities/Ghost.Entities.csproj -c Release -v q --nologo /clp:WarningsOnly --no-incremental
@@ -39,12 +42,12 @@ dotnet clean GhostEngine.slnx
 
 **4 build configs** (defined in `src/Directory.Build.props`):
 
-
 | Configuration | Defines                           | Use         |
 | ------------- | --------------------------------- | ----------- |
-| `Debug`       | DEBUG, TRACE, GHOST_SAFETY_CHECKS | Default dev |
-| `Release`     |                                   | Optimized   |
-
+| `Debug` | DEBUG, TRACE, GHOST_SAFETY_CHECKS | Default dev |
+| `Debug_Editor` | DEBUG;TRACE;GHOST_EDITOR;GHOST_SAFETY_CHECKS | Editor dev |
+| `Release` | | Optimized   |
+| `Release_Editor` | TRACE;GHOST_EDITOR | Optimized Editor |
 
 **Ghost.Core** also defines `MHP_ENABLE_MIMALLOC;MHP_FASTMATH` (all configs) and `MHP_ENABLE_SAFETY_CHECKS` (Debug only).
 

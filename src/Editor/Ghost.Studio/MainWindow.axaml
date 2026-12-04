@@ -1,72 +1,215 @@
-<Window xmlns="https://github.com/avaloniaui"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:dock="clr-namespace:Dock.Avalonia.Controls;assembly=Dock.Avalonia"
-        x:Class="Ghost.Studio.MainWindow"
-        Title="GhostEngine Studio"
-        Width="1600" Height="900"
-        Background="{DynamicResource StudioCanvasBrush}">
-    <DockPanel LastChildFill="True">
-        <Border DockPanel.Dock="Top"
-                Background="{DynamicResource StudioHeaderBarBrush}"
-                BorderBrush="{DynamicResource StudioBorderBrush}"
-                BorderThickness="0,0,0,1"
-                Padding="4,0">
-            <Grid ColumnDefinitions="Auto,*,Auto">
-                <Menu x:Name="_mainMenu" Grid.Column="0" Background="Transparent">
-                    <MenuItem Header="_File">
-                        <MenuItem x:Name="_newSceneMenuItem" Header="New Scene" Click="OnNewSceneClicked" />
-                        <MenuItem x:Name="_openSceneMenuItem" Header="Open Scene..." Click="OnOpenSceneClicked" />
-                        <MenuItem x:Name="_openSceneAdditiveMenuItem" Header="Open Scene Additive..." Click="OnOpenSceneAdditiveClicked" />
-                        <MenuItem x:Name="_saveSceneMenuItem" Header="Save Scene" InputGesture="Ctrl+S" Click="OnSaveSceneClicked" />
-                        <MenuItem x:Name="_saveSceneAsMenuItem" Header="Save Scene As..." Click="OnSaveSceneAsClicked" />
-                        <Separator />
-                        <MenuItem Header="New Project..." Click="OnNewProjectClicked" />
-                        <MenuItem Header="Open Project..." Click="OnOpenProjectClicked" />
-                        <MenuItem x:Name="_saveProjectMenuItem" Header="Save Project" InputGesture="Ctrl+Shift+S" Click="OnSaveProjectClicked" />
-                        <Separator />
-                        <MenuItem Header="Reset Default Layout" Click="OnResetLayoutClicked" />
-                        <Separator />
-                        <MenuItem Header="Exit" InputGesture="Alt+F4" Click="OnExitClicked" />
-                    </MenuItem>
-                    <MenuItem x:Name="_editMenu" Header="_Edit" SubmenuOpened="OnEditMenuOpened">
-                        <MenuItem x:Name="_undoMenuItem" Header="Undo" InputGesture="Ctrl+Z" Click="OnUndoClicked" />
-                        <MenuItem x:Name="_redoMenuItem" Header="Redo" InputGesture="Ctrl+Y" Click="OnRedoClicked" />
-                        <Separator />
-                        <MenuItem x:Name="_duplicateMenuItem" Header="Duplicate" InputGesture="Ctrl+D" Click="OnDuplicateClicked" />
-                        <MenuItem x:Name="_renameMenuItem" Header="Rename" InputGesture="F2" Click="OnRenameClicked" />
-                        <MenuItem x:Name="_deleteMenuItem" Header="Delete" InputGesture="Delete" Click="OnDeleteClicked" />
-                    </MenuItem>
-                    <MenuItem x:Name="_entityMenu" Header="E_ntity" SubmenuOpened="OnEntityMenuOpened" />
-                    <MenuItem Header="_View">
-                        <MenuItem Header="Theme">
-                            <MenuItem x:Name="_darkThemeItem" Header="Dark (Unity Default)" Click="OnDarkThemeClicked" />
-                            <MenuItem x:Name="_lightThemeItem" Header="Light" Click="OnLightThemeClicked" />
-                        </MenuItem>
-                    </MenuItem>
-                    <MenuItem Header="_Window">
-                        <MenuItem Header="Scene" Click="OnFocusSceneClicked" />
-                        <MenuItem Header="Hierarchy" Click="OnToggleHierarchyClicked" />
-                        <MenuItem Header="Inspector" Click="OnToggleInspectorClicked" />
-                        <MenuItem Header="Project" Click="OnToggleProjectClicked" />
-                        <MenuItem Header="Console" Click="OnToggleConsoleClicked" />
-                        <Separator />
-                        <MenuItem Header="Reset Default Layout" Click="OnResetLayoutClicked" />
-                    </MenuItem>
-                </Menu>
+<arc:ArcWindow
+    x:Class="Ghost.Studio.MainWindow"
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:arc="https://github.com/AIDotNet/TKCode.Arc"
+    Title="GhostEngine Studio"
+    Width="1600"
+    Height="900"
+    Background="{arc:ArcDesignTokenResource Background}">
+    <arc:ArcWindow.TitleBar>
+        <arc:TitleBar x:Name="_titleBar" Height="35">
+            <arc:TitleBar.LeftContent>
+                <StackPanel
+                    x:Name="_mainMenu"
+                    VerticalAlignment="Center"
+                    Orientation="Horizontal"
+                    Spacing="2">
+                    <arc:Button
+                        x:Name="_fileMenuButton"
+                        Content="File"
+                        Size="Small"
+                        Variant="Ghost">
+                        <arc:DropdownMenu.Menu>
+                            <arc:MenuSurface
+                                x:Name="_fileMenuSurface"
+                                Alignment="Start"
+                                AnchorGap="4"
+                                Opened="OnFileMenuOpened">
+                                <arc:MenuEntry Click="OnNewSceneClicked" Header="New Scene" />
+                                <arc:MenuEntry Click="OnOpenSceneClicked" Header="Open Scene..." />
+                                <arc:MenuEntry Click="OnOpenSceneAdditiveClicked" Header="Open Scene Additive..." />
+                                <arc:MenuEntry
+                                    Click="OnSaveSceneClicked"
+                                    Header="Save Scene"
+                                    InputGestureText="Ctrl+S" />
+                                <arc:MenuEntry Click="OnSaveSceneAsClicked" Header="Save Scene As..." />
+                                <arc:MenuEntry
+                                    Click="OnNewProjectClicked"
+                                    HasSeparatorBefore="True"
+                                    Header="New Project..." />
+                                <arc:MenuEntry Click="OnOpenProjectClicked" Header="Open Project..." />
+                                <arc:MenuEntry
+                                    x:Name="_saveProjectMenuItem"
+                                    Click="OnSaveProjectClicked"
+                                    Header="Save Project"
+                                    InputGestureText="Ctrl+Shift+S" />
+                                <arc:MenuEntry
+                                    Click="OnResetLayoutClicked"
+                                    HasSeparatorBefore="True"
+                                    Header="Reset Default Layout" />
+                                <arc:MenuEntry
+                                    Click="OnExitClicked"
+                                    HasSeparatorBefore="True"
+                                    Header="Exit"
+                                    InputGestureText="Alt+F4" />
+                            </arc:MenuSurface>
+                        </arc:DropdownMenu.Menu>
+                    </arc:Button>
 
-                <StackPanel Grid.Column="1" HorizontalAlignment="Center" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                    <Button x:Name="_playButton" Content="▶ Play" Padding="10,2" ToolTip.Tip="Build and Play (F5)" Click="OnPlayClicked" />
-                    <Button x:Name="_stopButton" Content="■ Stop" Padding="10,2" ToolTip.Tip="Stop Play Mode (Shift+F5)" IsEnabled="False" Click="OnStopClicked" />
-                    <TextBlock x:Name="_playStatusText" FontSize="11" Foreground="{DynamicResource StudioTextSecondaryBrush}" VerticalAlignment="Center" IsVisible="False" />
+                    <arc:Button
+                        x:Name="_editMenuButton"
+                        Content="Edit"
+                        Size="Small"
+                        Variant="Ghost">
+                        <arc:DropdownMenu.Menu>
+                            <arc:MenuSurface
+                                x:Name="_editMenuSurface"
+                                Alignment="Start"
+                                AnchorGap="4"
+                                Opened="OnEditMenuOpened">
+                                <arc:MenuEntry
+                                    x:Name="_undoMenuItem"
+                                    Click="OnUndoClicked"
+                                    Header="Undo"
+                                    InputGestureText="Ctrl+Z" />
+                                <arc:MenuEntry
+                                    x:Name="_redoMenuItem"
+                                    Click="OnRedoClicked"
+                                    Header="Redo"
+                                    InputGestureText="Ctrl+Y" />
+                                <arc:MenuEntry
+                                    x:Name="_duplicateMenuItem"
+                                    Click="OnDuplicateClicked"
+                                    HasSeparatorBefore="True"
+                                    Header="Duplicate"
+                                    InputGestureText="Ctrl+D" />
+                                <arc:MenuEntry
+                                    x:Name="_renameMenuItem"
+                                    Click="OnRenameClicked"
+                                    Header="Rename"
+                                    InputGestureText="F2" />
+                                <arc:MenuEntry
+                                    x:Name="_deleteMenuItem"
+                                    Click="OnDeleteClicked"
+                                    Header="Delete"
+                                    InputGestureText="Delete" />
+                            </arc:MenuSurface>
+                        </arc:DropdownMenu.Menu>
+                    </arc:Button>
+
+                    <arc:Button
+                        x:Name="_entityMenuButton"
+                        Content="Entity"
+                        Size="Small"
+                        Variant="Ghost">
+                        <arc:DropdownMenu.Menu>
+                            <arc:MenuSurface
+                                x:Name="_entityMenuSurface"
+                                Alignment="Start"
+                                AnchorGap="4"
+                                Opened="OnEntityMenuOpened" />
+                        </arc:DropdownMenu.Menu>
+                    </arc:Button>
+
+                    <arc:Button
+                        Content="View"
+                        Size="Small"
+                        Variant="Ghost">
+                        <arc:DropdownMenu.Menu>
+                            <arc:MenuSurface Alignment="Start" AnchorGap="4">
+                                <arc:MenuEntry Header="Theme">
+                                    <arc:MenuEntry
+                                        x:Name="_darkThemeItem"
+                                        Click="OnDarkThemeClicked"
+                                        Header="Dark" />
+                                    <arc:MenuEntry
+                                        x:Name="_lightThemeItem"
+                                        Click="OnLightThemeClicked"
+                                        Header="Light" />
+                                </arc:MenuEntry>
+                            </arc:MenuSurface>
+                        </arc:DropdownMenu.Menu>
+                    </arc:Button>
+
+                    <arc:Button
+                        Content="Window"
+                        Size="Small"
+                        Variant="Ghost">
+                        <arc:DropdownMenu.Menu>
+                            <arc:MenuSurface
+                                x:Name="_windowMenuSurface"
+                                Alignment="Start"
+                                AnchorGap="4"
+                                Opened="OnWindowMenuOpened">
+                                <arc:MenuEntry Click="OnFocusSceneClicked" Header="Scene" />
+                                <arc:MenuEntry Click="OnToggleHierarchyClicked" Header="Hierarchy" />
+                                <arc:MenuEntry Click="OnToggleInspectorClicked" Header="Inspector" />
+                                <arc:MenuEntry Click="OnToggleProjectClicked" Header="Project" />
+                                <arc:MenuEntry Click="OnToggleConsoleClicked" Header="Console" />
+                                <arc:MenuEntry
+                                    x:Name="_layoutsMenuItem"
+                                    HasSeparatorBefore="True"
+                                    Header="Layouts" />
+                                <arc:MenuEntry
+                                    Click="OnResetLayoutClicked"
+                                    HasSeparatorBefore="True"
+                                    Header="Reset Default Layout" />
+                            </arc:MenuSurface>
+                        </arc:DropdownMenu.Menu>
+                    </arc:Button>
                 </StackPanel>
+            </arc:TitleBar.LeftContent>
 
-                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" Margin="0,0,8,0">
-                    <TextBlock x:Name="ProjectNameText" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource StudioTextPrimaryBrush}" VerticalAlignment="Center" />
-                    <TextBlock x:Name="InteropStatusText" FontSize="11" Foreground="{DynamicResource StudioTextSecondaryBrush}" VerticalAlignment="Center" />
+            <arc:TitleBar.CenterContent>
+                <StackPanel
+                    MaxWidth="420"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Orientation="Horizontal"
+                    Spacing="6">
+                    <arc:Button
+                        x:Name="_playButton"
+                        Click="OnPlayClicked"
+                        Content="▶ Play"
+                        Size="Small"
+                        ToolTip.Tip="Build and Play (F5)"
+                        Variant="Primary" />
+                    <arc:Button
+                        x:Name="_stopButton"
+                        Click="OnStopClicked"
+                        Content="■ Stop"
+                        IsEnabled="False"
+                        Size="Small"
+                        ToolTip.Tip="Stop Play Mode (Shift+F5)"
+                        Variant="Secondary" />
+                    <TextBlock
+                        x:Name="_playStatusText"
+                        VerticalAlignment="Center"
+                        FontSize="11"
+                        Foreground="{arc:ArcDesignTokenResource TextSecondary}"
+                        IsVisible="False" />
                 </StackPanel>
-            </Grid>
-        </Border>
+            </arc:TitleBar.CenterContent>
 
-        <dock:DockControl x:Name="_dockControl" />
-    </DockPanel>
-</Window>
+            <arc:TitleBar.RightContent>
+                <StackPanel
+                    Margin="0,0,8,0"
+                    VerticalAlignment="Center"
+                    Orientation="Horizontal"
+                    Spacing="10">
+                    <TextBlock
+                        x:Name="ProjectNameText"
+                        VerticalAlignment="Center"
+                        FontSize="12"
+                        FontWeight="SemiBold"
+                        Foreground="{arc:ArcDesignTokenResource Foreground}" />
+                </StackPanel>
+            </arc:TitleBar.RightContent>
+        </arc:TitleBar>
+    </arc:ArcWindow.TitleBar>
+
+    <Border Background="{arc:ArcDesignTokenResource Background}">
+        <arc:DockLayout x:Name="_dockLayout" CornerRadius="{arc:ArcDesignTokenResource RadiusPanel}" />
+    </Border>
+</arc:ArcWindow>

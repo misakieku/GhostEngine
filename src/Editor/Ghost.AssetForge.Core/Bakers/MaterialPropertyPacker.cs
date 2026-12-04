@@ -4,6 +4,7 @@ using Ghost.DSL.ShaderCompiler.Templates;
 using Misaki.HighPerformance.Mathematics;
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Reflection;
 using System.Text.Json;
 
 namespace Ghost.AssetForge.Core.Bakers;
@@ -12,29 +13,6 @@ public static partial class MaterialPropertyPacker
 {
     public static readonly Guid STANDARD_LIT_SHADER_GUID = Guid.Parse("dea05727-fa9e-41ac-b039-f2c0411a0e04");
     public const StaticSamplerType DEFAULT_SAMPLER_TYPE = StaticSamplerType.TrilinearRepeat;
-
-    private const string STANDARD_LIT_SOURCE = """
-shader "Ghost/StandardLit" : "Lit"
-{
-    properties
-    {
-        float3 baseColor = float3(0.73, 0.73, 0.73);
-        Texture2D baseColorMap;
-        Texture2D normalMap;
-        Texture2D ormMap;
-        Sampler baseColorMap_sampler;
-        Sampler normalMap_sampler;
-        Sampler ormMap_sampler;
-        float roughness = 0.5;
-        float metallic;
-        float3 emissionColor;
-        Texture2D emissionMap;
-        Sampler emissionMap_sampler;
-        float opacity = 1.0;
-        float3 transmittanceColor = float3(1.0, 1.0, 1.0);
-    }
-}
-""";
 
     private static readonly ConcurrentDictionary<Guid, GraphicsShaderSemantics> s_semanticsCache = new();
 
@@ -50,17 +28,10 @@ shader "Ghost/StandardLit" : "Lit"
             return cached;
         }
 
-        var sourceCode = FindShaderSourceCode(shaderGuid, assetDirectories);
+        var sourceCode = FindShaderSourceCode(shaderGuid, assetDirectories) ?? FindEmbeddedShaderSourceCode(shaderGuid);
         if (string.IsNullOrEmpty(sourceCode))
         {
-            if (shaderGuid == STANDARD_LIT_SHADER_GUID)
-            {
-                sourceCode = STANDARD_LIT_SOURCE;
-            }
-            else
-            {
-                return null;
-            }
+            return null;
         }
 
         var syntaxRes = DSLShaderCompiler.ParseGraphicsShaderSyntax(sourceCode);
@@ -118,6 +89,50 @@ shader "Ghost/StandardLit" : "Lit"
         return null;
     }
 
+    private static string? FindEmbeddedShaderSourceCode(Guid shaderGuid)
+    {
+        var assembly = typeof(MaterialPropertyPacker).Assembly;
+        var resourceNames = assembly.GetManifestResourceNames();
+        for (var i = 0; i < resourceNames.Length; i++)
+        {
+            var metaResource = resourceNames[i];
+            if (!metaResource.EndsWith(".gshdr.meta", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            try
+            {
+                using var metaStream = assembly.GetManifestResourceStream(metaResource);
+                if (metaStream == null)
+                {
+                    continue;
+                }
+
+                using var doc = JsonDocument.Parse(metaStream);
+                if (!doc.RootElement.TryGetProperty("Id", out var idProp) || idProp.GetGuid() != shaderGuid)
+                {
+                    continue;
+                }
+
+                var shaderResource = metaResource[..^5];
+                using var shaderStream = assembly.GetManifestResourceStream(shaderResource);
+                if (shaderStream == null)
+                {
+                    return null;
+                }
+
+                using var reader = new StreamReader(shaderStream);
+                return reader.ReadToEnd();
+            }
+            catch
+            {
+            }
+        }
+
+        return null;
+    }
+
     public static List<PropertySemantic> CollectAllProperties(GraphicsShaderSemantics semantics)
     {
         var isTemplateShader = !string.IsNullOrEmpty(semantics.templateName);
@@ -130,12 +145,25 @@ shader "Ghost/StandardLit" : "Lit"
             {
                 if (seenProperties.Add(prop.name))
                 {
-                    allProperties.Add(new PropertySemantic
+                    var propSem = new PropertySemantic
                     {
                         type = prop.type,
                         name = prop.name,
                         defaultValue = prop.defaultValue
-                    });
+                    };
+                    if (prop.attributes != null)
+                    {
+                        foreach (var attr in prop.attributes)
+                        {
+                            propSem.attributes.Add(new PropertyAttributeSemantic
+                            {
+                                name = attr.name,
+                                arguments = new List<string>(attr.arguments)
+                            });
+                        }
+                    }
+
+                    allProperties.Add(propSem);
                 }
             }
         }

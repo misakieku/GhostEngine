@@ -196,16 +196,12 @@ void PSMain(ShadowPixelInput input)
     if (targetVariantIndex > 0u)
     {
         ByteAddressBuffer matBuf = GET_BUFFER(g_FrameData.materialBuffer);
-        uint alphaClip = matBuf.Load(input.materialBufferIndex + 16u);
-        if (alphaClip != 0u)
+        float alphaClipThreshold = asfloat(matBuf.Load(input.materialBufferIndex + 20u));
+        ALPHA_STRATEGY strategy = ALPHA_STRATEGY::Create();
+        float coverage = strategy.GetAlphaCoverage(input.materialBufferIndex, input.uv);
+        if (coverage < alphaClipThreshold)
         {
-            float alphaClipThreshold = asfloat(matBuf.Load(input.materialBufferIndex + 20u));
-            ALPHA_STRATEGY strategy = ALPHA_STRATEGY::Create();
-            float coverage = strategy.GetAlphaCoverage(input.materialBufferIndex, input.uv);
-            if (coverage < alphaClipThreshold)
-            {
-                return;
-            }
+            return;
         }
     }
 

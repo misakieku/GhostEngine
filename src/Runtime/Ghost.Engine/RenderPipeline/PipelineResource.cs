@@ -136,6 +136,9 @@ internal partial class LightingPipelineResource : IPipelineResource
     [ResolveAsset("EngineResources/Shaders/Lighting/GenerateShadowOccluders")]
     public Handle<ComputeShader> generateShadowOccludersShader;
 
+    [ResolveAsset("EngineResources/Shaders/Lighting/GenerateTransparentShadowOccluders")]
+    public Handle<ComputeShader> generateTransparentShadowOccludersShader;
+
     [ResolveAsset("EngineResources/Shaders/Lighting/BuildShadowOccluderHZB")]
     public Handle<ComputeShader> buildShadowOccluderHZBShader;
 
@@ -245,5 +248,8 @@ internal partial class EditorGizmoPipelineResource : IPipelineResource
 
     [ResolveAsset("EngineResources/Shaders/Editor/EditorGizmoSolid")]
     public Handle<Shader> solidShader;
+
+    [ResolveAsset("EngineResources/Shaders/Editor/EditorSelectionOutline")]
+    public Handle<Shader> selectionOutlineShader;
 }
 #endif

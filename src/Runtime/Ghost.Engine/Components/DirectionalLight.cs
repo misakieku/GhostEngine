@@ -1,3 +1,4 @@
+using Ghost.Core;
 using Ghost.Entities;
 using Misaki.HighPerformance.Mathematics;
 using System.Runtime.InteropServices;
@@ -13,16 +14,19 @@ public struct DirectionalLight : IComponentData
     /// <summary>
     /// Linear RGB light color.
     /// </summary>
+    [Color]
     public float3 color;
 
     /// <summary>
     /// Illuminance in Lux (lm/m^2). Default sun daylight is ~100,000 lx.
     /// </summary>
+    [Min(0.0)]
     public float intensity;
 
     /// <summary>
     /// Sun disk angular diameter in radians (e.g., ~0.53° for Sun ≈ 0.00925 rad).
     /// </summary>
+    [Min(0.0)]
     public float sunDiskAngularDiameter;
 
     /// <summary>

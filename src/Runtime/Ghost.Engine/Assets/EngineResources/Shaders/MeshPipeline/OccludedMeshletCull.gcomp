@@ -58,7 +58,7 @@ compute "Internal/OccludedMeshletCull"
                 uint packedMaterial = LoadMaterialBindlessIndex(g_FrameData.paletteOffsetBuffer, g_FrameData.materialIndexBuffer, instance.materialPaletteIndex, localMaterialIndex);
                 variantIndex = UnpackMaterialVariantIndex(packedMaterial);
                 uint surfaceType = UnpackMaterialSurfaceType(packedMaterial);
-                cullBin = (surfaceType == MATERIAL_SURFACE_ALPHA_CLIP) ? (variantIndex + 1u) : 0u;
+                cullBin = (surfaceType == MATERIAL_SURFACE_ALPHA_CLIP) ? (64u + variantIndex) : 0u;
 
                 if (surfaceType != MATERIAL_SURFACE_TRANSPARENT)
                 {

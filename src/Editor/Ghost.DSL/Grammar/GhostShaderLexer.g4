@@ -23,6 +23,7 @@ SEMICOLON: ';';
 COMMA: ',';
 EQUALS: '=';
 COLON: ':';
+MINUS: '-';
 
 // Literals
 STRING_LITERAL: '"' (~["\r\n] | '\\' .)* '"';

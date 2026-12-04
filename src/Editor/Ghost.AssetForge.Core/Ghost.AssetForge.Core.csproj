@@ -13,4 +13,9 @@
     <ProjectReference Include="..\Ghost.DSL\Ghost.DSL.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\Runtime\Ghost.Engine\Assets\EngineResources\Shaders\Material\**\*.gshdr" />
+    <EmbeddedResource Include="..\..\Runtime\Ghost.Engine\Assets\EngineResources\Shaders\Material\**\*.gshdr.meta" />
+  </ItemGroup>
+
 </Project>

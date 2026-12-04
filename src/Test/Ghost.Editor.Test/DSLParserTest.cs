@@ -1,4 +1,7 @@
+using Ghost.Core;
 using Ghost.DSL.ShaderCompiler;
+using Ghost.Engine.ShaderProperties;
+using System.Reflection;
 
 namespace Ghost.Editor.Test;
 
@@ -399,5 +402,85 @@ compute ""Custom/ComputeKeywordsTest""
         CollectionAssert.AreEqual(new[] { "_CULL_FRUSTUM", "_CULL_HZB" }, descriptor.KeywordGroups[0].Keywords);
         Assert.AreEqual("_INDIRECT_DISPATCH", descriptor.KeywordGroups[1].Name);
         CollectionAssert.AreEqual(new[] { "_INDIRECT_DISPATCH" }, descriptor.KeywordGroups[1].Keywords);
+    }
+
+    [TestMethod]
+    public void TestParsePropertyAttributes_AndGeneratedStructAttributes()
+    {
+        var shaderSource = @"
+shader ""Custom/AttributeTest"" : ""Lit""
+{
+    properties
+    {
+        [Color]
+        [Tooltip(""Surface tint; RGB"")]
+        float3 albedo = float3(1.0, 0.5, 0.25);
+
+        [HDRColor, InspectorGroup(""Lighting"")]
+        float4 glow;
+
+        [Slider(-1.0, 2.0)]
+        float bias = -0.5;
+
+        [ShowWhen(alphaClip, true)]
+        [Min(0.0)]
+        float cutoff = 0.25;
+    }
+
+    strategy ""DEFERREDTEXTURING_STRATEGY"" ""AttrDeferredTexturing""
+    {
+        struct AttrDeferredTexturing
+        {
+            static AttrDeferredTexturing Create() { return (AttrDeferredTexturing)0; }
+            SurfaceData GetSurfaceData(MaterialContext ctx, MaterialProperties props) { return (SurfaceData)0; }
+        };
+    }
+}
+";
+
+        var syntaxResult = DSLShaderCompiler.ParseGraphicsShaderSyntax(shaderSource);
+        Assert.IsTrue(syntaxResult.IsSuccess, $"Failed to parse syntax: {syntaxResult.Message}");
+
+        var semanticsResult = DSLShaderCompiler.GetShaderSemantics(syntaxResult.Value);
+        Assert.IsTrue(semanticsResult.IsSuccess, $"Failed to get semantics: {semanticsResult.Message}");
+
+        var props = semanticsResult.Value.properties;
+        Assert.HasCount(4, props);
+
+        Assert.AreEqual("Color", props[0].attributes[0].name);
+        Assert.AreEqual("Tooltip", props[0].attributes[1].name);
+        Assert.AreEqual("\"Surface tint; RGB\"", props[0].attributes[1].arguments[0]);
+
+        Assert.HasCount(2, props[1].attributes);
+        Assert.AreEqual("HDRColor", props[1].attributes[0].name);
+        Assert.AreEqual("InspectorGroup", props[1].attributes[1].name);
+
+        Assert.AreEqual("Slider", props[2].attributes[0].name);
+        Assert.AreEqual("-1.0", props[2].attributes[0].arguments[0]);
+        Assert.AreEqual("2.0", props[2].attributes[0].arguments[1]);
+        Assert.AreEqual("-0.5", props[2].defaultValue);
+
+        // Verify generated C# struct retains HLSL type and receives emitted Ghost.Core attributes
+        var genType = typeof(GhostStandardLitShaderProperties);
+        var baseColorField = genType.GetField("baseColor");
+        Assert.IsNotNull(baseColorField);
+        Assert.IsNotNull(baseColorField.GetCustomAttribute<ColorAttribute>());
+
+        var emissionField = genType.GetField("emissionColor");
+        Assert.IsNotNull(emissionField);
+        Assert.IsNotNull(emissionField.GetCustomAttribute<HDRColorAttribute>());
+
+        var roughnessField = genType.GetField("roughness");
+        Assert.IsNotNull(roughnessField);
+        var slider = roughnessField.GetCustomAttribute<SliderAttribute>();
+        Assert.IsNotNull(slider);
+        Assert.AreEqual(0.0, slider.Min);
+        Assert.AreEqual(1.0, slider.Max);
+
+        var surfaceTypeField = genType.GetField("surfaceType");
+        Assert.IsNotNull(surfaceTypeField);
+        var enumOpts = surfaceTypeField.GetCustomAttribute<EnumOptionsAttribute>();
+        Assert.IsNotNull(enumOpts);
+        Assert.HasCount(3, enumOpts.Options);
     }
 }

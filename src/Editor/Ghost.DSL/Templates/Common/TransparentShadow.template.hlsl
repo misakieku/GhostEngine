@@ -253,6 +253,17 @@ float4 PSMain(TransparentShadowPixelInput input, bool isFrontFace : SV_IsFrontFa
         discard;
     }
 
+    if (IS_VALID_TEXTURE(g_Properties.directionalTransmittanceDepthUav))
+    {
+        uint2 halfPx = (uint2)input.position.xy;
+        uint depthInt = asuint(saturate(input.position.z));
+        RWTexture2D<uint> transDepthUav = GET_TEXTURE2D(g_Properties.directionalTransmittanceDepthUav);
+        if (depthInt > transDepthUav[halfPx])
+        {
+            InterlockedMax(transDepthUav[halfPx], depthInt);
+        }
+    }
+
     float3 alphaRGB = (input.chromatic == 0u)
         ? float3(tData.opacity, tData.opacity, tData.opacity)
         : saturate(tData.opacity * (1.0f - saturate(tData.transmittanceColor)));

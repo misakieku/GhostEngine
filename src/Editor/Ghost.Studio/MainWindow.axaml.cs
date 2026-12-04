@@ -4,7 +4,6 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Styling;
 using Avalonia.Threading;
-using Dock.Model.Controls;
 using Ghost.AssetForge.Core.Models;
 using Ghost.AssetForge.Core.Services;
 using Ghost.Core;
@@ -25,10 +24,12 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using TKCode.Arc;
+using ArcMenuEntry = TKCode.Arc.MenuEntry;
 
 namespace Ghost.Studio;
 
-public partial class MainWindow : Window
+public partial class MainWindow : ArcWindow
 {
     private readonly ProjectService _projectService;
     private readonly StudioLaunchOptions _launchOptions;
@@ -41,12 +42,14 @@ public partial class MainWindow : Window
     private readonly StudioDockFactory _dockFactory;
     private readonly PlayModeService _playModeService = new PlayModeService();
 
-    private IRootDock? _layout;
     private EditorEngineHost? _host;
     private DispatcherTimer? _smokeTimer;
+    private string? _loadedProjectRootPath;
     private bool _isStartingPlayMode;
     private bool _shutdownStarted;
     private bool _shutdownCompleted;
+
+    private bool IsSmokeRun => _launchOptions.SmokeFrames.HasValue && _launchOptions.SmokeFrames.Value > 0;
 
     public MainWindow()
         : this(null!, new StudioLaunchOptions())
@@ -78,8 +81,13 @@ public partial class MainWindow : Window
             [StudioDockFactory.CONSOLE_ID] = _consolePanel,
         };
 
-        _dockFactory = new StudioDockFactory(views);
+        _dockFactory = new StudioDockFactory(views, _dockLayout);
+        _loadedProjectRootPath = _projectService.CurrentProject?.RootPath;
         ResetDefaultLayout();
+        if (!IsSmokeRun)
+        {
+            StudioLayoutService.TryLoadProjectLayout(_loadedProjectRootPath, _dockLayout, _dockFactory);
+        }
 
         _viewport.InteropReady += HandleInteropReady;
         _viewport.FrameTicked += () => _workspace.NotifySyncTick();
@@ -94,6 +102,9 @@ public partial class MainWindow : Window
         _projectService.OnProjectLoaded += HandleProjectLoaded;
         _playModeService.StateChanged += HandlePlayModeStateChanged;
         _playModeService.GameLogReceived += HandleGameLogReceived;
+        _fileMenuButton.AddHandler(PointerPressedEvent, (_, _) => RefreshFileMenuState(), RoutingStrategies.Tunnel);
+        _editMenuButton.AddHandler(PointerPressedEvent, (_, _) => RefreshEditMenuState(), RoutingStrategies.Tunnel);
+        _entityMenuButton.AddHandler(PointerPressedEvent, (_, _) => RefreshEntityMenuItems(), RoutingStrategies.Tunnel);
         AddHandler(KeyDownEvent, HandleGlobalKeyDown, RoutingStrategies.Tunnel);
 
         UpdateWindowTitle();
@@ -119,11 +130,7 @@ public partial class MainWindow : Window
         _workspace.OpenSceneAsync = HandleOpenSceneAsync;
         _workspace.PingAssetInProject = path =>
         {
-            if (_layout != null)
-            {
-                _dockFactory.FocusDockable(_layout, StudioDockFactory.PROJECT_ID);
-            }
-
+            _dockFactory.FocusDockable(StudioDockFactory.PROJECT_ID);
             _projectPanel.SelectAndRevealAsset(path);
         };
         _workspace.OpenAssetInEditor = path =>
@@ -134,18 +141,18 @@ public partial class MainWindow : Window
                 return;
             }
 
-            if (path.EndsWith(".gmat", StringComparison.OrdinalIgnoreCase) && _layout != null)
+            if (path.EndsWith(".gmat", StringComparison.OrdinalIgnoreCase))
             {
                 var fullPath = Path.GetFullPath(path);
                 var docId = $"AssetDoc:{fullPath.ToLowerInvariant()}";
-                if (!_dockFactory.IsDockableOpen(_layout, docId))
+                if (!_dockFactory.IsDockableOpen(docId))
                 {
                     var editor = new MaterialEditorControl(fullPath, _workspace);
-                    _dockFactory.OpenOrFocusDocument(_layout, docId, editor.DisplayTitle, editor);
+                    _dockFactory.OpenOrFocusDocument(docId, editor.DisplayTitle, editor);
                 }
                 else
                 {
-                    _dockFactory.FocusDockable(_layout, docId);
+                    _dockFactory.FocusDockable(docId);
                 }
 
                 return;
@@ -155,16 +162,16 @@ public partial class MainWindow : Window
         };
         _workspace.OpenImportSettings = path =>
         {
-            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path) || _layout == null)
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
             {
                 return;
             }
 
             var fullPath = Path.GetFullPath(path);
             var docId = $"ImportSettings:{fullPath.ToLowerInvariant()}";
-            if (_dockFactory.IsDockableOpen(_layout, docId))
+            if (_dockFactory.IsDockableOpen(docId))
             {
-                _dockFactory.FocusDockable(_layout, docId);
+                _dockFactory.FocusDockable(docId);
                 return;
             }
 
@@ -175,7 +182,7 @@ public partial class MainWindow : Window
                 return;
             }
 
-            _dockFactory.OpenOrFocusDocument(_layout, docId, control.DisplayTitle, control);
+            _dockFactory.OpenOrFocusDocument(docId, control.DisplayTitle, control);
         };
         _workspace.RequestReimportAsset = path =>
         {
@@ -205,9 +212,7 @@ public partial class MainWindow : Window
 
     private void ResetDefaultLayout()
     {
-        _layout = _dockFactory.CreateLayout();
-        _dockControl.Factory = _dockFactory;
-        _dockControl.Layout = _layout;
+        _dockFactory.CreateLayout();
     }
 
     private void UpdateWindowTitle()
@@ -232,12 +237,6 @@ public partial class MainWindow : Window
 
             _workspace.SetHost(_host);
             _viewport.AttachHost(_host);
-#if GHOST_EDITOR
-            InteropStatusText.Text = $"{_viewport.InteropStatusSummary} | LUID 0x{_host.AdapterLuid:X16}";
-#else
-            InteropStatusText.Text = $"WARNING: Built without GHOST_EDITOR (use Debug_Editor / Release_Editor) | {_viewport.InteropStatusSummary}";
-            Logger.Warning("Ghost.Studio was built without GHOST_EDITOR. Switch configuration to Debug_Editor or Release_Editor to enable gizmos, picking, and prefab component inspection.");
-#endif
 
             if (_launchOptions.SmokeFrames.HasValue && _launchOptions.SmokeFrames > 0)
             {
@@ -269,9 +268,18 @@ public partial class MainWindow : Window
     {
         Dispatcher.UIThread.Post(() =>
         {
-            if (_layout != null)
+            var nextProjectRoot = _projectService.CurrentProject?.RootPath;
+            if (!IsSmokeRun && !string.IsNullOrEmpty(_loadedProjectRootPath) && !string.Equals(_loadedProjectRootPath, nextProjectRoot, StringComparison.OrdinalIgnoreCase))
             {
-                _dockFactory.CloseAllAssetDocuments(_layout);
+                StudioLayoutService.SaveProjectLayout(_loadedProjectRootPath, _dockLayout);
+            }
+
+            _dockFactory.CloseAllAssetDocuments();
+            _loadedProjectRootPath = nextProjectRoot;
+            ResetDefaultLayout();
+            if (!IsSmokeRun)
+            {
+                StudioLayoutService.TryLoadProjectLayout(_loadedProjectRootPath, _dockLayout, _dockFactory);
             }
 
             UpdateWindowTitle();
@@ -347,16 +355,13 @@ public partial class MainWindow : Window
         _isStartingPlayMode = true;
         try
         {
-            if (_layout != null)
+            var dirtyDocs = _dockFactory.GetDirtyAssetDocumentTabs();
+            for (var i = 0; i < dirtyDocs.Count; i++)
             {
-                var dirtyDocs = _dockFactory.GetDirtyAssetDocumentTabs(_layout);
-                for (var i = 0; i < dirtyDocs.Count; i++)
+                if (!dirtyDocs[i].Save())
                 {
-                    if (!dirtyDocs[i].Save())
-                    {
-                        Logger.Warning($"Play Mode aborted because '{dirtyDocs[i].DisplayTitle}' could not be saved.");
-                        return;
-                    }
+                    Logger.Warning($"Play Mode aborted because '{dirtyDocs[i].DisplayTitle}' could not be saved.");
+                    return;
                 }
             }
 
@@ -434,7 +439,7 @@ public partial class MainWindow : Window
 
     private async Task<bool> ConfirmDirtyScenesAsync()
     {
-        var dirtyDocs = _layout != null ? _dockFactory.GetDirtyAssetDocumentTabs(_layout) : new List<IAssetDocumentTab>();
+        var dirtyDocs = _dockFactory.GetDirtyAssetDocumentTabs();
         if (!EditorSyncBridge.Instance.AnySceneDirty && dirtyDocs.Count == 0)
         {
             return true;
@@ -727,6 +732,90 @@ public partial class MainWindow : Window
     private void OnResetLayoutClicked(object? sender, RoutedEventArgs e)
     {
         ResetDefaultLayout();
+        if (!IsSmokeRun)
+        {
+            StudioLayoutService.SaveProjectLayout(_loadedProjectRootPath ?? _projectService.CurrentProject?.RootPath, _dockLayout);
+        }
+    }
+
+    private void OnWindowMenuOpened(object? sender, RoutedEventArgs e)
+    {
+        RefreshLayoutsSubmenu();
+    }
+
+    private void RefreshLayoutsSubmenu()
+    {
+        _layoutsMenuItem.Items.Clear();
+
+        var saveItem = new ArcMenuEntry { Header = "Save Layout..." };
+        saveItem.Click += async (_, _) => await SaveCurrentLayoutAsPresetAsync();
+        _layoutsMenuItem.Items.Add(saveItem);
+
+        _layoutsMenuItem.Items.Add(new MenuEntrySeparator());
+
+        AddBuiltInLayoutItem("Default", StudioLayoutPreset.Default);
+        AddBuiltInLayoutItem("2 by 3", StudioLayoutPreset.TwoByThree);
+        AddBuiltInLayoutItem("Wide", StudioLayoutPreset.Wide);
+        AddBuiltInLayoutItem("Tall", StudioLayoutPreset.Tall);
+
+        var presets = StudioLayoutService.ListPresetNames();
+        if (presets.Count > 0)
+        {
+            _layoutsMenuItem.Items.Add(new MenuEntrySeparator());
+            for (var i = 0; i < presets.Count; i++)
+            {
+                var presetName = presets[i];
+                var item = new ArcMenuEntry { Header = presetName };
+                item.Click += (_, _) => ApplySavedLayoutPreset(presetName);
+                _layoutsMenuItem.Items.Add(item);
+            }
+
+            var deleteSubmenu = new ArcMenuEntry { Header = "Delete Layout", HasSeparatorBefore = true };
+            for (var i = 0; i < presets.Count; i++)
+            {
+                var presetName = presets[i];
+                var delItem = new ArcMenuEntry { Header = presetName, IsDestructive = true };
+                delItem.Click += (_, _) => StudioLayoutService.DeletePreset(presetName);
+                deleteSubmenu.Items.Add(delItem);
+            }
+
+            _layoutsMenuItem.Items.Add(deleteSubmenu);
+        }
+
+        var openFolderItem = new ArcMenuEntry { Header = "Open Presets Folder...", HasSeparatorBefore = presets.Count == 0 };
+        openFolderItem.Click += (_, _) => StudioLayoutService.OpenPresetsFolder();
+        _layoutsMenuItem.Items.Add(openFolderItem);
+    }
+
+    private void AddBuiltInLayoutItem(string label, StudioLayoutPreset preset)
+    {
+        var item = new ArcMenuEntry { Header = label };
+        item.Click += (_, _) =>
+        {
+            _dockFactory.CreatePresetLayout(preset);
+            if (!IsSmokeRun)
+            {
+                StudioLayoutService.SaveProjectLayout(_loadedProjectRootPath ?? _projectService.CurrentProject?.RootPath, _dockLayout);
+            }
+        };
+        _layoutsMenuItem.Items.Add(item);
+    }
+
+    private void ApplySavedLayoutPreset(string presetName)
+    {
+        if (StudioLayoutService.TryLoadPreset(presetName, _dockLayout, _dockFactory) && !IsSmokeRun)
+        {
+            StudioLayoutService.SaveProjectLayout(_loadedProjectRootPath ?? _projectService.CurrentProject?.RootPath, _dockLayout);
+        }
+    }
+
+    private async Task SaveCurrentLayoutAsPresetAsync()
+    {
+        var presetName = await StudioDialogs.ShowSaveLayoutPresetDialogAsync(this);
+        if (!string.IsNullOrWhiteSpace(presetName))
+        {
+            StudioLayoutService.SavePreset(presetName, _dockLayout);
+        }
     }
 
     private void OnExitClicked(object? sender, RoutedEventArgs e)
@@ -734,7 +823,27 @@ public partial class MainWindow : Window
         Close();
     }
 
+    private void OnFileMenuOpened(object? sender, RoutedEventArgs e)
+    {
+        RefreshFileMenuState();
+    }
+
     private void OnEditMenuOpened(object? sender, RoutedEventArgs e)
+    {
+        RefreshEditMenuState();
+    }
+
+    private void OnEntityMenuOpened(object? sender, RoutedEventArgs e)
+    {
+        RefreshEntityMenuItems();
+    }
+
+    private void RefreshFileMenuState()
+    {
+        _saveProjectMenuItem.IsEnabled = _projectService.CurrentProject != null;
+    }
+
+    private void RefreshEditMenuState()
     {
         var history = CommandHistory.Instance;
         _undoMenuItem.Header = history.CanUndo ? $"Undo {history.NextUndoName}" : "Undo";
@@ -746,14 +855,13 @@ public partial class MainWindow : Window
         _duplicateMenuItem.IsEnabled = hasEntity;
         _renameMenuItem.IsEnabled = hasEntity;
         _deleteMenuItem.IsEnabled = hasEntity;
-        _saveProjectMenuItem.IsEnabled = _projectService.CurrentProject != null;
     }
 
-    private void OnEntityMenuOpened(object? sender, RoutedEventArgs e)
+    private void RefreshEntityMenuItems()
     {
-        _entityMenu.Items.Clear();
+        _entityMenuSurface.Items.Clear();
         var nodes = EditorMenuRegistry.Default.BuildMenu("Entity", new MenuContext(EditorSelection.Instance.ActiveEntity));
-        StudioMenuBuilder.PopulateMenuItems(_entityMenu.Items, nodes);
+        StudioMenuBuilder.PopulateArcMenuEntries(_entityMenuSurface.Items, nodes);
     }
 
     private void OnUndoClicked(object? sender, RoutedEventArgs e)
@@ -798,6 +906,7 @@ public partial class MainWindow : Window
 
     private void OnDarkThemeClicked(object? sender, RoutedEventArgs e)
     {
+        ArcTheme.Apply(t => t.Appearance(ArcAppearance.Dark));
         if (Application.Current != null)
         {
             Application.Current.RequestedThemeVariant = ThemeVariant.Dark;
@@ -806,6 +915,7 @@ public partial class MainWindow : Window
 
     private void OnLightThemeClicked(object? sender, RoutedEventArgs e)
     {
+        ArcTheme.Apply(t => t.Appearance(ArcAppearance.Light));
         if (Application.Current != null)
         {
             Application.Current.RequestedThemeVariant = ThemeVariant.Light;
@@ -814,42 +924,27 @@ public partial class MainWindow : Window
 
     private void OnFocusSceneClicked(object? sender, RoutedEventArgs e)
     {
-        if (_layout != null)
-        {
-            _dockFactory.FocusDockable(_layout, StudioDockFactory.SCENE_ID);
-        }
+        _dockFactory.FocusDockable(StudioDockFactory.SCENE_ID);
     }
 
     private void OnToggleHierarchyClicked(object? sender, RoutedEventArgs e)
     {
-        if (_layout != null)
-        {
-            _dockFactory.ToggleDockable(_layout, StudioDockFactory.HIERARCHY_ID);
-        }
+        _dockFactory.ToggleDockable(StudioDockFactory.HIERARCHY_ID);
     }
 
     private void OnToggleInspectorClicked(object? sender, RoutedEventArgs e)
     {
-        if (_layout != null)
-        {
-            _dockFactory.ToggleDockable(_layout, StudioDockFactory.INSPECTOR_ID);
-        }
+        _dockFactory.ToggleDockable(StudioDockFactory.INSPECTOR_ID);
     }
 
     private void OnToggleProjectClicked(object? sender, RoutedEventArgs e)
     {
-        if (_layout != null)
-        {
-            _dockFactory.ToggleDockable(_layout, StudioDockFactory.PROJECT_ID);
-        }
+        _dockFactory.ToggleDockable(StudioDockFactory.PROJECT_ID);
     }
 
     private void OnToggleConsoleClicked(object? sender, RoutedEventArgs e)
     {
-        if (_layout != null)
-        {
-            _dockFactory.ToggleDockable(_layout, StudioDockFactory.CONSOLE_ID);
-        }
+        _dockFactory.ToggleDockable(StudioDockFactory.CONSOLE_ID);
     }
 
     protected override void OnClosing(WindowClosingEventArgs e)
@@ -871,7 +966,7 @@ public partial class MainWindow : Window
 
     private async Task ShutdownAndCloseAsync()
     {
-        var isSmoke = _launchOptions.SmokeFrames.HasValue && _launchOptions.SmokeFrames > 0;
+        var isSmoke = IsSmokeRun;
         if (!isSmoke && !await ConfirmDirtyScenesAsync())
         {
             _shutdownStarted = false;
@@ -880,6 +975,11 @@ public partial class MainWindow : Window
 
         try
         {
+            if (!isSmoke)
+            {
+                StudioLayoutService.SaveProjectLayout(_loadedProjectRootPath ?? _projectService.CurrentProject?.RootPath, _dockLayout);
+            }
+
             _playModeService.StateChanged -= HandlePlayModeStateChanged;
             _playModeService.GameLogReceived -= HandleGameLogReceived;
             await _playModeService.StopPlayAsync();

@@ -2,7 +2,6 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
-using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
@@ -10,14 +9,15 @@ using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Ghost.Core;
-using Ghost.Editor.Core.Icons;
 using Ghost.Studio.Services;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Threading;
-using System.Threading.Tasks;
+using TKCode.Arc;
+using TKCode.Arc.DesignTokens;
+using ArcButton = TKCode.Arc.Button;
 
 namespace Ghost.Studio.Panels;
 
@@ -27,6 +27,12 @@ namespace Ghost.Studio.Panels;
 /// </summary>
 public sealed class ConsolePanelControl : UserControl
 {
+    private const string OPT_COLLAPSE = "collapse";
+    private const string OPT_AUTO_SCROLL = "autoscroll";
+    private const string SEV_INFO = "info";
+    private const string SEV_WARN = "warn";
+    private const string SEV_ERR = "err";
+
     private readonly struct CollapsedEntry
     {
         public LogMessage Message { get; }
@@ -47,20 +53,16 @@ public sealed class ConsolePanelControl : UserControl
     private readonly List<LogMessage> _entries = new();
     private readonly ObservableCollection<CollapsedEntry> _filtered = new();
 
-    private readonly Button _clearButton;
-    private readonly ToggleButton _collapseButton;
-    private readonly ToggleButton _autoScrollButton;
-    private readonly TextBox _searchTextBox;
-    private readonly Button _clearSearchButton;
-    private readonly ToggleButton _infoToggleButton;
+    private readonly ArcButton _clearButton;
+    private readonly ToggleGroup _optionsToggleGroup;
+    private readonly SearchField _searchField;
+    private readonly ToggleGroup _severityToggleGroup;
     private readonly TextBlock _infoLabel;
-    private readonly ToggleButton _warnToggleButton;
     private readonly TextBlock _warnLabel;
-    private readonly ToggleButton _errToggleButton;
     private readonly TextBlock _errLabel;
     private readonly ListBox _logListBox;
     private readonly TextBlock _detailHeaderLabel;
-    private readonly Button _copyButton;
+    private readonly CopyButton _copyButton;
     private readonly TextBox _detailTextBox;
 
     private StudioWorkspaceContext? _workspace;
@@ -82,111 +84,66 @@ public sealed class ConsolePanelControl : UserControl
     /// </summary>
     public ConsolePanelControl()
     {
-        this[!BackgroundProperty] = new DynamicResourceExtension("StudioPanelBrush");
+        ArcTokens.Bind(this, BackgroundProperty, ArcDesignTokenKind.Surface);
 
-        _clearButton = new Button
+        _clearButton = new ArcButton
         {
             Content = "Clear",
-            FontSize = 11.5,
-            Padding = new Thickness(8, 3),
-            MinHeight = 24,
-            CornerRadius = new CornerRadius(4),
-            VerticalContentAlignment = VerticalAlignment.Center,
+            Variant = ButtonVariant.Secondary,
+            Size = ControlSize.Small,
+            VerticalAlignment = VerticalAlignment.Center,
         };
         _clearButton.Click += OnClearClicked;
 
-        _collapseButton = new ToggleButton
+        _optionsToggleGroup = new ToggleGroup
         {
-            Content = "Collapse",
-            FontSize = 11.5,
-            Padding = new Thickness(8, 3),
-            MinHeight = 24,
-            CornerRadius = new CornerRadius(4),
-            IsChecked = false,
-            VerticalContentAlignment = VerticalAlignment.Center,
-        };
-        _collapseButton.IsCheckedChanged += OnCollapseChanged;
-
-        _autoScrollButton = new ToggleButton
-        {
-            Content = "Auto-Scroll",
-            FontSize = 11.5,
-            Padding = new Thickness(8, 3),
-            MinHeight = 24,
-            CornerRadius = new CornerRadius(4),
-            IsChecked = true,
-            VerticalContentAlignment = VerticalAlignment.Center,
-        };
-        _autoScrollButton.IsCheckedChanged += OnAutoScrollChanged;
-
-        _searchTextBox = new TextBox
-        {
-            PlaceholderText = "Filter logs...",
-            FontSize = 12,
-            MinWidth = 120,
-            MaxWidth = 240,
-            MinHeight = 24,
-            Padding = new Thickness(6, 3, 24, 3),
-            VerticalContentAlignment = VerticalAlignment.Center,
-        };
-        _searchTextBox.TextChanged += OnSearchTextChanged;
-
-        _clearSearchButton = new Button
-        {
-            Content = EditorIcons.CLOSE,
-            FontFamily = s_monoFont,
-            FontSize = 11,
-            Padding = new Thickness(4, 2),
-            MinWidth = 20,
-            MinHeight = 20,
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            HorizontalAlignment = HorizontalAlignment.Right,
+            Label = "Console options",
+            Mode = ToggleGroupMode.Multiple,
+            Size = ControlSize.Small,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 2, 0),
-            IsVisible = false,
+            SelectedValues = new object?[] { OPT_AUTO_SCROLL },
         };
-        _clearSearchButton[!ForegroundProperty] = new DynamicResourceExtension("StudioTextSecondaryBrush");
-        ToolTip.SetTip(_clearSearchButton, "Clear filter");
-        _clearSearchButton.Click += OnClearSearchClicked;
+        _optionsToggleGroup.Items.Add(new ToggleGroupOption(OPT_COLLAPSE, "Collapse duplicates", ArcIcons.Layers) { Content = "Collapse" });
+        _optionsToggleGroup.Items.Add(new ToggleGroupOption(OPT_AUTO_SCROLL, "Auto-scroll to newest", ArcIcons.ArrowDown) { Content = "Auto-Scroll" });
+        _optionsToggleGroup.ValueChanged += OnOptionsToggleChanged;
 
-        var searchContainer = new Grid
+        _searchField = new SearchField
         {
-            MinWidth = 120,
-            MaxWidth = 240,
+            IsLabelVisible = false,
+            Placeholder = "Filter logs...",
+            Size = ControlSize.Small,
+            MinWidth = 140,
+            MaxWidth = 280,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        searchContainer.Children.Add(_searchTextBox);
-        searchContainer.Children.Add(_clearSearchButton);
+        _searchField.TextChanged += OnSearchTextChanged;
 
-        _infoToggleButton = CreateSeverityToggle(EditorIcons.INFO, "StudioTextSecondaryBrush", "Info (0)", out _infoLabel);
-        _infoToggleButton.IsCheckedChanged += OnInfoToggleChanged;
+        var infoOption = CreateSeverityOption(SEV_INFO, "Toggle info logs", ArcIcons.Info, ArcDesignTokenKind.TextSecondary, "Info (0)", out _infoLabel);
+        var warnOption = CreateSeverityOption(SEV_WARN, "Toggle warning logs", ArcIcons.TriangleAlert, ArcDesignTokenKind.Warning, "Warn (0)", out _warnLabel);
+        var errOption = CreateSeverityOption(SEV_ERR, "Toggle error logs", ArcIcons.CircleAlert, ArcDesignTokenKind.Danger, "Err (0)", out _errLabel);
 
-        _warnToggleButton = CreateSeverityToggle(EditorIcons.WARNING, "StudioWarningBrush", "Warn (0)", out _warnLabel);
-        _warnToggleButton.IsCheckedChanged += OnWarnToggleChanged;
-
-        _errToggleButton = CreateSeverityToggle(EditorIcons.ERROR, "StudioErrorBrush", "Err (0)", out _errLabel);
-        _errToggleButton.IsCheckedChanged += OnErrToggleChanged;
+        _severityToggleGroup = new ToggleGroup
+        {
+            Label = "Log severity filters",
+            Mode = ToggleGroupMode.Multiple,
+            Size = ControlSize.Small,
+            VerticalAlignment = VerticalAlignment.Center,
+            SelectedValues = new object?[] { SEV_INFO, SEV_WARN, SEV_ERR },
+        };
+        _severityToggleGroup.Items.Add(infoOption);
+        _severityToggleGroup.Items.Add(warnOption);
+        _severityToggleGroup.Items.Add(errOption);
+        _severityToggleGroup.ValueChanged += OnSeverityToggleChanged;
 
         var leftToolbar = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 4,
+            Spacing = 6,
             VerticalAlignment = VerticalAlignment.Center,
         };
         leftToolbar.Children.Add(_clearButton);
-        leftToolbar.Children.Add(_collapseButton);
-        leftToolbar.Children.Add(_autoScrollButton);
-
-        var rightToolbar = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 4,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        rightToolbar.Children.Add(_infoToggleButton);
-        rightToolbar.Children.Add(_warnToggleButton);
-        rightToolbar.Children.Add(_errToggleButton);
+        leftToolbar.Children.Add(_optionsToggleGroup);
 
         var toolbarGrid = new Grid
         {
@@ -195,20 +152,19 @@ public sealed class ConsolePanelControl : UserControl
             Margin = new Thickness(6, 4),
         };
         Grid.SetColumn(leftToolbar, 0);
-        Grid.SetColumn(searchContainer, 1);
-        searchContainer.HorizontalAlignment = HorizontalAlignment.Stretch;
-        Grid.SetColumn(rightToolbar, 2);
+        Grid.SetColumn(_searchField, 1);
+        Grid.SetColumn(_severityToggleGroup, 2);
         toolbarGrid.Children.Add(leftToolbar);
-        toolbarGrid.Children.Add(searchContainer);
-        toolbarGrid.Children.Add(rightToolbar);
+        toolbarGrid.Children.Add(_searchField);
+        toolbarGrid.Children.Add(_severityToggleGroup);
 
         var toolbarBorder = new Border
         {
             BorderThickness = new Thickness(0, 0, 0, 1),
             Child = toolbarGrid,
         };
-        toolbarBorder[!Border.BackgroundProperty] = new DynamicResourceExtension("StudioHeaderBarBrush");
-        toolbarBorder[!Border.BorderBrushProperty] = new DynamicResourceExtension("StudioBorderBrush");
+        ArcTokens.Bind(toolbarBorder, Border.BackgroundProperty, ArcDesignTokenKind.SurfaceMuted);
+        ArcTokens.Bind(toolbarBorder, Border.BorderBrushProperty, ArcDesignTokenKind.BorderSubtle);
 
         _logListBox = new ListBox
         {
@@ -218,16 +174,16 @@ public sealed class ConsolePanelControl : UserControl
             ItemsPanel = new FuncTemplate<Panel?>(() => new VirtualizingStackPanel()),
             ItemTemplate = new FuncDataTemplate<CollapsedEntry>(BuildLogRow, supportsRecycling: false),
         };
-        _logListBox[!BackgroundProperty] = new DynamicResourceExtension("StudioRecessedBrush");
+        ArcTokens.Bind(_logListBox, BackgroundProperty, ArcDesignTokenKind.Background);
         ConfigureLogListStyles(_logListBox);
         _logListBox.SelectionChanged += OnLogSelectionChanged;
 
         var splitter = new GridSplitter
         {
-            Height = 4,
+            Height = 3,
             ResizeDirection = GridResizeDirection.Rows,
         };
-        splitter[!BackgroundProperty] = new DynamicResourceExtension("StudioBorderBrush");
+        ArcTokens.Bind(splitter, BackgroundProperty, ArcDesignTokenKind.BorderSubtle);
 
         _detailHeaderLabel = new TextBlock
         {
@@ -236,19 +192,14 @@ public sealed class ConsolePanelControl : UserControl
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
-        _detailHeaderLabel[!ForegroundProperty] = new DynamicResourceExtension("StudioTextSecondaryBrush");
+        ArcTokens.Bind(_detailHeaderLabel, TextBlock.ForegroundProperty, ArcDesignTokenKind.TextSecondary);
 
-        _copyButton = new Button
+        _copyButton = new CopyButton
         {
-            Content = "Copy",
-            FontSize = 11.5,
-            Padding = new Thickness(8, 2),
-            MinHeight = 22,
-            CornerRadius = new CornerRadius(4),
+            Variant = CopyButtonVariant.Outline,
             IsEnabled = false,
-            VerticalContentAlignment = VerticalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
         };
-        _copyButton.Click += OnCopyClicked;
 
         var detailHeaderGrid = new Grid
         {
@@ -266,8 +217,8 @@ public sealed class ConsolePanelControl : UserControl
             BorderThickness = new Thickness(0, 0, 0, 1),
             Child = detailHeaderGrid,
         };
-        detailHeaderBorder[!Border.BackgroundProperty] = new DynamicResourceExtension("StudioHeaderBarBrush");
-        detailHeaderBorder[!Border.BorderBrushProperty] = new DynamicResourceExtension("StudioBorderSubtleBrush");
+        ArcTokens.Bind(detailHeaderBorder, Border.BackgroundProperty, ArcDesignTokenKind.SurfaceMuted);
+        ArcTokens.Bind(detailHeaderBorder, Border.BorderBrushProperty, ArcDesignTokenKind.BorderSubtle);
 
         _detailTextBox = new TextBox
         {
@@ -275,14 +226,14 @@ public sealed class ConsolePanelControl : UserControl
             AcceptsReturn = true,
             TextWrapping = TextWrapping.Wrap,
             FontFamily = s_monoFont,
-            FontSize = 12,
+            FontSize = 11.5,
             BorderThickness = new Thickness(0),
             Padding = new Thickness(8, 6),
             VerticalAlignment = VerticalAlignment.Stretch,
             HorizontalAlignment = HorizontalAlignment.Stretch,
         };
-        _detailTextBox[!BackgroundProperty] = new DynamicResourceExtension("StudioPanelBrush");
-        _detailTextBox[!ForegroundProperty] = new DynamicResourceExtension("StudioTextPrimaryBrush");
+        ArcTokens.Bind(_detailTextBox, BackgroundProperty, ArcDesignTokenKind.Surface);
+        ArcTokens.Bind(_detailTextBox, ForegroundProperty, ArcDesignTokenKind.Foreground);
         ScrollViewer.SetVerticalScrollBarVisibility(_detailTextBox, ScrollBarVisibility.Auto);
         ScrollViewer.SetHorizontalScrollBarVisibility(_detailTextBox, ScrollBarVisibility.Disabled);
 
@@ -297,7 +248,7 @@ public sealed class ConsolePanelControl : UserControl
 
         var bodyGrid = new Grid
         {
-            RowDefinitions = new RowDefinitions("*,4,116"),
+            RowDefinitions = new RowDefinitions("*,3,116"),
         };
         bodyGrid.RowDefinitions[0].MinHeight = 60;
         bodyGrid.RowDefinitions[2].MinHeight = 48;
@@ -604,6 +555,7 @@ public sealed class ConsolePanelControl : UserControl
         {
             _detailHeaderLabel.Text = "Select a log entry to inspect details and stack trace.";
             _detailTextBox.Text = string.Empty;
+            _copyButton.Value = null;
             _copyButton.IsEnabled = false;
             return;
         }
@@ -612,34 +564,44 @@ public sealed class ConsolePanelControl : UserControl
         var msg = entry.Message;
         var countSuffix = entry.Count > 1 ? $" ({entry.Count}x)" : string.Empty;
         _detailHeaderLabel.Text = $"{msg.Timestamp:HH:mm:ss.fff} {GetLogTag(msg.Level)}{countSuffix}";
-        _detailTextBox.Text = string.IsNullOrEmpty(msg.StackTrace) ? msg.Message : $"{msg.Message}\n{msg.StackTrace}";
-        _copyButton.IsEnabled = !string.IsNullOrEmpty(_detailTextBox.Text);
+        var detailText = string.IsNullOrEmpty(msg.StackTrace) ? msg.Message : $"{msg.Message}\n{msg.StackTrace}";
+        _detailTextBox.Text = detailText;
+        _copyButton.Value = detailText;
+        _copyButton.IsEnabled = !string.IsNullOrEmpty(detailText);
     }
 
     private Control BuildLogRow(CollapsedEntry entry, INameScope scope)
     {
         var msg = entry.Message;
-        var severityBrushKey = GetSeverityBrushKey(msg.Level);
+        var severityToken = GetSeverityToken(msg.Level);
+
+        var glyph = new ArcGlyph
+        {
+            Data = GetSeverityIcon(msg.Level),
+            Size = 12,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        ArcTokens.Bind(glyph, ArcGlyph.ForegroundProperty, severityToken);
 
         var timeBlock = new TextBlock
         {
             Text = msg.Timestamp.ToString("HH:mm:ss"),
             FontFamily = s_monoFont,
-            FontSize = 11.5,
+            FontSize = 11,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        timeBlock[!ForegroundProperty] = new DynamicResourceExtension("StudioTextDisabledBrush");
+        ArcTokens.Bind(timeBlock, TextBlock.ForegroundProperty, ArcDesignTokenKind.TextMuted);
 
         var tagBlock = new TextBlock
         {
             Text = GetLogTag(msg.Level),
             FontFamily = s_monoFont,
-            FontSize = 11.5,
+            FontSize = 11,
             FontWeight = FontWeight.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
-            MinWidth = 48,
+            MinWidth = 44,
         };
-        tagBlock[!ForegroundProperty] = new DynamicResourceExtension(severityBrushKey);
+        ArcTokens.Bind(tagBlock, TextBlock.ForegroundProperty, severityToken);
 
         var previewBlock = new TextBlock
         {
@@ -649,40 +611,31 @@ public sealed class ConsolePanelControl : UserControl
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
-        previewBlock[!ForegroundProperty] = new DynamicResourceExtension(msg.Level == LogLevel.Debug ? "StudioTextSecondaryBrush" : "StudioTextPrimaryBrush");
+        ArcTokens.Bind(previewBlock, TextBlock.ForegroundProperty, msg.Level == LogLevel.Debug ? ArcDesignTokenKind.TextSecondary : ArcDesignTokenKind.Foreground);
 
-        var countText = new TextBlock
+        var countBadge = new Badge
         {
-            Text = $"{entry.Count}x",
-            FontFamily = s_monoFont,
-            FontSize = 10.5,
-            FontWeight = FontWeight.SemiBold,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        countText[!ForegroundProperty] = new DynamicResourceExtension("StudioTextPrimaryBrush");
-
-        var countBadge = new Border
-        {
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(6, 1),
+            Size = BadgeSize.Small,
+            Tone = BadgeTone.Neutral,
+            Content = $"{entry.Count}x",
             Margin = new Thickness(6, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center,
             IsVisible = entry.Count > 1,
-            Child = countText,
         };
-        countBadge[!Border.BackgroundProperty] = new DynamicResourceExtension("StudioControlBrush");
 
         var rowGrid = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto"),
+            ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto,*,Auto"),
             ColumnSpacing = 6,
-            Height = 20,
+            MinHeight = 22,
             Margin = new Thickness(4, 0),
         };
-        Grid.SetColumn(timeBlock, 0);
-        Grid.SetColumn(tagBlock, 1);
-        Grid.SetColumn(previewBlock, 2);
-        Grid.SetColumn(countBadge, 3);
+        Grid.SetColumn(glyph, 0);
+        Grid.SetColumn(timeBlock, 1);
+        Grid.SetColumn(tagBlock, 2);
+        Grid.SetColumn(previewBlock, 3);
+        Grid.SetColumn(countBadge, 4);
+        rowGrid.Children.Add(glyph);
         rowGrid.Children.Add(timeBlock);
         rowGrid.Children.Add(tagBlock);
         rowGrid.Children.Add(previewBlock);
@@ -690,21 +643,20 @@ public sealed class ConsolePanelControl : UserControl
         return rowGrid;
     }
 
-    private static ToggleButton CreateSeverityToggle(string iconGlyph, string iconBrushKey, string initialLabel, out TextBlock labelBlock)
+    private static ToggleGroupOption CreateSeverityOption(string value, string tooltip, Geometry icon, ArcDesignTokenKind iconToken, string initialLabel, out TextBlock labelBlock)
     {
-        var iconBlock = new TextBlock
+        var glyph = new ArcGlyph
         {
-            Text = iconGlyph,
-            FontFamily = s_monoFont,
-            FontSize = 12,
+            Data = icon,
+            Size = 13,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        iconBlock[!ForegroundProperty] = new DynamicResourceExtension(iconBrushKey);
+        ArcTokens.Bind(glyph, ArcGlyph.ForegroundProperty, iconToken);
 
         labelBlock = new TextBlock
         {
             Text = initialLabel,
-            FontSize = 11.5,
+            FontSize = 11,
             VerticalAlignment = VerticalAlignment.Center,
         };
 
@@ -714,17 +666,14 @@ public sealed class ConsolePanelControl : UserControl
             Spacing = 4,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        content.Children.Add(iconBlock);
+        content.Children.Add(glyph);
         content.Children.Add(labelBlock);
 
-        return new ToggleButton
+        return new ToggleGroupOption
         {
+            Value = value,
+            Label = tooltip,
             Content = content,
-            IsChecked = true,
-            Padding = new Thickness(7, 3),
-            MinHeight = 24,
-            CornerRadius = new CornerRadius(4),
-            VerticalContentAlignment = VerticalAlignment.Center,
         };
     }
 
@@ -733,10 +682,10 @@ public sealed class ConsolePanelControl : UserControl
         var itemStyle = new Style(x => x.OfType<ListBoxItem>());
         itemStyle.Setters.Add(new Setter(Layoutable.MarginProperty, new Thickness(0)));
         itemStyle.Setters.Add(new Setter(TemplatedControl.PaddingProperty, new Thickness(2, 1)));
-        itemStyle.Setters.Add(new Setter(Layoutable.MinHeightProperty, 20.0));
+        itemStyle.Setters.Add(new Setter(Layoutable.MinHeightProperty, 22.0));
 
         var selectedStyle = new Style(x => x.OfType<ListBoxItem>().Class(":selected"));
-        selectedStyle.Setters.Add(new Setter(TemplatedControl.BackgroundProperty, new DynamicResourceExtension("StudioAccentSubtleBrush")));
+        selectedStyle.Setters.Add(new Setter(TemplatedControl.BackgroundProperty, new DynamicResourceExtension(ArcDesignTokenKind.AccentSubtle)));
 
         listBox.Styles.Add(itemStyle);
         listBox.Styles.Add(selectedStyle);
@@ -747,56 +696,50 @@ public sealed class ConsolePanelControl : UserControl
         Logger.Impl.Clear();
     }
 
-    private void OnCollapseChanged(object? sender, RoutedEventArgs e)
+    private void OnOptionsToggleChanged(object? sender, ToggleGroupValueChangedEventArgs e)
     {
-        _collapse = _collapseButton.IsChecked == true;
-        RebuildFilteredList();
-        UpdateDetailPane();
-    }
-
-    private void OnAutoScrollChanged(object? sender, RoutedEventArgs e)
-    {
-        _autoScroll = _autoScrollButton.IsChecked == true;
-        if (_autoScroll && _filtered.Count > 0)
+        if (Equals(e.Value, OPT_COLLAPSE))
         {
-            _logListBox.ScrollIntoView(_filtered.Count - 1);
+            _collapse = e.IsPressed;
+            RebuildFilteredList();
+            UpdateDetailPane();
+        }
+        else if (Equals(e.Value, OPT_AUTO_SCROLL))
+        {
+            _autoScroll = e.IsPressed;
+            if (_autoScroll && _filtered.Count > 0)
+            {
+                _logListBox.ScrollIntoView(_filtered.Count - 1);
+            }
         }
     }
 
     private void OnSearchTextChanged(object? sender, TextChangedEventArgs e)
     {
-        _searchQuery = _searchTextBox.Text ?? string.Empty;
-        _clearSearchButton.IsVisible = !string.IsNullOrEmpty(_searchQuery);
+        _searchQuery = _searchField.Text ?? string.Empty;
         RebuildFilteredList();
         UpdateDetailPane();
     }
 
-    private void OnClearSearchClicked(object? sender, RoutedEventArgs e)
+    private void OnSeverityToggleChanged(object? sender, ToggleGroupValueChangedEventArgs e)
     {
-        _searchTextBox.Text = string.Empty;
-        _searchQuery = string.Empty;
-        _clearSearchButton.IsVisible = false;
-        RebuildFilteredList();
-        UpdateDetailPane();
-    }
+        if (Equals(e.Value, SEV_INFO))
+        {
+            _showInfo = e.IsPressed;
+        }
+        else if (Equals(e.Value, SEV_WARN))
+        {
+            _showWarning = e.IsPressed;
+        }
+        else if (Equals(e.Value, SEV_ERR))
+        {
+            _showError = e.IsPressed;
+        }
+        else
+        {
+            return;
+        }
 
-    private void OnInfoToggleChanged(object? sender, RoutedEventArgs e)
-    {
-        _showInfo = _infoToggleButton.IsChecked == true;
-        RebuildFilteredList();
-        UpdateDetailPane();
-    }
-
-    private void OnWarnToggleChanged(object? sender, RoutedEventArgs e)
-    {
-        _showWarning = _warnToggleButton.IsChecked == true;
-        RebuildFilteredList();
-        UpdateDetailPane();
-    }
-
-    private void OnErrToggleChanged(object? sender, RoutedEventArgs e)
-    {
-        _showError = _errToggleButton.IsChecked == true;
         RebuildFilteredList();
         UpdateDetailPane();
     }
@@ -804,26 +747,6 @@ public sealed class ConsolePanelControl : UserControl
     private void OnLogSelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
         UpdateDetailPane();
-    }
-
-    private void OnCopyClicked(object? sender, RoutedEventArgs e)
-    {
-        _ = CopySelectedDetailAsync();
-    }
-
-    private async Task CopySelectedDetailAsync()
-    {
-        var text = _detailTextBox.Text;
-        if (string.IsNullOrEmpty(text))
-        {
-            return;
-        }
-
-        var topLevel = TopLevel.GetTopLevel(this);
-        if (topLevel?.Clipboard != null)
-        {
-            await topLevel.Clipboard.SetTextAsync(text);
-        }
     }
 
     private static string GetLogTag(LogLevel level)
@@ -839,14 +762,24 @@ public sealed class ConsolePanelControl : UserControl
         };
     }
 
-    private static string GetSeverityBrushKey(LogLevel level)
+    private static ArcDesignTokenKind GetSeverityToken(LogLevel level)
     {
         return level switch
         {
-            LogLevel.Warning => "StudioWarningBrush",
-            LogLevel.Error or LogLevel.Fatal => "StudioErrorBrush",
-            LogLevel.Debug => "StudioTextDisabledBrush",
-            _ => "StudioTextPrimaryBrush",
+            LogLevel.Warning => ArcDesignTokenKind.Warning,
+            LogLevel.Error or LogLevel.Fatal => ArcDesignTokenKind.Danger,
+            LogLevel.Debug => ArcDesignTokenKind.TextMuted,
+            _ => ArcDesignTokenKind.TextSecondary,
+        };
+    }
+
+    private static Geometry GetSeverityIcon(LogLevel level)
+    {
+        return level switch
+        {
+            LogLevel.Warning => ArcIcons.TriangleAlert,
+            LogLevel.Error or LogLevel.Fatal => ArcIcons.CircleAlert,
+            _ => ArcIcons.Info,
         };
     }
 

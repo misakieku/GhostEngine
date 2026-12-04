@@ -86,6 +86,7 @@ public sealed class SharedSceneViewportTarget : ISceneViewportTarget, IDisposabl
     private ulong _nextEngineFenceValue;
     private ulong _nextAvaloniaFenceValue;
     private int _presentedFrameCount;
+    private bool _isSurfaceAttached;
     private bool _disposed;
 
     /// <summary>
@@ -126,6 +127,17 @@ public sealed class SharedSceneViewportTarget : ISceneViewportTarget, IDisposabl
         for (var i = 0; i < count; i++)
         {
             _slots[i].TextureHandle = Handle<GPUTexture>.Invalid;
+        }
+    }
+
+    /// <summary>
+    /// Updates whether the host compositor visual is currently attached to an active visual tree.
+    /// </summary>
+    public void SetSurfaceAttached(bool isAttached)
+    {
+        lock (_slotLock)
+        {
+            _isSurfaceAttached = isAttached;
         }
     }
 
@@ -678,7 +690,7 @@ public sealed class SharedSceneViewportTarget : ISceneViewportTarget, IDisposabl
 
         lock (_slotLock)
         {
-            if (_disposed || _surface == null || _surface.IsDisposed)
+            if (_disposed || !_isSurfaceAttached || _surface == null || _surface.IsDisposed)
             {
                 return;
             }
@@ -719,7 +731,7 @@ public sealed class SharedSceneViewportTarget : ISceneViewportTarget, IDisposabl
 
                 var presentTask = DispatchTimelineUpdateToUiThread(surface, importedImage, importedEngineFence, engineFenceVal, importedAvaloniaFence, avaloniaFenceVal);
                 slot.LastPresentTask = presentTask;
-                AttachPresentCompletion(presentTask);
+                AttachPresentCompletion(presentTask, slotIndex);
             }
             else if (mode == PresentationMode.AsyncFenceAutomatic)
             {
@@ -736,7 +748,7 @@ public sealed class SharedSceneViewportTarget : ISceneViewportTarget, IDisposabl
 
                 var presentTask = PresentAfterFenceAsync(asyncWaitFence, engineFenceVal, surface, importedImage);
                 slot.LastPresentTask = presentTask;
-                AttachPresentCompletion(presentTask);
+                AttachPresentCompletion(presentTask, slotIndex);
             }
             else if (mode == PresentationMode.KeyedMutexBridge)
             {
@@ -760,7 +772,7 @@ public sealed class SharedSceneViewportTarget : ISceneViewportTarget, IDisposabl
 
                 var presentTask = DispatchKeyedMutexUpdateToUiThread(surface, importedImage);
                 slot.LastPresentTask = presentTask;
-                AttachPresentCompletion(presentTask);
+                AttachPresentCompletion(presentTask, slotIndex);
             }
         }
     }
@@ -865,12 +877,13 @@ public sealed class SharedSceneViewportTarget : ISceneViewportTarget, IDisposabl
         });
     }
 
-    private void AttachPresentCompletion(Task presentTask)
+    private void AttachPresentCompletion(Task presentTask, int slotIndex)
     {
         _ = presentTask.ContinueWith(t =>
         {
             if (t.IsFaulted)
             {
+                ClearFailedAvaloniaFenceWait(slotIndex, presentTask);
                 var ex = t.Exception?.GetBaseException();
                 if (!_disposed && ex != null)
                 {
@@ -882,6 +895,7 @@ public sealed class SharedSceneViewportTarget : ISceneViewportTarget, IDisposabl
 
             if (t.IsCanceled || _disposed)
             {
+                ClearFailedAvaloniaFenceWait(slotIndex, presentTask);
                 return;
             }
 
@@ -892,6 +906,23 @@ public sealed class SharedSceneViewportTarget : ISceneViewportTarget, IDisposabl
                 Dispatcher.UIThread.Post(() => handler(count), DispatcherPriority.Normal);
             }
         }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    private void ClearFailedAvaloniaFenceWait(int slotIndex, Task presentTask)
+    {
+        lock (_slotLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            ref var slot = ref _slots[slotIndex];
+            if (ReferenceEquals(slot.LastPresentTask, presentTask))
+            {
+                slot.ExpectedAvaloniaFenceValue = 0;
+            }
+        }
     }
 
     private void TryInitializeSyncObjectsLocked()

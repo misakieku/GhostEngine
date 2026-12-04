@@ -8,6 +8,9 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading.Tasks;
+using TKCode.Arc;
+using TKCode.Arc.DesignTokens;
+using ArcButton = TKCode.Arc.Button;
 
 namespace Ghost.Studio.Services;
 
@@ -104,13 +107,16 @@ public static class StudioDialogs
     public static async Task<UnsavedPromptResult> ShowConfirmUnsavedChangesAsync(Window owner, string title, string message)
     {
         var tcs = new TaskCompletionSource<UnsavedPromptResult>();
-        var dialog = new Window
+        var dialog = new ArcWindow
         {
             Title = title,
             Width = 440,
+            MinWidth = 360,
+            MinHeight = 140,
             SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             CanResize = false,
+            UnavailableCaptionButtons = UnavailableCaptionButtonMode.Hide,
         };
 
         var root = new StackPanel { Spacing = 14, Margin = new Thickness(18) };
@@ -128,21 +134,21 @@ public static class StudioDialogs
             HorizontalAlignment = HorizontalAlignment.Right,
         };
 
-        var saveBtn = new Button { Content = "Save", IsDefault = true };
+        var saveBtn = new ArcButton { Content = "Save", Variant = ButtonVariant.Primary, Size = ControlSize.Small, IsDefault = true };
         saveBtn.Click += (_, _) =>
         {
             tcs.TrySetResult(UnsavedPromptResult.Save);
             dialog.Close();
         };
 
-        var discardBtn = new Button { Content = "Don't Save" };
+        var discardBtn = new ArcButton { Content = "Don't Save", Variant = ButtonVariant.Secondary, Size = ControlSize.Small };
         discardBtn.Click += (_, _) =>
         {
             tcs.TrySetResult(UnsavedPromptResult.Discard);
             dialog.Close();
         };
 
-        var cancelBtn = new Button { Content = "Cancel", IsCancel = true };
+        var cancelBtn = new ArcButton { Content = "Cancel", Variant = ButtonVariant.Ghost, Size = ControlSize.Small, IsCancel = true };
         cancelBtn.Click += (_, _) =>
         {
             tcs.TrySetResult(UnsavedPromptResult.Cancel);
@@ -164,24 +170,30 @@ public static class StudioDialogs
     public static async Task<(string ProjectName, string ParentDirectory)?> ShowCreateProjectDialogAsync(Window owner, string? defaultParentDir = null)
     {
         var tcs = new TaskCompletionSource<(string ProjectName, string ParentDirectory)?>();
-        var dialog = new Window
+        var dialog = new ArcWindow
         {
             Title = "New Ghost Project",
             Width = 480,
+            MinWidth = 380,
+            MinHeight = 180,
             SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             CanResize = false,
+            UnavailableCaptionButtons = UnavailableCaptionButtonMode.Hide,
         };
 
-        var nameBox = new TextBox { Text = "NewGhostProject", PlaceholderText = "Project name" };
-        var dirBox = new TextBox
+        var nameBox = new Input { Label = "Project Name", Text = "NewGhostProject", Placeholder = "Project name", Size = ControlSize.Small };
+        var dirBox = new Input
         {
+            IsLabelVisible = false,
             Text = defaultParentDir ?? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-            PlaceholderText = "Parent directory",
+            Placeholder = "Parent directory",
+            Size = ControlSize.Small,
         };
-        var errorText = new TextBlock { Foreground = Brushes.IndianRed, FontSize = 11, IsVisible = false };
+        var errorText = new TextBlock { FontSize = 11, IsVisible = false };
+        ArcTokens.Bind(errorText, TextBlock.ForegroundProperty, ArcDesignTokenKind.Danger);
 
-        var browseBtn = new Button { Content = "Browse..." };
+        var browseBtn = new ArcButton { Content = "Browse...", Variant = ButtonVariant.Secondary, Size = ControlSize.Small };
         browseBtn.Click += async (_, _) =>
         {
             var picked = await ShowPickFolderDialogAsync(dialog, "Select Parent Directory", dirBox.Text);
@@ -204,7 +216,7 @@ public static class StudioDialogs
             HorizontalAlignment = HorizontalAlignment.Right,
         };
 
-        var createBtn = new Button { Content = "Create", IsDefault = true };
+        var createBtn = new ArcButton { Content = "Create", Variant = ButtonVariant.Primary, Size = ControlSize.Small, IsDefault = true };
         createBtn.Click += (_, _) =>
         {
             var name = nameBox.Text?.Trim() ?? string.Empty;
@@ -220,7 +232,7 @@ public static class StudioDialogs
             dialog.Close();
         };
 
-        var cancelBtn = new Button { Content = "Cancel", IsCancel = true };
+        var cancelBtn = new ArcButton { Content = "Cancel", Variant = ButtonVariant.Ghost, Size = ControlSize.Small, IsCancel = true };
         cancelBtn.Click += (_, _) =>
         {
             tcs.TrySetResult(null);
@@ -231,14 +243,88 @@ public static class StudioDialogs
         buttons.Children.Add(cancelBtn);
 
         var root = new StackPanel { Spacing = 10, Margin = new Thickness(18) };
-        root.Children.Add(new TextBlock { Text = "Project Name", FontSize = 12 });
         root.Children.Add(nameBox);
-        root.Children.Add(new TextBlock { Text = "Parent Directory", FontSize = 12 });
+        root.Children.Add(new TextBlock { Text = "Parent Directory", FontSize = 12, FontWeight = FontWeight.Medium });
         root.Children.Add(dirRow);
         root.Children.Add(errorText);
         root.Children.Add(buttons);
 
         dialog.Content = root;
+        dialog.Closed += (_, _) => tcs.TrySetResult(null);
+
+        await dialog.ShowDialog(owner);
+        return await tcs.Task;
+    }
+
+    public static async Task<string?> ShowSaveLayoutPresetDialogAsync(Window owner)
+    {
+        var tcs = new TaskCompletionSource<string?>();
+        var dialog = new ArcWindow
+        {
+            Title = "Save Layout Preset",
+            Width = 380,
+            MinWidth = 320,
+            MinHeight = 140,
+            SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            CanResize = false,
+            UnavailableCaptionButtons = UnavailableCaptionButtonMode.Hide,
+        };
+
+        var nameBox = new Input { Label = "Preset Name", Placeholder = "e.g. Material Authoring", Size = ControlSize.Small };
+        var errorText = new TextBlock { FontSize = 11, IsVisible = false };
+        ArcTokens.Bind(errorText, TextBlock.ForegroundProperty, ArcDesignTokenKind.Danger);
+
+        void Submit()
+        {
+            var raw = nameBox.Text?.Trim() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                errorText.Text = "Preset name is required.";
+                errorText.IsVisible = true;
+                return;
+            }
+
+            tcs.TrySetResult(raw);
+            dialog.Close();
+        }
+
+        nameBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == Avalonia.Input.Key.Enter)
+            {
+                Submit();
+                e.Handled = true;
+            }
+        };
+
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+
+        var saveBtn = new ArcButton { Content = "Save", Variant = ButtonVariant.Primary, Size = ControlSize.Small, IsDefault = true };
+        saveBtn.Click += (_, _) => Submit();
+
+        var cancelBtn = new ArcButton { Content = "Cancel", Variant = ButtonVariant.Ghost, Size = ControlSize.Small, IsCancel = true };
+        cancelBtn.Click += (_, _) =>
+        {
+            tcs.TrySetResult(null);
+            dialog.Close();
+        };
+
+        buttons.Children.Add(saveBtn);
+        buttons.Children.Add(cancelBtn);
+
+        var root = new StackPanel { Spacing = 10, Margin = new Thickness(18) };
+        root.Children.Add(nameBox);
+        root.Children.Add(errorText);
+        root.Children.Add(buttons);
+
+        dialog.Content = root;
+        dialog.Opened += (_, _) => nameBox.Focus();
         dialog.Closed += (_, _) => tcs.TrySetResult(null);
 
         await dialog.ShowDialog(owner);

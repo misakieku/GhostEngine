@@ -1,0 +1,166 @@
+shader "Editor/SelectionOutline"
+{
+    properties
+    {
+        float4 outlineColor;
+        uint visBufferIndex;
+        uint visibleMeshletsPass1;
+        uint visibleMeshletsPass2;
+        uint transparentIdTexIndex;
+        uint selectedIdsBufferIndex;
+        uint selectedIdCount;
+        uint renderWidth;
+        uint renderHeight;
+    }
+
+    pass "Forward"
+    {
+        pipeline
+        {
+            ztest = disabled;
+            zwrite = off;
+            cull = off;
+            blend = alpha;
+            color_mask = all;
+        }
+
+        includes
+        {
+            "EngineResources/Shaders/Common.hlsl";
+            "EngineResources/Shaders/Properties.hlsl";
+            "EngineResources/Shaders/Utilities/CullCommon.hlsl";
+            "EngineResources/Shaders/MaterialPipeline/VisibilityBufferEncoding.hlsl";
+        }
+
+        hlsl
+        {
+            struct PSInput
+            {
+                float4 position : SV_POSITION;
+            };
+
+            [numthreads(3, 1, 1)]
+            [outputtopology("triangle")]
+            void MSMain(uint gtid : SV_GroupThreadID, out vertices PSInput verts[3], out indices uint3 tris[1])
+            {
+                SetMeshOutputCounts(3u, 1u);
+
+                float2 uv = float2((gtid << 1) & 2, gtid & 2);
+                verts[gtid].position = float4(uv * float2(2.0f, -2.0f) + float2(-1.0f, 1.0f), 0.0f, 1.0f);
+
+                if (gtid == 0u)
+                {
+                    tris[0] = uint3(0u, 1u, 2u);
+                }
+            }
+
+            bool IsEntitySelected(uint entityId)
+            {
+                if (entityId == 0u)
+                {
+                    return false;
+                }
+
+                ByteAddressBuffer selectedIds = GET_BUFFER(g_Properties.selectedIdsBufferIndex);
+                for (uint i = 0u; i < g_Properties.selectedIdCount; ++i)
+                {
+                    if (selectedIds.Load(i * 4u) == entityId)
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+
+            uint ResolvePixelEntityId(int2 coord, Texture2D<uint2> visBuffer, bool hasTransparentIds)
+            {
+                int2 maxCoord = int2((int)g_Properties.renderWidth - 1, (int)g_Properties.renderHeight - 1);
+                uint2 px = (uint2)clamp(coord, int2(0, 0), maxCoord);
+
+                if (hasTransparentIds)
+                {
+                    Texture2D<uint> transIdTex = GET_TEXTURE2D(g_Properties.transparentIdTexIndex);
+                    uint transId = transIdTex[px];
+                    if (transId != 0u)
+                    {
+                        return transId;
+                    }
+                }
+
+                uint2 raw = visBuffer[px];
+                float depth;
+                uint visibleMeshletIndex;
+                uint primitiveID;
+                UnpackVisibility2(raw, depth, visibleMeshletIndex, primitiveID);
+                if (depth <= 0.0f)
+                {
+                    return 0u;
+                }
+
+                uint passBit = (visibleMeshletIndex >> 23u) & 1u;
+                uint rawMeshletIndex = visibleMeshletIndex & 0x7FFFFFu;
+                uint visibleBufferIndex = (passBit == 0u) ? g_Properties.visibleMeshletsPass1 : g_Properties.visibleMeshletsPass2;
+
+                StructuredBuffer<VisibleMeshletEntry> visibleMeshlets = GET_BUFFER(visibleBufferIndex);
+                VisibleMeshletEntry visible = visibleMeshlets[rawMeshletIndex];
+
+                InstanceData instanceData = LoadData<InstanceData>(g_FrameData.sceneBuffer, visible.instanceIndex);
+                return instanceData.pickingEntityId;
+            }
+
+            bool IsCoordSelected(int2 coord, Texture2D<uint2> visBuffer, bool hasTransparentIds)
+            {
+                uint entityId = ResolvePixelEntityId(coord, visBuffer, hasTransparentIds);
+                return IsEntitySelected(entityId);
+            }
+
+            float4 PSMain(PSInput input) : SV_TARGET
+            {
+                if (g_Properties.selectedIdCount == 0u || g_Properties.renderWidth == 0u || g_Properties.renderHeight == 0u)
+                {
+                    discard;
+                }
+
+                int2 px = (int2)input.position.xy;
+                Texture2D<uint2> visBuffer = GET_TEXTURE2D(g_Properties.visBufferIndex);
+                bool hasTransparentIds = (g_Properties.transparentIdTexIndex != 0u);
+
+                if (IsCoordSelected(px, visBuffer, hasTransparentIds))
+                {
+                    discard;
+                }
+
+                if (IsCoordSelected(px + int2(1, 0), visBuffer, hasTransparentIds) ||
+                    IsCoordSelected(px + int2(-1, 0), visBuffer, hasTransparentIds) ||
+                    IsCoordSelected(px + int2(0, 1), visBuffer, hasTransparentIds) ||
+                    IsCoordSelected(px + int2(0, -1), visBuffer, hasTransparentIds))
+                {
+                    return g_Properties.outlineColor;
+                }
+
+                if (IsCoordSelected(px + int2(1, 1), visBuffer, hasTransparentIds) ||
+                    IsCoordSelected(px + int2(-1, 1), visBuffer, hasTransparentIds) ||
+                    IsCoordSelected(px + int2(1, -1), visBuffer, hasTransparentIds) ||
+                    IsCoordSelected(px + int2(-1, -1), visBuffer, hasTransparentIds))
+                {
+                    return float4(g_Properties.outlineColor.rgb, g_Properties.outlineColor.a * 0.85f);
+                }
+
+                if (IsCoordSelected(px + int2(2, 0), visBuffer, hasTransparentIds) ||
+                    IsCoordSelected(px + int2(-2, 0), visBuffer, hasTransparentIds) ||
+                    IsCoordSelected(px + int2(0, 2), visBuffer, hasTransparentIds) ||
+                    IsCoordSelected(px + int2(0, -2), visBuffer, hasTransparentIds))
+                {
+                    return float4(g_Properties.outlineColor.rgb, g_Properties.outlineColor.a * 0.45f);
+                }
+
+                discard;
+                return float4(0.0f, 0.0f, 0.0f, 0.0f);
+            }
+        }
+
+        ms "hlsl_block" : "MSMain";
+        ps "hlsl_block" : "PSMain";
+    }
+}

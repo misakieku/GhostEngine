@@ -173,22 +173,15 @@ public struct Material : IResourceReleasable
         data.CopyTo(cacheSpan);
         _isDirty = true;
 
-        var alphaClip = data.Length >= 20 ? MemoryMarshal.Read<uint>(data.Slice(16, 4)) != 0u : (data.Length > 16 && data[16] != 0);
-        var rawSurfaceType = data.Length >= 32 ? MemoryMarshal.Read<uint>(data.Slice(28, 4)) : 0u;
-        var chromatic = data.Length >= 36 && MemoryMarshal.Read<uint>(data.Slice(32, 4)) == 1u;
+        var rawSurfaceType = data.Length >= 20 ? MemoryMarshal.Read<uint>(data.Slice(16, 4)) : 0u;
+        var chromatic = data.Length >= 32 && MemoryMarshal.Read<uint>(data.Slice(28, 4)) == 1u;
 
-        if (rawSurfaceType == (uint)MaterialSurfaceType.Transparent)
+        _surfaceType = rawSurfaceType switch
         {
-            _surfaceType = MaterialSurfaceType.Transparent;
-        }
-        else if (alphaClip || rawSurfaceType == (uint)MaterialSurfaceType.AlphaClip)
-        {
-            _surfaceType = MaterialSurfaceType.AlphaClip;
-        }
-        else
-        {
-            _surfaceType = MaterialSurfaceType.Opaque;
-        }
+            (uint)MaterialSurfaceType.AlphaClip => MaterialSurfaceType.AlphaClip,
+            (uint)MaterialSurfaceType.Transparent => MaterialSurfaceType.Transparent,
+            _ => MaterialSurfaceType.Opaque,
+        };
 
         _chromaticTransmittance = chromatic;
 

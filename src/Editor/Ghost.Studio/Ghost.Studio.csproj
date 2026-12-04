@@ -21,9 +21,8 @@
     <PackageReference Include="Avalonia.Desktop" Version="12.2.1" />
     <PackageReference Include="Avalonia.Fonts.Inter" Version="12.2.1" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.1" />
-    <PackageReference Include="Dock.Avalonia" Version="12.2.0" />
-    <PackageReference Include="Dock.Avalonia.Themes.Fluent" Version="12.2.0" />
-    <PackageReference Include="Dock.Model.Avalonia" Version="12.2.0" />
+    <PackageReference Include="TKCode.Arc" Version="1.3.2" />
+    <PackageReference Include="TKCode.Arc.Dock" Version="1.3.2" />
   </ItemGroup>
 
   <ItemGroup>

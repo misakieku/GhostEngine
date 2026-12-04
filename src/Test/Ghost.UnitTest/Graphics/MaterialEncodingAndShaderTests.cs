@@ -139,9 +139,9 @@ public sealed class MaterialEncodingAndShaderTests
         Assert.IsTrue(matHandle.IsValid);
 
         var props = new byte[48];
-        // surfaceType = 2 (Transparent) at offset 28, chromaticTransmittance = 1 at offset 32.
-        MemoryMarshal.Write(props.AsSpan(28, 4), (uint)MaterialSurfaceType.Transparent);
-        MemoryMarshal.Write(props.AsSpan(32, 4), 1u);
+        // surfaceType = 2 (Transparent) at offset 16, chromaticTransmittance = 1 at offset 28.
+        MemoryMarshal.Write(props.AsSpan(16, 4), (uint)MaterialSurfaceType.Transparent);
+        MemoryMarshal.Write(props.AsSpan(28, 4), 1u);
 
         Assert.AreEqual(Error.None, resourceManager.SetRawMaterialProperty(matHandle, props));
 

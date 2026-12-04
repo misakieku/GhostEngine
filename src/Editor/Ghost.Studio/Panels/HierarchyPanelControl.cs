@@ -27,6 +27,11 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
 using System.Numerics;
+using TKCode.Arc;
+using TKCode.Arc.DesignTokens;
+using ArcButton = TKCode.Arc.Button;
+using ContextMenu = Avalonia.Controls.ContextMenu;
+using MenuEntry = TKCode.Arc.MenuEntry;
 
 namespace Ghost.Studio.Panels;
 
@@ -36,8 +41,8 @@ namespace Ghost.Studio.Panels;
 /// </summary>
 public sealed class HierarchyPanelControl : UserControl
 {
-    private const double ROW_HEIGHT = 22.0;
-    private const double INDENT_WIDTH = 14.0;
+    private const double ROW_HEIGHT = 24.0;
+    private const double INDENT_WIDTH = 16.0;
     private const double DRAG_THRESHOLD_DIP = 5.0;
 
     private sealed class HierarchyRowItem
@@ -47,20 +52,20 @@ public sealed class HierarchyPanelControl : UserControl
         public bool HasChildren { get; }
         public bool IsExpanded { get; }
         public string DisplayLabel { get; }
-        public string IconGlyph { get; }
+        public Geometry IconGeometry { get; }
         public Color IconColor { get; }
         public Color? LabelColor { get; }
         public bool IsScene { get; }
         public bool IsPrefab { get; }
 
-        public HierarchyRowItem(HierarchyNode node, int depth, bool hasChildren, bool isExpanded, string displayLabel, string iconGlyph, Color iconColor, Color? labelColor, bool isScene, bool isPrefab)
+        public HierarchyRowItem(HierarchyNode node, int depth, bool hasChildren, bool isExpanded, string displayLabel, Geometry iconGeometry, Color iconColor, Color? labelColor, bool isScene, bool isPrefab)
         {
             Node = node;
             Depth = depth;
             HasChildren = hasChildren;
             IsExpanded = isExpanded;
             DisplayLabel = displayLabel;
-            IconGlyph = iconGlyph;
+            IconGeometry = iconGeometry;
             IconColor = iconColor;
             LabelColor = labelColor;
             IsScene = isScene;
@@ -71,10 +76,11 @@ public sealed class HierarchyPanelControl : UserControl
     private sealed class HierarchyRowView : Border
     {
         private readonly HierarchyPanelControl _owner;
-        private readonly Border _indentSpacer;
+        private readonly StackPanel _guidesPanel;
         private readonly Border _chevronButton;
-        private readonly TextBlock _chevronGlyph;
-        private readonly TextBlock _iconText;
+        private readonly ArcGlyph _chevronGlyph;
+        private readonly RotateTransform _chevronRotate;
+        private readonly ArcGlyph _iconGlyph;
         private readonly TextBlock _labelText;
         private readonly TextBox _renameBox;
         private HierarchyRowItem? _currentItem;
@@ -89,7 +95,7 @@ public sealed class HierarchyPanelControl : UserControl
             Background = Brushes.Transparent;
             BorderThickness = new Thickness(1.0);
             BorderBrush = Brushes.Transparent;
-            CornerRadius = new CornerRadius(2.0);
+            ArcTokens.Bind(this, Border.CornerRadiusProperty, ArcDesignTokenKind.RadiusStep15);
             DragDrop.SetAllowDrop(this, true);
 
             var grid = new Grid
@@ -98,36 +104,44 @@ public sealed class HierarchyPanelControl : UserControl
                 VerticalAlignment = VerticalAlignment.Center
             };
 
-            _indentSpacer = new Border { Width = 0.0, IsHitTestVisible = false };
-            Grid.SetColumn(_indentSpacer, 0);
-
-            _chevronGlyph = new TextBlock
+            _guidesPanel = new StackPanel
             {
-                FontFamily = owner._iconFontFamily,
-                FontSize = 11.0,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
+                Orientation = Orientation.Horizontal,
+                IsHitTestVisible = false,
+                VerticalAlignment = VerticalAlignment.Stretch
             };
-            _chevronGlyph[!TextBlock.ForegroundProperty] = new DynamicResourceExtension("StudioTextSecondaryBrush");
+            Grid.SetColumn(_guidesPanel, 0);
+
+            _chevronRotate = new RotateTransform(0.0);
+            _chevronGlyph = new ArcGlyph
+            {
+                Data = ArcIcons.ChevronRight,
+                Size = 11.0,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                RenderTransform = _chevronRotate,
+                RenderTransformOrigin = RelativePoint.Center
+            };
+            ArcTokens.Bind(_chevronGlyph, ArcGlyph.ForegroundProperty, ArcDesignTokenKind.TextMuted);
 
             _chevronButton = new Border
             {
                 Width = 16.0,
-                Height = 18.0,
+                Height = 20.0,
                 Background = Brushes.Transparent,
+                Cursor = new Cursor(StandardCursorType.Hand),
                 VerticalAlignment = VerticalAlignment.Center,
                 Child = _chevronGlyph
             };
             Grid.SetColumn(_chevronButton, 1);
 
-            _iconText = new TextBlock
+            _iconGlyph = new ArcGlyph
             {
-                FontFamily = owner._iconFontFamily,
-                FontSize = 13.0,
-                Margin = new Thickness(2.0, 0.0, 5.0, 0.0),
+                Size = 14.0,
+                Margin = new Thickness(2.0, 0.0, 6.0, 0.0),
                 VerticalAlignment = VerticalAlignment.Center
             };
-            Grid.SetColumn(_iconText, 2);
+            Grid.SetColumn(_iconGlyph, 2);
 
             _labelText = new TextBlock
             {
@@ -141,16 +155,21 @@ public sealed class HierarchyPanelControl : UserControl
             {
                 IsVisible = false,
                 FontSize = 12.0,
-                MinHeight = 18.0,
+                MinHeight = 20.0,
                 Height = 20.0,
-                Padding = new Thickness(4.0, 1.0),
+                Padding = new Thickness(5.0, 1.0),
+                BorderThickness = new Thickness(1.0),
                 VerticalAlignment = VerticalAlignment.Center
             };
+            ArcTokens.Bind(_renameBox, BackgroundProperty, ArcDesignTokenKind.SurfaceRaised);
+            ArcTokens.Bind(_renameBox, BorderBrushProperty, ArcDesignTokenKind.FocusRing);
+            ArcTokens.Bind(_renameBox, ForegroundProperty, ArcDesignTokenKind.Foreground);
+            ArcTokens.Bind(_renameBox, CornerRadiusProperty, ArcDesignTokenKind.RadiusStep15);
             Grid.SetColumn(_renameBox, 3);
 
-            grid.Children.Add(_indentSpacer);
+            grid.Children.Add(_guidesPanel);
             grid.Children.Add(_chevronButton);
-            grid.Children.Add(_iconText);
+            grid.Children.Add(_iconGlyph);
             grid.Children.Add(_labelText);
             grid.Children.Add(_renameBox);
             Child = grid;
@@ -207,18 +226,18 @@ public sealed class HierarchyPanelControl : UserControl
 
             if (_isDropTarget)
             {
-                this[!BorderBrushProperty] = new DynamicResourceExtension("StudioAccentBrush");
-                this[!BackgroundProperty] = new DynamicResourceExtension("StudioAccentSubtleBrush");
+                ArcTokens.Bind(this, BorderBrushProperty, ArcDesignTokenKind.Accent);
+                this[!BackgroundProperty] = new DynamicResourceExtension("StudioSelectionBrush");
             }
             else if (isSelected)
             {
-                BorderBrush = Brushes.Transparent;
-                this[!BackgroundProperty] = new DynamicResourceExtension("StudioAccentSubtleBrush");
+                this[!BorderBrushProperty] = new DynamicResourceExtension("StudioSelectionBorderBrush");
+                this[!BackgroundProperty] = new DynamicResourceExtension("StudioSelectionBrush");
             }
             else if (_isPointerOverRow)
             {
                 BorderBrush = Brushes.Transparent;
-                this[!BackgroundProperty] = new DynamicResourceExtension("StudioControlHoveredBrush");
+                ArcTokens.Bind(this, BackgroundProperty, ArcDesignTokenKind.SurfaceMuted);
             }
             else
             {
@@ -260,32 +279,61 @@ public sealed class HierarchyPanelControl : UserControl
             if (_currentItem == null)
             {
                 _labelText.Text = string.Empty;
-                _iconText.Text = string.Empty;
-                _chevronButton.IsVisible = false;
+                _iconGlyph.ClearValue(ArcGlyph.DataProperty);
+                _guidesPanel.Children.Clear();
+                _chevronButton.Opacity = 0.0;
+                _chevronButton.IsHitTestVisible = false;
                 _renameBox.IsVisible = false;
                 return;
             }
 
-            _indentSpacer.Width = _currentItem.Depth * INDENT_WIDTH;
-            _chevronButton.IsVisible = _currentItem.HasChildren;
-            _chevronGlyph.Text = _currentItem.IsExpanded ? EditorIcons.CHEVRON_DOWN : EditorIcons.CHEVRON_RIGHT;
+            SyncIndentGuides(_currentItem.Depth);
+            _chevronButton.Opacity = _currentItem.HasChildren ? 1.0 : 0.0;
+            _chevronButton.IsHitTestVisible = _currentItem.HasChildren;
+            _chevronRotate.Angle = _currentItem.IsExpanded ? 90.0 : 0.0;
 
-            _iconText.Text = _currentItem.IconGlyph;
-            _iconText.Foreground = _owner.GetCachedBrush(_currentItem.IconColor);
+            _iconGlyph.Data = _currentItem.IconGeometry;
+            _iconGlyph.Foreground = _owner.GetCachedBrush(_currentItem.IconColor);
 
             _labelText.Text = _currentItem.DisplayLabel;
-            _labelText.FontWeight = _currentItem.IsScene ? FontWeight.Bold : FontWeight.Normal;
+            _labelText.FontWeight = _currentItem.IsScene ? FontWeight.SemiBold : FontWeight.Normal;
             if (_currentItem.LabelColor.HasValue)
             {
-                _labelText.ClearValue(TextBlock.ForegroundProperty);
                 _labelText.Foreground = _owner.GetCachedBrush(_currentItem.LabelColor.Value);
             }
             else
             {
-                _labelText[!TextBlock.ForegroundProperty] = new DynamicResourceExtension("StudioTextPrimaryBrush");
+                ArcTokens.Bind(_labelText, TextBlock.ForegroundProperty, ArcDesignTokenKind.Foreground);
             }
 
             RefreshVisualState();
+        }
+
+        private void SyncIndentGuides(int depth)
+        {
+            while (_guidesPanel.Children.Count > depth)
+            {
+                _guidesPanel.Children.RemoveAt(_guidesPanel.Children.Count - 1);
+            }
+
+            while (_guidesPanel.Children.Count < depth)
+            {
+                var line = new Border
+                {
+                    Width = 1.0,
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    Margin = new Thickness(7.0, 3.0, 0.0, 3.0),
+                };
+                ArcTokens.Bind(line, Border.BackgroundProperty, ArcDesignTokenKind.Border);
+
+                var slot = new Border
+                {
+                    Width = INDENT_WIDTH,
+                    VerticalAlignment = VerticalAlignment.Stretch,
+                    Child = line
+                };
+                _guidesPanel.Children.Add(slot);
+            }
         }
 
         private void SetDropHighlight(bool active)
@@ -348,7 +396,7 @@ public sealed class HierarchyPanelControl : UserControl
                     EditorSelection.Instance.Select(node);
                 }
 
-                _owner.OpenRowContextMenu(node, this);
+                _owner.OpenRowContextMenu(node, this, e.GetPosition(this));
                 e.Handled = true;
                 return;
             }
@@ -481,11 +529,10 @@ public sealed class HierarchyPanelControl : UserControl
     private readonly List<List<HierarchyNode>> _listPool = new();
     private readonly Dictionary<Color, SolidColorBrush> _brushCache = new();
 
-    private readonly Button _createButton;
-    private readonly TextBox _searchBox;
-    private readonly Button _clearSearchButton;
+    private readonly ArcButton _createButton;
+    private readonly SearchField _searchBox;
     private readonly ListBox _treeListBox;
-    private readonly TextBlock _emptyLabel;
+    private readonly EmptyState _emptyState;
     private readonly FontFamily _iconFontFamily;
 
     private StudioWorkspaceContext? _workspace;
@@ -513,7 +560,7 @@ public sealed class HierarchyPanelControl : UserControl
     {
         _iconFontFamily = ResolveIconFontFamily();
         _themeColors = ResolveThemeColors();
-        this[!BackgroundProperty] = new DynamicResourceExtension("StudioPanelBrush");
+        ArcTokens.Bind(this, BackgroundProperty, ArcDesignTokenKind.Surface);
 
         var rootGrid = new Grid
         {
@@ -525,8 +572,8 @@ public sealed class HierarchyPanelControl : UserControl
             Padding = new Thickness(6.0, 4.0),
             BorderThickness = new Thickness(0.0, 0.0, 0.0, 1.0)
         };
-        toolbarBorder[!Border.BackgroundProperty] = new DynamicResourceExtension("StudioHeaderBarBrush");
-        toolbarBorder[!Border.BorderBrushProperty] = new DynamicResourceExtension("StudioBorderBrush");
+        ArcTokens.Bind(toolbarBorder, Border.BackgroundProperty, ArcDesignTokenKind.SurfaceRaised);
+        ArcTokens.Bind(toolbarBorder, Border.BorderBrushProperty, ArcDesignTokenKind.Border);
         Grid.SetRow(toolbarBorder, 0);
 
         var toolbarGrid = new Grid
@@ -535,18 +582,17 @@ public sealed class HierarchyPanelControl : UserControl
             ColumnSpacing = 6.0
         };
 
-        _createButton = new Button
+        _createButton = new ArcButton
         {
+            Variant = ButtonVariant.Secondary,
+            Size = ControlSize.Small,
             Width = 26.0,
             Height = 24.0,
             Padding = new Thickness(0.0),
-            HorizontalContentAlignment = HorizontalAlignment.Center,
-            VerticalContentAlignment = VerticalAlignment.Center,
-            Content = new TextBlock
+            Content = new ArcGlyph
             {
-                Text = EditorIcons.ADD,
-                FontFamily = _iconFontFamily,
-                FontSize = 13.0,
+                Data = ArcIcons.Plus,
+                Size = 13.0,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             }
@@ -555,43 +601,12 @@ public sealed class HierarchyPanelControl : UserControl
         _createButton.Click += OnCreateButtonClicked;
         Grid.SetColumn(_createButton, 0);
 
-        _clearSearchButton = new Button
+        _searchBox = new SearchField
         {
-            IsVisible = false,
-            Width = 20.0,
-            Height = 20.0,
-            Padding = new Thickness(0.0),
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0.0),
-            HorizontalContentAlignment = HorizontalAlignment.Center,
-            VerticalContentAlignment = VerticalAlignment.Center,
-            Content = new TextBlock
-            {
-                Text = EditorIcons.CLOSE,
-                FontFamily = _iconFontFamily,
-                FontSize = 11.0
-            }
-        };
-        ToolTip.SetTip(_clearSearchButton, "Clear Search");
-        _clearSearchButton.Click += OnClearSearchClicked;
-
-        _searchBox = new TextBox
-        {
-            PlaceholderText = "Search hierarchy...",
-            FontSize = 12.0,
-            MinHeight = 24.0,
-            Height = 24.0,
-            Padding = new Thickness(6.0, 2.0, 4.0, 2.0),
-            VerticalContentAlignment = VerticalAlignment.Center,
-            InnerLeftContent = new TextBlock
-            {
-                Text = EditorIcons.SEARCH,
-                FontFamily = _iconFontFamily,
-                FontSize = 12.0,
-                Margin = new Thickness(6.0, 0.0, 0.0, 0.0),
-                VerticalAlignment = VerticalAlignment.Center
-            },
-            InnerRightContent = _clearSearchButton
+            IsLabelVisible = false,
+            Placeholder = "Search hierarchy...",
+            Size = ControlSize.Small,
+            VerticalAlignment = VerticalAlignment.Center
         };
         _searchBox.TextChanged += OnSearchTextChanged;
         Grid.SetColumn(_searchBox, 1);
@@ -642,18 +657,20 @@ public sealed class HierarchyPanelControl : UserControl
         _treeListBox.AddHandler(DragDrop.DropEvent, OnBackgroundDrop);
         _treeListBox.PointerPressed += OnBackgroundPointerPressed;
 
-        _emptyLabel = new TextBlock
+        _emptyState = new EmptyState
         {
-            Text = "No entities in scene",
-            FontSize = 12.0,
-            Margin = new Thickness(12.0, 10.0),
+            Size = ControlSize.Small,
+            Icon = ArcIcons.Layers,
+            Title = "No entities in scene",
+            Description = "Click + above to create an entity",
             IsHitTestVisible = false,
-            IsVisible = false
+            IsVisible = false,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
         };
-        _emptyLabel[!TextBlock.ForegroundProperty] = new DynamicResourceExtension("StudioTextDisabledBrush");
 
         treeContainer.Children.Add(_treeListBox);
-        treeContainer.Children.Add(_emptyLabel);
+        treeContainer.Children.Add(_emptyState);
 
         rootGrid.Children.Add(toolbarBorder);
         rootGrid.Children.Add(treeContainer);
@@ -753,33 +770,19 @@ public sealed class HierarchyPanelControl : UserControl
     {
         var context = new MenuContext(EditorSelection.Instance.ActiveEntity);
         var nodes = EditorMenuRegistry.Default.BuildMenu("Hierarchy", context);
-        var items = new List<object>();
-        StudioMenuBuilder.PopulateMenuItems(items, nodes);
-
-        var menu = new ContextMenu
-        {
-            Placement = PlacementMode.BottomEdgeAlignedLeft,
-            ItemsSource = items
-        };
-        menu.Open(_createButton);
+        var menu = StudioMenuBuilder.BuildArcContextMenu(nodes);
+        menu.OpenAt(_createButton, new Point(0.0, _createButton.Bounds.Height + 4.0));
     }
 
     private void OnSearchTextChanged(object? sender, TextChangedEventArgs e)
     {
         var next = _searchBox.Text ?? string.Empty;
-        _clearSearchButton.IsVisible = !string.IsNullOrEmpty(next);
         if (!string.Equals(_searchQuery, next, StringComparison.Ordinal))
         {
             _searchQuery = next;
             _rowsDirty = true;
             SyncRowsIfNeeded();
         }
-    }
-
-    private void OnClearSearchClicked(object? sender, RoutedEventArgs e)
-    {
-        _searchBox.Text = string.Empty;
-        _searchBox.Focus();
     }
 
     private void OnPanelKeyDown(object? sender, KeyEventArgs e)
@@ -802,8 +805,8 @@ public sealed class HierarchyPanelControl : UserControl
         if (props.IsRightButtonPressed)
         {
             var nodes = EditorMenuRegistry.Default.BuildMenu("Hierarchy", new MenuContext(null));
-            var menu = StudioMenuBuilder.BuildContextMenu(nodes);
-            menu.Open(_treeListBox);
+            var menu = StudioMenuBuilder.BuildArcContextMenu(nodes);
+            menu.OpenAt(_treeListBox, e.GetPosition(_treeListBox));
             e.Handled = true;
         }
         else if (props.IsLeftButtonPressed)
@@ -942,8 +945,9 @@ public sealed class HierarchyPanelControl : UserControl
 
     private void UpdateEmptyStateLabel()
     {
-        _emptyLabel.IsVisible = _visibleRows.Count == 0;
-        _emptyLabel.Text = string.IsNullOrEmpty(_searchQuery) ? "No entities in scene" : "No matching entities";
+        _emptyState.IsVisible = _visibleRows.Count == 0;
+        _emptyState.Title = string.IsNullOrEmpty(_searchQuery) ? "No entities in scene" : "No matching entities";
+        _emptyState.Description = string.IsNullOrEmpty(_searchQuery) ? "Click + above to create an entity" : "Try a different search term";
     }
 
     private void RecycleChildrenBuckets()
@@ -1013,10 +1017,32 @@ public sealed class HierarchyPanelControl : UserControl
             displayLabel = node.Name;
         }
 
+        var iconGeometry = ResolveArcIcon(isScene, isPrefab, visual.IconGlyph);
         var iconColor = ToAvaloniaColor(visual.IconColor);
         Color? labelColor = visual.LabelColor.HasValue ? ToAvaloniaColor(visual.LabelColor.Value) : null;
 
-        return new HierarchyRowItem(node, depth, hasChildren, isExpanded, displayLabel, visual.IconGlyph, iconColor, labelColor, isScene, isPrefab);
+        return new HierarchyRowItem(node, depth, hasChildren, isExpanded, displayLabel, iconGeometry, iconColor, labelColor, isScene, isPrefab);
+    }
+
+    private static Geometry ResolveArcIcon(bool isScene, bool isPrefab, string legacyGlyph)
+    {
+        if (isScene)
+        {
+            return ArcIcons.Layers;
+        }
+
+        if (isPrefab)
+        {
+            return ArcIcons.Package;
+        }
+
+        return legacyGlyph switch
+        {
+            EditorIcons.CAMERA => ArcIcons.Camera,
+            EditorIcons.DIRECTIONAL_LIGHT => ArcIcons.Sun,
+            EditorIcons.PUNCTUAL_LIGHT => ArcIcons.Lightbulb,
+            _ => ArcIcons.Box,
+        };
     }
 
     private void ToggleExpand(int nodeId, bool isExpanded)
@@ -1362,20 +1388,24 @@ public sealed class HierarchyPanelControl : UserControl
         return false;
     }
 
-    private void OpenRowContextMenu(HierarchyNode node, Control placementTarget)
+    private void OpenRowContextMenu(HierarchyNode node, Control placementTarget, Point pointerPosition)
     {
-        var items = new List<object>();
+        var menu = new MenuSurface
+        {
+            Variant = MenuSurfaceVariant.Context,
+            ClosesOnViewportChange = true,
+        };
 
         if (node is EntityNode entityNode)
         {
             var menuNodes = EditorMenuRegistry.Default.BuildMenu("Hierarchy", new MenuContext(entityNode));
-            StudioMenuBuilder.PopulateMenuItems(items, menuNodes);
+            StudioMenuBuilder.PopulateArcMenuEntries(menu.Items, menuNodes);
 
             if (entityNode.PrefabLink != null)
             {
-                items.Add(new Separator());
+                menu.Items.Add(new MenuEntrySeparator());
 
-                var selectPrefabItem = new MenuItem
+                var selectPrefabItem = new MenuEntry
                 {
                     Header = "Select Prefab Asset",
                     IsEnabled = _workspace?.AssetCatalog != null && _workspace.PingAssetInProject != null
@@ -1388,15 +1418,13 @@ public sealed class HierarchyPanelControl : UserControl
                     }
                 };
 
-                var unpackPrefabItem = new MenuItem { Header = "Unpack Prefab" };
+                var unpackPrefabItem = new MenuEntry { Header = "Unpack Prefab" };
                 unpackPrefabItem.Click += (_, _) => CommandHistory.Instance.Execute(new UnpackPrefabCommand(entityNode.PrefabLink.InstanceGuid));
 
-                var prefabMenu = new MenuItem
-                {
-                    Header = "Prefab",
-                    ItemsSource = new object[] { selectPrefabItem, unpackPrefabItem }
-                };
-                items.Add(prefabMenu);
+                var prefabMenu = new MenuEntry { Header = "Prefab" };
+                prefabMenu.Items.Add(selectPrefabItem);
+                prefabMenu.Items.Add(unpackPrefabItem);
+                menu.Items.Add(prefabMenu);
             }
         }
         else if (node is SceneNode sceneNode)
@@ -1405,51 +1433,47 @@ public sealed class HierarchyPanelControl : UserControl
 
             if (_workspace?.SceneSession != null)
             {
-                var setActiveItem = new MenuItem
+                var setActiveItem = new MenuEntry
                 {
                     Header = "Set Active Scene",
                     IsEnabled = !isActiveScene
                 };
                 setActiveItem.Click += (_, _) => _workspace.SceneSession.SetActiveScene(sceneNode.SceneId);
-                items.Add(setActiveItem);
+                menu.Items.Add(setActiveItem);
             }
 
             if (_workspace?.SaveSceneAsync != null)
             {
-                var saveItem = new MenuItem { Header = "Save Scene" };
+                var saveItem = new MenuEntry { Header = "Save Scene" };
                 saveItem.Click += (_, _) => _ = _workspace.SaveSceneAsync.Invoke(sceneNode.SceneId, false);
-                items.Add(saveItem);
+                menu.Items.Add(saveItem);
 
-                var saveAsItem = new MenuItem { Header = "Save Scene As..." };
+                var saveAsItem = new MenuEntry { Header = "Save Scene As..." };
                 saveAsItem.Click += (_, _) => _ = _workspace.SaveSceneAsync.Invoke(sceneNode.SceneId, true);
-                items.Add(saveAsItem);
+                menu.Items.Add(saveAsItem);
             }
 
             if (_workspace?.UnloadSceneAsync != null)
             {
-                var unloadItem = new MenuItem
+                var unloadItem = new MenuEntry
                 {
                     Header = "Unload Scene",
                     IsEnabled = _sceneCount > 1 || sceneNode.IsDirty
                 };
                 unloadItem.Click += (_, _) => _ = _workspace.UnloadSceneAsync.Invoke(sceneNode);
-                items.Add(unloadItem);
+                menu.Items.Add(unloadItem);
             }
 
-            if (items.Count > 0)
+            if (menu.Items.Count > 0)
             {
-                items.Add(new Separator());
+                menu.Items.Add(new MenuEntrySeparator());
             }
 
             var createNodes = EditorMenuRegistry.Default.BuildMenu("Hierarchy", new MenuContext(null));
-            StudioMenuBuilder.PopulateMenuItems(items, createNodes);
+            StudioMenuBuilder.PopulateArcMenuEntries(menu.Items, createNodes);
         }
 
-        var contextMenu = new ContextMenu
-        {
-            ItemsSource = items
-        };
-        contextMenu.Open(placementTarget);
+        menu.OpenAt(placementTarget, pointerPosition);
     }
 
     private static bool IsDescendantOf(EntityNode candidate, int potentialAncestorId)

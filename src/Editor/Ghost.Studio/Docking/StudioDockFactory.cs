@@ -1,18 +1,16 @@
 using Avalonia.Controls;
-using Dock.Model.Avalonia;
-using Dock.Model.Avalonia.Controls;
-using Dock.Model.Controls;
-using Dock.Model.Core;
+using Avalonia.Layout;
 using Ghost.Studio.Documents;
 using System;
 using System.Collections.Generic;
+using TKCode.Arc;
 
 namespace Ghost.Studio.Docking;
 
 /// <summary>
-/// Builds and manages the default 5-pane Unity-style docking layout for GhostStudio.
+/// Builds and manages the default 5-pane Unity-style docking layout for GhostStudio using <see cref="DockLayout"/>.
 /// </summary>
-public sealed class StudioDockFactory : Factory
+public sealed class StudioDockFactory
 {
     public const string SCENE_ID = "Scene";
     public const string HIERARCHY_ID = "Hierarchy";
@@ -21,133 +19,175 @@ public sealed class StudioDockFactory : Factory
     public const string CONSOLE_ID = "Console";
 
     private readonly Dictionary<string, Control> _views;
-    private ToolDock? _hierarchyDock;
-    private ToolDock? _inspectorDock;
-    private ToolDock? _bottomDock;
-    private DocumentDock? _documentDock;
+    private readonly DockLayout _dockLayout;
+    private readonly Dictionary<DockPane, Action> _dirtyUnsubscribers = new Dictionary<DockPane, Action>();
 
-    public DocumentDock? DocumentDock => _documentDock;
-
-    public StudioDockFactory(Dictionary<string, Control> views)
+    public StudioDockFactory(Dictionary<string, Control> views, DockLayout dockLayout)
     {
         _views = views;
+        _dockLayout = dockLayout;
+        _dockLayout.PaneClosed += HandlePaneClosed;
+        _dockLayout.PaneResolver = ResolveBuiltInPane;
     }
 
-    public override IRootDock CreateLayout()
+    public DockWorkspace CreateLayout() => CreatePresetLayout(StudioLayoutPreset.Default);
+
+    public DockWorkspace CreatePresetLayout(StudioLayoutPreset preset)
     {
-        var sceneDocument = new Document
+        var preservedDocuments = new List<(string Id, string Title, bool IsModified, Control Content)>();
+        if (_dockLayout.Workspace != null)
+        {
+            foreach (var pane in _dockLayout.Workspace.AllPanes())
+            {
+                if (!IsBuiltInPane(pane.Id) && pane.Content is Control docControl)
+                {
+                    preservedDocuments.Add((pane.Id, pane.Title, pane.IsModified, docControl));
+                }
+
+                DetachPaneCallbacks(pane);
+                pane.Content = null;
+            }
+        }
+
+        var scenePane = CreateScenePane();
+        var hierarchyPane = CreateToolPane(HIERARCHY_ID, "Hierarchy", DockSide.Left, 280);
+        var inspectorPane = CreateToolPane(INSPECTOR_ID, "Inspector", DockSide.Right, 340);
+        var projectPane = CreateToolPane(PROJECT_ID, "Project", DockSide.Bottom, 240);
+        var consolePane = CreateToolPane(CONSOLE_ID, "Console", DockSide.Bottom, 240);
+
+        var documentPanes = new List<DockPane>(1 + preservedDocuments.Count);
+        documentPanes.Add(scenePane);
+        for (var i = 0; i < preservedDocuments.Count; i++)
+        {
+            var docInfo = preservedDocuments[i];
+            var restoredPane = CreateDocumentPane(docInfo.Id, docInfo.Title, docInfo.Content);
+            restoredPane.IsModified = docInfo.IsModified;
+            documentPanes.Add(restoredPane);
+        }
+
+        var documentGroup = new DockGroup(documentPanes.ToArray());
+        documentGroup.ActivePane = scenePane;
+
+        DockNode root = preset switch
+        {
+            StudioLayoutPreset.TwoByThree => BuildTwoByThreeRoot(documentGroup, hierarchyPane, inspectorPane, projectPane, consolePane),
+            StudioLayoutPreset.Wide => BuildWideRoot(documentGroup, hierarchyPane, inspectorPane, projectPane, consolePane),
+            StudioLayoutPreset.Tall => BuildTallRoot(documentGroup, hierarchyPane, inspectorPane, projectPane, consolePane),
+            _ => BuildDefaultRoot(documentGroup, hierarchyPane, inspectorPane, projectPane, consolePane),
+        };
+
+        var workspace = new DockWorkspace { Root = root };
+        _dockLayout.Workspace = workspace;
+        _dockLayout.ActivePane = scenePane;
+        return workspace;
+    }
+
+    public DockPane? ResolveBuiltInPane(string id)
+    {
+        return id switch
+        {
+            SCENE_ID => CreateScenePane(),
+            HIERARCHY_ID => CreateToolPane(HIERARCHY_ID, "Hierarchy", DockSide.Left, 280),
+            INSPECTOR_ID => CreateToolPane(INSPECTOR_ID, "Inspector", DockSide.Right, 340),
+            PROJECT_ID => CreateToolPane(PROJECT_ID, "Project", DockSide.Bottom, 240),
+            CONSOLE_ID => CreateToolPane(CONSOLE_ID, "Console", DockSide.Bottom, 240),
+            _ => null,
+        };
+    }
+
+    public void EnsureBuiltInPaneContents()
+    {
+        var workspace = _dockLayout.Workspace;
+        if (workspace == null)
+        {
+            return;
+        }
+
+        foreach (var pane in workspace.AllPanes())
+        {
+            if (IsBuiltInPane(pane.Id) && pane.Content == null && _views.TryGetValue(pane.Id, out var view))
+            {
+                pane.Content = view;
+            }
+        }
+    }
+
+    private DockPane CreateScenePane()
+    {
+        return new DockPane
         {
             Id = SCENE_ID,
             Title = "Scene",
             CanClose = false,
             CanFloat = false,
+            CanAutoHide = false,
             Content = _views[SCENE_ID],
         };
-
-        var hierarchyTool = CreateTool(HIERARCHY_ID, "Hierarchy");
-        var inspectorTool = CreateTool(INSPECTOR_ID, "Inspector");
-        var projectTool = CreateTool(PROJECT_ID, "Project");
-        var consoleTool = CreateTool(CONSOLE_ID, "Console");
-
-        _hierarchyDock = new ToolDock
-        {
-            Id = "HierarchyDock",
-            Proportion = 0.25,
-            Alignment = Alignment.Left,
-            VisibleDockables = CreateList<IDockable>(hierarchyTool),
-            ActiveDockable = hierarchyTool,
-            CanClose = false,
-        };
-
-        _documentDock = new DocumentDock
-        {
-            Id = "DocumentsDock",
-            Proportion = 0.75,
-            IsCollapsable = false,
-            CanCreateDocument = false,
-            VisibleDockables = CreateList<IDockable>(sceneDocument),
-            ActiveDockable = sceneDocument,
-        };
-
-        var topLeftAndCenter = new ProportionalDock
-        {
-            Id = "TopLeftCenter",
-            Orientation = Orientation.Horizontal,
-            Proportion = 0.71,
-            VisibleDockables = CreateList<IDockable>(
-                _hierarchyDock,
-                new ProportionalDockSplitter(),
-                _documentDock),
-        };
-
-        _bottomDock = new ToolDock
-        {
-            Id = "BottomDock",
-            Proportion = 0.29,
-            Alignment = Alignment.Bottom,
-            VisibleDockables = CreateList<IDockable>(projectTool, consoleTool),
-            ActiveDockable = projectTool,
-            CanClose = false,
-        };
-
-        var leftAndCenterColumn = new ProportionalDock
-        {
-            Id = "LeftAndCenterColumn",
-            Orientation = Orientation.Vertical,
-            Proportion = 0.73,
-            VisibleDockables = CreateList<IDockable>(
-                topLeftAndCenter,
-                new ProportionalDockSplitter(),
-                _bottomDock),
-        };
-
-        _inspectorDock = new ToolDock
-        {
-            Id = "InspectorDock",
-            Proportion = 0.27,
-            Alignment = Alignment.Right,
-            VisibleDockables = CreateList<IDockable>(inspectorTool),
-            ActiveDockable = inspectorTool,
-            CanClose = false,
-        };
-
-        var mainLayout = new ProportionalDock
-        {
-            Id = "MainLayout",
-            Orientation = Orientation.Horizontal,
-            VisibleDockables = CreateList<IDockable>(
-                leftAndCenterColumn,
-                new ProportionalDockSplitter(),
-                _inspectorDock),
-        };
-
-        var rootDock = CreateRootDock();
-        rootDock.Id = "Root";
-        rootDock.VisibleDockables = CreateList<IDockable>(mainLayout);
-        rootDock.ActiveDockable = mainLayout;
-        rootDock.DefaultDockable = mainLayout;
-
-        InitLayout(rootDock);
-        return rootDock;
     }
 
-    public bool IsDockableOpen(IRootDock layout, string id)
+    private static DockNode BuildDefaultRoot(DockGroup documentGroup, DockPane hierarchyPane, DockPane inspectorPane, DockPane projectPane, DockPane consolePane)
     {
-        return FindDockableRecursive(layout, id) != null;
+        var hierarchyGroup = new DockGroup(hierarchyPane) { Size = 25 };
+        var documentArea = new DockDocumentArea { Root = documentGroup, Size = 75 };
+        var topLeftAndCenter = new DockSplit(Orientation.Horizontal, hierarchyGroup, documentArea) { Size = 71 };
+        var bottomGroup = new DockGroup(projectPane, consolePane) { Size = 29, ActivePane = projectPane };
+        var leftAndCenterColumn = new DockSplit(Orientation.Vertical, topLeftAndCenter, bottomGroup) { Size = 73 };
+        var inspectorGroup = new DockGroup(inspectorPane) { Size = 27 };
+        return new DockSplit(Orientation.Horizontal, leftAndCenterColumn, inspectorGroup);
     }
 
-    public void ToggleDockable(IRootDock layout, string id)
+    private static DockNode BuildTwoByThreeRoot(DockGroup documentGroup, DockPane hierarchyPane, DockPane inspectorPane, DockPane projectPane, DockPane consolePane)
     {
-        var existing = FindDockableRecursive(layout, id);
+        var sceneArea = new DockDocumentArea { Root = documentGroup, Size = 52 };
+        var hierarchyGroup = new DockGroup(hierarchyPane) { Size = 48 };
+        var projectGroup = new DockGroup(projectPane) { Size = 52 };
+        var middleCol = new DockSplit(Orientation.Vertical, hierarchyGroup, projectGroup) { Size = 23 };
+        var inspectorGroup = new DockGroup(inspectorPane) { Size = 68 };
+        var consoleGroup = new DockGroup(consolePane) { Size = 32 };
+        var rightCol = new DockSplit(Orientation.Vertical, inspectorGroup, consoleGroup) { Size = 25 };
+        var leftAndMid = new DockSplit(Orientation.Horizontal, sceneArea, middleCol) { Size = 75 };
+        return new DockSplit(Orientation.Horizontal, leftAndMid, rightCol);
+    }
+
+    private static DockNode BuildWideRoot(DockGroup documentGroup, DockPane hierarchyPane, DockPane inspectorPane, DockPane projectPane, DockPane consolePane)
+    {
+        var sceneArea = new DockDocumentArea { Root = documentGroup, Size = 65 };
+        var hierarchyGroup = new DockGroup(hierarchyPane) { Size = 24 };
+        var bottomAssets = new DockGroup(projectPane, consolePane) { Size = 46, ActivePane = projectPane };
+        var inspectorGroup = new DockGroup(inspectorPane) { Size = 30 };
+        var bottomLeftMid = new DockSplit(Orientation.Horizontal, hierarchyGroup, bottomAssets) { Size = 70 };
+        var bottomRow = new DockSplit(Orientation.Horizontal, bottomLeftMid, inspectorGroup) { Size = 35 };
+        return new DockSplit(Orientation.Vertical, sceneArea, bottomRow);
+    }
+
+    private static DockNode BuildTallRoot(DockGroup documentGroup, DockPane hierarchyPane, DockPane inspectorPane, DockPane projectPane, DockPane consolePane)
+    {
+        var sceneArea = new DockDocumentArea { Root = documentGroup, Size = 56 };
+        var hierarchyGroup = new DockGroup(hierarchyPane) { Size = 55 };
+        var bottomTools = new DockGroup(projectPane, consolePane) { Size = 45, ActivePane = projectPane };
+        var middleCol = new DockSplit(Orientation.Vertical, hierarchyGroup, bottomTools) { Size = 21 };
+        var inspectorGroup = new DockGroup(inspectorPane) { Size = 23 };
+        var leftAndMid = new DockSplit(Orientation.Horizontal, sceneArea, middleCol) { Size = 77 };
+        return new DockSplit(Orientation.Horizontal, leftAndMid, inspectorGroup);
+    }
+
+    public bool IsDockableOpen(string id)
+    {
+        return _dockLayout.Workspace?.FindPane(id) != null;
+    }
+
+    public void ToggleDockable(string id)
+    {
+        var existing = _dockLayout.Workspace?.FindPane(id);
         if (existing != null)
         {
             if (existing.CanClose)
             {
-                CloseDockable(existing);
+                _dockLayout.Close(existing);
             }
-            else if (existing.Owner is IDock ownerDock)
+            else
             {
-                ownerDock.ActiveDockable = existing;
+                _dockLayout.Activate(existing);
             }
 
             return;
@@ -158,89 +198,71 @@ public sealed class StudioDockFactory : Factory
             return;
         }
 
-        var tool = CreateTool(id, id);
-        var targetDock = id switch
+        var (side, preferredSize) = id switch
         {
-            HIERARCHY_ID => _hierarchyDock,
-            INSPECTOR_ID => _inspectorDock,
-            _ => _bottomDock,
+            HIERARCHY_ID => (DockSide.Left, 280.0),
+            INSPECTOR_ID => (DockSide.Right, 340.0),
+            _ => (DockSide.Bottom, 240.0),
         };
 
-        if (targetDock != null)
-        {
-            AddDockable(targetDock, tool);
-            SetActiveDockable(tool);
-        }
+        var pane = CreateToolPane(id, id, side, preferredSize);
+        _dockLayout.Open(pane);
+        _dockLayout.Activate(pane);
     }
 
-    public void FocusDockable(IRootDock layout, string id)
+    public void FocusDockable(string id)
     {
-        var existing = FindDockableRecursive(layout, id);
+        var existing = _dockLayout.Workspace?.FindPane(id);
         if (existing == null)
         {
-            ToggleDockable(layout, id);
-            existing = FindDockableRecursive(layout, id);
+            ToggleDockable(id);
+            existing = _dockLayout.Workspace?.FindPane(id);
         }
 
         if (existing != null)
         {
-            SetActiveDockable(existing);
-            SetFocusedDockable(layout, existing);
+            _dockLayout.Activate(existing);
         }
     }
 
     /// <summary>
-    /// Opens a new closable document tab in the central <see cref="DocumentDock"/> or focuses an existing tab with the same <paramref name="docId"/>.
-    /// Automatically synchronizes the tab title with a dirty asterisk (<c>*</c>) when <paramref name="content"/> implements <see cref="IAssetDocumentTab"/>.
+    /// Opens a new closable document tab in the central <see cref="DockDocumentArea"/> or focuses an existing tab with the same <paramref name="docId"/>.
+    /// Automatically synchronizes the tab modified dot when <paramref name="content"/> implements <see cref="IAssetDocumentTab"/>.
     /// </summary>
-    public void OpenOrFocusDocument(IRootDock layout, string docId, string title, Control content)
+    public void OpenOrFocusDocument(string docId, string title, Control content)
     {
-        var existing = FindDockableRecursive(layout, docId);
+        var existing = _dockLayout.Workspace?.FindPane(docId);
         if (existing != null)
         {
-            SetActiveDockable(existing);
-            SetFocusedDockable(layout, existing);
+            _dockLayout.Activate(existing);
             return;
         }
 
-        if (_documentDock == null)
-        {
-            return;
-        }
-
-        var doc = new Document
-        {
-            Id = docId,
-            Title = title,
-            CanClose = true,
-            CanFloat = true,
-            Content = content,
-        };
-
-        if (content is IAssetDocumentTab assetTab)
-        {
-            void SyncTitle()
-            {
-                doc.Title = assetTab.IsDirty ? $"{assetTab.DisplayTitle} *" : assetTab.DisplayTitle;
-            }
-
-            SyncTitle();
-            assetTab.DirtyStateChanged += SyncTitle;
-        }
-
-        AddDockable(_documentDock, doc);
-        SetActiveDockable(doc);
-        SetFocusedDockable(layout, doc);
+        var pane = CreateDocumentPane(docId, title, content);
+        _dockLayout.Open(pane);
+        _dockLayout.Activate(pane);
     }
 
     /// <summary>
-    /// Gets the currently active <see cref="IAssetDocumentTab"/> inside the central <see cref="DocumentDock"/>, if any.
+    /// Gets the currently active <see cref="IAssetDocumentTab"/> inside the central <see cref="DockDocumentArea"/>, if any.
     /// </summary>
     public IAssetDocumentTab? GetActiveAssetDocumentTab()
     {
-        if (_documentDock?.ActiveDockable is Document activeDoc && activeDoc.Content is IAssetDocumentTab assetTab)
+        if (_dockLayout.ActivePane?.Content is IAssetDocumentTab activeTab)
         {
-            return assetTab;
+            return activeTab;
+        }
+
+        var workspace = _dockLayout.Workspace;
+        if (workspace != null)
+        {
+            foreach (var pane in workspace.AllPanes())
+            {
+                if (pane.Group is { IsDocumentGroup: true } group && ReferenceEquals(group.ActivePane, pane) && pane.Content is IAssetDocumentTab groupTab)
+                {
+                    return groupTab;
+                }
+            }
         }
 
         return null;
@@ -249,92 +271,120 @@ public sealed class StudioDockFactory : Factory
     /// <summary>
     /// Collects all currently open dirty <see cref="IAssetDocumentTab"/> documents across the docking layout.
     /// </summary>
-    public List<IAssetDocumentTab> GetDirtyAssetDocumentTabs(IRootDock layout)
+    public List<IAssetDocumentTab> GetDirtyAssetDocumentTabs()
     {
         var dirty = new List<IAssetDocumentTab>();
-        CollectAssetTabsRecursive(layout, dirty, onlyDirty: true);
+        var workspace = _dockLayout.Workspace;
+        if (workspace == null)
+        {
+            return dirty;
+        }
+
+        foreach (var pane in workspace.AllPanes())
+        {
+            if (pane.Content is IAssetDocumentTab tab && tab.IsDirty)
+            {
+                dirty.Add(tab);
+            }
+        }
+
         return dirty;
     }
 
     /// <summary>
     /// Closes all closable asset document tabs (leaving the pinned <c>Scene</c> document intact).
     /// </summary>
-    public void CloseAllAssetDocuments(IRootDock layout)
+    public void CloseAllAssetDocuments()
     {
-        var toClose = new List<IDockable>();
-        CollectClosableDocumentsRecursive(layout, toClose);
-        for (var i = 0; i < toClose.Count; i++)
+        var workspace = _dockLayout.Workspace;
+        if (workspace == null)
         {
-            CloseDockable(toClose[i]);
-        }
-    }
-
-    private static void CollectAssetTabsRecursive(IDockable current, List<IAssetDocumentTab> results, bool onlyDirty)
-    {
-        if (current is Document doc && doc.Content is IAssetDocumentTab tab)
-        {
-            if (!onlyDirty || tab.IsDirty)
-            {
-                results.Add(tab);
-            }
-        }
-
-        if (current is IDock dock && dock.VisibleDockables != null)
-        {
-            for (var i = 0; i < dock.VisibleDockables.Count; i++)
-            {
-                CollectAssetTabsRecursive(dock.VisibleDockables[i], results, onlyDirty);
-            }
-        }
-    }
-
-    private static void CollectClosableDocumentsRecursive(IDockable current, List<IDockable> results)
-    {
-        if (current is Document doc && doc.CanClose && !string.Equals(doc.Id, SCENE_ID, StringComparison.Ordinal))
-        {
-            results.Add(doc);
             return;
         }
 
-        if (current is IDock dock && dock.VisibleDockables != null)
+        var toClose = new List<DockPane>();
+        foreach (var pane in workspace.AllPanes())
         {
-            for (var i = 0; i < dock.VisibleDockables.Count; i++)
+            if (pane.CanClose && !IsBuiltInPane(pane.Id) && pane.PreferredSide == null)
             {
-                CollectClosableDocumentsRecursive(dock.VisibleDockables[i], results);
+                toClose.Add(pane);
             }
+        }
+
+        for (var i = 0; i < toClose.Count; i++)
+        {
+            _dockLayout.Close(toClose[i]);
         }
     }
 
-    private Tool CreateTool(string id, string title)
+    private DockPane CreateToolPane(string id, string title, DockSide preferredSide, double preferredSize)
     {
-        return new Tool
+        return new DockPane
         {
             Id = id,
             Title = title,
             CanClose = true,
+            CanFloat = true,
+            CanAutoHide = true,
+            PreferredSide = preferredSide,
+            PreferredSize = preferredSize,
             Content = _views[id],
         };
     }
 
-    private static IDockable? FindDockableRecursive(IDockable current, string id)
+    private DockPane CreateDocumentPane(string docId, string title, Control content)
     {
-        if (string.Equals(current.Id, id, System.StringComparison.Ordinal))
+        var pane = new DockPane
         {
-            return current;
-        }
+            Id = docId,
+            Title = title,
+            CanClose = true,
+            CanFloat = true,
+            CanAutoHide = false,
+            Content = content,
+        };
 
-        if (current is IDock dock && dock.VisibleDockables != null)
+        if (content is IAssetDocumentTab assetTab)
         {
-            for (var i = 0; i < dock.VisibleDockables.Count; i++)
+            void SyncTitle()
             {
-                var found = FindDockableRecursive(dock.VisibleDockables[i], id);
-                if (found != null)
-                {
-                    return found;
-                }
+                pane.Title = assetTab.DisplayTitle;
+                pane.IsModified = assetTab.IsDirty;
             }
+
+            SyncTitle();
+            assetTab.DirtyStateChanged += SyncTitle;
+            _dirtyUnsubscribers[pane] = () => assetTab.DirtyStateChanged -= SyncTitle;
         }
 
-        return null;
+        return pane;
+    }
+
+    private void HandlePaneClosed(object? sender, DockPaneEventArgs e)
+    {
+        if (e.Pane == null)
+        {
+            return;
+        }
+
+        DetachPaneCallbacks(e.Pane);
+        e.Pane.Content = null;
+    }
+
+    private void DetachPaneCallbacks(DockPane pane)
+    {
+        if (_dirtyUnsubscribers.Remove(pane, out var unsubscribe))
+        {
+            unsubscribe();
+        }
+    }
+
+    private static bool IsBuiltInPane(string id)
+    {
+        return string.Equals(id, SCENE_ID, StringComparison.Ordinal) ||
+               string.Equals(id, HIERARCHY_ID, StringComparison.Ordinal) ||
+               string.Equals(id, INSPECTOR_ID, StringComparison.Ordinal) ||
+               string.Equals(id, PROJECT_ID, StringComparison.Ordinal) ||
+               string.Equals(id, CONSOLE_ID, StringComparison.Ordinal);
     }
 }

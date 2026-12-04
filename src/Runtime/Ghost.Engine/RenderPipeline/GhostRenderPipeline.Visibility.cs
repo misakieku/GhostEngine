@@ -154,18 +154,43 @@ internal partial class GhostRenderPipeline
             var binOffsetsIndex = unsafeCtx.GetActualBindlessIndex(passData.binOffsetsBuffer, BindlessAccess.ShaderResource);
             var visBufferUav = unsafeCtx.GetActualBindlessIndex(passData.visBuffer, BindlessAccess.UnorderedAccess);
 
-            var dispatchVariants = passData.variantRegistry.GetDispatchVariants(PassSemantic.Visibility);
-            if (dispatchVariants.Length == 0)
+            var variants = passData.variantRegistry.GetVariants(PassSemantic.Visibility);
+            if (variants.Length == 0)
             {
                 return;
             }
 
-            for (var i = 0; i < dispatchVariants.Length; i++)
+            // Bin 0..31 (merged at indirect arg 0): HW opaque meshlets using any ready Visibility shader (targetVariant = 0 skips alpha clip).
+            for (var i = 0; i < variants.Length; i++)
             {
-                ref readonly var variant = ref dispatchVariants[i];
+                var variantIndex = variants[i];
+                if (!passData.variantRegistry.IsBytecodeReady(variantIndex))
+                {
+                    continue;
+                }
+
+                ref readonly var opaqueVariant = ref passData.variantRegistry.GetVariant(variantIndex);
+                if (opaqueVariant.Shader.IsValid && unsafeCtx.TrySetActiveShaderPass(opaqueVariant.Shader, PassSemantic.Visibility))
+                {
+                    unsafeCtx.SetUserData(visibleBufferIndex, visBufferUav, binOffsetsIndex, passData.passIndex & 1u);
+                    unsafeCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, passData.indirectArgsOffset);
+                    break;
+                }
+            }
+
+            // Bins 64 + variantIndex: alpha-clipped meshlets rendered with each material shader's own ALPHA_STRATEGY.
+            for (var i = 0; i < variants.Length; i++)
+            {
+                var variantIndex = variants[i];
+                if (!passData.variantRegistry.IsBytecodeReady(variantIndex))
+                {
+                    continue;
+                }
+
+                ref readonly var variant = ref passData.variantRegistry.GetVariant(variantIndex);
                 if (variant.Shader.IsValid && unsafeCtx.TrySetActiveShaderPass(variant.Shader, PassSemantic.Visibility))
                 {
-                    var bin = (variant.DenseIndex == 0) ? 0u : (uint)(64 + variant.DenseIndex - 1);
+                    var bin = 64u + (uint)variantIndex.Value;
                     unsafeCtx.SetUserData(visibleBufferIndex, visBufferUav, binOffsetsIndex, (bin << 1) | (passData.passIndex & 1u));
                     var variantIndirectOffset = passData.indirectArgsOffset + bin * 16UL;
                     unsafeCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, variantIndirectOffset);

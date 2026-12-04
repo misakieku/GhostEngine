@@ -165,7 +165,7 @@ ShadowType SamplePunctualShadowView(float3 positionRWS, float3 N, float4 distanc
 #if defined(COLORED_SHADOW)
 ShadowType SampleDirectionalCascade(float3 positionRWS, float3 N, float clampedSlope, uint cascadeIdx,
     ByteAddressBuffer directionalShadowViewsBuf, Texture2D<float> shadowAtlasTex, SamplerComparisonState samp,
-    TEXTURE2D transAtlasTexId, uint coloredShadowCascadeCount, float coloredShadowAtlasTexelSize)
+    TEXTURE2D transAtlasTexId, TEXTURE2D transDepthAtlasTexId, uint coloredShadowCascadeCount, float coloredShadowAtlasTexelSize)
 #else
 ShadowType SampleDirectionalCascade(float3 positionRWS, float3 N, float clampedSlope, uint cascadeIdx,
     ByteAddressBuffer directionalShadowViewsBuf, Texture2D<float> shadowAtlasTex, SamplerComparisonState samp)
@@ -191,23 +191,39 @@ ShadowType SampleDirectionalCascade(float3 positionRWS, float3 N, float clampedS
     float opaqueShadow = SampleShadow_PCF5x5(shadowAtlasTex, samp, tileOffsetScale, atlasUV, receiverDepth, atlasSize.x, atlasSize.y);
 #if defined(COLORED_SHADOW)
     float3 result = float3(opaqueShadow, opaqueShadow, opaqueShadow);
-    if (opaqueShadow > 0.0f && cascadeIdx < coloredShadowCascadeCount && IS_VALID_TEXTURE(transAtlasTexId) && coloredShadowAtlasTexelSize > 0.0f)
+    if (opaqueShadow > 0.0f && cascadeIdx < coloredShadowCascadeCount && IS_VALID_TEXTURE(transAtlasTexId) && IS_VALID_TEXTURE(transDepthAtlasTexId) && coloredShadowAtlasTexelSize > 0.0f)
     {
-        float2 minTransUV = tileOffsetScale.xy + 0.5f * coloredShadowAtlasTexelSize;
-        float2 maxTransUV = tileOffsetScale.xy + tileOffsetScale.zw - 0.5f * coloredShadowAtlasTexelSize;
-        float r = coloredShadowAtlasTexelSize * 0.75f;
-        float2 o0 = float2( r,  r * 0.35f);
-        float2 o1 = float2(-r, -r * 0.35f);
-        float2 o2 = float2(-r * 0.35f,  r);
-        float2 o3 = float2( r * 0.35f, -r);
+        // Depth-gate each half-res transmittance texel against unbiased receiver depth so transparent geometry behind or flush with an opaque edge cannot bleed forward.
+        float4 transClipPos = mul(shadowViewProj, float4(positionRWS, 1.0f));
+        float2 transUv = transClipPos.xy * float2(0.5f, -0.5f) + 0.5f;
+        if (all(transUv >= 0.0f) && all(transUv <= 1.0f))
+        {
+            float transAtlasRes = rcp(coloredShadowAtlasTexelSize);
+            float2 transAtlasUV = tileOffsetScale.xy + transUv * tileOffsetScale.zw;
+            float2 tileMinUV = tileOffsetScale.xy + 0.5f * coloredShadowAtlasTexelSize;
+            float2 tileMaxUV = max(tileMinUV, tileOffsetScale.xy + tileOffsetScale.zw - 0.501f * coloredShadowAtlasTexelSize);
+            float2 clampedAtlasUV = clamp(transAtlasUV, tileMinUV, tileMaxUV);
+            float2 f = frac(clampedAtlasUV * transAtlasRes - 0.5f);
 
-        Texture2D<float4> transAtlasTex = GET_TEXTURE2D(transAtlasTexId);
-        SamplerState linearSamp = GET_SAMPLER(LINEAR_CLAMP_SAMPLER);
-        float3 t0 = exp(-max(transAtlasTex.SampleLevel(linearSamp, clamp(atlasUV + o0, minTransUV, maxTransUV), 0.0f).rgb, float3(0.0f, 0.0f, 0.0f)));
-        float3 t1 = exp(-max(transAtlasTex.SampleLevel(linearSamp, clamp(atlasUV + o1, minTransUV, maxTransUV), 0.0f).rgb, float3(0.0f, 0.0f, 0.0f)));
-        float3 t2 = exp(-max(transAtlasTex.SampleLevel(linearSamp, clamp(atlasUV + o2, minTransUV, maxTransUV), 0.0f).rgb, float3(0.0f, 0.0f, 0.0f)));
-        float3 t3 = exp(-max(transAtlasTex.SampleLevel(linearSamp, clamp(atlasUV + o3, minTransUV, maxTransUV), 0.0f).rgb, float3(0.0f, 0.0f, 0.0f)));
-        result *= 0.25f * (t0 + t1 + t2 + t3);
+            Texture2D<float4> transAtlasTex = GET_TEXTURE2D(transAtlasTexId);
+            Texture2D<float> transDepthTex = GET_TEXTURE2D(transDepthAtlasTexId);
+            SamplerState pointSamp = GET_SAMPLER(POINT_CLAMP_SAMPLER);
+
+            float depthThreshold = saturate(transClipPos.z) + (1.0f / 65536.0f) + abs(biasPair.y);
+            float4 gateMask = select(transDepthTex.GatherRed(pointSamp, clampedAtlasUV) > depthThreshold, float4(1.0f, 1.0f, 1.0f, 1.0f), float4(0.0f, 0.0f, 0.0f, 0.0f));
+
+            float4 extR4 = max(transAtlasTex.GatherRed(pointSamp, clampedAtlasUV), 0.0f) * gateMask;
+            float4 extG4 = max(transAtlasTex.GatherGreen(pointSamp, clampedAtlasUV), 0.0f) * gateMask;
+            float4 extB4 = max(transAtlasTex.GatherBlue(pointSamp, clampedAtlasUV), 0.0f) * gateMask;
+
+            float3 tW = exp(-float3(extR4.w, extG4.w, extB4.w));
+            float3 tZ = exp(-float3(extR4.z, extG4.z, extB4.z));
+            float3 tX = exp(-float3(extR4.x, extG4.x, extB4.x));
+            float3 tY = exp(-float3(extR4.y, extG4.y, extB4.y));
+
+            float3 transTint = lerp(lerp(tW, tZ, f.x), lerp(tX, tY, f.x), f.y);
+            result *= transTint;
+        }
     }
     return result;
 #else
@@ -257,7 +273,7 @@ ShadowType GetPunctualShadowAttenuation(float3 positionRWS, float3 N, float3 L, 
 #if defined(COLORED_SHADOW)
 ShadowType GetDirectionalShadowAttenuation(float3 positionRWS, float3 N, float3 L,
     BYTE_ADDRESS_BUFFER directionalShadowViewsBuffer, TEXTURE2D directionalShadowAtlas,
-    TEXTURE2D directionalTransmittanceAtlas, uint coloredShadowCascadeCount, float coloredShadowAtlasTexelSize,
+    TEXTURE2D directionalTransmittanceAtlas, TEXTURE2D directionalTransmittanceDepthAtlas, uint coloredShadowCascadeCount, float coloredShadowAtlasTexelSize,
     uint cascadeCount, float4 cascadeSplits, float4 cascadeBlends, float maxShadowDistance, float shadowFadeRange)
 #else
 ShadowType GetDirectionalShadowAttenuation(float3 positionRWS, float3 N, float3 L,
@@ -302,7 +318,7 @@ ShadowType GetDirectionalShadowAttenuation(float3 positionRWS, float3 N, float3 
     float clampedSlope = min(slope, 2.0f);
 
 #if defined(COLORED_SHADOW)
-    shadow = SampleDirectionalCascade(positionRWS, N, clampedSlope, cascadeIdx, dirViewsBuf, shadowAtlasTex, samp, directionalTransmittanceAtlas, coloredShadowCascadeCount, coloredShadowAtlasTexelSize);
+    shadow = SampleDirectionalCascade(positionRWS, N, clampedSlope, cascadeIdx, dirViewsBuf, shadowAtlasTex, samp, directionalTransmittanceAtlas, directionalTransmittanceDepthAtlas, coloredShadowCascadeCount, coloredShadowAtlasTexelSize);
 #else
     shadow = SampleDirectionalCascade(positionRWS, N, clampedSlope, cascadeIdx, dirViewsBuf, shadowAtlasTex, samp);
 #endif
@@ -319,7 +335,7 @@ ShadowType GetDirectionalShadowAttenuation(float3 positionRWS, float3 N, float3 
             float alpha = saturate((zView - blendStart) / blendRange);
             uint nextCascade = cascadeIdx + 1u;
 #if defined(COLORED_SHADOW)
-            ShadowType nextShadow = SampleDirectionalCascade(positionRWS, N, clampedSlope, nextCascade, dirViewsBuf, shadowAtlasTex, samp, directionalTransmittanceAtlas, coloredShadowCascadeCount, coloredShadowAtlasTexelSize);
+            ShadowType nextShadow = SampleDirectionalCascade(positionRWS, N, clampedSlope, nextCascade, dirViewsBuf, shadowAtlasTex, samp, directionalTransmittanceAtlas, directionalTransmittanceDepthAtlas, coloredShadowCascadeCount, coloredShadowAtlasTexelSize);
 #else
             ShadowType nextShadow = SampleDirectionalCascade(positionRWS, N, clampedSlope, nextCascade, dirViewsBuf, shadowAtlasTex, samp);
 #endif
