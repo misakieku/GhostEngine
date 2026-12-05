@@ -64,8 +64,12 @@ struct DeferredLightingShaderProperties
     float4 cascadeSplits;
     float4 cascadeBlends;
     uint enableContactShadows;
+    uint contactShadowSteps;
     float contactShadowDistance;
-    float contactShadowTolerance;
+    float contactShadowNearThickness;
+    float contactShadowNearThicknessDistance;
+    float contactShadowRelativeThickness;
+    float contactShadowMaxThickness;
     uint directionalTransmittanceAtlasSrv;
     uint coloredShadowCascadeCount;
     float coloredShadowAtlasTexelSize;
@@ -159,8 +163,12 @@ struct TransparentForwardShaderProperties
     float4 cascadeSplits;
     float4 cascadeBlends;
     uint enableContactShadows;
+    uint contactShadowSteps;
     float contactShadowDistance;
-    float contactShadowTolerance;
+    float contactShadowNearThickness;
+    float contactShadowNearThicknessDistance;
+    float contactShadowRelativeThickness;
+    float contactShadowMaxThickness;
     uint _pad0;
 };
 

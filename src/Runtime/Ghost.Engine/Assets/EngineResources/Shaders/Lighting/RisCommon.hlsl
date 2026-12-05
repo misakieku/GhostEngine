@@ -12,6 +12,7 @@ struct RisLightSample
 
 #define RIS_LIGHT_TYPE_DIRECTIONAL_BIT 0x80000000u
 #define RIS_LIGHT_INDEX_MASK           0x7FFFFFFFu
+#define RIS_MAX_SCREEN_TRAVERSE_DIST   0.04f
 
 inline bool IsRisDirectionalLight(uint lightIndex)
 {

@@ -82,6 +82,11 @@ public partial class ResourceManager
 
     private void DisposePersistentPool()
     {
+        while (_deferredPoolReturns.TryDequeue(out var entry))
+        {
+            _resourceDatabase.ReleaseResourceImmediately(entry.handle);
+        }
+
         foreach (var kvp in _resourcePool)
         {
             ref var stack = ref kvp.Value;

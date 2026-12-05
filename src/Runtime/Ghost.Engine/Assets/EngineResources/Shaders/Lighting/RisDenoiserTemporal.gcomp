@@ -9,19 +9,23 @@ compute "Internal/RisDenoiserTemporal"
         uint currentSpecularIndex;
         uint historyDiffuseIndex;
         uint historySpecularIndex;
+        uint historyMomentsIndex;
         uint outputDiffuseUav;
         uint outputSpecularUav;
+        uint outputMomentsUav;
         uint renderWidth;
         uint renderHeight;
         uint historyValid;
         uint persistentViewStateBufferSrv;
         uint viewId;
+        uint frameIndex;
     }
 
     includes
     {
         "EngineResources/Shaders/Properties.hlsl";
         "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/Utilities/Random.hlsl";
         "EngineResources/Shaders/MaterialPipeline/GBufferPacking.hlsl";
         "EngineResources/Shaders/Lighting/RisCommon.hlsl";
         "EngineResources/Shaders/PostProcess/ExposureCommon.hlsl";
@@ -32,10 +36,37 @@ compute "Internal/RisDenoiserTemporal"
     {
         static const int TILE_BORDER = 2;
         static const int SHARED_DIM = 16 + TILE_BORDER * 2; // 20x20
+        static const float LIGHTING_EXTRA_EXPOSURE = 16.0f;
+        static const float INV_LIGHTING_EXTRA_EXPOSURE = 1.0f / 16.0f;
 
-        // 64-bit aligned FP16 LDS arrays: lossless for R16G16B16A16_Float inputs and issues single LDS.64 loads without 3-DWORD bank conflicts
+        // Store scaled YCoCg lighting in 64-bit aligned FP16 LDS to avoid specular FP16 overflow and 3-DWORD bank conflicts
         groupshared uint2 s_diffuse[SHARED_DIM][SHARED_DIM];
         groupshared uint2 s_specular[SHARED_DIM][SHARED_DIM];
+
+        float3 RGBToYCoCg(float3 rgb)
+        {
+            float y = dot(rgb, float3(0.25f, 0.5f, 0.25f));
+            float co = dot(rgb, float3(0.5f, 0.0f, -0.5f));
+            float cg = dot(rgb, float3(-0.25f, 0.5f, -0.25f));
+            return float3(y, co, cg);
+        }
+
+        float3 YCoCgToRGB(float3 ycocg)
+        {
+            float y = ycocg.x;
+            float co = ycocg.y;
+            float cg = ycocg.z;
+            return float3(y + co - cg, y + cg, y - co - cg);
+        }
+
+        float3 QuantizeFloatColorFP16(float3 color, float rand)
+        {
+            float3 err = color * (1.0f / 1024.0f);
+            err.x = asfloat(asuint(err.x) & ~0x007FFFFFu);
+            err.y = asfloat(asuint(err.y) & ~0x007FFFFFu);
+            err.z = asfloat(asuint(err.z) & ~0x007FFFFFu);
+            return max(color + err * (rand - 0.5f), 0.0f);
+        }
 
         uint2 PackHalf3(float3 v)
         {
@@ -74,8 +105,8 @@ compute "Internal/RisDenoiserTemporal"
                 uint lx = loadIdx % uint(SHARED_DIM);
                 uint ly = loadIdx / uint(SHARED_DIM);
                 int2 loadCoord = clamp(tileOrigin + int2(int(lx), int(ly)), int2(0, 0), maxCoord);
-                s_diffuse[ly][lx] = PackHalf3(currentDiffuseTex[loadCoord].rgb);
-                s_specular[ly][lx] = PackHalf3(currentSpecularTex[loadCoord].rgb);
+                s_diffuse[ly][lx] = PackHalf3(RGBToYCoCg(currentDiffuseTex[loadCoord].rgb) * INV_LIGHTING_EXTRA_EXPOSURE);
+                s_specular[ly][lx] = PackHalf3(RGBToYCoCg(currentSpecularTex[loadCoord].rgb) * INV_LIGHTING_EXTRA_EXPOSURE);
             }
             GroupMemoryBarrierWithGroupSync();
 
@@ -86,24 +117,27 @@ compute "Internal/RisDenoiserTemporal"
 
             RWTexture2D<float4> outDiffuse = GET_TEXTURE2D(g_Properties.outputDiffuseUav);
             RWTexture2D<float4> outSpecular = GET_TEXTURE2D(g_Properties.outputSpecularUav);
+            RWTexture2D<float4> outMoments = GET_TEXTURE2D(g_Properties.outputMomentsUav);
 
             if (depth <= 0.0f)
             {
                 outDiffuse[pixelCoord] = 0.0f;
                 outSpecular[pixelCoord] = 0.0f;
+                outMoments[pixelCoord] = 0.0f;
                 return;
             }
 
             int2 centerShared = int2(groupThreadId.xy) + int2(TILE_BORDER, TILE_BORDER);
-            float3 currentDiffuse = UnpackHalf3(s_diffuse[centerShared.y][centerShared.x]);
-            float3 currentSpecular = UnpackHalf3(s_specular[centerShared.y][centerShared.x]);
+            float3 centerDiffYCoCg = UnpackHalf3(s_diffuse[centerShared.y][centerShared.x]) * LIGHTING_EXTRA_EXPOSURE;
+            float3 centerSpecYCoCg = UnpackHalf3(s_specular[centerShared.y][centerShared.x]) * LIGHTING_EXTRA_EXPOSURE;
+            float3 currentDiffuse = max(currentDiffuseTex[pixelCoord].rgb, 0.0f);
+            float3 currentSpecular = max(currentSpecularTex[pixelCoord].rgb, 0.0f);
 
             float zView;
             float2 ndc;
             float3 positionRWS = ReconstructPositionRWS(pixelCoord, depth, zView, ndc);
 
-            // 5x5 minus corners (21-tap, UE5 MegaLights style) neighborhood statistics in LDS.
-            // With stratified IGN sampling, 21 taps prevent local shadow misses from collapsing StdDev to 0.
+            // 5x5 minus corners (21-tap, UE5 MegaLights style) neighborhood statistics in YCoCg space.
             float3 diffMean = float3(0.0f, 0.0f, 0.0f);
             float3 diffM2 = float3(0.0f, 0.0f, 0.0f);
             float3 specMean = float3(0.0f, 0.0f, 0.0f);
@@ -121,8 +155,8 @@ compute "Internal/RisDenoiserTemporal"
                     }
 
                     int2 sc = centerShared + int2(nx, ny);
-                    float3 d = UnpackHalf3(s_diffuse[sc.y][sc.x]);
-                    float3 s = UnpackHalf3(s_specular[sc.y][sc.x]);
+                    float3 d = UnpackHalf3(s_diffuse[sc.y][sc.x]) * LIGHTING_EXTRA_EXPOSURE;
+                    float3 s = UnpackHalf3(s_specular[sc.y][sc.x]) * LIGHTING_EXTRA_EXPOSURE;
                     diffMean += d;
                     diffM2 += d * d;
                     specMean += s;
@@ -164,26 +198,30 @@ compute "Internal/RisDenoiserTemporal"
                                 (prevClip.w > 1e-4f) &&
                                 IS_VALID_TEXTURE(g_Properties.historyDiffuseIndex) &&
                                 IS_VALID_TEXTURE(g_Properties.historySpecularIndex) &&
+                                IS_VALID_TEXTURE(g_Properties.historyMomentsIndex) &&
                                 all(prevScreenUV >= 0.0f) && all(prevScreenUV <= 1.0f);
 
-            const float PACKED_ALPHA_SCALE = 64.0f;
-            float diffMeanLum = Luminance(diffMean);
-            float diffStdDevLum = Luminance(diffStdDev);
-            float relVar = saturate(diffStdDevLum / max(diffMeanLum, 0.02f));
+            float diffLum = Luminance(currentDiffuse);
+            float specLum = Luminance(currentSpecular);
+            float2 curDiffMoments = float2(diffLum, min(diffLum * diffLum, 65000.0f));
+            float2 curSpecMoments = float2(specLum, min(specLum * specLum, 65000.0f));
 
             float numFrames = 1.0f;
             float3 finalDiffuse = currentDiffuse;
             float3 finalSpecular = currentSpecular;
+            float2 finalDiffMoments = curDiffMoments;
+            float2 finalSpecMoments = curSpecMoments;
 
             if (canReproject)
             {
                 Texture2D<float4> histDiffTex = GET_TEXTURE2D(g_Properties.historyDiffuseIndex);
                 Texture2D<float4> histSpecTex = GET_TEXTURE2D(g_Properties.historySpecularIndex);
+                Texture2D<float4> histMomentsTex = GET_TEXTURE2D(g_Properties.historyMomentsIndex);
 
                 float3 accumHistDiff = float3(0.0f, 0.0f, 0.0f);
                 float3 accumHistSpec = float3(0.0f, 0.0f, 0.0f);
+                float4 accumHistMoments = float4(0.0f, 0.0f, 0.0f, 0.0f);
                 float accumFrames = 0.0f;
-                float accumRelVar = 0.0f;
                 float validWeight = 0.0f;
                 float prevLinearDepth = prevClip.w;
                 float invPrevDepth = 1.0f / max(prevLinearDepth, 1e-3f);
@@ -200,14 +238,11 @@ compute "Internal/RisDenoiserTemporal"
                     float relDepth = abs(tapDepth - prevLinearDepth) * invPrevDepth;
                     if (tapDepth > 0.0f && relDepth < 0.04f)
                     {
-                        float tapUnpacked = hd.a * PACKED_ALPHA_SCALE;
-                        float tapFrames = max(floor(tapUnpacked + 1e-4f), 1.0f);
-                        float tapRelVar = saturate(tapUnpacked - tapFrames);
-
+                        float4 hm = histMomentsTex[tapCoord];
                         accumHistDiff = hd.rgb;
                         accumHistSpec = hs.rgb;
-                        accumFrames = tapFrames;
-                        accumRelVar = tapRelVar;
+                        accumHistMoments = hm;
+                        accumFrames = clamp(hd.a, 1.0f, 32.0f);
                         validWeight = 1.0f;
                     }
                 }
@@ -235,15 +270,12 @@ compute "Internal/RisDenoiserTemporal"
 
                             if (tapDepth > 0.0f && relDepth < 0.04f)
                             {
-                                float tapUnpacked = hd.a * PACKED_ALPHA_SCALE;
-                                float tapFrames = max(floor(tapUnpacked + 1e-4f), 1.0f);
-                                float tapRelVar = saturate(tapUnpacked - tapFrames);
-
+                                float4 hm = histMomentsTex[tapCoord];
                                 float w = wb * exp2(-relDepth * (50.0f * 1.44269504f));
                                 accumHistDiff += hd.rgb * w;
                                 accumHistSpec += hs.rgb * w;
-                                accumFrames += tapFrames * w;
-                                accumRelVar += tapRelVar * w;
+                                accumHistMoments += hm * w;
+                                accumFrames += clamp(hd.a, 1.0f, 32.0f) * w;
                                 validWeight += w;
                             }
                         }
@@ -257,56 +289,39 @@ compute "Internal/RisDenoiserTemporal"
                     float historyExposureScale = (exposureState.y > 0.0f && exposureState.z > 0.0f)
                         ? clamp(exposureState.y / exposureState.z, 0.01f, 100.0f)
                         : 1.0f;
+                    float historyExposureScaleSq = historyExposureScale * historyExposureScale;
 
                     float3 histDiff = (accumHistDiff * invValidWeight) * historyExposureScale;
                     float3 histSpec = (accumHistSpec * invValidWeight) * historyExposureScale;
+                    float4 histMoments = (accumHistMoments * invValidWeight) * float4(historyExposureScale, historyExposureScaleSq, historyExposureScale, historyExposureScaleSq);
                     float prevFrames = max(accumFrames * invValidWeight, 1.0f);
-                    float prevRelVar = saturate(accumRelVar * invValidWeight);
 
-                    // Motion-adaptive neighborhood clamping:
-                    // - Static pixels keep soft clamping and a relative signal floor so binary 0/1 Monte Carlo penumbra variance
-                    //   never collapses the bounding box to 0 or resets the temporal accumulation frame counter to 3.
-                    // - Camera motion tightens clamping and shortens history window (especially for view-dependent specular).
+                    const float diffGamma = 2.5f;
+                    const float specGamma = 2.0f;
+
+                    float3 diffMin = min(diffMean - diffGamma * diffStdDev, centerDiffYCoCg);
+                    float3 diffMax = max(diffMean + diffGamma * diffStdDev, centerDiffYCoCg);
+                    float3 specMin = min(specMean - specGamma * specStdDev, centerSpecYCoCg);
+                    float3 specMax = max(specMean + specGamma * specStdDev, centerSpecYCoCg);
+
+                    // YCoCg neighborhood clamping + confidence soft-blend (0% artificial clamp at full confidence).
+                    float3 histDiffYCoCg = RGBToYCoCg(histDiff);
+                    float3 boxClampedDiffYCoCg = clamp(histDiffYCoCg, diffMin, diffMax);
+                    float3 diffExtent = max((diffMax - diffMin) * 0.5f, float3(0.05f, 0.05f, 0.05f));
+                    float diffConfidence = saturate(1.0f - length(abs(boxClampedDiffYCoCg - histDiffYCoCg) / diffExtent));
+                    float3 clampedHistDiff = max(YCoCgToRGB(lerp(boxClampedDiffYCoCg, histDiffYCoCg, diffConfidence)), 0.0f);
+
+                    float3 histSpecYCoCg = RGBToYCoCg(histSpec);
+                    float3 boxClampedSpecYCoCg = clamp(histSpecYCoCg, specMin, specMax);
+                    float3 specExtent = max((specMax - specMin) * 0.5f, float3(0.05f, 0.05f, 0.05f));
+                    float specConfidence = saturate(1.0f - length(abs(boxClampedSpecYCoCg - histSpecYCoCg) / specExtent));
+                    float3 clampedHistSpec = max(YCoCgToRGB(lerp(boxClampedSpecYCoCg, histSpecYCoCg, specConfidence)), 0.0f);
+
                     float motionFactor = saturate(motionPixels * 0.5f);
-                    float diffGamma = lerp(3.5f, 1.75f, motionFactor);
-                    float specGamma = lerp(2.75f, 1.25f, motionFactor);
-
-                    float3 diffSignalScale = max(max(histDiff, diffMean), 0.05f);
-                    float3 specSignalScale = max(max(histSpec, specMean), 0.05f);
-
-                    float3 diffTolerance = max(diffGamma * diffStdDev, diffSignalScale * lerp(0.25f, 0.02f, motionFactor));
-                    float3 specTolerance = max(specGamma * specStdDev, specSignalScale * lerp(0.20f, 0.02f, motionFactor));
-
-                    float3 diffMin = max(diffMean - diffTolerance, 0.0f);
-                    float3 diffMax = diffMean + diffTolerance;
-                    float3 specMin = max(specMean - specTolerance, 0.0f);
-                    float3 specMax = specMean + specTolerance;
-
-                    float3 boxClampedDiff = clamp(histDiff, diffMin, diffMax);
-                    float3 boxClampedSpec = clamp(histSpec, specMin, specMax);
-
-                    // Confidence estimation based on distance from history to neighborhood bounding box (UE5 MegaLights style)
-                    // Use relative signal extent floor so single-frame all-occluded/all-lit penumbra neighborhoods do not trigger false disocclusion resets.
-                    float3 diffExtent = max((diffMax - diffMin) * 0.5f, diffSignalScale * lerp(0.50f, 0.15f, motionFactor));
-                    float3 diffDistToBox = abs(histDiff - boxClampedDiff) / diffExtent;
-                    float maxDiffDist = max(diffDistToBox.x, max(diffDistToBox.y, diffDistToBox.z));
-                    float diffConfidence = saturate(1.0f - maxDiffDist);
-
-                    float3 specExtent = max((specMax - specMin) * 0.5f, specSignalScale * lerp(0.50f, 0.15f, motionFactor));
-                    float3 specDistToBox = abs(histSpec - boxClampedSpec) / specExtent;
-                    float maxSpecDist = max(specDistToBox.x, max(specDistToBox.y, specDistToBox.z));
-                    float specConfidence = saturate(1.0f - maxSpecDist);
-
-                    float diffClampBlend = saturate(lerp(0.08f, 0.35f, motionFactor) + (1.0f - diffConfidence) * lerp(0.35f, 0.65f, motionFactor));
-                    float specClampBlend = saturate(lerp(0.15f, 0.50f, motionFactor) + (1.0f - specConfidence) * lerp(0.45f, 0.65f, motionFactor));
-
-                    float3 clampedHistDiff = lerp(histDiff, boxClampedDiff, diffClampBlend);
-                    float3 clampedHistSpec = lerp(histSpec, boxClampedSpec, specClampBlend);
-
-                    float maxDiffFrames = lerp(32.0f, 8.0f, motionFactor);
-                    float maxSpecFrames = lerp(20.0f, 4.0f, motionFactor);
-                    float minDiffFrames = lerp(12.0f, 3.0f, motionFactor);
-                    float minSpecFrames = lerp(8.0f, 2.0f, motionFactor);
+                    float maxDiffFrames = lerp(32.0f, 16.0f, motionFactor);
+                    float minDiffFrames = 4.0f;
+                    float maxSpecFrames = lerp(16.0f, 8.0f, motionFactor);
+                    float minSpecFrames = 2.0f;
 
                     float adaptiveMaxDiffFrames = lerp(minDiffFrames, maxDiffFrames, diffConfidence);
                     float adaptiveMaxSpecFrames = lerp(minSpecFrames, maxSpecFrames, specConfidence);
@@ -315,20 +330,19 @@ compute "Internal/RisDenoiserTemporal"
                     float specFrames = min(prevFrames + 1.0f, adaptiveMaxSpecFrames);
                     numFrames = diffFrames;
 
-                    finalDiffuse = lerp(clampedHistDiff, currentDiffuse, rcp(diffFrames));
-                    finalSpecular = lerp(clampedHistSpec, currentSpecular, rcp(specFrames));
-
-                    float temporalDeltaLum = abs(Luminance(currentDiffuse) - Luminance(clampedHistDiff));
-                    float signalLum = max(max(Luminance(finalDiffuse), diffMeanLum), 0.02f);
-                    float instRelVar = saturate(max(diffStdDevLum, temporalDeltaLum * 0.5f) / signalLum);
-                    relVar = lerp(prevRelVar, instRelVar, max(rcp(diffFrames), 0.15f));
+                    float diffAlpha = rcp(diffFrames);
+                    float specAlpha = rcp(specFrames);
+                    float qRand = InterleavedGradientNoise(float2(pixelCoord), int(g_Properties.frameIndex & 7u));
+                    finalDiffuse = QuantizeFloatColorFP16(lerp(clampedHistDiff, currentDiffuse, diffAlpha), qRand);
+                    finalSpecular = QuantizeFloatColorFP16(lerp(clampedHistSpec, currentSpecular, specAlpha), qRand);
+                    finalDiffMoments = lerp(histMoments.xy, curDiffMoments, diffAlpha);
+                    finalSpecMoments = lerp(histMoments.zw, curSpecMoments, specAlpha);
                 }
             }
 
-            float clampedFrames = clamp(round(numFrames), 1.0f, 32.0f);
-            float packedAlpha = (clampedFrames + clamp(relVar, 0.0f, 0.98f)) * rcp(PACKED_ALPHA_SCALE);
-            outDiffuse[pixelCoord] = float4(max(finalDiffuse, 0.0f), packedAlpha);
+            outDiffuse[pixelCoord] = float4(max(finalDiffuse, 0.0f), clamp(round(numFrames), 1.0f, 32.0f));
             outSpecular[pixelCoord] = float4(max(finalSpecular, 0.0f), zView);
+            outMoments[pixelCoord] = float4(finalDiffMoments, finalSpecMoments);
         }
     }
 

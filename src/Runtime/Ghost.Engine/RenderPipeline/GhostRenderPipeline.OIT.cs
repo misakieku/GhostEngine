@@ -198,8 +198,12 @@ internal partial class GhostRenderPipeline
         public SkyContext skyContext;
         public Identifier<RGBuffer> persistentViewStateBuffer;
         public uint enableContactShadows;
+        public uint contactShadowSteps;
         public float contactShadowDistance;
-        public float contactShadowTolerance;
+        public float contactShadowNearThickness;
+        public float contactShadowNearThicknessDistance;
+        public float contactShadowRelativeThickness;
+        public float contactShadowMaxThickness;
         public ICommandSignature commandSignature;
         public ShaderVariantRegistry variantRegistry;
         public OitFrameConfig config;
@@ -868,8 +872,12 @@ internal partial class GhostRenderPipeline
             skyContext = skyContext,
             persistentViewStateBuffer = persistentViewStateBuffer,
             enableContactShadows = contactShadowSettings.enabled.GetValueOrDefault() ? 1u : 0u,
+            contactShadowSteps = (uint)math.max(contactShadowSettings.steps.GetValueOrDefault(), 0),
             contactShadowDistance = contactShadowSettings.maxDistance.GetValueOrDefault(),
-            contactShadowTolerance = contactShadowSettings.tolerance.GetValueOrDefault(),
+            contactShadowNearThickness = contactShadowSettings.nearThickness.GetValueOrDefault(),
+            contactShadowNearThicknessDistance = contactShadowSettings.nearThicknessDistance.GetValueOrDefault(),
+            contactShadowRelativeThickness = contactShadowSettings.relativeThickness.GetValueOrDefault(),
+            contactShadowMaxThickness = contactShadowSettings.maxThickness.GetValueOrDefault(),
             commandSignature = _dispatchMeshCommandSignature,
             variantRegistry = _assetManager.ShaderVariants,
             config = config
@@ -951,8 +959,12 @@ internal partial class GhostRenderPipeline
                     cascadeSplits = passData.cascadeSplits,
                     cascadeBlends = passData.cascadeBlends,
                     enableContactShadows = passData.enableContactShadows,
+                    contactShadowSteps = passData.contactShadowSteps,
                     contactShadowDistance = passData.contactShadowDistance,
-                    contactShadowTolerance = passData.contactShadowTolerance
+                    contactShadowNearThickness = passData.contactShadowNearThickness,
+                    contactShadowNearThicknessDistance = passData.contactShadowNearThicknessDistance,
+                    contactShadowRelativeThickness = passData.contactShadowRelativeThickness,
+                    contactShadowMaxThickness = passData.contactShadowMaxThickness
                 };
 
                 rasterCtx.SetUserDataWithProperties(in props, target: DataTarget.Graphics);

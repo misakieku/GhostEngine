@@ -338,12 +338,27 @@ public sealed class RenderGraph : IDisposable
 
         if (error.IsFailure)
         {
+            for (var i = 0; i < _resourceRegistry.ResourceCount; i++)
+            {
+                ref var res = ref _resourceRegistry.GetResourceByIndex(i);
+                if (!res.isImported && !res.isExtracted && res.type == RGResourceType.Buffer && res.bufferDesc.HeapType == HeapType.Upload && res.backingResource.IsValid)
+                {
+                    _resourceManager.ReleasePooledResource(res.backingResource);
+                }
+            }
+
             return error;
         }
 
         for (var i = 0; i < _resourceRegistry.ResourceCount; i++)
         {
             ref var res = ref _resourceRegistry.GetResourceByIndex(i);
+            if (!res.isImported && !res.isExtracted && res.type == RGResourceType.Buffer && res.bufferDesc.HeapType == HeapType.Upload && res.backingResource.IsValid)
+            {
+                _resourceManager.ReleasePooledResourceDeferred(res.backingResource);
+                continue;
+            }
+
             if (!res.isExtracted || res.extractionTarget.IsInvalid)
             {
                 continue;

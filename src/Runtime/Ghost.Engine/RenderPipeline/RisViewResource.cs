@@ -16,6 +16,7 @@ public sealed class RisViewResource : IViewResource<RisViewResource, RisViewReso
 
     public Handle<GPUTexture> DiffuseHistory { get; private set; }
     public Handle<GPUTexture> SpecularHistory { get; private set; }
+    public Handle<GPUTexture> MomentsHistory { get; private set; }
     public Handle<GPUBuffer> VisibleLightHashHistory { get; private set; }
     public uint2 RenderSize { get; private set; }
     public bool HasHistory { get; private set; }
@@ -45,6 +46,12 @@ public sealed class RisViewResource : IViewResource<RisViewResource, RisViewReso
             SpecularHistory = Handle<GPUTexture>.Invalid;
         }
 
+        if (MomentsHistory.IsValid)
+        {
+            _database.ReleaseResource(MomentsHistory.AsResource());
+            MomentsHistory = Handle<GPUTexture>.Invalid;
+        }
+
         if (VisibleLightHashHistory.IsValid)
         {
             _database.ReleaseResource(VisibleLightHashHistory.AsResource());
@@ -57,7 +64,7 @@ public sealed class RisViewResource : IViewResource<RisViewResource, RisViewReso
 
     public void EnsureResource(in Desc desc)
     {
-        if (RenderSize.x == desc.renderSize.x && RenderSize.y == desc.renderSize.y && DiffuseHistory.IsValid && SpecularHistory.IsValid && VisibleLightHashHistory.IsValid)
+        if (RenderSize.x == desc.renderSize.x && RenderSize.y == desc.renderSize.y && DiffuseHistory.IsValid && SpecularHistory.IsValid && MomentsHistory.IsValid && VisibleLightHashHistory.IsValid)
         {
             HasHistory = true;
             return;
@@ -78,6 +85,7 @@ public sealed class RisViewResource : IViewResource<RisViewResource, RisViewReso
 
         DiffuseHistory = _allocator.CreateTexture(in texDesc, "RIS History Diffuse");
         SpecularHistory = _allocator.CreateTexture(in texDesc, "RIS History Specular");
+        MomentsHistory = _allocator.CreateTexture(in texDesc, "RIS History Moments");
 
         var tilesX = (desc.renderSize.x + 15u) / 16u;
         var tilesY = (desc.renderSize.y + 15u) / 16u;

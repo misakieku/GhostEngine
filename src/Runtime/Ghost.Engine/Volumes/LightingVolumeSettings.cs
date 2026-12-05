@@ -79,19 +79,50 @@ public partial struct ContactShadowSettings : IVolumeComponent<ContactShadowSett
     public bool? enabled;
 
     /// <summary>
-    /// Specifies the maximum distance at which contact shadows are rendered.
+    /// Specifies the maximum world-space distance at which contact shadows are traced.
     /// </summary>
+    [Slider(0.0, 2.0)]
     public float? maxDistance;
 
     /// <summary>
-    /// Specifies the tolerance for contact shadow rendering.
+    /// Specifies the base ray march step count (multiplied by 3 for HZB tracing).
     /// </summary>
-    public float? tolerance;
+    [Hardcut]
+    [Slider(16, 512)]
+    public int? steps;
+
+    /// <summary>
+    /// Specifies the surface thickness in meters near the ray origin to bridge close-range proxy BLAS gaps.
+    /// </summary>
+    [Slider(0.0, 0.25)]
+    public float? nearThickness;
+
+    /// <summary>
+    /// Specifies the ray travel distance in meters over which thickness fades from near to depth-relative.
+    /// </summary>
+    [Slider(0.0, 0.5)]
+    public float? nearThicknessDistance;
+
+    /// <summary>
+    /// Specifies the depth-relative thickness factor applied along the far portion of the contact ray.
+    /// </summary>
+    [Slider(0.001, 0.05)]
+    public float? relativeThickness;
+
+    /// <summary>
+    /// Specifies the maximum thickness cap in meters for distant depth hits.
+    /// </summary>
+    [Slider(0.01, 0.5)]
+    public float? maxThickness;
 
     public static ContactShadowSettings Default => new ContactShadowSettings
     {
         enabled = true,
-        maxDistance = 0.25f,
-        tolerance = 0.15f
+        maxDistance = 0.5f,
+        steps = 32,
+        nearThickness = 0.04f,
+        nearThicknessDistance = 0.10f,
+        relativeThickness = 0.01f,
+        maxThickness = 0.15f
     };
 }

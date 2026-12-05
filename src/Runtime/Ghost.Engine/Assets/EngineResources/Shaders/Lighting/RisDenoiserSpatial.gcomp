@@ -6,44 +6,37 @@ compute "Internal/RisDenoiserSpatial"
         uint gbuffer1Index;
         uint inputDiffuseIndex;
         uint inputSpecularIndex;
+        uint inputMomentsIndex;
         uint outputDiffuseUav;
         uint outputSpecularUav;
         uint renderWidth;
         uint renderHeight;
+        uint frameIndex;
     }
 
     includes
     {
         "EngineResources/Shaders/Properties.hlsl";
         "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/Utilities/Random.hlsl";
         "EngineResources/Shaders/MaterialPipeline/GBufferPacking.hlsl";
+        "EngineResources/Shaders/Lighting/RayTracingCommon.hlsl";
         "EngineResources/Shaders/Lighting/RisCommon.hlsl";
         "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl";
     }
 
     hlsl
     {
-        static const int MAX_RADIUS = 3;
-        static const int SHARED_DIM = 16 + MAX_RADIUS * 2; // 22x22
+        static const int MOMENTS_BORDER = 2;
+        static const int MOMENTS_SHARED_DIM = 16 + MOMENTS_BORDER * 2; // 20x20
 
-        // 64-bit aligned FP16 LDS (13.5 KB total): issues single LDS.64 loads without 3-DWORD bank conflicts or occupancy cliffs
-        groupshared float s_zView[SHARED_DIM][SHARED_DIM];
-        groupshared uint2 s_normalRough[SHARED_DIM][SHARED_DIM];
-        groupshared uint2 s_diffuse[SHARED_DIM][SHARED_DIM];
-        groupshared uint2 s_specular[SHARED_DIM][SHARED_DIM];
+        groupshared uint2 s_moments[MOMENTS_SHARED_DIM][MOMENTS_SHARED_DIM];
 
         uint2 PackHalf4(float4 v)
         {
             uint2 lo = f32tof16(v.xy);
             uint2 hi = f32tof16(v.zw);
             return uint2(lo.x | (lo.y << 16u), hi.x | (hi.y << 16u));
-        }
-
-        uint2 PackHalf3(float3 v)
-        {
-            uint2 lo = f32tof16(v.xy);
-            uint hi = f32tof16(v.z);
-            return uint2(lo.x | (lo.y << 16u), hi);
         }
 
         float4 UnpackHalf4(uint2 p)
@@ -55,77 +48,28 @@ compute "Internal/RisDenoiserSpatial"
                 f16tof32(p.y >> 16u));
         }
 
-        float3 UnpackHalf3(uint2 p)
+        float2 Hammersley16(uint index, uint numSamples, uint2 random)
         {
-            return float3(
-                f16tof32(p.x & 0xFFFFu),
-                f16tof32(p.x >> 16u),
-                f16tof32(p.y & 0xFFFFu));
-        }
-
-        float3 TonemapLighting(float3 c, float strength)
-        {
-            return c * rcp(1.0f + strength * Luminance(c));
-        }
-
-        float3 InverseTonemapLighting(float3 c, float strength)
-        {
-            return c * rcp(max(1.0f - strength * Luminance(c), 1e-4f));
-        }
-
-        float SelectGaussianWeight(int a, float g1, float g2, float g3)
-        {
-            return (a == 0) ? 1.0f : ((a == 1) ? g1 : ((a == 2) ? g2 : g3));
+            float e1 = frac(float(index) / max(float(numSamples), 1.0f) + float(random.x & 0xFFFFu) * rcp(65536.0f));
+            float e2 = float((reversebits(index) >> 16u) ^ (random.y & 0xFFFFu)) * rcp(65536.0f);
+            return float2(e1, e2);
         }
 
         [numthreads(16, 16, 1)]
         void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupThreadID, uint3 groupId : SV_GroupID)
         {
-            Texture2D<float> depthTexture = GET_TEXTURE2D(g_Properties.depthTextureIndex);
-            Texture2D<float4> gb1 = GET_TEXTURE2D(g_Properties.gbuffer1Index);
-            Texture2D<float4> inDiffuseTex = GET_TEXTURE2D(g_Properties.inputDiffuseIndex);
-            Texture2D<float4> inSpecularTex = GET_TEXTURE2D(g_Properties.inputSpecularIndex);
+            Texture2D<float4> inMomentsTex = GET_TEXTURE2D(g_Properties.inputMomentsIndex);
 
-            // Cooperatively preload 22x22 tile (1.89 texels/thread instead of 49 global fetches/thread)
             uint linearIdx = groupThreadId.y * 16u + groupThreadId.x;
-            int2 tileOrigin = int2(groupId.xy * 16u) - int2(MAX_RADIUS, MAX_RADIUS);
-            int widthI = int(g_Properties.renderWidth);
-            int heightI = int(g_Properties.renderHeight);
-            float n = g_ViewData.nearClip;
-            float f = g_ViewData.farClip;
-            float nf = n * f;
-            float fMinusN = f - n;
+            int2 tileOrigin = int2(groupId.xy * 16u) - int2(MOMENTS_BORDER, MOMENTS_BORDER);
+            int2 maxCoord = int2(int(g_Properties.renderWidth) - 1, int(g_Properties.renderHeight) - 1);
 
-            for (uint loadIdx = linearIdx; loadIdx < uint(SHARED_DIM * SHARED_DIM); loadIdx += 256u)
+            for (uint loadIdx = linearIdx; loadIdx < uint(MOMENTS_SHARED_DIM * MOMENTS_SHARED_DIM); loadIdx += 256u)
             {
-                uint lx = loadIdx % uint(SHARED_DIM);
-                uint ly = loadIdx / uint(SHARED_DIM);
-                int2 sc = tileOrigin + int2(int(lx), int(ly));
-
-                if (sc.x >= 0 && sc.y >= 0 && sc.x < widthI && sc.y < heightI)
-                {
-                    float d = depthTexture[sc];
-                    if (d > 0.0f)
-                    {
-                        float4 gbVal = gb1[sc];
-                        float4 diffVal = inDiffuseTex[sc];
-                        float3 specVal = inSpecularTex[sc].rgb;
-                        float3 decNormal = OctahedralDecode(gbVal.rg);
-
-                        s_zView[ly][lx] = nf * rcp(fMinusN * d + n);
-                        s_normalRough[ly][lx] = PackHalf4(float4(decNormal, gbVal.b));
-                        s_diffuse[ly][lx] = PackHalf4(diffVal);
-                        s_specular[ly][lx] = PackHalf3(specVal);
-                    }
-                    else
-                    {
-                        s_zView[ly][lx] = 0.0f;
-                    }
-                }
-                else
-                {
-                    s_zView[ly][lx] = 0.0f;
-                }
+                uint lx = loadIdx % uint(MOMENTS_SHARED_DIM);
+                uint ly = loadIdx / uint(MOMENTS_SHARED_DIM);
+                int2 sc = clamp(tileOrigin + int2(int(lx), int(ly)), int2(0, 0), maxCoord);
+                s_moments[ly][lx] = PackHalf4(inMomentsTex[sc]);
             }
 
             GroupMemoryBarrierWithGroupSync();
@@ -136,142 +80,148 @@ compute "Internal/RisDenoiserSpatial"
                 return;
             }
 
+            Texture2D<float> depthTexture = GET_TEXTURE2D(g_Properties.depthTextureIndex);
             RWTexture2D<float4> outDiffuse = GET_TEXTURE2D(g_Properties.outputDiffuseUav);
             RWTexture2D<float4> outSpecular = GET_TEXTURE2D(g_Properties.outputSpecularUav);
 
-            int2 centerShared = int2(groupThreadId.xy) + int2(MAX_RADIUS, MAX_RADIUS);
-            float centerZView = s_zView[centerShared.y][centerShared.x];
-            if (centerZView <= 0.0f)
+            float centerDepth = depthTexture[pixelCoord];
+            if (centerDepth <= 0.0f)
             {
                 outDiffuse[pixelCoord] = 0.0f;
                 outSpecular[pixelCoord] = 0.0f;
                 return;
             }
 
-            float4 centerNormalRough = UnpackHalf4(s_normalRough[centerShared.y][centerShared.x]);
-            float3 centerNormal = normalize(centerNormalRough.xyz);
-            float centerRoughness = centerNormalRough.w;
-            float centerPackedAlpha = f16tof32(s_diffuse[centerShared.y][centerShared.x].y >> 16u) * 64.0f;
-            float numFrames = max(floor(centerPackedAlpha + 1e-4f), 1.0f);
+            Texture2D<float4> gb1 = GET_TEXTURE2D(g_Properties.gbuffer1Index);
+            Texture2D<float4> inDiffuseTex = GET_TEXTURE2D(g_Properties.inputDiffuseIndex);
+            Texture2D<float4> inSpecularTex = GET_TEXTURE2D(g_Properties.inputSpecularIndex);
 
-            // 3x3 LDS neighborhood variance dilation (SVGF style) so noisy penumbra regions receive full 7x7 spatial filtering
-            // while zero-variance lit/umbra regions shrink to a tight kernel to preserve crisp contact shadows.
-            float localRelVar = 0.0f;
-            [unroll]
-            for (int vy = -1; vy <= 1; ++vy)
+            float4 centerDiffVal = inDiffuseTex[pixelCoord];
+            float3 centerDiff = centerDiffVal.rgb;
+            float3 centerSpec = inSpecularTex[pixelCoord].rgb;
+            float4 centerGb1 = gb1[pixelCoord];
+            float3 centerNormal = normalize(OctahedralDecode(centerGb1.rg));
+            float centerRoughness = centerGb1.b;
+
+            float numFrames = max(centerDiffVal.a, 1.0f);
+            float disocclusionFactor = 1.0f - saturate((numFrames - 1.0f) / 6.0f);
+
+            int2 centerShared = int2(groupThreadId.xy) + int2(MOMENTS_BORDER, MOMENTS_BORDER);
+            float4 centerMoments;
+            if (disocclusionFactor > 0.01f)
             {
+                float4 momentSum = 0.0f;
+                float weightSum = 0.0f;
                 [unroll]
-                for (int vx = -1; vx <= 1; ++vx)
+                for (int my = -MOMENTS_BORDER; my <= MOMENTS_BORDER; ++my)
                 {
-                    float neighborPacked = f16tof32(s_diffuse[centerShared.y + vy][centerShared.x + vx].y >> 16u) * 64.0f;
-                    float neighborVar = saturate(neighborPacked - floor(neighborPacked + 1e-4f));
-                    localRelVar = max(localRelVar, neighborVar);
+                    [unroll]
+                    for (int mx = -MOMENTS_BORDER; mx <= MOMENTS_BORDER; ++mx)
+                    {
+                        float w = exp2(-2.0f * float(mx * mx + my * my) / float((MOMENTS_BORDER + 1) * (MOMENTS_BORDER + 1)));
+                        momentSum += UnpackHalf4(s_moments[centerShared.y + my][centerShared.x + mx]) * w;
+                        weightSum += w;
+                    }
                 }
+                centerMoments = momentSum * rcp(weightSum);
+            }
+            else
+            {
+                centerMoments = UnpackHalf4(s_moments[centerShared.y][centerShared.x]);
             }
 
-            // View-space tangent plane folded into 4 scalars (saves 3 live VGPRs across the 49-tap loop)
-            float2 invProj = rcp(float2(g_ViewData.projectionMatrix[0][0], g_ViewData.projectionMatrix[1][1]));
-            float2 pixToViewScale = float2(2.0f * g_ViewData.screenSize.z * invProj.x, -2.0f * g_ViewData.screenSize.w * invProj.y);
-            float2 pixToViewBias = float2(-invProj.x, invProj.y);
-            float2 centerRayXY = (float2(pixelCoord) + 0.5f) * pixToViewScale + pixToViewBias;
-            float3 centerNormalVS = TransformWorldToView(centerNormal);
-            float centerRayDotN = centerNormalVS.x * centerRayXY.x + centerNormalVS.y * centerRayXY.y + centerNormalVS.z;
-            float planeOffset = centerRayDotN * centerZView;
-            float dPlaneX = centerNormalVS.x * pixToViewScale.x;
-            float dPlaneY = centerNormalVS.y * pixToViewScale.y;
-            float planeDistToLog2 = (-100.0f * 1.44269504f) * rcp(max(centerZView, 1e-3f));
+            float diffStdDev = sqrt(max(centerMoments.y - centerMoments.x * centerMoments.x, 0.0f));
+            float specStdDev = sqrt(max(centerMoments.w - centerMoments.z * centerMoments.z, 0.0f));
+            float normDiffStdDev = diffStdDev / max(centerMoments.x, 0.05f);
+            float normSpecStdDev = specStdDev / max(centerMoments.z, 0.05f);
 
-            // Disocclusion + Variance-adaptive spatial blur & tonemap (SVGF / MegaLights hybrid)
-            float disocclusionFactor = 1.0f - saturate((numFrames - 1.0f) / 7.0f);
-            float varianceFactor = saturate(max(disocclusionFactor, localRelVar * 1.35f));
-            float tonemapStrength = lerp(0.1f, 0.85f, varianceFactor);
-            int radius = (varianceFactor > 0.12f) ? 3 : ((varianceFactor > 0.02f) ? 2 : 1);
+            bool filterDiffuse = (disocclusionFactor > 0.01f) || (normDiffStdDev > 0.08f);
+            bool filterSpecular = (disocclusionFactor > 0.01f) || (normSpecStdDev > 0.08f);
 
-            float sigmaDiff = lerp(0.65f, 2.8f, varianceFactor);
-            float sigmaSpec = max(sigmaDiff * saturate(centerRoughness * 2.5f + 0.25f), 0.5f);
-            float kDiff = -1.44269504f * rcp(2.0f * sigmaDiff * sigmaDiff);
-            float kSpec = -1.44269504f * rcp(2.0f * sigmaSpec * sigmaSpec);
-            float specRoughnessBlend = saturate(centerRoughness * 2.0f);
+            float3 diffuseSum = centerDiff;
+            float3 specularSum = centerSpec;
+            float diffWeightSum = 1.0f;
+            float specWeightSum = 1.0f;
 
-            // Precomputed separable 1D Gaussian weights
-            float gDiff1 = exp2(1.0f * kDiff);
-            float gDiff2 = exp2(4.0f * kDiff);
-            float gDiff3 = exp2(9.0f * kDiff);
-            float gSpec1 = exp2(1.0f * kSpec);
-            float gSpec2 = exp2(4.0f * kSpec);
-            float gSpec3 = exp2(9.0f * kSpec);
-
-            float3 diffuseSum = float3(0.0f, 0.0f, 0.0f);
-            float3 specularSum = float3(0.0f, 0.0f, 0.0f);
-            float diffWeightSum = 0.0f;
-            float specWeightSum = 0.0f;
-
-            [loop]
-            for (int dy = -radius; dy <= radius; ++dy)
+            if (filterDiffuse || filterSpecular)
             {
-                int sy = centerShared.y + dy;
-                int ay = abs(dy);
-                float gyDiff = SelectGaussianWeight(ay, gDiff1, gDiff2, gDiff3);
-                float gySpec = SelectGaussianWeight(ay, gSpec1, gSpec2, gSpec3);
-                float nyTerm = centerRayDotN + float(dy) * dPlaneY;
+                float centerZView;
+                float2 centerNdc;
+                float3 centerRWS = ReconstructPositionRWS(pixelCoord, centerDepth, centerZView, centerNdc);
+
+                float centerDiffLum = Luminance(centerDiff);
+                float centerSpecLum = Luminance(centerSpec);
+                float invDiffStdDev = rcp(max(diffStdDev * 1.5f, 0.005f));
+                float invSpecStdDev = rcp(max(specStdDev * 1.5f, 0.005f));
+                float invCenterZView = rcp(max(centerZView, 1e-3f));
+
+                float varFactor = saturate(max(normDiffStdDev, normSpecStdDev));
+                float convergedRadius = lerp(2.5f, 5.5f, varFactor);
+                float kernelRadius = lerp(convergedRadius, 9.5f, disocclusionFactor);
+                uint numSamples = (disocclusionFactor > 0.01f) ? 16u : 12u;
+
+                // Use 2x2 coherent random seed to improve texture cache coherency (UE5 MegaLights style)
+                uint2 tileCoord = pixelCoord & 1u;
+                uint seedBase = PCGHash(tileCoord.x + tileCoord.y * 2u + g_Properties.frameIndex * 4u);
+                uint2 randomSeed = uint2(seedBase, PCGHash(seedBase));
+
+                float specLobeHalfAngle = clamp((centerRoughness * centerRoughness + 0.05f) * lerp(1.0f, 2.0f, disocclusionFactor), 0.02f, 1.57f);
+                float invSpecLobeHalfAngle = rcp(specLobeHalfAngle);
 
                 [loop]
-                for (int dx = -radius; dx <= radius; ++dx)
+                for (uint neighborIdx = 0u; neighborIdx < numSamples; ++neighborIdx)
                 {
-                    int sx = centerShared.x + dx;
-                    float sampleZView = s_zView[sy][sx];
-                    if (sampleZView <= 0.0f)
+                    float2 u = Hammersley16(neighborIdx, numSamples, randomSeed);
+                    float2 offset = SampleConcentricDisk(u) * kernelRadius;
+                    int2 neighborCoord = int2(round(float2(pixelCoord) + offset));
+
+                    if (all(neighborCoord >= int2(0, 0)) && all(neighborCoord <= maxCoord) && any(neighborCoord != int2(pixelCoord)))
                     {
-                        continue;
+                        float neighborDepth = depthTexture[neighborCoord];
+                        if (neighborDepth > 0.0f)
+                        {
+                            float neighborZView;
+                            float2 neighborNdc;
+                            float3 neighborRWS = ReconstructPositionRWS(uint2(neighborCoord), neighborDepth, neighborZView, neighborNdc);
+
+                            float planeDist = abs(dot(neighborRWS - centerRWS, centerNormal));
+                            float relDepthDiff = planeDist * invCenterZView;
+                            float wDepth = exp2(-10000.0f * relDepthDiff * relDepthDiff);
+
+                            if (wDepth >= 1e-3f)
+                            {
+                                float3 neighborNormal = normalize(OctahedralDecode(gb1[neighborCoord].rg));
+                                float angle = acos(saturate(dot(centerNormal, neighborNormal)));
+
+                                if (filterDiffuse)
+                                {
+                                    float wNormalDiff = saturate(1.0f - angle);
+                                    float3 neighborDiff = inDiffuseTex[neighborCoord].rgb;
+                                    float lumDelta = abs(centerDiffLum - Luminance(neighborDiff));
+                                    float wLumDiff = exp2(-lumDelta * invDiffStdDev);
+                                    float wDiff = wDepth * wNormalDiff * wLumDiff;
+                                    diffuseSum += neighborDiff * wDiff;
+                                    diffWeightSum += wDiff;
+                                }
+
+                                if (filterSpecular)
+                                {
+                                    float wNormalSpec = saturate(1.0f - angle * invSpecLobeHalfAngle);
+                                    float3 neighborSpec = inSpecularTex[neighborCoord].rgb;
+                                    float lumDelta = abs(centerSpecLum - Luminance(neighborSpec));
+                                    float wLumSpec = exp2(-lumDelta * invSpecStdDev);
+                                    float wSpec = wDepth * wNormalSpec * wLumSpec;
+                                    specularSum += neighborSpec * wSpec;
+                                    specWeightSum += wSpec;
+                                }
+                            }
+                        }
                     }
-
-                    // Tangent-Plane Depth Weight in View Space
-                    float planeDist = (nyTerm + float(dx) * dPlaneX) * sampleZView - planeOffset;
-                    float wDepth = exp2(abs(planeDist) * planeDistToLog2);
-
-                    if (wDepth < 1e-3f)
-                    {
-                        continue;
-                    }
-
-                    // Normal Edge-Stopping Weight
-                    float3 sampleNormal = UnpackHalf3(s_normalRough[sy][sx]);
-                    float normalDot = saturate(dot(centerNormal, sampleNormal));
-                    if (normalDot <= 1e-2f)
-                    {
-                        continue;
-                    }
-
-                    float normalDot2 = normalDot * normalDot;
-                    float wNormalDiff = normalDot2 * normalDot2; // normalDot^4
-                    float n8 = wNormalDiff * wNormalDiff;
-                    float n16 = n8 * n8;
-                    float wNormalSpec = lerp(n16 * n8, wNormalDiff, specRoughnessBlend);
-
-                    // Separable Spatial Gaussian Weight
-                    int ax = abs(dx);
-                    float wDiff = (SelectGaussianWeight(ax, gDiff1, gDiff2, gDiff3) * gyDiff) * (wNormalDiff * wDepth);
-                    float wSpec = (SelectGaussianWeight(ax, gSpec1, gSpec2, gSpec3) * gySpec) * (wNormalSpec * wDepth);
-
-                    float3 sampleDiffuse = UnpackHalf3(s_diffuse[sy][sx]);
-                    float3 sampleSpecular = UnpackHalf3(s_specular[sy][sx]);
-
-                    diffuseSum += TonemapLighting(sampleDiffuse, tonemapStrength) * wDiff;
-                    specularSum += TonemapLighting(sampleSpecular, tonemapStrength) * wSpec;
-                    diffWeightSum += wDiff;
-                    specWeightSum += wSpec;
                 }
             }
 
-            float3 resolvedDiff = (diffWeightSum > 1e-4f)
-                ? InverseTonemapLighting(diffuseSum * rcp(diffWeightSum), tonemapStrength)
-                : UnpackHalf3(s_diffuse[centerShared.y][centerShared.x]);
-            float3 resolvedSpec = (specWeightSum > 1e-4f)
-                ? InverseTonemapLighting(specularSum * rcp(specWeightSum), tonemapStrength)
-                : UnpackHalf3(s_specular[centerShared.y][centerShared.x]);
-
-            outDiffuse[pixelCoord] = float4(resolvedDiff, 1.0f);
-            outSpecular[pixelCoord] = float4(resolvedSpec, 1.0f);
+            outDiffuse[pixelCoord] = float4(diffuseSum * rcp(diffWeightSum), 1.0f);
+            outSpecular[pixelCoord] = float4(specularSum * rcp(specWeightSum), 1.0f);
         }
     }
 

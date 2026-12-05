@@ -3,6 +3,7 @@ compute "Internal/RisScreenContactShadow"
     properties
     {
         uint depthTextureIndex;
+        uint hzbTextureIndex;
         uint gbuffer1Index;
         uint risLightSamplesIndex;
         uint stbnTextureIndex;
@@ -11,8 +12,18 @@ compute "Internal/RisScreenContactShadow"
         uint counterBufferUav;
         uint renderWidth;
         uint renderHeight;
+        uint hzbMipCount;
+        uint2 hzbBaseSize;
+        float2 hzbUvFactor;
         uint viewId;
         uint frameIndex;
+        uint enableContactShadows;
+        uint contactShadowSteps;
+        float contactShadowDistance;
+        float contactShadowNearThickness;
+        float contactShadowNearThicknessDistance;
+        float contactShadowRelativeThickness;
+        float contactShadowMaxThickness;
     }
 
     includes
@@ -75,7 +86,7 @@ compute "Internal/RisScreenContactShadow"
                             float3 surfacePosWS = TransformCameraRelativeToAbsoluteWorld(positionRWS);
                             float3 normalWS = OctahedralDecode(encNormal);
 
-                            float2 rngSample = SampleStbn2D(g_Properties.stbnTextureIndex, pixelCoord, g_Properties.frameIndex);
+                            float2 rngSample = SampleStbn2D(g_Properties.stbnTextureIndex, pixelCoord + uint2(37u, 73u), g_Properties.frameIndex);
 
                             float3 rayDirWS;
                             float rayDist;
@@ -90,9 +101,9 @@ compute "Internal/RisScreenContactShadow"
                             {
                                 float hitDist = 0.0f;
                                 bool contactHit = false;
-                                if (dirLight.contactShadow != 0u)
+                                if (g_Properties.enableContactShadows != 0u && dirLight.contactShadow != 0u)
                                 {
-                                    contactHit = TraceScreenContactShadow(positionRWS, normalWS, pixelCoord, g_Properties.depthTextureIndex, rayDirWS, 0.25f, 0.15f, hitDist, traversedDist);
+                                    contactHit = TraceScreenContactShadowHZB(positionRWS, normalWS, pixelCoord, g_Properties.depthTextureIndex, g_Properties.hzbTextureIndex, g_Properties.hzbMipCount, g_Properties.hzbBaseSize, g_Properties.hzbUvFactor, rayDirWS, g_Properties.contactShadowDistance, g_Properties.contactShadowSteps, g_Properties.contactShadowNearThickness, g_Properties.contactShadowNearThicknessDistance, g_Properties.contactShadowRelativeThickness, g_Properties.contactShadowMaxThickness, hitDist, traversedDist);
                                 }
                                 if (contactHit)
                                 {
@@ -124,7 +135,7 @@ compute "Internal/RisScreenContactShadow"
                             float3 surfacePosWS = TransformCameraRelativeToAbsoluteWorld(positionRWS);
                             float3 normalWS = OctahedralDecode(encNormal);
 
-                            float2 rngSample = SampleStbn2D(g_Properties.stbnTextureIndex, pixelCoord, g_Properties.frameIndex);
+                            float2 rngSample = SampleStbn2D(g_Properties.stbnTextureIndex, pixelCoord + uint2(37u, 73u), g_Properties.frameIndex);
 
                             float3 rayDirWS;
                             float rayDist;
@@ -138,7 +149,11 @@ compute "Internal/RisScreenContactShadow"
                             else
                             {
                                 float hitDist = 0.0f;
-                                bool contactHit = TraceScreenContactShadow(positionRWS, normalWS, pixelCoord, g_Properties.depthTextureIndex, rayDirWS, min(rayDist, 0.25f), 1.5f, hitDist, traversedDist);
+                                bool contactHit = false;
+                                if (g_Properties.enableContactShadows != 0u)
+                                {
+                                    contactHit = TraceScreenContactShadowHZB(positionRWS, normalWS, pixelCoord, g_Properties.depthTextureIndex, g_Properties.hzbTextureIndex, g_Properties.hzbMipCount, g_Properties.hzbBaseSize, g_Properties.hzbUvFactor, rayDirWS, min(rayDist, g_Properties.contactShadowDistance), g_Properties.contactShadowSteps, g_Properties.contactShadowNearThickness, g_Properties.contactShadowNearThicknessDistance, g_Properties.contactShadowRelativeThickness, g_Properties.contactShadowMaxThickness, hitDist, traversedDist);
+                                }
                                 if (contactHit)
                                 {
                                     shadow = 0.0f;
@@ -173,7 +188,7 @@ compute "Internal/RisScreenContactShadow"
             {
                 uint rayIndex = waveBase + waveIndex;
                 RWByteAddressBuffer unresolvedRays = GET_BUFFER(g_Properties.unresolvedRaysBufferUav);
-                uint packedTraversed = (uint)(saturate(min(traversedDist, 0.04f) / 0.04f) * 255.0f);
+                uint packedTraversed = (uint)(saturate(min(traversedDist, RIS_MAX_SCREEN_TRAVERSE_DIST) / RIS_MAX_SCREEN_TRAVERSE_DIST) * 255.0f);
                 uint packedCoord = (packedTraversed << 24) | ((pixelCoord.y & 0xFFF) << 12) | (pixelCoord.x & 0xFFF);
                 unresolvedRays.Store(rayIndex * 4u, packedCoord);
             }

@@ -137,37 +137,37 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
 
         PrefabUtility.Instantiate(_world, _floorPrefab, new float3(0.0f, -3.0f, 0.0f), quaternion.identity, new float3(20.0f, 0.25f, 20.0f));
 
-        var mat = engine.AssetManager.ResolveAsset("Meshes/dragon#Materials/Material_0");
+        // var mat = engine.AssetManager.ResolveAsset("Meshes/dragon#Materials/Material_0");
 
-        Task.Run(async () =>
-        {
-            while (!mat.IsLoadingComplete)
-            {
-                await Task.Delay(10);
-            }
-
-            if (mat.State != AssetState.Ready)
-            {
-                return;
-            }
-
-            var matHandle = default(Handle<Material>);
-            mat.ReadAssetData(ref matHandle);
-
-            engine.RenderEngine.ResourceManager.SetMaterialProperty(matHandle, new GhostStandardLitShaderProperties
-            {
-                baseColor = float3.one, // new float3(0.95f, 0.2f, 0.2f),
-                roughness = 0.08f,
-                metallic = 0.0f,
-                opacity = 0.75f,
-                surfaceType = (uint)MaterialSurfaceType.Transparent,
-                chromaticTransmittance = 1u,
-                transmittanceColor = new float3(0.92f, 0.12f, 0.12f),
-            });
-
-            mat.Release();
-        });
-
+        // Task.Run(async () =>
+        // {
+        //     while (!mat.IsLoadingComplete)
+        //     {
+        //         await Task.Delay(10);
+        //     }
+        //
+        //     if (mat.State != AssetState.Ready)
+        //     {
+        //         return;
+        //     }
+        //
+        //     var matHandle = default(Handle<Material>);
+        //     mat.ReadAssetData(ref matHandle);
+        //
+        //     engine.RenderEngine.ResourceManager.SetMaterialProperty(matHandle, new GhostStandardLitShaderProperties
+        //     {
+        //         baseColor = float3.one, // new float3(0.95f, 0.2f, 0.2f),
+        //         roughness = 0.08f,
+        //         metallic = 0.0f,
+        //         opacity = 0.75f,
+        //         surfaceType = (uint)MaterialSurfaceType.Transparent,
+        //         chromaticTransmittance = 1u,
+        //         transmittanceColor = new float3(0.92f, 0.12f, 0.12f),
+        //     });
+        //
+        //     mat.Release();
+        // });
+        //
         for (var i = 0; i < entityCapacity; i++)
         {
             var position = new float3(RandomFloat(-size, size), RandomFloat(-size, size), RandomFloat(-size, size));

@@ -151,7 +151,8 @@ DirectLighting ShadeSurface_Punctual(ShadingContext ctx, BSDFData bsdf, T strate
         uint contactShadow = allowContactShadows ? lightsBuf.Load(byteBase + 96u) : 0u;
         if (allowContactShadows && g_Properties.enableContactShadows != 0u && contactShadow != 0u
             && TraceScreenContactShadow(ctx.positionRWS, ctx.normalWS, ctx.positionSS, g_Properties.depthTextureIndex, L,
-            min(distance.x, g_Properties.contactShadowDistance), g_Properties.contactShadowTolerance, hitDist))
+            min(distance.x, g_Properties.contactShadowDistance), g_Properties.contactShadowSteps, g_Properties.contactShadowNearThickness,
+            g_Properties.contactShadowNearThicknessDistance, g_Properties.contactShadowRelativeThickness, g_Properties.contactShadowMaxThickness, hitDist))
         {
             shadow = (ShadowType)0.0f;
         }
@@ -220,7 +221,8 @@ LightLoopOutput ExecuteLightLoop(ShadingContext ctx, BSDFData bsdf, T strategy, 
                         float hitDist = 0.0f;
                         if (allowContactShadows && g_Properties.enableContactShadows != 0u && dirLight.contactShadow != 0u
                             && TraceScreenContactShadow(ctx.positionRWS, ctx.normalWS, ctx.positionSS, g_Properties.depthTextureIndex, L,
-                            g_Properties.contactShadowDistance, g_Properties.contactShadowTolerance, hitDist))
+                            g_Properties.contactShadowDistance, g_Properties.contactShadowSteps, g_Properties.contactShadowNearThickness,
+                            g_Properties.contactShadowNearThicknessDistance, g_Properties.contactShadowRelativeThickness, g_Properties.contactShadowMaxThickness, hitDist))
                         {
                             shadow = (ShadowType)0.0f;
                         }

@@ -21,6 +21,8 @@ internal sealed class RenderGraphExecutor : IDisposable
     private UnsafeArray<int> _producerCommandBufferIds;
     private int _commandBufferCount;
     private int _producerCommandBufferIdCount;
+    private SubmissionHandle _previousGraphicsSubmission;
+    private SubmissionHandle _previousComputeSubmission;
 
     public RenderGraphExecutor(RenderGraphResourceRegistry resources)
     {
@@ -350,16 +352,21 @@ internal sealed class RenderGraphExecutor : IDisposable
         graphicsSubmission = default;
         computeSubmission = default;
         SubmissionTransaction transaction = default;
+        var scheduler = executionContext.FrameScheduler;
+        var hasPrevGraphics = _previousGraphicsSubmission.IsValid && _previousGraphicsSubmission.SchedulerId == scheduler.SchedulerId;
+        var hasPrevCompute = _previousComputeSubmission.IsValid && _previousComputeSubmission.SchedulerId == scheduler.SchedulerId;
+        var extraCrossFrameDeps = (hasPrevGraphics ? 1 : 0) + (hasPrevCompute ? 1 : 0);
 
         try
         {
-            transaction = executionContext.FrameScheduler.BeginSubmissionTransaction(
-                _commandBufferCount,
-                _producerCommandBufferIdCount);
+            transaction = scheduler.BeginSubmissionTransaction(_commandBufferCount, _producerCommandBufferIdCount + extraCrossFrameDeps);
+            var linkedPrevGraphicsToCompute = false;
+            var linkedPrevComputeToGraphics = false;
+
             for (var i = 0; i < _commandBufferCount; i++)
             {
                 var commandBuffer = _commandBuffers[i]!;
-                var submission = executionContext.FrameScheduler.Submit(commandBuffer);
+                var submission = scheduler.Submit(commandBuffer);
 
                 // Scheduler ownership transfers when Submit returns.
                 _commandBuffers[i] = null;
@@ -368,6 +375,18 @@ internal sealed class RenderGraphExecutor : IDisposable
                 if (!submission.IsValid || submission.QueueType != _commandBufferQueueTypes[i])
                 {
                     throw new InvalidOperationException("The frame scheduler returned an invalid submission handle.");
+                }
+
+                // Wait on the previous frame's opposing queue before touching the shared transient heap or cross-queue resources.
+                if (_commandBufferQueueTypes[i] == CommandQueueType.Compute && hasPrevGraphics && !linkedPrevGraphicsToCompute)
+                {
+                    scheduler.AddDependency(_previousGraphicsSubmission, submission);
+                    linkedPrevGraphicsToCompute = true;
+                }
+                else if (_commandBufferQueueTypes[i] == CommandQueueType.Graphics && hasPrevCompute && !linkedPrevComputeToGraphics)
+                {
+                    scheduler.AddDependency(_previousComputeSubmission, submission);
+                    linkedPrevComputeToGraphics = true;
                 }
 
                 var dependencyOffset = _dependencyOffsets[i];
@@ -380,7 +399,7 @@ internal sealed class RenderGraphExecutor : IDisposable
                         continue;
                     }
 
-                    executionContext.FrameScheduler.AddDependency(_submissionHandles[producerId], submission);
+                    scheduler.AddDependency(_submissionHandles[producerId], submission);
                 }
 
                 if (submission.QueueType == CommandQueueType.Graphics)
@@ -393,8 +412,27 @@ internal sealed class RenderGraphExecutor : IDisposable
                 }
             }
 
-            executionContext.FrameScheduler.CommitSubmissionTransaction(transaction);
+            scheduler.CommitSubmissionTransaction(transaction);
             transaction = default;
+
+            if (graphicsSubmission.IsValid)
+            {
+                _previousGraphicsSubmission = graphicsSubmission;
+                if (!computeSubmission.IsValid)
+                {
+                    _previousComputeSubmission = default;
+                }
+            }
+
+            if (computeSubmission.IsValid)
+            {
+                _previousComputeSubmission = computeSubmission;
+                if (!graphicsSubmission.IsValid)
+                {
+                    _previousGraphicsSubmission = default;
+                }
+            }
+
             ClearExecutionScratch();
             return Error.None;
         }
@@ -404,7 +442,7 @@ internal sealed class RenderGraphExecutor : IDisposable
             {
                 try
                 {
-                    executionContext.FrameScheduler.RollbackSubmissionTransaction(transaction);
+                    scheduler.RollbackSubmissionTransaction(transaction);
                 }
                 catch (Exception rollbackException)
                 {
@@ -412,7 +450,7 @@ internal sealed class RenderGraphExecutor : IDisposable
                 }
             }
 
-            ReturnAcquiredCommandBuffers(executionContext.FrameScheduler);
+            ReturnAcquiredCommandBuffers(scheduler);
             graphicsSubmission = default;
             computeSubmission = default;
             Logger.Error(ex);

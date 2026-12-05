@@ -127,6 +127,8 @@ public sealed class FrameScheduler : IDisposable
         private set;
     }
 
+    internal int SchedulerId => _schedulerId;
+
     public FrameScheduler(IGraphicsEngine graphicsEngine)
     {
         ArgumentNullException.ThrowIfNull(graphicsEngine);

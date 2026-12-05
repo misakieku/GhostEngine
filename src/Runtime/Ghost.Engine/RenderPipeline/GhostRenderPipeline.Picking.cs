@@ -169,7 +169,7 @@ internal unsafe partial class GhostRenderPipeline
         builder.UseTexture(visData.visBuffer, AccessFlags.Read);
         builder.UseBuffer(visData.visibleMeshlets0, AccessFlags.Read);
         builder.UseBuffer(visData.visibleMeshlets1, AccessFlags.Read);
-        builder.UseTexture(pickingIdTex, AccessFlags.Write);
+        builder.UseTexture(pickingIdTex, AccessFlags.WriteAll);
 
         builder.SetPassData(new PickingSeedPassData
         {

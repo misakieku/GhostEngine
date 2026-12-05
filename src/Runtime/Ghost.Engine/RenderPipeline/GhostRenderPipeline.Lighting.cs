@@ -301,8 +301,12 @@ internal unsafe partial class GhostRenderPipeline
         public float4 cascadeSplits;
         public float4 cascadeBlends;
         public uint enableContactShadows;
+        public uint contactShadowSteps;
         public float contactShadowDistance;
-        public float contactShadowTolerance;
+        public float contactShadowNearThickness;
+        public float contactShadowNearThicknessDistance;
+        public float contactShadowRelativeThickness;
+        public float contactShadowMaxThickness;
         public uint directionalTransmittanceAtlasSrv;
         public uint coloredShadowCascadeCount;
         public float coloredShadowAtlasTexelSize;
@@ -379,8 +383,12 @@ internal unsafe partial class GhostRenderPipeline
         public Identifier<RGBuffer> tlas;
 
         public bool enableContactShadows;
+        public uint contactShadowSteps;
         public float contactShadowDistance;
-        public float contactShadowTolerance;
+        public float contactShadowNearThickness;
+        public float contactShadowNearThicknessDistance;
+        public float contactShadowRelativeThickness;
+        public float contactShadowMaxThickness;
     }
 
     private Identifier<RGTexture> AddDeferredLightingPass(RenderGraph renderGraph, GhostRenderPayload payload, in SkyContext skyContext, Identifier<RGBuffer> persistentViewStateBuffer,
@@ -497,8 +505,12 @@ internal unsafe partial class GhostRenderPipeline
             tlas = tlasBuffer,
 
             enableContactShadows = contactShadowSettings.enabled.GetValueOrDefault(),
+            contactShadowSteps = (uint)math.max(contactShadowSettings.steps.GetValueOrDefault(), 0),
             contactShadowDistance = contactShadowSettings.maxDistance.GetValueOrDefault(),
-            contactShadowTolerance = contactShadowSettings.tolerance.GetValueOrDefault(),
+            contactShadowNearThickness = contactShadowSettings.nearThickness.GetValueOrDefault(),
+            contactShadowNearThicknessDistance = contactShadowSettings.nearThicknessDistance.GetValueOrDefault(),
+            contactShadowRelativeThickness = contactShadowSettings.relativeThickness.GetValueOrDefault(),
+            contactShadowMaxThickness = contactShadowSettings.maxThickness.GetValueOrDefault(),
         });
 
         builder.SetRenderFunc<DeferredLightingPassData>(static (ref readonly passData, computeCtx) =>
@@ -577,8 +589,12 @@ internal unsafe partial class GhostRenderPipeline
                     persistentViewStateBufferSrv = persistentViewStateSrv,
                     viewId = passData.viewId,
                     enableContactShadows = passData.enableContactShadows ? 1u : 0u,
+                    contactShadowSteps = passData.contactShadowSteps,
                     contactShadowDistance = passData.contactShadowDistance,
-                    contactShadowTolerance = passData.contactShadowTolerance,
+                    contactShadowNearThickness = passData.contactShadowNearThickness,
+                    contactShadowNearThicknessDistance = passData.contactShadowNearThicknessDistance,
+                    contactShadowRelativeThickness = passData.contactShadowRelativeThickness,
+                    contactShadowMaxThickness = passData.contactShadowMaxThickness,
                     directionalTransmittanceAtlasSrv = directionalTransmittanceAtlasSrv,
                     coloredShadowCascadeCount = passData.coloredShadowCascadeCount,
                     coloredShadowAtlasTexelSize = passData.coloredShadowAtlasTexelSize,
@@ -612,10 +628,12 @@ internal unsafe partial class GhostRenderPipeline
         public Identifier<RGBuffer> visibleLightHashHistory;
         public Identifier<RGTexture> stbnTexture;
         public Identifier<RGTexture> risLightSamples;
+        public Identifier<RGBuffer> persistentViewStateBuffer;
         public Handle<ComputeShader> shader;
         public uint2 renderSize;
         public uint tilesPerRow;
         public uint frameIndex;
+        public uint viewId;
     }
 
     private struct RisBuildVisibleLightHashPassData
@@ -640,6 +658,7 @@ internal unsafe partial class GhostRenderPipeline
     private struct RisScreenContactShadowPassData
     {
         public Identifier<RGTexture> depthTexture;
+        public Identifier<RGTexture> hzbTexture;
         public Identifier<RGTexture> gbuffer1;
         public Identifier<RGTexture> risLightSamples;
         public Identifier<RGTexture> stbnTexture;
@@ -648,8 +667,17 @@ internal unsafe partial class GhostRenderPipeline
         public Identifier<RGBuffer> counterBuffer;
         public Handle<ComputeShader> shader;
         public uint2 renderSize;
+        public uint2 hzbSize;
+        public uint hzbMipCount;
         public uint viewId;
         public uint frameIndex;
+        public bool enableContactShadows;
+        public uint contactShadowSteps;
+        public float contactShadowDistance;
+        public float contactShadowNearThickness;
+        public float contactShadowNearThicknessDistance;
+        public float contactShadowRelativeThickness;
+        public float contactShadowMaxThickness;
     }
 
     private struct PrepareRisRayTraceIndirectArgsPassData
@@ -709,13 +737,23 @@ internal unsafe partial class GhostRenderPipeline
         public Identifier<RGTexture> currentSpecular;
         public Identifier<RGTexture> historyDiffuse;
         public Identifier<RGTexture> historySpecular;
+        public Identifier<RGTexture> historyMoments;
         public Identifier<RGTexture> outputDiffuse;
         public Identifier<RGTexture> outputSpecular;
+        public Identifier<RGTexture> outputMoments;
         public Identifier<RGBuffer> persistentViewStateBuffer;
         public Handle<ComputeShader> shader;
         public uint2 renderSize;
         public uint historyValid;
         public uint viewId;
+        public uint frameIndex;
+        public bool enableContactShadows;
+        public uint contactShadowSteps;
+        public float contactShadowDistance;
+        public float contactShadowNearThickness;
+        public float contactShadowNearThicknessDistance;
+        public float contactShadowRelativeThickness;
+        public float contactShadowMaxThickness;
     }
 
     private struct RisDenoiserSpatialPassData
@@ -724,13 +762,17 @@ internal unsafe partial class GhostRenderPipeline
         public Identifier<RGTexture> gbuffer1;
         public Identifier<RGTexture> inputDiffuse;
         public Identifier<RGTexture> inputSpecular;
+        public Identifier<RGTexture> inputMoments;
         public Identifier<RGTexture> outputDiffuse;
         public Identifier<RGTexture> outputSpecular;
         public Handle<ComputeShader> shader;
         public uint2 renderSize;
+        public uint frameIndex;
     }
 
-    private void AddRisPasses(RenderGraph rg, RisViewResource risResource, Identifier<RGTexture> depthTexture, Identifier<RGBuffer> tlasBuffer, Identifier<RGBuffer> persistentViewStateBuffer, uint2 renderSize, uint frameIndex, uint viewId, in RayTracingSettings rtSettings)
+    private void AddRisPasses(RenderGraph rg, RisViewResource risResource, Identifier<RGTexture> depthTexture, Identifier<RGTexture> hzbTexture, uint hzbMipCount, uint2 hzbSize,
+        Identifier<RGBuffer> tlasBuffer, Identifier<RGBuffer> persistentViewStateBuffer, uint2 renderSize, uint frameIndex, uint viewId, in RayTracingSettings rtSettings,
+        in ContactShadowSettings contactShadowSettings)
     {
         ref readonly var gbufferData = ref rg.Blackboard.Get<GBufferPassData>();
         ref readonly var tile = ref rg.Blackboard.Get<TileClassificationData>();
@@ -744,10 +786,7 @@ internal unsafe partial class GhostRenderPipeline
 
         // RisLightSampling (Generates 1 winner light and weight W per pixel)
 
-        var stbnTexture = _lightingPipelineResource.stbnTexture.IsValid
-            ? rg.ImportTexture(_lightingPipelineResource.stbnTexture, ResourceBarrierData.ShaderResource, ResourceBarrierData.ShaderResource)
-            : Identifier<RGTexture>.Invalid;
-
+        var stbnTexture = rg.ImportTexture(_lightingPipelineResource.stbnTexture, ResourceBarrierData.ShaderResource, ResourceBarrierData.ShaderResource);
         var visibleLightHashHistory = Identifier<RGBuffer>.Invalid;
         if (risResource.HasHistory && risResource.VisibleLightHashHistory.IsValid)
         {
@@ -768,10 +807,8 @@ internal unsafe partial class GhostRenderPipeline
             {
                 builder.UseBuffer(visibleLightHashHistory, AccessFlags.Read);
             }
-            if (stbnTexture.IsValid)
-            {
-                builder.UseTexture(stbnTexture, AccessFlags.Read);
-            }
+            builder.UseTexture(stbnTexture, AccessFlags.Read);
+            builder.UseBuffer(persistentViewStateBuffer, AccessFlags.Read);
             builder.UseTexture(risLightSamples, AccessFlags.Write);
 
             builder.SetPassData(new RisLightSamplingPassData
@@ -783,10 +820,12 @@ internal unsafe partial class GhostRenderPipeline
                 visibleLightHashHistory = visibleLightHashHistory,
                 stbnTexture = stbnTexture,
                 risLightSamples = risLightSamples,
+                persistentViewStateBuffer = persistentViewStateBuffer,
                 shader = _lightingPipelineResource.risLightSamplingShader,
                 renderSize = renderSize,
                 tilesPerRow = tilesX,
-                frameIndex = frameIndex
+                frameIndex = frameIndex,
+                viewId = viewId
             });
 
             builder.SetRenderFunc<RisLightSamplingPassData>(static (ref readonly passData, computeCtx) =>
@@ -798,9 +837,8 @@ internal unsafe partial class GhostRenderPipeline
                 var historyHashSrv = passData.visibleLightHashHistory.IsValid
                     ? computeCtx.GetActualBindlessIndex(passData.visibleLightHashHistory, BindlessAccess.ShaderResource)
                     : RHIUtility.INVALID_BINDLESS_INDEX;
-                var stbnSrv = passData.stbnTexture.IsValid
-                    ? computeCtx.GetActualBindlessIndex(passData.stbnTexture, BindlessAccess.ShaderResource)
-                    : RHIUtility.INVALID_BINDLESS_INDEX;
+                var stbnSrv = computeCtx.GetActualBindlessIndex(passData.stbnTexture, BindlessAccess.ShaderResource);
+                var persistentViewStateSrv = computeCtx.GetActualBindlessIndex(passData.persistentViewStateBuffer, BindlessAccess.ShaderResource);
                 var samplesUav = computeCtx.GetActualBindlessIndex(passData.risLightSamples, BindlessAccess.UnorderedAccess);
 
                 var props = new InternalRisLightSamplingShaderProperties
@@ -815,7 +853,9 @@ internal unsafe partial class GhostRenderPipeline
                     renderWidth = passData.renderSize.x,
                     renderHeight = passData.renderSize.y,
                     tilesPerRow = passData.tilesPerRow,
-                    frameIndex = passData.frameIndex
+                    frameIndex = passData.frameIndex,
+                    persistentViewStateBufferSrv = persistentViewStateSrv,
+                    viewId = passData.viewId
                 };
 
                 computeCtx.SetActiveCompute(passData.shader, 0);
@@ -846,12 +886,10 @@ internal unsafe partial class GhostRenderPipeline
         using (var builder = rg.AddComputeRenderPass<RisScreenContactShadowPassData>("RisScreenContactShadow"))
         {
             builder.UseTexture(depthTexture, AccessFlags.Read);
+            builder.UseTexture(hzbTexture, AccessFlags.Read);
             builder.UseTexture(gbuffer.GBuffer1, AccessFlags.Read);
             builder.UseTexture(risLightSamples, AccessFlags.Read);
-            if (stbnTexture.IsValid)
-            {
-                builder.UseTexture(stbnTexture, AccessFlags.Read);
-            }
+            builder.UseTexture(stbnTexture, AccessFlags.Read);
             builder.UseTexture(risShadowMask, AccessFlags.Write);
             builder.UseBuffer(unresolvedRaysBuffer, AccessFlags.Write);
             builder.UseBuffer(counterBuffer, AccessFlags.ReadWrite);
@@ -859,6 +897,7 @@ internal unsafe partial class GhostRenderPipeline
             builder.SetPassData(new RisScreenContactShadowPassData
             {
                 depthTexture = depthTexture,
+                hzbTexture = hzbTexture,
                 gbuffer1 = gbuffer.GBuffer1,
                 risLightSamples = risLightSamples,
                 stbnTexture = stbnTexture,
@@ -867,25 +906,38 @@ internal unsafe partial class GhostRenderPipeline
                 counterBuffer = counterBuffer,
                 shader = _lightingPipelineResource.risScreenContactShadowShader,
                 renderSize = renderSize,
+                hzbSize = hzbSize,
+                hzbMipCount = hzbMipCount,
                 viewId = viewId,
-                frameIndex = frameIndex
+                frameIndex = frameIndex,
+                enableContactShadows = contactShadowSettings.enabled.GetValueOrDefault(),
+                contactShadowSteps = (uint)math.max(contactShadowSettings.steps.GetValueOrDefault(), 0),
+                contactShadowDistance = contactShadowSettings.maxDistance.GetValueOrDefault(),
+                contactShadowNearThickness = contactShadowSettings.nearThickness.GetValueOrDefault(),
+                contactShadowNearThicknessDistance = contactShadowSettings.nearThicknessDistance.GetValueOrDefault(),
+                contactShadowRelativeThickness = contactShadowSettings.relativeThickness.GetValueOrDefault(),
+                contactShadowMaxThickness = contactShadowSettings.maxThickness.GetValueOrDefault()
             });
 
             builder.SetRenderFunc<RisScreenContactShadowPassData>(static (ref readonly passData, computeCtx) =>
             {
                 var depthSrv = computeCtx.GetActualBindlessIndex(passData.depthTexture, BindlessAccess.ShaderResource);
+                var hzbSrv = computeCtx.GetActualBindlessIndex(passData.hzbTexture, BindlessAccess.ShaderResource);
                 var gb1Srv = computeCtx.GetActualBindlessIndex(passData.gbuffer1, BindlessAccess.ShaderResource);
                 var samplesSrv = computeCtx.GetActualBindlessIndex(passData.risLightSamples, BindlessAccess.ShaderResource);
-                var stbnSrv = passData.stbnTexture.IsValid
-                    ? computeCtx.GetActualBindlessIndex(passData.stbnTexture, BindlessAccess.ShaderResource)
-                    : RHIUtility.INVALID_BINDLESS_INDEX;
+                var stbnSrv = computeCtx.GetActualBindlessIndex(passData.stbnTexture, BindlessAccess.ShaderResource);
                 var shadowUav = computeCtx.GetActualBindlessIndex(passData.risShadowMask, BindlessAccess.UnorderedAccess);
                 var raysUav = computeCtx.GetActualBindlessIndex(passData.unresolvedRaysBuffer, BindlessAccess.UnorderedAccess);
                 var counterUav = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.UnorderedAccess);
 
+                var hzbUvFactor = (passData.hzbSize.x > 0 && passData.hzbSize.y > 0)
+                    ? new float2(passData.renderSize.x * 0.5f / passData.hzbSize.x, passData.renderSize.y * 0.5f / passData.hzbSize.y)
+                    : new float2(1.0f, 1.0f);
+
                 var props = new InternalRisScreenContactShadowShaderProperties
                 {
                     depthTextureIndex = depthSrv,
+                    hzbTextureIndex = hzbSrv,
                     gbuffer1Index = gb1Srv,
                     risLightSamplesIndex = samplesSrv,
                     stbnTextureIndex = stbnSrv,
@@ -894,8 +946,18 @@ internal unsafe partial class GhostRenderPipeline
                     counterBufferUav = counterUav,
                     renderWidth = passData.renderSize.x,
                     renderHeight = passData.renderSize.y,
+                    hzbMipCount = passData.hzbMipCount,
+                    hzbBaseSize = passData.hzbSize,
+                    hzbUvFactor = hzbUvFactor,
                     viewId = passData.viewId,
-                    frameIndex = passData.frameIndex
+                    frameIndex = passData.frameIndex,
+                    enableContactShadows = passData.enableContactShadows ? 1u : 0u,
+                    contactShadowSteps = passData.contactShadowSteps,
+                    contactShadowDistance = passData.contactShadowDistance,
+                    contactShadowNearThickness = passData.contactShadowNearThickness,
+                    contactShadowNearThicknessDistance = passData.contactShadowNearThicknessDistance,
+                    contactShadowRelativeThickness = passData.contactShadowRelativeThickness,
+                    contactShadowMaxThickness = passData.contactShadowMaxThickness
                 };
 
                 computeCtx.SetActiveCompute(passData.shader, 0);
@@ -949,10 +1011,7 @@ internal unsafe partial class GhostRenderPipeline
             builder.UseTexture(depthTexture, AccessFlags.Read);
             builder.UseTexture(gbuffer.GBuffer1, AccessFlags.Read);
             builder.UseTexture(risLightSamples, AccessFlags.Read);
-            if (stbnTexture.IsValid)
-            {
-                builder.UseTexture(stbnTexture, AccessFlags.Read);
-            }
+            builder.UseTexture(stbnTexture, AccessFlags.Read);
             builder.UseBuffer(unresolvedRaysBuffer, AccessFlags.Read);
             builder.UseBuffer(counterBuffer, AccessFlags.Read);
             builder.UseBuffer(indirectArgsBuffer, AccessFlags.Read);
@@ -985,9 +1044,7 @@ internal unsafe partial class GhostRenderPipeline
                 var depthSrv = computeCtx.GetActualBindlessIndex(passData.depthTexture, BindlessAccess.ShaderResource);
                 var gb1Srv = computeCtx.GetActualBindlessIndex(passData.gbuffer1, BindlessAccess.ShaderResource);
                 var samplesSrv = computeCtx.GetActualBindlessIndex(passData.risLightSamples, BindlessAccess.ShaderResource);
-                var stbnSrv = passData.stbnTexture.IsValid
-                    ? computeCtx.GetActualBindlessIndex(passData.stbnTexture, BindlessAccess.ShaderResource)
-                    : RHIUtility.INVALID_BINDLESS_INDEX;
+                var stbnSrv = computeCtx.GetActualBindlessIndex(passData.stbnTexture, BindlessAccess.ShaderResource);
                 var shadowUav = computeCtx.GetActualBindlessIndex(passData.risShadowMask, BindlessAccess.UnorderedAccess);
                 var raysSrv = computeCtx.GetActualBindlessIndex(passData.unresolvedRaysBuffer, BindlessAccess.ShaderResource);
                 var counterSrv = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.ShaderResource);
@@ -1225,14 +1282,17 @@ internal unsafe partial class GhostRenderPipeline
         // RisDenoiserTemporal (Reprojection, variance clamping, EMA accumulation)
         var historyDiffuse = rg.ImportTexture(risResource.DiffuseHistory, ResourceBarrierData.Common, ResourceBarrierData.Common);
         var historySpecular = rg.ImportTexture(risResource.SpecularHistory, ResourceBarrierData.Common, ResourceBarrierData.Common);
+        var historyMoments = rg.ImportTexture(risResource.MomentsHistory, ResourceBarrierData.Common, ResourceBarrierData.Common);
 
         Identifier<RGTexture> temporalDiffuse;
         Identifier<RGTexture> temporalSpecular;
+        Identifier<RGTexture> temporalMoments;
 
         using (var builder = rg.AddComputeRenderPass<RisDenoiserTemporalPassData>("RisDenoiserTemporal"))
         {
             temporalDiffuse = builder.CreateTexture(historyDiffuse, "RisTemporalDiffuse");
             temporalSpecular = builder.CreateTexture(historySpecular, "RisTemporalSpecular");
+            temporalMoments = builder.CreateTexture(historyMoments, "RisTemporalMoments");
 
             builder.UseTexture(depthTexture, AccessFlags.Read);
             builder.UseTexture(gbuffer.GBuffer1, AccessFlags.Read);
@@ -1241,12 +1301,15 @@ internal unsafe partial class GhostRenderPipeline
             builder.UseTexture(resolvedSpecular, AccessFlags.Read);
             builder.UseTexture(historyDiffuse, AccessFlags.Read);
             builder.UseTexture(historySpecular, AccessFlags.Read);
+            builder.UseTexture(historyMoments, AccessFlags.Read);
             builder.UseBuffer(persistentViewStateBuffer, AccessFlags.Read);
             builder.UseTexture(temporalDiffuse, AccessFlags.Write);
             builder.UseTexture(temporalSpecular, AccessFlags.Write);
+            builder.UseTexture(temporalMoments, AccessFlags.Write);
 
             builder.QueueTextureExtraction(temporalDiffuse, risResource.DiffuseHistory);
             builder.QueueTextureExtraction(temporalSpecular, risResource.SpecularHistory);
+            builder.QueueTextureExtraction(temporalMoments, risResource.MomentsHistory);
 
             builder.SetPassData(new RisDenoiserTemporalPassData
             {
@@ -1257,13 +1320,23 @@ internal unsafe partial class GhostRenderPipeline
                 currentSpecular = resolvedSpecular,
                 historyDiffuse = historyDiffuse,
                 historySpecular = historySpecular,
+                historyMoments = historyMoments,
                 outputDiffuse = temporalDiffuse,
                 outputSpecular = temporalSpecular,
+                outputMoments = temporalMoments,
                 persistentViewStateBuffer = persistentViewStateBuffer,
                 shader = _lightingPipelineResource.risDenoiserTemporalShader,
                 renderSize = renderSize,
                 historyValid = risResource.HasHistory ? 1u : 0u,
-                viewId = viewId
+                viewId = viewId,
+                frameIndex = frameIndex,
+                enableContactShadows = contactShadowSettings.enabled.GetValueOrDefault(),
+                contactShadowSteps = (uint)math.max(contactShadowSettings.steps.GetValueOrDefault(), 0),
+                contactShadowDistance = contactShadowSettings.maxDistance.GetValueOrDefault(),
+                contactShadowNearThickness = contactShadowSettings.nearThickness.GetValueOrDefault(),
+                contactShadowNearThicknessDistance = contactShadowSettings.nearThicknessDistance.GetValueOrDefault(),
+                contactShadowRelativeThickness = contactShadowSettings.relativeThickness.GetValueOrDefault(),
+                contactShadowMaxThickness = contactShadowSettings.maxThickness.GetValueOrDefault()
             });
 
             builder.SetRenderFunc<RisDenoiserTemporalPassData>(static (ref readonly passData, computeCtx) =>
@@ -1275,9 +1348,11 @@ internal unsafe partial class GhostRenderPipeline
                 var curSpecSrv = computeCtx.GetActualBindlessIndex(passData.currentSpecular, BindlessAccess.ShaderResource);
                 var histDiffSrv = computeCtx.GetActualBindlessIndex(passData.historyDiffuse, BindlessAccess.ShaderResource);
                 var histSpecSrv = computeCtx.GetActualBindlessIndex(passData.historySpecular, BindlessAccess.ShaderResource);
+                var histMomentsSrv = computeCtx.GetActualBindlessIndex(passData.historyMoments, BindlessAccess.ShaderResource);
                 var persistentViewStateSrv = computeCtx.GetActualBindlessIndex(passData.persistentViewStateBuffer, BindlessAccess.ShaderResource);
                 var outDiffUav = computeCtx.GetActualBindlessIndex(passData.outputDiffuse, BindlessAccess.UnorderedAccess);
                 var outSpecUav = computeCtx.GetActualBindlessIndex(passData.outputSpecular, BindlessAccess.UnorderedAccess);
+                var outMomentsUav = computeCtx.GetActualBindlessIndex(passData.outputMoments, BindlessAccess.UnorderedAccess);
 
                 var props = new InternalRisDenoiserTemporalShaderProperties
                 {
@@ -1288,13 +1363,16 @@ internal unsafe partial class GhostRenderPipeline
                     currentSpecularIndex = curSpecSrv,
                     historyDiffuseIndex = histDiffSrv,
                     historySpecularIndex = histSpecSrv,
+                    historyMomentsIndex = histMomentsSrv,
                     outputDiffuseUav = outDiffUav,
                     outputSpecularUav = outSpecUav,
+                    outputMomentsUav = outMomentsUav,
                     renderWidth = passData.renderSize.x,
                     renderHeight = passData.renderSize.y,
                     historyValid = passData.historyValid,
                     persistentViewStateBufferSrv = persistentViewStateSrv,
-                    viewId = passData.viewId
+                    viewId = passData.viewId,
+                    frameIndex = passData.frameIndex
                 };
 
                 computeCtx.SetActiveCompute(passData.shader, 0);
@@ -1316,6 +1394,7 @@ internal unsafe partial class GhostRenderPipeline
             builder.UseTexture(gbuffer.GBuffer1, AccessFlags.Read);
             builder.UseTexture(temporalDiffuse, AccessFlags.Read);
             builder.UseTexture(temporalSpecular, AccessFlags.Read);
+            builder.UseTexture(temporalMoments, AccessFlags.Read);
             builder.UseTexture(filteredDiffuse, AccessFlags.Write);
             builder.UseTexture(filteredSpecular, AccessFlags.Write);
 
@@ -1325,10 +1404,12 @@ internal unsafe partial class GhostRenderPipeline
                 gbuffer1 = gbuffer.GBuffer1,
                 inputDiffuse = temporalDiffuse,
                 inputSpecular = temporalSpecular,
+                inputMoments = temporalMoments,
                 outputDiffuse = filteredDiffuse,
                 outputSpecular = filteredSpecular,
                 shader = _lightingPipelineResource.risDenoiserSpatialShader,
-                renderSize = renderSize
+                renderSize = renderSize,
+                frameIndex = frameIndex
             });
 
             builder.SetRenderFunc<RisDenoiserSpatialPassData>(static (ref readonly passData, computeCtx) =>
@@ -1337,6 +1418,7 @@ internal unsafe partial class GhostRenderPipeline
                 var gb1Srv = computeCtx.GetActualBindlessIndex(passData.gbuffer1, BindlessAccess.ShaderResource);
                 var inDiffSrv = computeCtx.GetActualBindlessIndex(passData.inputDiffuse, BindlessAccess.ShaderResource);
                 var inSpecSrv = computeCtx.GetActualBindlessIndex(passData.inputSpecular, BindlessAccess.ShaderResource);
+                var inMomentsSrv = computeCtx.GetActualBindlessIndex(passData.inputMoments, BindlessAccess.ShaderResource);
                 var outDiffUav = computeCtx.GetActualBindlessIndex(passData.outputDiffuse, BindlessAccess.UnorderedAccess);
                 var outSpecUav = computeCtx.GetActualBindlessIndex(passData.outputSpecular, BindlessAccess.UnorderedAccess);
 
@@ -1346,10 +1428,12 @@ internal unsafe partial class GhostRenderPipeline
                     gbuffer1Index = gb1Srv,
                     inputDiffuseIndex = inDiffSrv,
                     inputSpecularIndex = inSpecSrv,
+                    inputMomentsIndex = inMomentsSrv,
                     outputDiffuseUav = outDiffUav,
                     outputSpecularUav = outSpecUav,
                     renderWidth = passData.renderSize.x,
-                    renderHeight = passData.renderSize.y
+                    renderHeight = passData.renderSize.y,
+                    frameIndex = passData.frameIndex
                 };
 
                 computeCtx.SetActiveCompute(passData.shader, 0);
