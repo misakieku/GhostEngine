@@ -477,7 +477,9 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
 
                 var risHistory = viewContext.GetOrCreateResource<RisViewResource, RisViewResource.Desc>(in desc);
                 ref readonly var rtSettings = ref ghostPayload.GetViewVolumeData<RayTracingSettings>(request.viewId);
-                AddRisPasses(renderGraph, risHistory, depthTexture, tlasBuffer, persistentViewStateBuffer, viewPort.Size, (uint)frameNumber, request.viewId, in rtSettings);
+                ref readonly var contactShadowSettings = ref ghostPayload.GetViewVolumeData<ContactShadowSettings>(request.viewId);
+                AddRisPasses(renderGraph, risHistory, depthTexture, historyHzb, hzbHistory.HzbMipCount, hzbHistory.HzbSize,
+                    tlasBuffer, persistentViewStateBuffer, viewPort.Size, (uint)frameNumber, request.viewId, in rtSettings, in contactShadowSettings);
             }
             else // FPTL
             {
@@ -516,7 +518,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             }
 #endif
 
-            var result = renderGraph.CompileAndExecute(executionContext, viewPort, RGFlags.GenerateDump);
+            var result = renderGraph.CompileAndExecute(executionContext, viewPort, RGFlags.Default);
             if (result.IsFailure)
             {
                 return Result.Failure($"Render graph execution failed: {result.Error}");

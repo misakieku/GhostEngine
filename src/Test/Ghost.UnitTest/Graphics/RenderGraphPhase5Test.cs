@@ -138,6 +138,95 @@ public partial class RenderGraphTest
     //    Assert.IsTrue(MockingCommandQueue.GlobalRecordedOps.Any(op => op.QueueType == CommandQueueType.Compute && op.OpType == QueueOpType.Submit));
     //}
 
+    private unsafe struct CrossFrameUploadPassData
+    {
+        public Identifier<RGBuffer> uploadBuffer;
+        public Identifier<RGBuffer> outputBuffer;
+        public Handle<GPUBuffer>* pCapturedHandle;
+    }
+
+    [TestMethod]
+    public unsafe void TestPhase5_CrossFrameAsyncComputeWaitsForPreviousFrameGraphicsAndRotatesUploadBuffers()
+    {
+        Handle<GPUBuffer> capturedUploadHandle = Handle<GPUBuffer>.Invalid;
+
+        void BuildGraph(Handle<GPUBuffer>* pCapture)
+        {
+            Identifier<RGBuffer> outputBuffer;
+            using (var computeBuilder = _renderGraph.AddComputeRenderPass<CrossFrameUploadPassData>("AsyncComputeWithUpload"))
+            {
+                computeBuilder.AllowPassCulling(false);
+                computeBuilder.EnableAsyncCompute(true);
+
+                var uploadBuffer = computeBuilder.CreateBuffer(new BufferDesc
+                {
+                    Size = 256,
+                    Stride = 16,
+                    Usage = BufferUsage.ShaderResource,
+                    HeapType = HeapType.Upload
+                }, "FrameUploadDesc");
+
+                outputBuffer = computeBuilder.CreateBuffer(new BufferDesc
+                {
+                    Size = 1024,
+                    Usage = BufferUsage.UnorderedAccess | BufferUsage.ShaderResource,
+                    HeapType = HeapType.Default
+                }, "ComputeOutput");
+
+                computeBuilder.UseBuffer(uploadBuffer, AccessFlags.Read);
+                computeBuilder.UseBuffer(outputBuffer, AccessFlags.Write);
+                computeBuilder.SetPassData(new CrossFrameUploadPassData
+                {
+                    uploadBuffer = uploadBuffer,
+                    outputBuffer = outputBuffer,
+                    pCapturedHandle = pCapture
+                });
+                computeBuilder.SetRenderFunc<CrossFrameUploadPassData>(static (ref readonly data, ctx) =>
+                {
+                    *data.pCapturedHandle = ctx.GetActualBuffer(data.uploadBuffer);
+                });
+            }
+
+            AddPlannerRasterPass("IndependentOverlap");
+
+            using (var graphicsBuilder = _renderGraph.AddRasterRenderPass<AsyncPlannerPassData>("GraphicsJoinConsumer"))
+            {
+                graphicsBuilder.AllowPassCulling(false);
+                graphicsBuilder.UseBuffer(outputBuffer, AccessFlags.Read);
+                var target = graphicsBuilder.CreateTexture(RGTextureDesc.Relative(1.0f, TextureFormat.R8G8B8A8_UNorm), "JoinTarget");
+                graphicsBuilder.SetColorAttachment(target, 0, AccessFlags.WriteAll);
+                graphicsBuilder.SetPassData(new AsyncPlannerPassData { firstBuffer = outputBuffer, target = target });
+                graphicsBuilder.SetRenderFunc<AsyncPlannerPassData>(static (ref readonly data, ctx) => { });
+            }
+        }
+
+        BuildGraph(&capturedUploadHandle);
+        var frame1Exec = CompileAndExecutePhase5().GetValueOrThrow();
+        Assert.IsTrue(frame1Exec.GraphicsSubmission.IsValid);
+        Assert.IsTrue(frame1Exec.ComputeSubmission.IsValid);
+        var frame1UploadHandle = capturedUploadHandle;
+        Assert.IsTrue(frame1UploadHandle.IsValid);
+        _frameScheduler.Flush();
+
+        MockingCommandQueue.GlobalRecordedOps.Clear();
+        capturedUploadHandle = Handle<GPUBuffer>.Invalid;
+        _renderGraph.BeginRecord();
+        BuildGraph(&capturedUploadHandle);
+        var frame2Exec = CompileAndExecutePhase5(RGFlags.GenerateDump).GetValueOrThrow();
+        Assert.IsNotNull(frame2Exec.Dump);
+        Assert.IsTrue(frame2Exec.Dump.IsCacheHit);
+        var frame2UploadHandle = capturedUploadHandle;
+        Assert.IsTrue(frame2UploadHandle.IsValid);
+        Assert.AreNotEqual(frame1UploadHandle, frame2UploadHandle);
+
+        _frameScheduler.Flush();
+        var ops = MockingCommandQueue.GlobalRecordedOps;
+        var waitIndex = ops.FindIndex(op => op.QueueType == CommandQueueType.Compute && op.OpType == QueueOpType.Wait && op.Value == frame1Exec.GraphicsSubmission.FenceValue);
+        var computeSubmitIndex = ops.FindIndex(op => op.QueueType == CommandQueueType.Compute && op.OpType == QueueOpType.Submit);
+        Assert.IsGreaterThanOrEqualTo(0, waitIndex, "Frame 2 Async Compute must wait for Frame 1 Graphics completion.");
+        Assert.IsGreaterThan(waitIndex, computeSubmitIndex, "Frame 2 Compute submit must execute after the cross-frame Graphics wait.");
+    }
+
     private Result<RGExecution, Error> CompileAndExecutePhase5(RGFlags flags = RGFlags.Default)
     {
         _graphicsEngine.ResetCommandBufferTracking();

@@ -602,14 +602,12 @@ internal sealed class RenderGraphResourceRegistry : IDisposable
             }
             else if (res.type == RGResourceType.Buffer && res.bufferDesc.HeapType == HeapType.Upload)
             {
-                res.backingResource = _allocator.CreateBuffer(in res.bufferDesc, name).AsResource();
+                res.backingResource = _resourceManager.CreatePooledBuffer(in res.bufferDesc, name).AsResource();
                 if (res.backingResource.IsInvalid)
                 {
                     Logger.Debug($"Failed to allocate upload buffer for resource '{name}' of size {res.bufferDesc.Size} bytes.");
                     return Error.InvalidState;
                 }
-
-                _allocatedBackingResources.Add(res.backingResource);
             }
             else
             {
@@ -686,6 +684,11 @@ internal sealed class RenderGraphResourceRegistry : IDisposable
                 {
                     res.backingResource = _resourceManager.CreatePooledBuffer(res.bufferDesc, name).AsResource();
                 }
+            }
+            else if (res.type == RGResourceType.Buffer && res.bufferDesc.HeapType == HeapType.Upload)
+            {
+                var name = GetResourceName(i);
+                res.backingResource = _resourceManager.CreatePooledBuffer(in res.bufferDesc, name).AsResource();
             }
             else
             {

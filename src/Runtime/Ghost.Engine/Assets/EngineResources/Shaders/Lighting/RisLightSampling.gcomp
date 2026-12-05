@@ -13,6 +13,8 @@ compute "Internal/RisLightSampling"
         uint renderHeight;
         uint tilesPerRow;
         uint frameIndex;
+        uint persistentViewStateBufferSrv;
+        uint viewId;
     }
 
     includes
@@ -24,6 +26,7 @@ compute "Internal/RisLightSampling"
         "EngineResources/Shaders/Lighting/LightEvaluation.hlsl";
         "EngineResources/Shaders/Material/Lit/BSDF.hlsl";
         "EngineResources/Shaders/Utilities/Random.hlsl";
+        "EngineResources/Shaders/PostProcess/ExposureCommon.hlsl";
         "EngineResources/Shaders/Lighting/RisCommon.hlsl";
         "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl";
         "EngineResources/Shaders/Generated/GPULightData.hlsl";
@@ -134,6 +137,7 @@ compute "Internal/RisLightSampling"
             float2 ndc;
             float3 positionRWS = ReconstructPositionRWS(pixelCoord, depth, zView, ndc);
             float3 V = GetWorldSpaceNormalizeViewDir(positionRWS);
+            float preExposure = GetViewPreExposure(g_Properties.persistentViewStateBufferSrv, g_Properties.viewId);
 
             float2 stbn = SampleStbn2D(g_Properties.stbnTextureIndex, pixelCoord, g_Properties.frameIndex);
 
@@ -150,7 +154,7 @@ compute "Internal/RisLightSampling"
 
                 if (hasValidHistory)
                 {
-                    float2 tileJitter = frac(stbn + float2(0.61803399f, 0.38196601f)) - 0.5f;
+                    float2 tileJitter = SampleStbn2D(g_Properties.stbnTextureIndex, pixelCoord + uint2(19u, 53u), g_Properties.frameIndex) - 0.5f;
                     float2 prevPixelCoord = prevScreenUV * float2(g_Properties.renderWidth, g_Properties.renderHeight) + tileJitter * 16.0f;
                     int2 maxTileCoord = int2(int(g_Properties.tilesPerRow) - 1, int((g_Properties.renderHeight + 15u) / 16u) - 1);
                     uint2 prevTileCoord = uint2(clamp(int2(floor(prevPixelCoord / 16.0f)), int2(0, 0), maxTileCoord));
@@ -186,12 +190,13 @@ compute "Internal/RisLightSampling"
                 float weightSum;
                 uint winnerIndex;
                 float winnerWeight;
-                float rand;
             };
+
+            uint rngState = PCGHash(pixelCoord.x ^ (pixelCoord.y << 16u) ^ PCGHash(g_Properties.frameIndex));
+            rngState = (rngState == 0u) ? 1u : rngState;
 
             LightSampler lightSampler = (LightSampler)0;
             lightSampler.winnerIndex = 0xFFFFFFFFu;
-            lightSampler.rand = stbn.x;
 
             // 1. Sample Local Punctual Lights
             [loop]
@@ -250,9 +255,10 @@ compute "Internal/RisLightSampling"
                 float specTerm = (F * D * V_fast) * clampedNdotL * cand.specularDimmer;
 
                 float linearLum = lightRadianceLum * (diffTerm + specTerm);
-                if (linearLum > 1e-6f)
+                float exposedLum = linearLum * preExposure;
+                if (exposedLum > 1e-6f)
                 {
-                    float pHat = log2(linearLum + 1.0f);
+                    float pHat = log2(exposedLum + 1.0f);
 
                     // History visibility check (MegaLights style: 10% weight for hidden lights, 40% on history miss)
                     if (IS_VALID_BUFFER(g_Properties.visibleLightHashHistoryBufferIndex))
@@ -269,21 +275,16 @@ compute "Internal/RisLightSampling"
                         }
                     }
 
-                    // Streaming reservoir update (AddLightSample)
+                    // Streaming reservoir update (AddLightSample) with independent 24-bit PRNG per candidate
                     float tau = lightSampler.weightSum / (lightSampler.weightSum + pHat);
                     lightSampler.weightSum += pHat;
+                    float u = ConstructFloat(XorShift(rngState));
 
-                    if (lightSampler.rand >= tau)
+                    if (u >= tau)
                     {
                         lightSampler.winnerIndex = cand.indexAndFlags & 0xFFFFu;
                         lightSampler.winnerWeight = pHat;
-                        lightSampler.rand = (lightSampler.rand - tau) / max(1.0f - tau, 1e-7f);
                     }
-                    else
-                    {
-                        lightSampler.rand = lightSampler.rand / max(tau, 1e-7f);
-                    }
-                    lightSampler.rand = clamp(lightSampler.rand, 0.0f, 0.99999994f);
                 }
             }
 
@@ -330,17 +331,18 @@ compute "Internal/RisLightSampling"
 
                     float dirRadianceLum = Luminance(dirLight.color * dirLight.lightDimmer);
                     float linearLum = dirRadianceLum * (diffTerm + specTerm);
-                    if (linearLum > 1e-6f)
+                    float exposedLum = linearLum * preExposure;
+                    if (exposedLum > 1e-6f)
                     {
-                        float pHat = log2(linearLum + 1.0f);
+                        float pHat = log2(exposedLum + 1.0f);
 
                         // MegaLights Directional Light Soft-Budget Clamping:
-                        // Clamp base directional weight to the local light weight sum when local lights affect this pixel
-                        // so directional light never starves local punctual lights, then apply history visibility guiding.
+                        // Clamp base directional weight to the local light weight sum with a non-trivial floor
+                        // so dim distant punctual lights never starve directional shadows.
                         float sampleWeight = pHat;
                         if (localWeightSum > 0.0f)
                         {
-                            sampleWeight = min(sampleWeight, max(localWeightSum, 0.001f));
+                            sampleWeight = min(sampleWeight, max(localWeightSum, 0.5f));
                         }
 
                         if (IS_VALID_BUFFER(g_Properties.visibleLightHashHistoryBufferIndex))
@@ -360,17 +362,14 @@ compute "Internal/RisLightSampling"
                         float tau = lightSampler.weightSum / (lightSampler.weightSum + sampleWeight);
                         lightSampler.weightSum += sampleWeight;
 
-                        if (lightSampler.rand >= tau)
+                        // Use untouched STBN blue noise for the first directional light (highest visual energy),
+                        // and independent XorShift for any additional directional lights, avoiding FP16 recycling exhaustion.
+                        float uDir = (dirIdx == 0u) ? stbn.x : ConstructFloat(XorShift(rngState));
+                        if (uDir >= tau)
                         {
                             lightSampler.winnerIndex = RIS_LIGHT_TYPE_DIRECTIONAL_BIT | dirIdx;
                             lightSampler.winnerWeight = sampleWeight;
-                            lightSampler.rand = (lightSampler.rand - tau) / max(1.0f - tau, 1e-7f);
                         }
-                        else
-                        {
-                            lightSampler.rand = lightSampler.rand / max(tau, 1e-7f);
-                        }
-                        lightSampler.rand = clamp(lightSampler.rand, 0.0f, 0.99999994f);
                     }
                 }
             }

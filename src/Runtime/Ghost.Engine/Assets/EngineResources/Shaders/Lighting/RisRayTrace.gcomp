@@ -48,7 +48,7 @@ compute "Internal/RisRayTrace"
             RWByteAddressBuffer unresolvedRays = GET_BUFFER(g_Properties.unresolvedRaysBufferSrv);
             uint packedCoord = unresolvedRays.Load(rayIndex * 4u);
             uint2 pixelCoord = uint2(packedCoord & 0xFFF, (packedCoord >> 12) & 0xFFF);
-            float traversedDist = ((packedCoord >> 24) & 0xFF) * (0.04f / 255.0f);
+            float traversedDist = max((((packedCoord >> 24) & 0xFF) * (RIS_MAX_SCREEN_TRAVERSE_DIST / 255.0f)) - 0.01f, 0.0f);
 
             Texture2D<float> depthTex = GET_TEXTURE2D(g_Properties.depthTextureIndex);
             float depth = depthTex[pixelCoord];
@@ -64,7 +64,7 @@ compute "Internal/RisRayTrace"
             float3 positionRWS = ReconstructPositionRWS(pixelCoord, depth, zView, ndc);
             float3 normalWS = OctahedralDecode(encNormal);
 
-            float2 rngSample = SampleStbn2D(g_Properties.stbnTextureIndex, pixelCoord, g_Properties.frameIndex);
+            float2 rngSample = SampleStbn2D(g_Properties.stbnTextureIndex, pixelCoord + uint2(37u, 73u), g_Properties.frameIndex);
             float normalBias = max(0.01f, lerp(g_Properties.rayBias, g_Properties.distanceRayBias, saturate(zView / g_ViewData.farClip)));
             float shadow = 1.0f;
 

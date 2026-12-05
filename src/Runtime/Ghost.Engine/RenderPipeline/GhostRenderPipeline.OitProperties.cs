@@ -67,8 +67,12 @@ internal partial class GhostRenderPipeline
         public float4 cascadeSplits;
         public float4 cascadeBlends;
         public uint enableContactShadows;
+        public uint contactShadowSteps;
         public float contactShadowDistance;
-        public float contactShadowTolerance;
+        public float contactShadowNearThickness;
+        public float contactShadowNearThicknessDistance;
+        public float contactShadowRelativeThickness;
+        public float contactShadowMaxThickness;
         public uint _pad0;
     }
 
