@@ -2,6 +2,7 @@ using Ghost.Core;
 using Ghost.Engine.Streaming;
 using Ghost.Graphics;
 using Misaki.HighPerformance.Jobs;
+using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 
 namespace Ghost.Engine.RenderPipeline;
@@ -15,7 +16,26 @@ public enum RenderPipelineDebugMode : uint
 
 public enum DirectLightingMode : uint
 {
+    /// <summary>
+    /// Standard direct lighting mode using FPTL.
+    /// </summary>
     Standard,
+    /// <summary>
+    /// Stochastic direct lighting mode using RIS.
+    /// </summary>
+    /// <remarks>
+    /// Experimental: This mode is currently under development and may not be stable. It is not recommended for production use.
+    /// Currently this only work on opque surfaces with no alpha clipping.
+    /// </remarks>
+    [Experimental("Ghsot501", Message = "Stochastic direct lighting current still in development and should not be used in production.")]
+    // Stochastic lighting currently works so bad on alpha clipped surfaces and transparent surfaces.
+    // For alpha clipped surfaces, we can use the alpha data from gbuffer to skip the first hit and continue tracing.
+    // But for those alpha clipped surfaces outside the screen, the only solution is to trace the first hit using inline ray tracing and evaluate the alpha using ahs.
+    // For transparent surfaces, there is no clean solution yet. Voxelized the transparent surfaces cause bad shading and no specular highlight.
+    // Using world probes to store the sh and light direction can give use the approximated lighting and a single specular highlight.
+    // For volumetric fog, we can use a voxel grid probes to store the sh and sample when evaluating the fog.
+    // And as we can see, opaque, alpha clipped, transparent and volumetric fog all have different solutions. There is no clean general solution that can handle all of them.
+    // So we will only support opaque surfaces for now plus alpha clipped surfaces in the future. Leaving the transparent surfaces and volumetric fog to standard direct lighting mode.
     Stochastic,
 }
 
@@ -102,18 +122,20 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     } = 2.0f;
 
     /// <summary>
-    /// The direct lighting mode to use for rendering. Default is FPTL.
+    /// The direct lighting mode to use for rendering. Default is Standard.
     /// </summary>
     public DirectLightingMode DirectLightingMode
     {
         get;
         set
         {
+#pragma warning disable Ghsot501 // Type is for evaluation purposes only and is subject to change or removal in future updates. Suppress this diagnostic to proceed.
             if (!EnableRayTracing && value == DirectLightingMode.Stochastic)
             {
                 Logger.Warning("DirectLightingMode is set to Stochastic, but ray tracing is disabled. Skipping.");
                 return;
             }
+#pragma warning restore Ghsot501 // Type is for evaluation purposes only and is subject to change or removal in future updates. Suppress this diagnostic to proceed.
 
             field = value;
         }
@@ -181,6 +203,24 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
         get;
         set => field = Math.Clamp(value, -4.0f, 0.0f);
     } = -2.0f;
+
+    /// <summary>
+    /// Screen-space pixel size of each volumetric fog froxel cell in X and Y. Default is 8. Acceptable range is 4 to 16.
+    /// </summary>
+    public uint VolumetricFogTileSize
+    {
+        get;
+        set => field = Math.Clamp(value, 4u, 16u);
+    } = 8u;
+
+    /// <summary>
+    /// Number of depth slices in the volumetric fog froxel grid. Default is 64. Acceptable range is 32 to 128.
+    /// </summary>
+    public uint VolumetricFogSliceCount
+    {
+        get;
+        set => field = Math.Clamp(value, 32u, 128u);
+    } = 64u;
 
     /// <summary>
     /// Total number of 128KB physical page slots available in the GPU Page Pool.

@@ -24,6 +24,7 @@ struct FPTLLightGridPolicy
 
     bool AllowContactShadows() { return true; }
     bool AllowStochasticRIS() { return true; }
+    bool UseScreenSpaceDirectionalShadow() { return true; }
 
     ClusterLightGridEntry GetLightRange(ShadingContext ctx)
     {
@@ -61,6 +62,7 @@ struct ClusteredLightGridPolicy
 
     bool AllowContactShadows() { return false; }
     bool AllowStochasticRIS() { return false; }
+    bool UseScreenSpaceDirectionalShadow() { return false; }
 
     ClusterLightGridEntry GetLightRange(ShadingContext ctx)
     {
@@ -92,9 +94,10 @@ DirectLighting ShadeSurface_Punctual(ShadingContext ctx, BSDFData bsdf, T strate
     ByteAddressBuffer lightsBuf = GET_BUFFER(g_FrameData.punctualLightsBuffer);
     uint byteBase = lightIndex * 112u;
 
-    // Load position, range, lightDimmer, and direction first to reject out-of-range/backfacing fragments before fetching full light state.
+    // Load position, range, and direction first to reject out-of-range/backfacing fragments before fetching full light state.
     float4 posAndRange = asfloat(lightsBuf.Load4(byteBase));
-    float lightDimmer = asfloat(lightsBuf.Load(byteBase + 80u));
+    float4 tailProps = asfloat(lightsBuf.Load4(byteBase + 80u)); // x: lightDimmer, y: shadowDimmer, z: minRoughness, w: fadeDistance
+    float lightDimmer = tailProps.x;
     if (lightDimmer <= 0.0f)
     {
         return lighting;
@@ -138,7 +141,7 @@ DirectLighting ShadeSurface_Punctual(ShadingContext ctx, BSDFData bsdf, T strate
     }
 
     float3 lightColor = lightRgb * (attenuation * lightDimmer);
-    float2 shadowAndMinRough = asfloat(lightsBuf.Load2(byteBase + 84u)); // x: shadowDimmer, y: minRoughness
+    float2 shadowAndMinRough = tailProps.yz; // x: shadowDimmer, y: minRoughness
     float sizeX = asfloat(lightsBuf.Load(byteBase + 48u));
 
     float4 distance = float4(distSq * distRcp, distSq, distRcp, dot(lightToSurface, dirAndScale.xyz));
@@ -211,13 +214,24 @@ LightLoopOutput ExecuteLightLoop(ShadingContext ctx, BSDFData bsdf, T strategy, 
             for (uint dirIdx = 0u; dirIdx < g_FrameData.directionalLightCount; ++dirIdx)
             {
                 GPUDirectionalLight dirLight = LoadData<GPUDirectionalLight>(g_FrameData.directionalLightBuffer, dirIdx);
-                float3 L = -dirLight.directionWS;
-                if (dirLight.lightDimmer > 0.0f && any(dirLight.color > 0.0f))
+                float3 L = normalize(-dirLight.directionWS);
+                if (dirLight.lightDimmer > 0.0f && any(dirLight.color > 0.0f) && strategy.IsNonZeroBSDF(V, L, bsdf))
                 {
                     float3 lightColor = dirLight.color * dirLight.lightDimmer;
                     if ((int)dirIdx == g_FrameData.primaryDirectionalLightIndex && dirLight.castShadows != 0u && dirLight.shadowDimmer > 0.0f)
                     {
-                        ShadowType shadow;
+                        ShadowType shadow = (ShadowType)1.0f;
+#if defined(GHOST_LIT_DEFERREDLIGHTING_TEMPLATE_HLSL)
+                        if (IS_VALID_TEXTURE(g_Properties.screenSpaceDirectionalShadowSrv))
+                        {
+                            Texture2D<float4> ssShadowTex = GET_TEXTURE2D(g_Properties.screenSpaceDirectionalShadowSrv);
+#if defined(COLORED_SHADOW)
+                            shadow = ssShadowTex[ctx.positionSS].rgb;
+#else
+                            shadow = ssShadowTex[ctx.positionSS].r;
+#endif
+                        }
+#else
                         float hitDist = 0.0f;
                         if (allowContactShadows && g_Properties.enableContactShadows != 0u && dirLight.contactShadow != 0u
                             && TraceScreenContactShadow(ctx.positionRWS, ctx.normalWS, ctx.positionSS, g_Properties.depthTextureIndex, L,
@@ -242,6 +256,7 @@ LightLoopOutput ExecuteLightLoop(ShadingContext ctx, BSDFData bsdf, T strategy, 
                                 g_Properties.cascadeCount, g_Properties.cascadeSplits, g_Properties.cascadeBlends, g_Properties.maxShadowDistance, g_Properties.shadowFadeRange);
 #endif
                         }
+#endif
 
                         lightColor *= lerp((ShadowType)1.0f, shadow, dirLight.shadowDimmer);
                     }
@@ -254,7 +269,7 @@ LightLoopOutput ExecuteLightLoop(ShadingContext ctx, BSDFData bsdf, T strategy, 
 
                     if (any(lightColor > 0.0f))
                     {
-                        DirectLighting dirDirect = strategy.EvaluateDirectLighting(bsdf, preLightData, V, normalize(L), lightColor);
+                        DirectLighting dirDirect = strategy.EvaluateDirectLighting(bsdf, preLightData, V, L, lightColor);
                         dirDirect.diffuse *= dirLight.diffuseDimmer;
                         dirDirect.specular *= dirLight.specularDimmer;
                         AccumulateDirectLighting(totalLighting, dirDirect);

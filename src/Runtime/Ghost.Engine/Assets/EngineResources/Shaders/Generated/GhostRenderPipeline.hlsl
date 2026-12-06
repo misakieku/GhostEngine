@@ -74,7 +74,7 @@ struct DeferredLightingShaderProperties
     uint coloredShadowCascadeCount;
     float coloredShadowAtlasTexelSize;
     uint directionalTransmittanceDepthAtlasSrv;
-    uint _padShadow1;
+    uint screenSpaceDirectionalShadowSrv;
 };
 
 struct RisResolveShadingShaderProperties
@@ -169,7 +169,14 @@ struct TransparentForwardShaderProperties
     float contactShadowNearThicknessDistance;
     float contactShadowRelativeThickness;
     float contactShadowMaxThickness;
+    uint volumetricFogIntegratedSrv;
+    float2 volumetricFogUvScale;
+    float volumetricFogMaxDistance;
+    float volumetricFogDepthDistribution;
+    uint volumetricFogSliceCount;
     uint _pad0;
+    uint _pad1;
+    uint _pad2;
 };
 
 struct TransparentShadowShaderProperties

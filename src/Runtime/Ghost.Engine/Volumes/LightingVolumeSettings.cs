@@ -126,3 +126,89 @@ public partial struct ContactShadowSettings : IVolumeComponent<ContactShadowSett
         maxThickness = 0.15f
     };
 }
+
+/// <summary>
+/// Volume settings for voxel-based (froxel) volumetric fog.
+/// </summary>
+[VolumeComponent]
+public partial struct VolumetricFogSettings : IVolumeComponent<VolumetricFogSettings>
+{
+    /// <summary>
+    /// Enables or disables volumetric fog.
+    /// </summary>
+    public bool? enabled;
+
+    /// <summary>
+    /// Maximum view-space distance (in meters) covered by the volumetric fog froxel grid.
+    /// </summary>
+    [Slider(10.0, 500.0)]
+    public float? maxDistance;
+
+    /// <summary>
+    /// Exponent controlling depth slice distribution along the view frustum (1.0 is pure exponential).
+    /// </summary>
+    [Hardcut]
+    [Slider(0.25, 4.0)]
+    public float? depthDistribution;
+
+    /// <summary>
+    /// Single-scattering RGB albedo of the fog medium.
+    /// </summary>
+    public float3? albedo;
+
+    /// <summary>
+    /// Base extinction coefficient (density) in 1/meters at and below <see cref="baseHeight"/>.
+    /// </summary>
+    [Slider(0.0, 0.25)]
+    public float? extinction;
+
+    /// <summary>
+    /// Henyey-Greenstein phase anisotropy factor (-0.9 back-scattering to +0.9 forward-scattering).
+    /// </summary>
+    [Slider(-0.9, 0.9)]
+    public float? anisotropy;
+
+    /// <summary>
+    /// World-space Y height at which exponential height falloff begins.
+    /// </summary>
+    public float? baseHeight;
+
+    /// <summary>
+    /// Exponential height decay rate (1/meters) above <see cref="baseHeight"/>.
+    /// </summary>
+    [Slider(0.0, 2.0)]
+    public float? heightFalloff;
+
+    /// <summary>
+    /// Multiplier applied to sky irradiance ambient in-scattering in the fog.
+    /// </summary>
+    [Slider(0.0, 4.0)]
+    public float? ambientIntensity;
+
+    /// <summary>
+    /// Factor controlling how strongly distant fog attenuates and scatters over the skybox (0 = none, 1 = full).
+    /// </summary>
+    [Slider(0.0, 1.0)]
+    public float? skyFogFactor;
+
+    /// <summary>
+    /// Temporal reprojection blend factor for stabilizing voxel lighting across frames.
+    /// </summary>
+    [Slider(0.0, 0.98)]
+    public float? temporalBlend;
+
+    public static VolumetricFogSettings Default => new VolumetricFogSettings
+    {
+        enabled = false,
+        maxDistance = 150.0f,
+        depthDistribution = 1.0f,
+        albedo = new float3(0.85f, 0.88f, 0.92f),
+        extinction = 0.015f,
+        anisotropy = 0.5f,
+        baseHeight = 0.0f,
+        heightFalloff = 0.1f,
+        ambientIntensity = 1.0f,
+        skyFogFactor = 0.5f,
+        temporalBlend = 0.9f
+    };
+}

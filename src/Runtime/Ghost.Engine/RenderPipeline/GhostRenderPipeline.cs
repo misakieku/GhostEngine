@@ -159,8 +159,10 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             return false;
         }
 
+#pragma warning disable Ghsot501 // Type is for evaluation purposes only and is subject to change or removal in future updates. Suppress this diagnostic to proceed.
         return _settings.DirectLightingMode == DirectLightingMode.Stochastic ||
             shadowSettings.shadowMode == ShadowMode.RayTraced;
+#pragma warning restore Ghsot501 // Type is for evaluation purposes only and is subject to change or removal in future updates. Suppress this diagnostic to proceed.
     }
 
     public void RecordPrelude(scoped in RenderContext ctx, ICommandBuffer commandBuffer, int frameIndex, IRenderPayload payload)
@@ -223,9 +225,11 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             case DirectLightingMode.Standard:
                 viewKeywords = viewKeywords.Set(s_kwDirectLightingStandard.Id);
                 break;
+#pragma warning disable Ghsot501 // Type is for evaluation purposes only and is subject to change or removal in future updates. Suppress this diagnostic to proceed.
             case DirectLightingMode.Stochastic:
                 viewKeywords = viewKeywords.Set(s_kwDirectLightingStochastic.Id);
                 break;
+#pragma warning restore Ghsot501 // Type is for evaluation purposes only and is subject to change or removal in future updates. Suppress this diagnostic to proceed.
         }
 
         switch (shadowSettings.shadowMode)
@@ -468,7 +472,10 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             var exposureMode = AddPrepareExposurePass(renderGraph, viewContext, in request, ghostPayload, persistentViewStateBuffer);
 
             // Shadow Passes
+            var screenSpaceDirectionalShadow = Identifier<RGTexture>.Invalid;
+#pragma warning disable Ghsot501 // Type is for evaluation purposes only and is subject to change or removal in future updates. Suppress this diagnostic to proceed.
             if (_hardwareFeatures.useRayTracing && _settings.DirectLightingMode == DirectLightingMode.Stochastic)
+#pragma warning restore Ghsot501 // Type is for evaluation purposes only and is subject to change or removal in future updates. Suppress this diagnostic to proceed.
             {
                 var desc = new RisViewResource.Desc
                 {
@@ -484,14 +491,17 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             else // FPTL
             {
                 AddShadowPasses(renderGraph, ctx, in request, in frustum, in projMatrix, ghostPayload, lights, shadowSettings, depthTexture, viewPort.Size, enableColoredShadow);
+                screenSpaceDirectionalShadow = AddScreenSpaceDirectionalShadowPass(renderGraph, ghostPayload, depthTexture, historyHzb, hzbHistory.HzbMipCount, hzbHistory.HzbSize, request.viewId, viewPort.Size, enableColoredShadow);
             }
 
             // Sky & Lighting
             var skyContext = PrepareSky(renderGraph, viewContext, in request, ghostPayload, persistentViewStateBuffer);
+            AddVolumetricFogPasses(renderGraph, viewContext, in request, ghostPayload, persistentViewStateBuffer, (uint)frameNumber, viewPort.Size);
             var litColor = AddDeferredLightingPass(renderGraph, ghostPayload, in skyContext, persistentViewStateBuffer, historyHzb, hzbHistory.HzbMipCount, hzbHistory.HzbSize,
-                    depthTexture, tlasBuffer, request.viewId, viewPort.Size);
+                    depthTexture, tlasBuffer, screenSpaceDirectionalShadow, request.viewId, viewPort.Size);
 
             AddSkyPass(renderGraph, in skyContext, litColor, depthTexture, request.viewId);
+            AddVolumetricFogCompositePass(renderGraph, litColor, depthTexture, viewPort.Size);
             AddOitPasses(renderGraph, request.viewId, ghostPayload, in skyContext, persistentViewStateBuffer, litColor, depthTexture, viewPort.Size);
 
             // Auto Exposure & Post-Processing

@@ -204,6 +204,11 @@ internal partial class GhostRenderPipeline
         public float contactShadowNearThicknessDistance;
         public float contactShadowRelativeThickness;
         public float contactShadowMaxThickness;
+        public Identifier<RGTexture> volumetricFogIntegrated;
+        public float2 volumetricFogUvScale;
+        public float volumetricFogMaxDistance;
+        public float volumetricFogDepthDistribution;
+        public uint volumetricFogSliceCount;
         public ICommandSignature commandSignature;
         public ShaderVariantRegistry variantRegistry;
         public OitFrameConfig config;
@@ -801,6 +806,7 @@ internal partial class GhostRenderPipeline
     private void AddOitTransparentForwardPass(RenderGraph rg, GhostRenderPayload ghostPayload, in TransparentVisibilityData transVis, in ClusterLightData clusterLightData, in SkyContext skyContext, Identifier<RGBuffer> persistentViewStateBuffer, Identifier<RGTexture> sceneDepthTexture, in OitFrameResources resources, in OitFrameConfig config)
     {
         ref readonly var shadowMap = ref rg.Blackboard.TryGet<ShadowMapPassData>(out var hasShadowMap);
+        ref readonly var volumetricFog = ref rg.Blackboard.TryGet<VolumetricFogPassData>(out var hasVolumetricFog);
         ref readonly var shadowSettings = ref ghostPayload.GetViewVolumeData<ShadowSettings>(config.viewId);
         ref readonly var contactShadowSettings = ref ghostPayload.GetViewVolumeData<ContactShadowSettings>(config.viewId);
 
@@ -847,6 +853,12 @@ internal partial class GhostRenderPipeline
             builder.UseTexture(directionalShadowAtlas, AccessFlags.Read);
         }
 
+        var volumetricFogIntegrated = hasVolumetricFog ? volumetricFog.integratedVolume : Identifier<RGTexture>.Invalid;
+        if (volumetricFogIntegrated.IsValid)
+        {
+            builder.UseTexture(volumetricFogIntegrated, AccessFlags.Read);
+        }
+
         builder.SetPassData(new OitTransparentForwardPassData
         {
             visibleMeshlets = transVis.visibleMeshlets,
@@ -878,6 +890,11 @@ internal partial class GhostRenderPipeline
             contactShadowNearThicknessDistance = contactShadowSettings.nearThicknessDistance.GetValueOrDefault(),
             contactShadowRelativeThickness = contactShadowSettings.relativeThickness.GetValueOrDefault(),
             contactShadowMaxThickness = contactShadowSettings.maxThickness.GetValueOrDefault(),
+            volumetricFogIntegrated = volumetricFogIntegrated,
+            volumetricFogUvScale = hasVolumetricFog ? volumetricFog.uvScale : float2.one,
+            volumetricFogMaxDistance = hasVolumetricFog ? volumetricFog.maxDistance : 0.0f,
+            volumetricFogDepthDistribution = hasVolumetricFog ? volumetricFog.depthDistribution : 1.0f,
+            volumetricFogSliceCount = hasVolumetricFog ? volumetricFog.volumeDepth : 0u,
             commandSignature = _dispatchMeshCommandSignature,
             variantRegistry = _assetManager.ShaderVariants,
             config = config
@@ -908,6 +925,9 @@ internal partial class GhostRenderPipeline
                 : RHIUtility.INVALID_BINDLESS_INDEX;
             var viewStateSrv = passData.persistentViewStateBuffer.IsValid
                 ? rasterCtx.GetActualBindlessIndex(passData.persistentViewStateBuffer, BindlessAccess.ShaderResource)
+                : RHIUtility.INVALID_BINDLESS_INDEX;
+            var volumetricFogSrv = passData.volumetricFogIntegrated.IsValid
+                ? rasterCtx.GetActualBindlessIndex(passData.volumetricFogIntegrated, BindlessAccess.ShaderResource)
                 : RHIUtility.INVALID_BINDLESS_INDEX;
 
             var variants = passData.variantRegistry.GetVariants(PassSemantic.TransparentForward);
@@ -964,7 +984,12 @@ internal partial class GhostRenderPipeline
                     contactShadowNearThickness = passData.contactShadowNearThickness,
                     contactShadowNearThicknessDistance = passData.contactShadowNearThicknessDistance,
                     contactShadowRelativeThickness = passData.contactShadowRelativeThickness,
-                    contactShadowMaxThickness = passData.contactShadowMaxThickness
+                    contactShadowMaxThickness = passData.contactShadowMaxThickness,
+                    volumetricFogIntegratedSrv = volumetricFogSrv,
+                    volumetricFogUvScale = passData.volumetricFogUvScale,
+                    volumetricFogMaxDistance = passData.volumetricFogMaxDistance,
+                    volumetricFogDepthDistribution = passData.volumetricFogDepthDistribution,
+                    volumetricFogSliceCount = passData.volumetricFogSliceCount
                 };
 
                 rasterCtx.SetUserDataWithProperties(in props, target: DataTarget.Graphics);
