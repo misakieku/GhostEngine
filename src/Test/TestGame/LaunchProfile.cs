@@ -137,37 +137,37 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
 
         PrefabUtility.Instantiate(_world, _floorPrefab, new float3(0.0f, -3.0f, 0.0f), quaternion.identity, new float3(20.0f, 0.25f, 20.0f));
 
-        // var mat = engine.AssetManager.ResolveAsset("Meshes/dragon#Materials/Material_0");
+        var mat = engine.AssetManager.ResolveAsset("Meshes/dragon#Materials/Material_0");
 
-        // Task.Run(async () =>
-        // {
-        //     while (!mat.IsLoadingComplete)
-        //     {
-        //         await Task.Delay(10);
-        //     }
-        //
-        //     if (mat.State != AssetState.Ready)
-        //     {
-        //         return;
-        //     }
-        //
-        //     var matHandle = default(Handle<Material>);
-        //     mat.ReadAssetData(ref matHandle);
-        //
-        //     engine.RenderEngine.ResourceManager.SetMaterialProperty(matHandle, new GhostStandardLitShaderProperties
-        //     {
-        //         baseColor = float3.one, // new float3(0.95f, 0.2f, 0.2f),
-        //         roughness = 0.08f,
-        //         metallic = 0.0f,
-        //         opacity = 0.75f,
-        //         surfaceType = (uint)MaterialSurfaceType.Transparent,
-        //         chromaticTransmittance = 1u,
-        //         transmittanceColor = new float3(0.92f, 0.12f, 0.12f),
-        //     });
-        //
-        //     mat.Release();
-        // });
-        //
+        Task.Run(async () =>
+        {
+            while (!mat.IsLoadingComplete)
+            {
+                await Task.Delay(10);
+            }
+
+            if (mat.State != AssetState.Ready)
+            {
+                return;
+            }
+
+            var matHandle = default(Handle<Material>);
+            mat.ReadAssetData(ref matHandle);
+
+            engine.RenderEngine.ResourceManager.SetMaterialProperty(matHandle, new GhostStandardLitShaderProperties
+            {
+                baseColor = float3.one, // new float3(0.95f, 0.2f, 0.2f),
+                roughness = 0.08f,
+                metallic = 0.0f,
+                opacity = 0.75f,
+                surfaceType = (uint)MaterialSurfaceType.Transparent,
+                chromaticTransmittance = 1u,
+                transmittanceColor = new float3(0.92f, 0.12f, 0.12f),
+            });
+
+            mat.Release();
+        });
+
         for (var i = 0; i < entityCapacity; i++)
         {
             var position = new float3(RandomFloat(-size, size), RandomFloat(-size, size), RandomFloat(-size, size));
@@ -268,6 +268,10 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
             rayBias = 0.02f,
             distanceRayBias = 0.05f,
         });
+        volumeData.Set(new VolumetricFogSettings
+        {
+            enabled = true,
+        });
 
         _globalVolumeEntity = _world.EntityManager.CreateEntity(
             new RenderVolume { renderingLayerMask = RenderingLayerMask.All, isGlobal = true, weight = 1.0f, priority = 1 },
@@ -297,9 +301,11 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
             }
             else if (e.key.key == SDL_Keycode.SDLK_F2)
             {
+#pragma warning disable Ghsot501 // Type is for evaluation purposes only and is subject to change or removal in future updates. Suppress this diagnostic to proceed.
                 _renderPipelineSettings.DirectLightingMode = _renderPipelineSettings.DirectLightingMode == DirectLightingMode.Standard
                     ? DirectLightingMode.Stochastic
                     : DirectLightingMode.Standard;
+#pragma warning restore Ghsot501 // Type is for evaluation purposes only and is subject to change or removal in future updates. Suppress this diagnostic to proceed.
                 Logger.Info($"[TestGame] Toggled DirectLightingMode: {_renderPipelineSettings.DirectLightingMode}");
             }
             else if (e.key.key == SDL_Keycode.SDLK_F3)

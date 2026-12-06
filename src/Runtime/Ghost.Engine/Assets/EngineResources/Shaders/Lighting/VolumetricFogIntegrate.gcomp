@@ -1,0 +1,76 @@
+compute "Lighting/VolumetricFogIntegrate"
+{
+    properties
+    {
+        uint inputVolumeSrv;
+        uint integratedVolumeUav;
+        uint persistentViewStateBufferSrv;
+        uint viewId;
+        uint volumeWidth;
+        uint volumeHeight;
+        uint volumeDepth;
+        float maxDistance;
+        float depthDistribution;
+        uint _pad0;
+        uint _pad1;
+        uint _pad2;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/PostProcess/ExposureCommon.hlsl";
+        "EngineResources/Shaders/Lighting/VolumetricFogCommon.hlsl";
+    }
+
+    hlsl
+    {
+        void AccumulateFogSegment(float3 scattering, float extinction, float stepLength, inout float3 accumLight, inout float accumTransmittance)
+        {
+            float opticalDepth = max(extinction, 0.0f) * max(stepLength, 0.0f);
+            float stepTransmittance = exp(-opticalDepth);
+            float3 stepScattering = (extinction > 1e-6f)
+                ? (scattering / extinction) * (1.0f - stepTransmittance)
+                : (scattering * stepLength);
+
+            accumLight += accumTransmittance * stepScattering;
+            accumTransmittance *= stepTransmittance;
+        }
+
+        [numthreads(8, 8, 1)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            if (dispatchThreadId.x >= g_Properties.volumeWidth || dispatchThreadId.y >= g_Properties.volumeHeight)
+            {
+                return;
+            }
+
+            Texture3D<float4> inVol = GET_TEXTURE3D(g_Properties.inputVolumeSrv);
+            RWTexture3D<float4> outVol = GET_TEXTURE3D(g_Properties.integratedVolumeUav);
+
+            float preExposure = GetViewPreExposure(g_Properties.persistentViewStateBufferSrv, g_Properties.viewId);
+            float nearClip = max(g_ViewData.nearClip, 1e-4f);
+            float invDepth = rcp(float(max(g_Properties.volumeDepth, 1u)));
+
+            float3 accumLight = float3(0.0f, 0.0f, 0.0f);
+            float accumTransmittance = 1.0f;
+
+            for (uint z = 0u; z < g_Properties.volumeDepth; ++z)
+            {
+                float4 sampleVal = inVol[uint3(dispatchThreadId.xy, z)];
+                float3 scattering = max(sampleVal.rgb, 0.0f);
+                float extinction = max(sampleVal.a, 0.0f);
+
+                float zStart = FogSliceToViewZ(float(z) * invDepth, nearClip, g_Properties.maxDistance, g_Properties.depthDistribution);
+                float zMid = FogSliceToViewZ((float(z) + 0.5f) * invDepth, nearClip, g_Properties.maxDistance, g_Properties.depthDistribution);
+                float zEnd = FogSliceToViewZ(float(z + 1u) * invDepth, nearClip, g_Properties.maxDistance, g_Properties.depthDistribution);
+
+                AccumulateFogSegment(scattering, extinction, zMid - zStart, accumLight, accumTransmittance);
+                outVol[uint3(dispatchThreadId.xy, z)] = float4(accumLight * preExposure, accumTransmittance);
+                AccumulateFogSegment(scattering, extinction, zEnd - zMid, accumLight, accumTransmittance);
+            }
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

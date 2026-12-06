@@ -175,6 +175,18 @@ internal partial class LightingPipelineResource : IPipelineResource
     [ResolveAsset("EngineResources/Shaders/Lighting/RisDenoiserSpatial")]
     public Handle<ComputeShader> risDenoiserSpatialShader;
 
+    [ResolveAsset("EngineResources/Shaders/Lighting/VolumetricFogLightInjection")]
+    public Handle<ComputeShader> volumetricFogLightInjectionShader;
+
+    [ResolveAsset("EngineResources/Shaders/Lighting/VolumetricFogIntegrate")]
+    public Handle<ComputeShader> volumetricFogIntegrateShader;
+
+    [ResolveAsset("EngineResources/Shaders/Lighting/VolumetricFogComposite")]
+    public Handle<ComputeShader> volumetricFogCompositeShader;
+
+    [ResolveAsset("EngineResources/Shaders/Lighting/ScreenSpaceDirectionalShadow")]
+    public Handle<ComputeShader> screenSpaceDirectionalShadowShader;
+
     [ResolveAsset("EngineResources/Textures/PBR")]
     public Handle<GPUTexture> iblLutTexture;
 

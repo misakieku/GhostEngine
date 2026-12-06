@@ -48,25 +48,28 @@ void SampleShadow_GetTexelWeights_Tent_5x5(float offset, out float3 texelsWeight
     texelsWeightsB.z = 0.16f * computedArea_From3texelTriangle.w;
 }
 
+void SampleShadow_GetPCF5x5TapParams(float offset, float texelSize, out float3 fetchesWeights, out float3 fetchesOffsets)
+{
+    float3 texelsWeightsA, texelsWeightsB;
+    SampleShadow_GetTexelWeights_Tent_5x5(offset, texelsWeightsA, texelsWeightsB);
+
+    fetchesWeights = float3(texelsWeightsA.xz, texelsWeightsB.y) + float3(texelsWeightsA.y, texelsWeightsB.xz);
+    fetchesOffsets = (float3(texelsWeightsA.y, texelsWeightsB.xz) / fetchesWeights + float3(-2.5f, -0.5f, 1.5f)) * texelSize;
+}
+
 float SampleShadow_PCF5x5(Texture2D<float> shadowAtlas, SamplerComparisonState samp, float4 tileOffsetScale, float2 atlasUV, float receiverDepth, float atlasSize, float texelSize)
 {
-    float4 shadowMapTexelSize = float4(texelSize, texelSize, atlasSize, atlasSize);
-    float2 tentCenterInTexelSpace = atlasUV * shadowMapTexelSize.zw;
+    float2 tentCenterInTexelSpace = atlasUV * atlasSize;
     float2 centerOfFetchesInTexelSpace = floor(tentCenterInTexelSpace + 0.5f);
     float2 offsetFromTentCenterToCenterOfFetches = tentCenterInTexelSpace - centerOfFetchesInTexelSpace;
 
-    float3 texelsWeightsU_A, texelsWeightsU_B;
-    float3 texelsWeightsV_A, texelsWeightsV_B;
-    SampleShadow_GetTexelWeights_Tent_5x5(offsetFromTentCenterToCenterOfFetches.x, texelsWeightsU_A, texelsWeightsU_B);
-    SampleShadow_GetTexelWeights_Tent_5x5(offsetFromTentCenterToCenterOfFetches.y, texelsWeightsV_A, texelsWeightsV_B);
+    float3 fetchesWeightsU, fetchesOffsetsU;
+    SampleShadow_GetPCF5x5TapParams(offsetFromTentCenterToCenterOfFetches.x, texelSize, fetchesWeightsU, fetchesOffsetsU);
 
-    float3 fetchesWeightsU = float3(texelsWeightsU_A.xz, texelsWeightsU_B.y) + float3(texelsWeightsU_A.y, texelsWeightsU_B.xz);
-    float3 fetchesWeightsV = float3(texelsWeightsV_A.xz, texelsWeightsV_B.y) + float3(texelsWeightsV_A.y, texelsWeightsV_B.xz);
+    float3 fetchesWeightsV, fetchesOffsetsV;
+    SampleShadow_GetPCF5x5TapParams(offsetFromTentCenterToCenterOfFetches.y, texelSize, fetchesWeightsV, fetchesOffsetsV);
 
-    float3 fetchesOffsetsU = (float3(texelsWeightsU_A.y, texelsWeightsU_B.xz) / fetchesWeightsU + float3(-2.5f, -0.5f, 1.5f)) * shadowMapTexelSize.xxx;
-    float3 fetchesOffsetsV = (float3(texelsWeightsV_A.y, texelsWeightsV_B.xz) / fetchesWeightsV + float3(-2.5f, -0.5f, 1.5f)) * shadowMapTexelSize.yyy;
-
-    float2 bilinearFetchOrigin = centerOfFetchesInTexelSpace * shadowMapTexelSize.xy;
+    float2 bilinearFetchOrigin = centerOfFetchesInTexelSpace * texelSize;
     float2 minFetchUV = tileOffsetScale.xy + 0.5f * texelSize;
     float2 maxFetchUV = tileOffsetScale.xy + tileOffsetScale.zw - 0.5f * texelSize;
 

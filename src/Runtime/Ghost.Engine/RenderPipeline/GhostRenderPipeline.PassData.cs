@@ -68,4 +68,14 @@ internal partial class GhostRenderPipeline
         public Identifier<RGTexture> resolvedDiffuse;
         public Identifier<RGTexture> resolvedSpecular;
     }
+
+    private struct VolumetricFogPassData
+    {
+        public Identifier<RGTexture> integratedVolume;
+        public uint volumeDepth;
+        public float maxDistance;
+        public float depthDistribution;
+        public float2 uvScale;
+        public float skyFogFactor;
+    }
 }

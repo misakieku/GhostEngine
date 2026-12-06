@@ -1,0 +1,65 @@
+compute "Lighting/VolumetricFogComposite"
+{
+    properties
+    {
+        uint depthTextureSrv;
+        uint integratedFogSrv;
+        uint litColorUav;
+        uint renderWidth;
+        uint renderHeight;
+        uint volumeDepth;
+        float maxDistance;
+        float depthDistribution;
+        float2 uvScale;
+        float skyFogFactor;
+        uint _pad0;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Lighting/VolumetricFogCommon.hlsl";
+    }
+
+    hlsl
+    {
+        [numthreads(8, 8, 1)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint2 px = dispatchThreadId.xy;
+            if (px.x >= g_Properties.renderWidth || px.y >= g_Properties.renderHeight)
+            {
+                return;
+            }
+
+            Texture2D<float> depthTexture = GET_TEXTURE2D(g_Properties.depthTextureSrv);
+            float depth = depthTexture[px];
+            float2 screenUV = (float2(px) + 0.5f) / float2(float(g_Properties.renderWidth), float(g_Properties.renderHeight));
+
+            float4 fog;
+            if (depth > 0.0f)
+            {
+                float n = g_ViewData.nearClip;
+                float f = g_ViewData.farClip;
+                float zView = (n * f) / max((f - n) * depth + n, 1e-6f);
+                fog = SampleVolumetricFog(g_Properties.integratedFogSrv, screenUV, zView, n, g_Properties.maxDistance, g_Properties.depthDistribution, g_Properties.uvScale, g_Properties.volumeDepth);
+            }
+            else
+            {
+                if (g_Properties.skyFogFactor <= 0.0f)
+                {
+                    return;
+                }
+
+                float4 farFog = SampleVolumetricFogFar(g_Properties.integratedFogSrv, screenUV, g_Properties.uvScale);
+                fog = float4(farFog.rgb * g_Properties.skyFogFactor, lerp(1.0f, farFog.a, g_Properties.skyFogFactor));
+            }
+
+            RWTexture2D<float4> litColor = GET_TEXTURE2D(g_Properties.litColorUav);
+            float4 currentColor = litColor[px];
+            litColor[px] = float4(currentColor.rgb * fog.a + fog.rgb, currentColor.a);
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

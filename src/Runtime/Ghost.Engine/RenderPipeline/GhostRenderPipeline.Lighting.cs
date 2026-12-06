@@ -311,7 +311,7 @@ internal unsafe partial class GhostRenderPipeline
         public uint coloredShadowCascadeCount;
         public float coloredShadowAtlasTexelSize;
         public uint directionalTransmittanceDepthAtlasSrv;
-        public uint _padShadow1;
+        public uint screenSpaceDirectionalShadowSrv;
     }
 
     [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl")]
@@ -381,6 +381,7 @@ internal unsafe partial class GhostRenderPipeline
         public uint2 hzbSize;
         public uint hzbMipCount;
         public Identifier<RGBuffer> tlas;
+        public Identifier<RGTexture> screenSpaceDirectionalShadow;
 
         public bool enableContactShadows;
         public uint contactShadowSteps;
@@ -391,8 +392,159 @@ internal unsafe partial class GhostRenderPipeline
         public float contactShadowMaxThickness;
     }
 
+    private struct ScreenSpaceDirectionalShadowPassData
+    {
+        public Handle<ComputeShader> shader;
+        public Identifier<RGTexture> depthTexture;
+        public Identifier<RGTexture> gbuffer1;
+        public Identifier<RGTexture> hzbTexture;
+        public Identifier<RGTexture> shadowMask;
+        public Identifier<RGTexture> directionalShadowAtlas;
+        public Identifier<RGTexture> directionalTransmittanceAtlas;
+        public Identifier<RGTexture> directionalTransmittanceDepthAtlas;
+        public uint directionalShadowViewsBufferSrv;
+        public uint cascadeCount;
+        public uint coloredShadowCascadeCount;
+        public float coloredShadowAtlasTexelSize;
+        public float maxShadowDistance;
+        public float shadowFadeRange;
+        public float4 cascadeSplits;
+        public float4 cascadeBlends;
+        public uint2 renderSize;
+        public uint2 hzbSize;
+        public uint hzbMipCount;
+        public bool enableColoredShadow;
+        public bool enableContactShadows;
+        public uint contactShadowSteps;
+        public float contactShadowDistance;
+        public float contactShadowNearThickness;
+        public float contactShadowNearThicknessDistance;
+        public float contactShadowRelativeThickness;
+        public float contactShadowMaxThickness;
+    }
+
+    private Identifier<RGTexture> AddScreenSpaceDirectionalShadowPass(RenderGraph renderGraph, GhostRenderPayload payload, Identifier<RGTexture> depthTexture, Identifier<RGTexture> hzbTexture, uint hzbMipCount, uint2 hzbSize, uint viewId, uint2 renderSize, bool enableColoredShadow)
+    {
+        if (renderSize.x == 0u || renderSize.y == 0u || payload.PrimaryDirectionalLightIndex < 0 || !_lightingPipelineResource.screenSpaceDirectionalShadowShader.IsValid)
+        {
+            return Identifier<RGTexture>.Invalid;
+        }
+
+        ref readonly var shadowMap = ref renderGraph.Blackboard.TryGet<ShadowMapPassData>(out var hasShadowMap);
+        if (!hasShadowMap || !shadowMap.directionalShadowAtlas.IsValid || shadowMap.cascadeCount == 0u)
+        {
+            return Identifier<RGTexture>.Invalid;
+        }
+
+        ref readonly var gbufferData = ref renderGraph.Blackboard.Get<GBufferPassData>();
+        ref readonly var contactShadowSettings = ref payload.GetViewVolumeData<ContactShadowSettings>(viewId);
+
+        var useColored = enableColoredShadow && shadowMap.coloredShadowCascadeCount > 0u && shadowMap.directionalTransmittanceAtlas.IsValid && shadowMap.directionalTransmittanceDepthAtlas.IsValid;
+        var maskFormat = useColored ? TextureFormat.R8G8B8A8_UNorm : TextureFormat.R8_UNorm;
+        var shadowMask = renderGraph.CreateTexture(RGTextureDesc.Relative(1.0f, maskFormat, clearAtFirstUse: false, discardAtLastUse: true, usage: TextureUsage.UnorderedAccess | TextureUsage.ShaderResource), "ScreenSpaceDirectionalShadow");
+
+        using var builder = renderGraph.AddComputeRenderPass<ScreenSpaceDirectionalShadowPassData>("ScreenSpaceDirectionalShadow");
+        builder.UseTexture(depthTexture, AccessFlags.Read);
+        builder.UseTexture(gbufferData.gbuffer.GBuffer1, AccessFlags.Read);
+        if (hzbTexture.IsValid)
+        {
+            builder.UseTexture(hzbTexture, AccessFlags.Read);
+        }
+
+        builder.UseTexture(shadowMap.directionalShadowAtlas, AccessFlags.Read);
+        if (useColored)
+        {
+            builder.UseTexture(shadowMap.directionalTransmittanceAtlas, AccessFlags.Read);
+            builder.UseTexture(shadowMap.directionalTransmittanceDepthAtlas, AccessFlags.Read);
+        }
+
+        builder.UseTexture(shadowMask, AccessFlags.Write);
+
+        builder.SetPassData(new ScreenSpaceDirectionalShadowPassData
+        {
+            shader = _lightingPipelineResource.screenSpaceDirectionalShadowShader,
+            depthTexture = depthTexture,
+            gbuffer1 = gbufferData.gbuffer.GBuffer1,
+            hzbTexture = hzbTexture,
+            shadowMask = shadowMask,
+            directionalShadowAtlas = shadowMap.directionalShadowAtlas,
+            directionalTransmittanceAtlas = useColored ? shadowMap.directionalTransmittanceAtlas : Identifier<RGTexture>.Invalid,
+            directionalTransmittanceDepthAtlas = useColored ? shadowMap.directionalTransmittanceDepthAtlas : Identifier<RGTexture>.Invalid,
+            directionalShadowViewsBufferSrv = shadowMap.directionalShadowViewsBufferSrv,
+            cascadeCount = shadowMap.cascadeCount,
+            coloredShadowCascadeCount = useColored ? shadowMap.coloredShadowCascadeCount : 0u,
+            coloredShadowAtlasTexelSize = useColored ? shadowMap.coloredShadowAtlasTexelSize : 0.0f,
+            maxShadowDistance = shadowMap.maxShadowDistance,
+            shadowFadeRange = shadowMap.shadowFadeRange,
+            cascadeSplits = shadowMap.cascadeSplits,
+            cascadeBlends = shadowMap.cascadeBlends,
+            renderSize = renderSize,
+            hzbSize = hzbSize,
+            hzbMipCount = hzbMipCount,
+            enableColoredShadow = useColored,
+            enableContactShadows = contactShadowSettings.enabled.GetValueOrDefault(),
+            contactShadowSteps = (uint)math.max(contactShadowSettings.steps.GetValueOrDefault(), 0),
+            contactShadowDistance = contactShadowSettings.maxDistance.GetValueOrDefault(),
+            contactShadowNearThickness = contactShadowSettings.nearThickness.GetValueOrDefault(),
+            contactShadowNearThicknessDistance = contactShadowSettings.nearThicknessDistance.GetValueOrDefault(),
+            contactShadowRelativeThickness = contactShadowSettings.relativeThickness.GetValueOrDefault(),
+            contactShadowMaxThickness = contactShadowSettings.maxThickness.GetValueOrDefault()
+        });
+
+        builder.SetRenderFunc<ScreenSpaceDirectionalShadowPassData>(static (ref readonly passData, computeCtx) =>
+        {
+            var hzbSrv = passData.hzbTexture.IsValid ? computeCtx.GetActualBindlessIndex(passData.hzbTexture, BindlessAccess.ShaderResource) : RHIUtility.INVALID_BINDLESS_INDEX;
+            var hzbUvFactor = (passData.hzbSize.x > 0 && passData.hzbSize.y > 0)
+                ? new float2(passData.renderSize.x * 0.5f / passData.hzbSize.x, passData.renderSize.y * 0.5f / passData.hzbSize.y)
+                : new float2(1.0f, 1.0f);
+            var dirTransAtlasSrv = passData.directionalTransmittanceAtlas.IsValid
+                ? computeCtx.GetActualBindlessIndex(passData.directionalTransmittanceAtlas, BindlessAccess.ShaderResource)
+                : RHIUtility.INVALID_BINDLESS_INDEX;
+            var dirTransDepthAtlasSrv = passData.directionalTransmittanceDepthAtlas.IsValid
+                ? computeCtx.GetActualBindlessIndex(passData.directionalTransmittanceDepthAtlas, BindlessAccess.ShaderResource)
+                : RHIUtility.INVALID_BINDLESS_INDEX;
+
+            var props = new LightingScreenSpaceDirectionalShadowShaderProperties
+            {
+                depthTextureSrv = computeCtx.GetActualBindlessIndex(passData.depthTexture, BindlessAccess.ShaderResource),
+                gbuffer1Srv = computeCtx.GetActualBindlessIndex(passData.gbuffer1, BindlessAccess.ShaderResource),
+                hzbTextureSrv = hzbSrv,
+                shadowMaskUav = computeCtx.GetActualBindlessIndex(passData.shadowMask, BindlessAccess.UnorderedAccess),
+                renderWidth = passData.renderSize.x,
+                renderHeight = passData.renderSize.y,
+                hzbMipCount = passData.hzbMipCount,
+                hzbBaseSize = passData.hzbSize,
+                hzbUvFactor = hzbUvFactor,
+                directionalShadowAtlasSrv = computeCtx.GetActualBindlessIndex(passData.directionalShadowAtlas, BindlessAccess.ShaderResource),
+                directionalTransmittanceAtlasSrv = dirTransAtlasSrv,
+                directionalTransmittanceDepthAtlasSrv = dirTransDepthAtlasSrv,
+                directionalShadowViewsBufferSrv = passData.directionalShadowViewsBufferSrv,
+                cascadeCount = passData.cascadeCount,
+                coloredShadowCascadeCount = passData.coloredShadowCascadeCount,
+                coloredShadowAtlasTexelSize = passData.coloredShadowAtlasTexelSize,
+                maxShadowDistance = passData.maxShadowDistance,
+                shadowFadeRange = passData.shadowFadeRange,
+                cascadeSplits = passData.cascadeSplits,
+                cascadeBlends = passData.cascadeBlends,
+                enableContactShadows = passData.enableContactShadows ? 1u : 0u,
+                contactShadowSteps = passData.contactShadowSteps,
+                contactShadowDistance = passData.contactShadowDistance,
+                contactShadowNearThickness = passData.contactShadowNearThickness,
+                contactShadowNearThicknessDistance = passData.contactShadowNearThicknessDistance,
+                contactShadowRelativeThickness = passData.contactShadowRelativeThickness,
+                contactShadowMaxThickness = passData.contactShadowMaxThickness
+            };
+
+            computeCtx.SetActiveCompute(passData.shader, passData.enableColoredShadow ? 1 : 0);
+            computeCtx.SetPassProperties(in props);
+            computeCtx.DispatchCompute((passData.renderSize.x + 7u) / 8u, (passData.renderSize.y + 7u) / 8u, 1u);
+        });
+
+        return shadowMask;
+    }
+
     private Identifier<RGTexture> AddDeferredLightingPass(RenderGraph renderGraph, GhostRenderPayload payload, in SkyContext skyContext, Identifier<RGBuffer> persistentViewStateBuffer,
-        Identifier<RGTexture> hzbTexture, uint hzbMipCount, uint2 hzbSize, Identifier<RGTexture> depthTexture, Identifier<RGBuffer> tlasBuffer, uint viewId, uint2 renderSize)
+        Identifier<RGTexture> hzbTexture, uint hzbMipCount, uint2 hzbSize, Identifier<RGTexture> depthTexture, Identifier<RGBuffer> tlasBuffer, Identifier<RGTexture> screenSpaceDirectionalShadow, uint viewId, uint2 renderSize)
     {
         ref readonly var gbufferData = ref renderGraph.Blackboard.Get<GBufferPassData>();
         ref readonly var tile = ref renderGraph.Blackboard.Get<TileClassificationData>();
@@ -447,17 +599,24 @@ internal unsafe partial class GhostRenderPipeline
         builder.UseTexture(hzbTexture, AccessFlags.Read);
         builder.UseBuffer(tlasBuffer, AccessFlags.Read);
         builder.UseTexture(shadowAtlas, AccessFlags.Read);
-        if (directionalShadowAtlas.IsValid)
+        if (screenSpaceDirectionalShadow.IsValid)
         {
-            builder.UseTexture(directionalShadowAtlas, AccessFlags.Read);
+            builder.UseTexture(screenSpaceDirectionalShadow, AccessFlags.Read);
         }
-        if (directionalTransmittanceAtlas.IsValid)
+        else
         {
-            builder.UseTexture(directionalTransmittanceAtlas, AccessFlags.Read);
-        }
-        if (directionalTransmittanceDepthAtlas.IsValid)
-        {
-            builder.UseTexture(directionalTransmittanceDepthAtlas, AccessFlags.Read);
+            if (directionalShadowAtlas.IsValid)
+            {
+                builder.UseTexture(directionalShadowAtlas, AccessFlags.Read);
+            }
+            if (directionalTransmittanceAtlas.IsValid)
+            {
+                builder.UseTexture(directionalTransmittanceAtlas, AccessFlags.Read);
+            }
+            if (directionalTransmittanceDepthAtlas.IsValid)
+            {
+                builder.UseTexture(directionalTransmittanceDepthAtlas, AccessFlags.Read);
+            }
         }
         builder.UseTexture(risResolvedDiffuse, AccessFlags.Read);
         builder.UseTexture(risResolvedSpecular, AccessFlags.Read);
@@ -503,6 +662,7 @@ internal unsafe partial class GhostRenderPipeline
             hzbSize = hzbSize,
             hzbMipCount = hzbMipCount,
             tlas = tlasBuffer,
+            screenSpaceDirectionalShadow = screenSpaceDirectionalShadow,
 
             enableContactShadows = contactShadowSettings.enabled.GetValueOrDefault(),
             contactShadowSteps = (uint)math.max(contactShadowSettings.steps.GetValueOrDefault(), 0),
@@ -540,6 +700,9 @@ internal unsafe partial class GhostRenderPipeline
             var risDiffSrv = computeCtx.GetActualBindlessIndex(passData.risResolvedDiffuse, BindlessAccess.ShaderResource);
             var risSpecSrv = computeCtx.GetActualBindlessIndex(passData.risResolvedSpecular, BindlessAccess.ShaderResource);
             var tlasSrv = computeCtx.GetActualBindlessIndex(passData.tlas, BindlessAccess.ShaderResource);
+            var ssDirShadowSrv = passData.screenSpaceDirectionalShadow.IsValid
+                ? computeCtx.GetActualBindlessIndex(passData.screenSpaceDirectionalShadow, BindlessAccess.ShaderResource)
+                : RHIUtility.INVALID_BINDLESS_INDEX;
 
             var hzbUvFactor = (passData.hzbSize.x > 0 && passData.hzbSize.y > 0)
                 ? new float2(passData.renderSize.x * 0.5f / passData.hzbSize.x, passData.renderSize.y * 0.5f / passData.hzbSize.y)
@@ -608,7 +771,8 @@ internal unsafe partial class GhostRenderPipeline
                     hzbBaseSize = passData.hzbSize,
                     tlasIndex = tlasSrv,
                     risResolvedDiffuseSrv = risDiffSrv,
-                    risResolvedSpecularSrv = risSpecSrv
+                    risResolvedSpecularSrv = risSpecSrv,
+                    screenSpaceDirectionalShadowSrv = ssDirShadowSrv
                 };
 
                 computeCtx.SetUserDataWithProperties(in props, target: DataTarget.Compute);

@@ -17,6 +17,7 @@ cbuffer PassProperties : register(b3, space0)
 #include "EngineResources/Shaders/Utilities/CullCommon.hlsl"
 #include "EngineResources/Shaders/MaterialPipeline/MaterialEncoding.hlsl"
 #include "EngineResources/Shaders/Material/Lit/LightLoop.hlsl"
+#include "EngineResources/Shaders/Lighting/VolumetricFogCommon.hlsl"
 #include "EngineResources/Shaders/Oit/OitCommon.hlsl"
 
 struct TransparentForwardPixelInput
@@ -247,6 +248,8 @@ TransparentForwardOutput PSMain(TransparentForwardPixelInput input, bool isFront
     LightLoopOutput light = ExecuteLightLoop<DEFERREDLIGHTING_STRATEGY, ClusteredLightGridPolicy>(shadingCtx, bsdf, lightStrategy, lightGrid, V);
 
     float3 litColor = light.diffuse + light.specular;
+    float4 fog = SampleVolumetricFog(g_Properties.volumetricFogIntegratedSrv, screenUV, viewZ, g_ViewData.nearClip, g_Properties.volumetricFogMaxDistance, g_Properties.volumetricFogDepthDistribution, g_Properties.volumetricFogUvScale, g_Properties.volumetricFogSliceCount);
+    litColor = litColor * fog.a + fog.rgb;
     float3 weight = OitSampleTransmittanceWeight(g_Properties.oitIntegralLutSrv, g_Properties.oitDepthWarpLutSrv, screenUV, viewZ, g_Properties.oitSampleBias);
 
     float3 alphaRGB = (input.chromatic == 0u)

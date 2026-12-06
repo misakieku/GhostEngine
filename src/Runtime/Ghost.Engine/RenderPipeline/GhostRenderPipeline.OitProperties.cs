@@ -73,7 +73,14 @@ internal partial class GhostRenderPipeline
         public float contactShadowNearThicknessDistance;
         public float contactShadowRelativeThickness;
         public float contactShadowMaxThickness;
+        public uint volumetricFogIntegratedSrv;
+        public float2 volumetricFogUvScale;
+        public float volumetricFogMaxDistance;
+        public float volumetricFogDepthDistribution;
+        public uint volumetricFogSliceCount;
         public uint _pad0;
+        public uint _pad1;
+        public uint _pad2;
     }
 
     [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl")]

@@ -1,0 +1,418 @@
+compute "Lighting/VolumetricFogLightInjection"
+{
+    properties
+    {
+        uint outputVolumeUav;
+        uint historyVolumeSrv;
+        uint persistentViewStateBufferSrv;
+        uint stbnTextureSrv;
+        uint clusterLightGridSrv;
+        uint clusterLightIndexListSrv;
+        uint shadowAtlasSrv;
+        uint shadowViewsBufferSrv;
+        uint shadowIndicesBufferSrv;
+        uint directionalShadowAtlasSrv;
+        uint directionalTransmittanceAtlasSrv;
+        uint directionalTransmittanceDepthAtlasSrv;
+        uint directionalShadowViewsBufferSrv;
+        uint viewId;
+        uint frameIndex;
+        uint historyValid;
+        uint tileSize;
+        uint volumeWidth;
+        uint volumeHeight;
+        uint volumeDepth;
+        uint renderWidth;
+        uint renderHeight;
+        uint clusterTilesX;
+        uint clusterSliceCount;
+        uint cascadeCount;
+        uint coloredShadowCascadeCount;
+        float coloredShadowAtlasTexelSize;
+        float maxShadowDistance;
+        float shadowFadeRange;
+        float4 cascadeSplits;
+        float4 cascadeBlends;
+        float maxDistance;
+        float depthDistribution;
+        float2 uvScale;
+        float3 albedo;
+        float extinction;
+        float anisotropy;
+        float baseHeight;
+        float heightFalloff;
+        float ambientIntensity;
+        float temporalBlend;
+        uint _pad0;
+        uint _pad1;
+        uint _pad2;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Utilities/SpaceTransforms.hlsl";
+        "EngineResources/Shaders/Utilities/Random.hlsl";
+        "EngineResources/Shaders/Lighting/SphericalHarmonics.hlsl";
+        "EngineResources/Shaders/Lighting/LightGridCommon.hlsl";
+        "EngineResources/Shaders/Lighting/ShadowSampling.hlsl";
+        "EngineResources/Shaders/Lighting/VolumetricFogCommon.hlsl";
+        "EngineResources/Shaders/Generated/GPULightData.hlsl";
+    }
+
+    hlsl
+    {
+        float VolumetricSamplePunctualShadow(
+            float3 positionRWS,
+            float3 L,
+            uint lightType,
+            uint lightIndex,
+            BYTE_ADDRESS_BUFFER shadowIndicesBuffer,
+            BYTE_ADDRESS_BUFFER shadowViewsBuffer,
+            TEXTURE2D shadowAtlas)
+        {
+            if (!IS_VALID_BUFFER(shadowIndicesBuffer) || !IS_VALID_BUFFER(shadowViewsBuffer) || !IS_VALID_TEXTURE(shadowAtlas))
+            {
+                return 1.0f;
+            }
+
+            int shadowIndex = LoadData<int>(shadowIndicesBuffer, lightIndex);
+            if (shadowIndex < 0)
+            {
+                return 1.0f;
+            }
+
+            if (lightType == GPULIGHT_TYPE_POINT)
+            {
+                shadowIndex += (int)GetCubeFaceID(-L);
+            }
+
+            ByteAddressBuffer shadowViewsBuf = GET_BUFFER(shadowViewsBuffer);
+            uint sampOffset = sizeof(GPUShadowViewData) * (uint)shadowIndex + sizeof(GPUShadowCullingData);
+            float4x4 shadowViewProj = shadowViewsBuf.Load<GPUShadowMatrix>(sampOffset).shadowViewProj;
+            float4 clipPos = mul(shadowViewProj, float4(positionRWS, 1.0f));
+            if (clipPos.w <= 0.0001f)
+            {
+                return 1.0f;
+            }
+
+            float3 ndc = clipPos.xyz / clipPos.w;
+            float2 uv = ndc.xy * float2(0.5f, -0.5f) + 0.5f;
+            if (any(uv < 0.0f) || any(uv > 1.0f))
+            {
+                return 1.0f;
+            }
+
+            float4 tileOffsetScale = asfloat(shadowViewsBuf.Load4(sampOffset + 64u));
+            float2 atlasSize = asfloat(shadowViewsBuf.Load2(sampOffset + 96u)); // x: atlasSize, y: texelSize
+            float halfTexel = 0.5f * atlasSize.y;
+            float2 minUV = tileOffsetScale.xy + halfTexel;
+            float2 maxUV = max(minUV, tileOffsetScale.xy + tileOffsetScale.zw - halfTexel);
+            float2 atlasUV = clamp(tileOffsetScale.xy + saturate(uv) * tileOffsetScale.zw, minUV, maxUV);
+
+            Texture2D<float> shadowAtlasTex = GET_TEXTURE2D(shadowAtlas);
+            SamplerComparisonState cmpSamp = GET_SAMPLER(LINEAR_CLAMP_GE_SAMPLER);
+            float shadow = shadowAtlasTex.SampleCmpLevelZero(cmpSamp, atlasUV, ndc.z);
+            float4 tailScalars = asfloat(shadowViewsBuf.Load4(sampOffset + 112u));
+            float shadowFade = tailScalars.w;
+            return lerp(1.0f, shadow, shadowFade);
+        }
+
+        float3 VolumetricSampleDirectionalCascade(
+            float3 positionRWS,
+            uint cascadeIdx,
+            ByteAddressBuffer dirViewsBuf,
+            Texture2D<float> shadowAtlasTex,
+            SamplerComparisonState samp)
+        {
+            uint sampOffset = sizeof(GPUShadowViewData) * cascadeIdx + sizeof(GPUShadowCullingData);
+            float4x4 shadowViewProj = dirViewsBuf.Load<GPUShadowMatrix>(sampOffset).shadowViewProj;
+            float4 clipPos = mul(shadowViewProj, float4(positionRWS, 1.0f));
+            float2 uv = clipPos.xy * float2(0.5f, -0.5f) + 0.5f;
+            if (any(uv < 0.0f) || any(uv > 1.0f))
+            {
+                return float3(1.0f, 1.0f, 1.0f);
+            }
+
+            float4 tileOffsetScale = asfloat(dirViewsBuf.Load4(sampOffset + 64u));
+            float2 atlasSize = asfloat(dirViewsBuf.Load2(sampOffset + 96u)); // x: atlasSize, y: texelSize
+            float halfTexel = 0.5f * atlasSize.y;
+            float2 minUV = tileOffsetScale.xy + halfTexel;
+            float2 maxUV = max(minUV, tileOffsetScale.xy + tileOffsetScale.zw - halfTexel);
+            float2 atlasUV = clamp(tileOffsetScale.xy + uv * tileOffsetScale.zw, minUV, maxUV);
+
+            float opaqueShadow = shadowAtlasTex.SampleCmpLevelZero(samp, atlasUV, clipPos.z);
+            float3 result = float3(opaqueShadow, opaqueShadow, opaqueShadow);
+
+            if (opaqueShadow > 0.0f && cascadeIdx < g_Properties.coloredShadowCascadeCount
+                && IS_VALID_TEXTURE(g_Properties.directionalTransmittanceAtlasSrv)
+                && IS_VALID_TEXTURE(g_Properties.directionalTransmittanceDepthAtlasSrv)
+                && g_Properties.coloredShadowAtlasTexelSize > 0.0f)
+            {
+                float transHalfTexel = 0.5f * g_Properties.coloredShadowAtlasTexelSize;
+                float2 transMinUV = tileOffsetScale.xy + transHalfTexel;
+                float2 transMaxUV = max(transMinUV, tileOffsetScale.xy + tileOffsetScale.zw - transHalfTexel);
+                float2 transAtlasUV = clamp(tileOffsetScale.xy + uv * tileOffsetScale.zw, transMinUV, transMaxUV);
+
+                Texture2D<float> transDepthTex = GET_TEXTURE2D(g_Properties.directionalTransmittanceDepthAtlasSrv);
+                SamplerState pointSamp = GET_SAMPLER(POINT_CLAMP_SAMPLER);
+                float transDepth = transDepthTex.SampleLevel(pointSamp, transAtlasUV, 0.0f);
+                if (transDepth > saturate(clipPos.z))
+                {
+                    Texture2D<float4> transAtlasTex = GET_TEXTURE2D(g_Properties.directionalTransmittanceAtlasSrv);
+                    SamplerState linearSamp = GET_SAMPLER(LINEAR_CLAMP_SAMPLER);
+                    float3 extRGB = max(transAtlasTex.SampleLevel(linearSamp, transAtlasUV, 0.0f).rgb, 0.0f);
+                    result *= exp(-extRGB);
+                }
+            }
+
+            return result;
+        }
+
+        float3 VolumetricSampleDirectionalShadow(float3 positionRWS, float viewZ)
+        {
+            if (!IS_VALID_TEXTURE(g_Properties.directionalShadowAtlasSrv) || !IS_VALID_BUFFER(g_Properties.directionalShadowViewsBufferSrv) || g_Properties.cascadeCount == 0u)
+            {
+                return float3(1.0f, 1.0f, 1.0f);
+            }
+
+            if (viewZ > g_Properties.maxShadowDistance || viewZ < 0.0f)
+            {
+                return float3(1.0f, 1.0f, 1.0f);
+            }
+
+            uint cascadeIdx = 0u;
+            [unroll]
+            for (uint c = 0u; c < 4u; ++c)
+            {
+                if (c < g_Properties.cascadeCount && viewZ > g_Properties.cascadeSplits[c])
+                {
+                    cascadeIdx = c + 1u;
+                }
+            }
+
+            if (cascadeIdx >= g_Properties.cascadeCount)
+            {
+                return float3(1.0f, 1.0f, 1.0f);
+            }
+
+            ByteAddressBuffer dirViewsBuf = GET_BUFFER(g_Properties.directionalShadowViewsBufferSrv);
+            Texture2D<float> shadowAtlasTex = GET_TEXTURE2D(g_Properties.directionalShadowAtlasSrv);
+            SamplerComparisonState samp = GET_SAMPLER(LINEAR_CLAMP_GE_SAMPLER);
+
+            float3 shadow = VolumetricSampleDirectionalCascade(positionRWS, cascadeIdx, dirViewsBuf, shadowAtlasTex, samp);
+
+            if (g_Properties.shadowFadeRange > 0.001f)
+            {
+                float fadeStart = g_Properties.maxShadowDistance - g_Properties.shadowFadeRange;
+                if (viewZ > fadeStart)
+                {
+                    float fadeAlpha = saturate((viewZ - fadeStart) / g_Properties.shadowFadeRange);
+                    shadow = lerp(shadow, float3(1.0f, 1.0f, 1.0f), fadeAlpha);
+                }
+            }
+
+            return shadow;
+        }
+
+        float3 ReconstructFroxelPositionRWS(float2 pixelCoord, float viewZ)
+        {
+            float invW = rcp(float(max(g_Properties.renderWidth, 1u)));
+            float invH = rcp(float(max(g_Properties.renderHeight, 1u)));
+            float2 screenUV = pixelCoord * float2(invW, invH);
+            float2 ndc = float2(screenUV.x * 2.0f - 1.0f, 1.0f - screenUV.y * 2.0f);
+
+            float m00 = g_ViewData.projectionMatrix[0][0];
+            float m11 = g_ViewData.projectionMatrix[1][1];
+            float3 posVS = float3((ndc.x / m00) * viewZ, (ndc.y / m11) * viewZ, viewZ);
+            return TransformViewToWorld(posVS);
+        }
+
+        [numthreads(4, 4, 4)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            if (dispatchThreadId.x >= g_Properties.volumeWidth || dispatchThreadId.y >= g_Properties.volumeHeight || dispatchThreadId.z >= g_Properties.volumeDepth)
+            {
+                return;
+            }
+
+            float3 jitter = float3(0.5f, 0.5f, 0.5f);
+            if (g_Properties.temporalBlend > 0.0f)
+            {
+                float2 jitterXY = SampleStbn2D(g_Properties.stbnTextureSrv, dispatchThreadId.xy + uint2(dispatchThreadId.z * 37u, dispatchThreadId.z * 73u), g_Properties.frameIndex);
+                float jitterZ = GetDecorrelatedSample1D(dispatchThreadId.xy + uint2(dispatchThreadId.z * 19u + 11u, dispatchThreadId.z * 53u + 29u), g_Properties.frameIndex);
+                jitter = float3(jitterXY, jitterZ);
+            }
+
+            float2 samplePixel = (float2(dispatchThreadId.xy) + jitter.xy) * float(g_Properties.tileSize);
+            float sampleSliceNorm = (float(dispatchThreadId.z) + jitter.z) / float(g_Properties.volumeDepth);
+            float sampleViewZ = FogSliceToViewZ(sampleSliceNorm, g_ViewData.nearClip, g_Properties.maxDistance, g_Properties.depthDistribution);
+            float3 samplePosRWS = ReconstructFroxelPositionRWS(samplePixel, sampleViewZ);
+            float3 samplePosWS = TransformCameraRelativeToAbsoluteWorld(samplePosRWS);
+
+            float heightAboveBase = max(0.0f, samplePosWS.y - g_Properties.baseHeight);
+            float density = max(0.0f, g_Properties.extinction) * exp(-max(0.0f, g_Properties.heightFalloff) * heightAboveBase);
+
+            float4 currentVoxel = float4(0.0f, 0.0f, 0.0f, 0.0f);
+            if (density > 1e-6f)
+            {
+                float3 V = GetWorldSpaceNormalizeViewDir(samplePosRWS);
+                float3 scattering = float3(0.0f, 0.0f, 0.0f);
+
+                if (g_Properties.ambientIntensity > 0.0f && IS_VALID_BUFFER(g_Properties.persistentViewStateBufferSrv))
+                {
+                    PackedSH9 sh = LoadViewSH9(g_Properties.persistentViewStateBufferSrv, g_Properties.viewId);
+                    float3 skyAmbient = EvaluateSH9Irradiance(sh, -V);
+                    scattering += skyAmbient * g_Properties.ambientIntensity;
+                }
+
+                if (IS_VALID_BUFFER(g_FrameData.directionalLightBuffer) && g_FrameData.directionalLightCount > 0u)
+                {
+                    for (uint dirIdx = 0u; dirIdx < g_FrameData.directionalLightCount; ++dirIdx)
+                    {
+                        GPUDirectionalLight dirLight = LoadData<GPUDirectionalLight>(g_FrameData.directionalLightBuffer, dirIdx);
+                        if (dirLight.lightDimmer > 0.0f && any(dirLight.color > 0.0f))
+                        {
+                            float3 L = -normalize(dirLight.directionWS);
+                            float3 lightColor = dirLight.color * dirLight.lightDimmer * dirLight.diffuseDimmer;
+
+                            if ((int)dirIdx == g_FrameData.primaryDirectionalLightIndex && dirLight.castShadows != 0u && dirLight.shadowDimmer > 0.0f)
+                            {
+                                float3 shadow = VolumetricSampleDirectionalShadow(samplePosRWS, sampleViewZ);
+                                lightColor *= lerp(float3(1.0f, 1.0f, 1.0f), shadow, dirLight.shadowDimmer);
+                            }
+
+                            if (any(lightColor > 0.0f))
+                            {
+                                float phase = HenyeyGreensteinPhase(dot(-V, L), g_Properties.anisotropy);
+                                scattering += lightColor * phase;
+                            }
+                        }
+                    }
+                }
+
+                if (IS_VALID_BUFFER(g_FrameData.punctualLightsBuffer) && IS_VALID_BUFFER(g_Properties.clusterLightGridSrv)
+                    && IS_VALID_BUFFER(g_Properties.clusterLightIndexListSrv) && g_Properties.clusterTilesX > 0u && g_Properties.clusterSliceCount > 0u)
+                {
+                    uint2 clampedPx = min(uint2(samplePixel), uint2(max(g_Properties.renderWidth, 1u) - 1u, max(g_Properties.renderHeight, 1u) - 1u));
+                    uint2 clusterTile = clampedPx / CLUSTER_TILE_SIZE;
+                    uint clusterSlice = DepthToClusterSlice(sampleViewZ, g_ViewData.nearClip, g_ViewData.farClip, g_Properties.clusterSliceCount);
+                    uint clusterIdx = GetClusterIndex(clusterTile, clusterSlice, g_Properties.clusterTilesX, g_Properties.clusterSliceCount);
+
+                    ByteAddressBuffer clusterGrid = GET_BUFFER(g_Properties.clusterLightGridSrv);
+                    ByteAddressBuffer clusterIndices = GET_BUFFER(g_Properties.clusterLightIndexListSrv);
+                    ByteAddressBuffer lightsBuf = GET_BUFFER(g_FrameData.punctualLightsBuffer);
+
+                    float punctualShadowMaxDist = min(g_Properties.maxDistance, 60.0f);
+                    ClusterLightGridEntry lightRange = GetClusterLightGridEntry(clusterGrid, clusterIdx);
+                    for (uint lightOffset = 0u; lightOffset < lightRange.count; ++lightOffset)
+                    {
+                        uint lightIndex = FetchClusterLightIndex(clusterIndices, lightRange.offset, lightOffset);
+                        uint byteBase = lightIndex * 112u;
+
+                        float4 posAndRange = asfloat(lightsBuf.Load4(byteBase));
+                        if (posAndRange.w <= 0.0f)
+                        {
+                            continue;
+                        }
+
+                        float3 lightPosRWS = TransformAbsoluteWorldToCameraRelative(posAndRange.xyz);
+                        float3 unL = lightPosRWS - samplePosRWS;
+                        float distSq = dot(unL, unL);
+                        if (distSq >= posAndRange.w * posAndRange.w)
+                        {
+                            continue;
+                        }
+
+                        float lightDimmer = asfloat(lightsBuf.Load(byteBase + 80u));
+                        if (lightDimmer <= 0.0f)
+                        {
+                            continue;
+                        }
+
+                        float distRcp = rsqrt(max(distSq, 1e-8f));
+                        float3 L = unL * distRcp;
+
+                        uint4 rawColorAndType = lightsBuf.Load4(byteBase + 16u);
+                        float3 lightRgb = asfloat(rawColorAndType.xyz);
+                        uint lightType = rawColorAndType.w & 0xFu;
+                        float4 dirAndScale = asfloat(lightsBuf.Load4(byteBase + 32u));
+                        float4 dimmersAndRangeCoeffs = asfloat(lightsBuf.Load4(byteBase + 64u)); // x: diffuseDimmer, y: specularDimmer, z: spotAngleOffset, w: invRangeSq
+
+                        float factor = distSq * dimmersAndRangeCoeffs.w;
+                        float smoothFactor = saturate(1.0f - factor * factor);
+                        float attenuation = (smoothFactor * smoothFactor) / max(distSq, 0.0001f);
+                        if (lightType == GPULIGHT_TYPE_SPOT)
+                        {
+                            float cosAngle = dot(-L, dirAndScale.xyz);
+                            float spotAtten = saturate(cosAngle * dirAndScale.w + dimmersAndRangeCoeffs.z);
+                            attenuation *= spotAtten * spotAtten;
+                        }
+
+                        if (attenuation <= 0.0f)
+                        {
+                            continue;
+                        }
+
+                        float3 lightColor = lightRgb * (attenuation * lightDimmer * dimmersAndRangeCoeffs.x);
+                        float shadowDimmer = asfloat(lightsBuf.Load(byteBase + 84u));
+                        if (shadowDimmer > 0.0f && sampleViewZ <= punctualShadowMaxDist && max(lightColor.r, max(lightColor.g, lightColor.b)) > 1e-3f)
+                        {
+                            float shadow = VolumetricSamplePunctualShadow(samplePosRWS, L, lightType, lightIndex,
+                                g_Properties.shadowIndicesBufferSrv, g_Properties.shadowViewsBufferSrv, g_Properties.shadowAtlasSrv);
+                            lightColor *= lerp(1.0f, shadow, shadowDimmer);
+                        }
+
+                        if (any(lightColor > 0.0f))
+                        {
+                            float phase = HenyeyGreensteinPhase(dot(-V, L), g_Properties.anisotropy);
+                            scattering += lightColor * phase;
+                        }
+                    }
+                }
+
+                float3 sigmaS = max(0.0f, g_Properties.albedo) * density;
+                currentVoxel = float4(scattering * sigmaS, density);
+            }
+
+            if (g_Properties.historyValid != 0u && g_Properties.temporalBlend > 0.0f && IS_VALID_TEXTURE(g_Properties.historyVolumeSrv))
+            {
+                float2 centerPixel = (float2(dispatchThreadId.xy) + 0.5f) * float(g_Properties.tileSize);
+                float centerSliceNorm = (float(dispatchThreadId.z) + 0.5f) / float(g_Properties.volumeDepth);
+                float centerViewZ = FogSliceToViewZ(centerSliceNorm, g_ViewData.nearClip, g_Properties.maxDistance, g_Properties.depthDistribution);
+                float3 centerPosRWS = ReconstructFroxelPositionRWS(centerPixel, centerViewZ);
+
+                float4 prevClip = mul(g_ViewData.preVPMatrix, float4(centerPosRWS, 1.0f));
+                if (prevClip.w > 1e-4f)
+                {
+                    float3 prevNdc = prevClip.xyz / prevClip.w;
+                    float2 prevScreenUV = float2(prevNdc.x * 0.5f + 0.5f, 0.5f - prevNdc.y * 0.5f);
+                    if (all(prevScreenUV >= 0.0f) && all(prevScreenUV <= 1.0f) && prevNdc.z > 0.0f)
+                    {
+                        float n = g_ViewData.nearClip;
+                        float f = g_ViewData.farClip;
+                        float prevViewZ = (n * f) / max((f - n) * prevNdc.z + n, 1e-6f);
+                        if (prevViewZ >= n && prevViewZ <= g_Properties.maxDistance)
+                        {
+                            float prevSliceNorm = ViewZToFogSlice(prevViewZ, n, g_Properties.maxDistance, g_Properties.depthDistribution);
+                            float3 prevUVW = float3(prevScreenUV * g_Properties.uvScale, prevSliceNorm);
+
+                            Texture3D<float4> historyTex = GET_TEXTURE3D(g_Properties.historyVolumeSrv);
+                            SamplerState linearSamp = GET_SAMPLER(LINEAR_CLAMP_SAMPLER);
+                            float4 historyVoxel = historyTex.SampleLevel(linearSamp, prevUVW, 0.0f);
+                            if (all(isfinite(historyVoxel)))
+                            {
+                                currentVoxel = lerp(currentVoxel, max(historyVoxel, 0.0f), g_Properties.temporalBlend);
+                            }
+                        }
+                    }
+                }
+            }
+
+            RWTexture3D<float4> outVolume = GET_TEXTURE3D(g_Properties.outputVolumeUav);
+            outVolume[dispatchThreadId] = currentVoxel;
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

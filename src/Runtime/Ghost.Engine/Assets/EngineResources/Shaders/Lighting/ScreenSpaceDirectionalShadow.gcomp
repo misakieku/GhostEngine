@@ -1,0 +1,211 @@
+compute "Lighting/ScreenSpaceDirectionalShadow"
+{
+    properties
+    {
+        uint depthTextureSrv;
+        uint gbuffer1Srv;
+        uint hzbTextureSrv;
+        uint shadowMaskUav;
+        uint renderWidth;
+        uint renderHeight;
+        uint hzbMipCount;
+        uint _pad0;
+        uint2 hzbBaseSize;
+        float2 hzbUvFactor;
+        uint directionalShadowAtlasSrv;
+        uint directionalTransmittanceAtlasSrv;
+        uint directionalTransmittanceDepthAtlasSrv;
+        uint directionalShadowViewsBufferSrv;
+        uint cascadeCount;
+        uint coloredShadowCascadeCount;
+        float coloredShadowAtlasTexelSize;
+        float maxShadowDistance;
+        float shadowFadeRange;
+        uint _pad1;
+        uint _pad2;
+        uint _pad3;
+        float4 cascadeSplits;
+        float4 cascadeBlends;
+        uint enableContactShadows;
+        uint contactShadowSteps;
+        float contactShadowDistance;
+        float contactShadowNearThickness;
+        float contactShadowNearThicknessDistance;
+        float contactShadowRelativeThickness;
+        float contactShadowMaxThickness;
+        uint _pad4;
+    }
+
+    defines
+    {
+        _SHADOW_SHADOWMAP_LOW;
+        COLORED_SHADOW;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Utilities/SpaceTransforms.hlsl";
+        "EngineResources/Shaders/Utilities/Random.hlsl";
+        "EngineResources/Shaders/MaterialPipeline/GBufferPacking.hlsl";
+        "EngineResources/Shaders/Lighting/ShadowSampling.hlsl";
+        "EngineResources/Shaders/Generated/GPULightData.hlsl";
+    }
+
+    hlsl
+    {
+        float3 EvaluatePrimaryDirectionalShadow(uint2 pixelCoord)
+        {
+            if (g_FrameData.primaryDirectionalLightIndex < 0 || !IS_VALID_BUFFER(g_FrameData.directionalLightBuffer))
+            {
+                return float3(1.0f, 1.0f, 1.0f);
+            }
+
+            Texture2D<float> depthTexture = GET_TEXTURE2D(g_Properties.depthTextureSrv);
+            float depth = depthTexture[pixelCoord];
+            if (depth <= 0.0f)
+            {
+                return float3(1.0f, 1.0f, 1.0f);
+            }
+
+            GPUDirectionalLight dirLight = LoadData<GPUDirectionalLight>(g_FrameData.directionalLightBuffer, (uint)g_FrameData.primaryDirectionalLightIndex);
+            if (dirLight.lightDimmer <= 0.0f || dirLight.castShadows == 0u || dirLight.shadowDimmer <= 0.0f)
+            {
+                return float3(1.0f, 1.0f, 1.0f);
+            }
+
+            Texture2D<float4> gb1 = GET_TEXTURE2D(g_Properties.gbuffer1Srv);
+            float3 normalWS = OctahedralDecode(gb1[pixelCoord].rg);
+            float3 L = -normalize(dirLight.directionWS);
+
+            // Backfacing surfaces receive zero direct diffuse/specular from opaque shading models.
+            if (dot(normalWS, L) <= 0.0f)
+            {
+                return float3(1.0f, 1.0f, 1.0f);
+            }
+
+            float n = g_ViewData.nearClip;
+            float f = g_ViewData.farClip;
+            float zView = (n * f) / ((f - n) * depth + n);
+
+            float m00 = g_ViewData.projectionMatrix[0][0];
+            float m11 = g_ViewData.projectionMatrix[1][1];
+            float2 ndc = float2(
+                ((float(pixelCoord.x) + 0.5f) * g_ViewData.screenSize.z) * 2.0f - 1.0f,
+                1.0f - ((float(pixelCoord.y) + 0.5f) * g_ViewData.screenSize.w) * 2.0f);
+            float3 posVS = float3((ndc.x / m00) * zView, (ndc.y / m11) * zView, zView);
+            float3 positionRWS = TransformViewToWorld(posVS);
+
+            if (g_Properties.enableContactShadows != 0u && dirLight.contactShadow != 0u)
+            {
+                float hitDist = 0.0f;
+                if (TraceScreenContactShadow(
+                    positionRWS, normalWS, pixelCoord, g_Properties.depthTextureSrv,
+                    L, g_Properties.contactShadowDistance, g_Properties.contactShadowSteps,
+                    g_Properties.contactShadowNearThickness, g_Properties.contactShadowNearThicknessDistance,
+                    g_Properties.contactShadowRelativeThickness, g_Properties.contactShadowMaxThickness, hitDist))
+                {
+                    return float3(0.0f, 0.0f, 0.0f);
+                }
+            }
+
+            if (!IS_VALID_TEXTURE(g_Properties.directionalShadowAtlasSrv) || !IS_VALID_BUFFER(g_Properties.directionalShadowViewsBufferSrv) || g_Properties.cascadeCount == 0u)
+            {
+                return float3(1.0f, 1.0f, 1.0f);
+            }
+
+            if (zView > g_Properties.maxShadowDistance || zView < 0.0f)
+            {
+                return float3(1.0f, 1.0f, 1.0f);
+            }
+
+            uint cascadeIdx = 0u;
+            [unroll]
+            for (uint c = 0u; c < 4u; ++c)
+            {
+                if (c < g_Properties.cascadeCount && zView > g_Properties.cascadeSplits[c])
+                {
+                    cascadeIdx = c + 1u;
+                }
+            }
+
+            if (cascadeIdx >= g_Properties.cascadeCount)
+            {
+                return float3(1.0f, 1.0f, 1.0f);
+            }
+
+            if (cascadeIdx + 1u < g_Properties.cascadeCount)
+            {
+                float splitDist = g_Properties.cascadeSplits[cascadeIdx];
+                float blendFactor = g_Properties.cascadeBlends[cascadeIdx];
+                float blendRange = splitDist * blendFactor;
+                float blendStart = splitDist - blendRange;
+                if (zView > blendStart && blendRange > 0.001f)
+                {
+                    float alpha = saturate((zView - blendStart) / blendRange);
+                    if (InterleavedGradientNoise(float2(pixelCoord) + 0.5f, 0u) < alpha)
+                    {
+                        cascadeIdx += 1u;
+                    }
+                }
+            }
+
+            ByteAddressBuffer dirViewsBuf = GET_BUFFER(g_Properties.directionalShadowViewsBufferSrv);
+            Texture2D<float> shadowAtlasTex = GET_TEXTURE2D(g_Properties.directionalShadowAtlasSrv);
+            SamplerComparisonState samp = GET_SAMPLER(LINEAR_CLAMP_GE_SAMPLER);
+
+            float NdotL = saturate(dot(normalWS, L));
+            float slope = sqrt(saturate(1.0f - NdotL * NdotL)) / max(NdotL, 0.1f);
+            float clampedSlope = min(slope, 2.0f);
+
+            float3 shadow = SampleDirectionalCascade(
+                positionRWS, normalWS, clampedSlope, cascadeIdx,
+                dirViewsBuf, shadowAtlasTex, samp,
+                g_Properties.directionalTransmittanceAtlasSrv, g_Properties.directionalTransmittanceDepthAtlasSrv,
+                g_Properties.coloredShadowCascadeCount, g_Properties.coloredShadowAtlasTexelSize);
+
+            if (g_Properties.shadowFadeRange > 0.001f)
+            {
+                float fadeStart = g_Properties.maxShadowDistance - g_Properties.shadowFadeRange;
+                if (zView > fadeStart)
+                {
+                    float fadeAlpha = saturate((zView - fadeStart) / g_Properties.shadowFadeRange);
+                    shadow = lerp(shadow, float3(1.0f, 1.0f, 1.0f), fadeAlpha);
+                }
+            }
+
+            return shadow;
+        }
+
+        [numthreads(8, 8, 1)]
+        void CSMain_Opaque(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint2 pixelCoord = dispatchThreadId.xy;
+            if (pixelCoord.x >= g_Properties.renderWidth || pixelCoord.y >= g_Properties.renderHeight)
+            {
+                return;
+            }
+
+            float3 shadow = EvaluatePrimaryDirectionalShadow(pixelCoord);
+            RWTexture2D<float> shadowMask = GET_TEXTURE2D(g_Properties.shadowMaskUav);
+            shadowMask[pixelCoord] = shadow.r;
+        }
+
+        [numthreads(8, 8, 1)]
+        void CSMain_Colored(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint2 pixelCoord = dispatchThreadId.xy;
+            if (pixelCoord.x >= g_Properties.renderWidth || pixelCoord.y >= g_Properties.renderHeight)
+            {
+                return;
+            }
+
+            float3 shadow = EvaluatePrimaryDirectionalShadow(pixelCoord);
+            RWTexture2D<float4> shadowMask = GET_TEXTURE2D(g_Properties.shadowMaskUav);
+            shadowMask[pixelCoord] = float4(shadow, 1.0f);
+        }
+    }
+
+    cs "hlsl_block" : "CSMain_Opaque";
+    cs "hlsl_block" : "CSMain_Colored";
+}
