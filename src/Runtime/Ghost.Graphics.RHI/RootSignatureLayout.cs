@@ -48,7 +48,7 @@ public struct FrameData
     public uint directionalLightBuffer;       // bindless index into GPUDirectionalLight buffer
     public uint directionalLightCount;        // number of directional lights gathered this frame
     public int primaryDirectionalLightIndex;  // index of primary shadow-casting directional light (-1 if none)
-    public uint pad0;
+    public uint activeInstanceIndicesBuffer;  // bindless index into dense active instance indices buffer
     public uint pagePoolBuffer;               // bindless index into Global Page Pool (128KB slabs)
     public uint pageTableBuffer;              // bindless index into Global Page Table (pageID -> physicalSlot)
 }

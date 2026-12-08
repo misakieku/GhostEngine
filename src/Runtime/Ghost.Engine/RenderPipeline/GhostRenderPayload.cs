@@ -25,7 +25,6 @@ public sealed unsafe partial class GhostRenderPayload : IRenderPayload
     public struct RemoveInstanceRequest
     {
         public uint instanceId;
-        public uint swapWithInstanceId;
     }
 
     private readonly GhostRenderPipeline _renderPipeline;
@@ -48,9 +47,11 @@ public sealed unsafe partial class GhostRenderPayload : IRenderPayload
 
     private UnsafeList<byte> _volumeDataBuffer;
     private UnsafeList<ulong> _viewComponentMasks; // viewId -> 64-bit component mask
+    private UnsafeList<GPUScene.ActiveIndexPatch> _activeIndexPatches;
 
     private uint _instanceCountBefore;
     private uint _instanceCount;
+    private uint _sparseInstanceCount;
 
     public ulong FrameIndex { get; set; }
     public float DeltaTime { get; internal set; }
@@ -67,8 +68,10 @@ public sealed unsafe partial class GhostRenderPayload : IRenderPayload
 
     public UnsafeParallelQueue<UpdateInstanceRequest>.ParallelConsumer UpdateRequest => _pUpdateRequest->AsParallelConsumer();
     public UnsafeParallelQueue<RemoveInstanceRequest>.ParallelConsumer RemoveRequest => _pRemoveRequest->AsParallelConsumer();
+    internal ReadOnlySpan<GPUScene.ActiveIndexPatch> ActiveIndexPatches => _activeIndexPatches;
     public uint InstanceCountBefore => _instanceCountBefore;
     public uint InstanceCount => _instanceCount;
+    public uint SparseInstanceCount => _sparseInstanceCount;
 
     internal GhostRenderPayload(GhostRenderPipeline renderPipeline)
     {
@@ -81,6 +84,7 @@ public sealed unsafe partial class GhostRenderPayload : IRenderPayload
 
         _volumeDataBuffer = new UnsafeList<byte>(256, AllocationHandle.Persistent);
         _viewComponentMasks = new UnsafeList<ulong>(4, AllocationHandle.Persistent);
+        _activeIndexPatches = new UnsafeList<GPUScene.ActiveIndexPatch>(64, AllocationHandle.Persistent);
 
         _pPunctualLights = (UnsafeParallelQueue<PunctualLightRequest>*)MemoryUtility.Malloc(MemoryUtility.SizeOf<UnsafeParallelQueue<PunctualLightRequest>>());
         *_pPunctualLights = new UnsafeParallelQueue<PunctualLightRequest>(1024, AllocationHandle.Persistent);
@@ -211,22 +215,10 @@ public sealed unsafe partial class GhostRenderPayload : IRenderPayload
     /// <param name="instanceId">The ID of the instance to be removed.</param>
     public void RemoveInstance(uint instanceId)
     {
-        var swapWithInstanceId = _renderPipeline.GPUScene.RemoveInstance(instanceId);
-        if (swapWithInstanceId != uint.MaxValue)
+        if (_renderPipeline.GPUScene.RemoveInstance(instanceId))
         {
-            _removeRequestProducer.Enqueue(new RemoveInstanceRequest { instanceId = instanceId, swapWithInstanceId = swapWithInstanceId });
+            _removeRequestProducer.Enqueue(new RemoveInstanceRequest { instanceId = instanceId });
         }
-    }
-
-    internal bool TryRemoveGpuInstanceSlot(uint instanceId, out uint lastInstanceId)
-    {
-        lastInstanceId = _renderPipeline.GPUScene.RemoveInstance(instanceId);
-        return lastInstanceId != uint.MaxValue;
-    }
-
-    internal void EnqueueRemoveSwap(uint instanceId, uint swapWithInstanceId)
-    {
-        _removeRequestProducer.Enqueue(new RemoveInstanceRequest { instanceId = instanceId, swapWithInstanceId = swapWithInstanceId });
     }
 
     public void BeginRecord()
@@ -236,8 +228,9 @@ public sealed unsafe partial class GhostRenderPayload : IRenderPayload
 
     public void EndRecord()
     {
-        // We capture the count here to prevent that main thread continues to add more requests for next frame while the render thread is still processing current frame's requests.
-        _instanceCount = _renderPipeline.GPUScene.InstanceCount;
+        // Capture counts and sparse-to-dense patches atomically before the render thread consumes this payload.
+        _activeIndexPatches.Clear();
+        _renderPipeline.GPUScene.FlushActiveIndexPatches(ref _activeIndexPatches, out _instanceCount, out _sparseInstanceCount);
 
         if (_renderRequests.Count > 1)
         {
@@ -358,6 +351,9 @@ public sealed unsafe partial class GhostRenderPayload : IRenderPayload
 
         _volumeDataBuffer.Clear();
         _viewComponentMasks.Clear();
+        _activeIndexPatches.Clear();
+        _instanceCount = 0;
+        _sparseInstanceCount = 0;
         FrameIndex = 0;
         DeltaTime = 0.0f;
 
@@ -394,6 +390,7 @@ public sealed unsafe partial class GhostRenderPayload : IRenderPayload
 
         _volumeDataBuffer.Dispose();
         _viewComponentMasks.Dispose();
+        _activeIndexPatches.Dispose();
 
         MemoryUtility.Free(_pPunctualLights);
         MemoryUtility.Free(_pUpdateRequest);

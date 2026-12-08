@@ -38,7 +38,7 @@ struct FrameData
     BYTE_ADDRESS_BUFFER directionalLightBuffer;       // global GPUDirectionalLight buffer
     uint directionalLightCount;                       // number of directional lights
     int primaryDirectionalLightIndex;                 // index of primary shadow-casting directional light (-1 if none)
-    uint pad0;
+    BYTE_ADDRESS_BUFFER activeInstanceIndicesBuffer;  // dense active instance indices -> sparse sceneBuffer index
     BYTE_ADDRESS_BUFFER pagePoolBuffer;               // global 128KB Page Pool buffer
     BYTE_ADDRESS_BUFFER pageTableBuffer;              // global Page Table buffer (pageID -> physicalSlot)
 };

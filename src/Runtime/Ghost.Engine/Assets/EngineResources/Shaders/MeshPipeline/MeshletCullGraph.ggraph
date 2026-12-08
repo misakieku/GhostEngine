@@ -84,11 +84,13 @@ compute "Internal/MeshletCullGraph"
             uint3 dispatchThreadId : SV_DispatchThreadID,
             [NodeId("HierarchyTraverseNode")] [MaxRecords(64)] NodeOutput<HierarchyNodeRecord> hierarchyQueue)
         {
-            uint instanceIndex = dispatchThreadId.x;
+            uint denseIndex = dispatchThreadId.x;
 
+            uint instanceIndex = 0u;
             bool isVisible = false;
-            if (instanceIndex < g_Properties.instanceCount)
+            if (denseIndex < g_Properties.instanceCount)
             {
+                instanceIndex = LoadData<uint>(g_FrameData.activeInstanceIndicesBuffer, denseIndex);
                 InstanceData instance = LoadData<InstanceData>(g_FrameData.sceneBuffer, instanceIndex);
 
                 if (IS_VALID_BUFFER(instance.meshBuffer))
