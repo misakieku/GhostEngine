@@ -251,7 +251,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
 
     private Identifier<RGBuffer> AddBuildTLASPass(RenderGraph rg, in RenderRequest request, in Frustum frustum, GhostRenderPayload ghostPayload)
     {
-        var activeInstanceCount = Math.Min(ghostPayload.InstanceCount, _gpuScene.InstanceCount);
+        var activeInstanceCount = ghostPayload.InstanceCount;
         if (activeInstanceCount == 0)
         {
             return Identifier<RGBuffer>.Invalid;
@@ -386,7 +386,8 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
 
         var frameBuffer = RenderPipelineUtility.CreateFrameBuffer(ctx, _gpuScene.SceneBufferSrvIndex,
             punctualLightsSrv, punctualLightCount, directionalLightSrv, directionalLightCount, primaryDirectionalLightIndex,
-            _assetManager.MeshletStreamingManager.PagePoolSrvIndex, _assetManager.MeshletStreamingManager.PageTableSrvIndex);
+            _assetManager.MeshletStreamingManager.PagePoolSrvIndex, _assetManager.MeshletStreamingManager.PageTableSrvIndex,
+            _gpuScene.ActiveIndicesBufferSrvIndex);
 
         _punctualShadowCache.BeginFrame(frameNumber);
 

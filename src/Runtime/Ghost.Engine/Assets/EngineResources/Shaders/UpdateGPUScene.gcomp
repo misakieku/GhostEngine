@@ -3,10 +3,11 @@ compute "Internal/UpdateGPUScene"
     properties
     {
         uint gpuSceneBuffer;
+        uint activeIndicesBuffer;
         uint updateBuffer;
         uint updateCount;
-        uint removeBuffer;
-        uint removeCount;
+        uint patchBuffer;
+        uint patchCount;
     }
 
     includes
@@ -20,10 +21,9 @@ compute "Internal/UpdateGPUScene"
         [numthreads(64, 1, 1)]
         void CSMain(uint3 dispatchThreadID : SV_DispatchThreadID)
         {
-            RWByteAddressBuffer gpuSceneBuffer = GET_BUFFER(g_Properties.gpuSceneBuffer);
-
             if (dispatchThreadID.x < g_Properties.updateCount)
             {
+                RWByteAddressBuffer gpuSceneBuffer = GET_BUFFER(g_Properties.gpuSceneBuffer);
                 StructuredBuffer<UpdateInstanceData> updateBuffer = GET_BUFFER(g_Properties.updateBuffer);
                 UpdateInstanceData updateData = updateBuffer[dispatchThreadID.x];
 
@@ -36,13 +36,13 @@ compute "Internal/UpdateGPUScene"
                 gpuSceneBuffer.Store<InstanceData>(updateData.instanceID * sizeof(InstanceData), instance);
             }
 
-            if (dispatchThreadID.x < g_Properties.removeCount)
+            if (dispatchThreadID.x < g_Properties.patchCount)
             {
-                StructuredBuffer<RemoveInstanceData> removeBuffer = GET_BUFFER(g_Properties.removeBuffer);
-                RemoveInstanceData removeData = removeBuffer[dispatchThreadID.x];
+                RWByteAddressBuffer activeIndicesBuffer = GET_BUFFER(g_Properties.activeIndicesBuffer);
+                StructuredBuffer<ActiveIndexPatchData> patchBuffer = GET_BUFFER(g_Properties.patchBuffer);
+                ActiveIndexPatchData patchData = patchBuffer[dispatchThreadID.x];
 
-                InstanceData swapInstance = gpuSceneBuffer.Load<InstanceData>(removeData.swapWithInstanceID * sizeof(InstanceData));
-                gpuSceneBuffer.Store<InstanceData>(removeData.instanceID * sizeof(InstanceData), swapInstance);
+                activeIndicesBuffer.Store(patchData.denseIndex * 4u, patchData.sparseId);
             }
         }
     }

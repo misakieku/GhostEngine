@@ -47,6 +47,7 @@ public sealed unsafe class RayTracingManager : IDisposable
     private struct InstanceCullingJob : IJobParallelFor
     {
         public ReadOnlyView<InstanceRecord> instances;
+        public ReadOnlyView<uint> activeIndices;
         public ResourceManager resourceManager;
         public TLASBuildSettings settings;
         public OBB extendedFrustum;
@@ -58,7 +59,13 @@ public sealed unsafe class RayTracingManager : IDisposable
 
         public void Execute(int loopIndex, ref readonly JobExecutionContext ctx)
         {
-            ref readonly var inst = ref instances[loopIndex];
+            var instanceId = activeIndices[loopIndex];
+            if ((int)instanceId >= instances.Length)
+            {
+                return;
+            }
+
+            ref readonly var inst = ref instances[(int)instanceId];
             if (!inst.mesh.IsValid)
             {
                 return;
@@ -117,7 +124,7 @@ public sealed unsafe class RayTracingManager : IDisposable
             var localToRWS = inst.localToWorld;
             localToRWS.c3.xyz -= settings.cameraPosition;
             desc.SetTransform(in localToRWS);
-            desc.InstanceID = (uint)loopIndex;
+            desc.InstanceID = instanceId;
             desc.InstanceMask = 0xFF;
             desc.HitGroupIndex = 0;
             desc.Flags = RaytracingInstanceFlags.ForceOpaque;
@@ -132,6 +139,7 @@ public sealed unsafe class RayTracingManager : IDisposable
     private readonly JobScheduler _jobScheduler;
 
     private UnsafeList<InstanceRecord> _instances;
+    private UnsafeList<uint> _activeIndices;
     private UnsafeList<Handle<Mesh>> _pendingBlasBuilds;
 
     private Handle<GPUBuffer> _sharedBlasScratchBuffer;
@@ -148,6 +156,7 @@ public sealed unsafe class RayTracingManager : IDisposable
         _jobScheduler = jobScheduler;
 
         _instances = new UnsafeList<InstanceRecord>(1024, AllocationHandle.Persistent);
+        _activeIndices = new UnsafeList<uint>(1024, AllocationHandle.Persistent);
         _pendingBlasBuilds = new UnsafeList<Handle<Mesh>>(64, AllocationHandle.Persistent);
     }
 
@@ -164,7 +173,9 @@ public sealed unsafe class RayTracingManager : IDisposable
 
         if ((int)instanceId >= _instances.Count)
         {
+            var oldCount = _instances.Count;
             _instances.UnsafeSetCount((int)instanceId + 1);
+            _instances.AsSpan().Slice(oldCount, (int)instanceId + 1 - oldCount).Clear();
         }
 
         _instances[(int)instanceId] = new InstanceRecord
@@ -196,11 +207,30 @@ public sealed unsafe class RayTracingManager : IDisposable
         }
     }
 
-    public void OnInstanceRemoved(uint instanceId, uint swapWithInstanceId)
+    public void OnInstanceRemoved(uint instanceId)
     {
-        if ((int)instanceId < _instances.Count && (int)swapWithInstanceId < _instances.Count)
+        if ((int)instanceId < _instances.Count)
         {
-            _instances[(int)instanceId] = _instances[(int)swapWithInstanceId];
+            _instances[(int)instanceId] = default;
+        }
+    }
+
+    internal void OnActiveIndicesPatched(ReadOnlySpan<GPUScene.ActiveIndexPatch> patches, uint activeCount)
+    {
+        if ((int)activeCount > _activeIndices.Capacity)
+        {
+            _activeIndices.Resize(Math.Max((int)activeCount, _activeIndices.Capacity * 2));
+        }
+
+        _activeIndices.UnsafeSetCount((int)activeCount);
+
+        for (var i = 0; i < patches.Length; i++)
+        {
+            var patch = patches[i];
+            if (patch.denseIndex < activeCount)
+            {
+                _activeIndices[(int)patch.denseIndex] = patch.sparseId;
+            }
         }
     }
 
@@ -311,7 +341,7 @@ public sealed unsafe class RayTracingManager : IDisposable
         Identifier<RGBuffer> tlasBuffer,
         uint activeInstanceCount)
     {
-        var count = Math.Min((int)activeInstanceCount, _instances.Count);
+        var count = Math.Min((int)activeInstanceCount, _activeIndices.Count);
         if (count == 0)
         {
             return;
@@ -330,6 +360,7 @@ public sealed unsafe class RayTracingManager : IDisposable
         var job = new InstanceCullingJob
         {
             instances = _instances.AsReadOnly(),
+            activeIndices = _activeIndices.AsReadOnly(),
             resourceManager = _resourceManager,
             settings = settings,
             extendedFrustum = extendedFrustum,
@@ -404,6 +435,7 @@ public sealed unsafe class RayTracingManager : IDisposable
         }
 
         _instances.Dispose();
+        _activeIndices.Dispose();
         _pendingBlasBuilds.Dispose();
 
         if (_sharedBlasScratchBuffer.IsValid)

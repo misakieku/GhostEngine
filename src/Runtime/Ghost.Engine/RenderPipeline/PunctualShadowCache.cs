@@ -144,10 +144,9 @@ internal sealed unsafe class PunctualShadowCache : IDisposable
         }
     }
 
-    public void OnInstanceRemoved(uint instanceId, uint swapWithInstanceId)
+    public void OnInstanceRemoved(uint instanceId)
     {
         var idx = (int)instanceId;
-        var swapIdx = (int)swapWithInstanceId;
         if (idx < 0 || idx >= _instances.Count)
         {
             return;
@@ -158,14 +157,7 @@ internal sealed unsafe class PunctualShadowCache : IDisposable
             InvalidateBounds(in _instances[idx].worldBounds);
         }
 
-        if (swapIdx >= 0 && swapIdx < _instances.Count)
-        {
-            _instances[idx] = _instances[swapIdx];
-            if (swapIdx < _instances.Count)
-            {
-                _instances.UnsafeSetCount(swapIdx);
-            }
-        }
+        _instances[idx] = default;
     }
 
     public void OnMeshesStreamed(ResourceManager resourceManager, ReadOnlySpan<Handle<Mesh>> streamedMeshes)

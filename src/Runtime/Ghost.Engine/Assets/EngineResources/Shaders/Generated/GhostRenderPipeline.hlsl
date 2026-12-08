@@ -238,10 +238,10 @@ struct UpdateInstanceData
     uint pad2;
 };
 
-struct RemoveInstanceData
+struct ActiveIndexPatchData
 {
-    uint instanceID;
-    uint swapWithInstanceID;
+    uint denseIndex;
+    uint sparseId;
 };
 
 

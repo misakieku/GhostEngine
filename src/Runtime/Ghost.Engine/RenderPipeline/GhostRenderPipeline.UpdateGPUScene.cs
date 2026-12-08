@@ -31,17 +31,15 @@ internal partial class GhostRenderPipeline
 
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
     [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl")]
-    private struct RemoveInstanceData
+    private struct ActiveIndexPatchData
     {
-        public uint instanceID;
-        public uint swapWithInstanceID;
+        public uint denseIndex;
+        public uint sparseId;
     }
 
     private unsafe Handle<GPUBuffer> CreateUpdateInstanceBuffer(GhostRenderPayload ghostPayload, ResourceManager resourceManager, IResourceDatabase resourceDatabase, out int count)
     {
         // TODO: This should also include update requests like transform update, material update, etc.
-        var totalUpdateCount = ghostPayload.UpdateRequest.Count;
-
         if (!ghostPayload.UpdateRequest.IsEmpty)
         {
             var addDesc = new BufferDesc
@@ -95,44 +93,50 @@ internal partial class GhostRenderPipeline
         return default;
     }
 
-    private unsafe Handle<GPUBuffer> CreateRemoveInstanceBuffer(GhostRenderPayload ghostPayload, ResourceManager resourceManager, IResourceDatabase resourceDatabase, out int count)
+    private void ProcessRemovedInstances(GhostRenderPayload ghostPayload)
     {
-        if (!ghostPayload.RemoveRequest.IsEmpty)
+        while (ghostPayload.RemoveRequest.TryDequeue(out var removeRequest))
         {
-            var addDesc = new BufferDesc
-            {
-                Size = (nuint)ghostPayload.RemoveRequest.Count * MemoryUtility.SizeOf<RemoveInstanceData>(),
-                Stride = (uint)MemoryUtility.SizeOf<RemoveInstanceData>(),
-                Usage = BufferUsage.Structured | BufferUsage.ShaderResource,
-                HeapType = HeapType.Upload
-            };
+            _rayTracingManager.OnInstanceRemoved(removeRequest.instanceId);
+            _punctualShadowCache.OnInstanceRemoved(removeRequest.instanceId);
+        }
+    }
 
-            var removeBuffer = resourceManager.CreateTransientBuffer(in addDesc, "Remove Instance Buffer");
-            var pRemoveData = (RemoveInstanceData*)resourceDatabase.MapResource(removeBuffer.AsResource(), 0, null);
+    private unsafe Handle<GPUBuffer> CreateActiveIndexPatchBuffer(GhostRenderPayload ghostPayload, ResourceManager resourceManager, IResourceDatabase resourceDatabase, out int count)
+    {
+        var patches = ghostPayload.ActiveIndexPatches;
+        _rayTracingManager.OnActiveIndicesPatched(patches, ghostPayload.InstanceCount);
 
-            var i = 0;
-            while (ghostPayload.RemoveRequest.TryDequeue(out var removeRequest))
-            {
-                pRemoveData[i] = new RemoveInstanceData
-                {
-                    instanceID = removeRequest.instanceId,
-                    swapWithInstanceID = removeRequest.swapWithInstanceId
-                };
-
-                _rayTracingManager.OnInstanceRemoved(removeRequest.instanceId, removeRequest.swapWithInstanceId);
-                _punctualShadowCache.OnInstanceRemoved(removeRequest.instanceId, removeRequest.swapWithInstanceId);
-
-                i++;
-            }
-
-            resourceDatabase.UnmapResource(removeBuffer.AsResource(), 0, null);
-
-            count = i;
-            return removeBuffer;
+        if (patches.Length == 0)
+        {
+            count = 0;
+            return default;
         }
 
-        count = 0;
-        return default;
+        var patchDesc = new BufferDesc
+        {
+            Size = (nuint)patches.Length * MemoryUtility.SizeOf<ActiveIndexPatchData>(),
+            Stride = (uint)MemoryUtility.SizeOf<ActiveIndexPatchData>(),
+            Usage = BufferUsage.Structured | BufferUsage.ShaderResource,
+            HeapType = HeapType.Upload
+        };
+
+        var patchBuffer = resourceManager.CreateTransientBuffer(in patchDesc, "Active Index Patch Buffer");
+        var pPatchData = (ActiveIndexPatchData*)resourceDatabase.MapResource(patchBuffer.AsResource(), 0, null);
+
+        for (var i = 0; i < patches.Length; i++)
+        {
+            pPatchData[i] = new ActiveIndexPatchData
+            {
+                denseIndex = patches[i].denseIndex,
+                sparseId = patches[i].sparseId
+            };
+        }
+
+        resourceDatabase.UnmapResource(patchBuffer.AsResource(), 0, null);
+
+        count = patches.Length;
+        return patchBuffer;
     }
 
     internal partial class GPUSceneResource : IPipelineResource
@@ -143,7 +147,7 @@ internal partial class GhostRenderPipeline
 
     private void UpdateGPUScene(RenderContext ctx, ICommandBuffer commandBuffer, GhostRenderPayload payload)
     {
-        _gpuScene.ResizeIfNeeded(commandBuffer, payload.InstanceCount);
+        _gpuScene.ResizeIfNeeded(commandBuffer, payload.SparseInstanceCount, payload.InstanceCount);
 
         if (!_gpuSceneResource.updateGPUSceneShader.IsValid)
         {
@@ -163,51 +167,48 @@ internal partial class GhostRenderPipeline
             return;
         }
 
+        // Process removals before updates so reused sparse IDs are cleared before being populated.
+        ProcessRemovedInstances(payload);
         var updateBuffer = CreateUpdateInstanceBuffer(payload, ctx.ResourceManager, ctx.ResourceDatabase, out var updateCount);
-        var removeBuffer = CreateRemoveInstanceBuffer(payload, ctx.ResourceManager, ctx.ResourceDatabase, out var removeCount);
+        var patchBuffer = CreateActiveIndexPatchBuffer(payload, ctx.ResourceManager, ctx.ResourceDatabase, out var patchCount);
 
-        if (updateCount <= 0 && removeCount <= 0)
+        if (updateCount <= 0 && patchCount <= 0)
         {
-            return; // No updates needed
+            return;
         }
 
-        var sceneBufferBindless = ctx.ResourceDatabase.GetBindlessIndex(_gpuScene.SceneBuffer.AsResource(), BindlessAccess.UnorderedAccess);
-        var updateBufferBindless = updateBuffer.IsValid ? ctx.ResourceDatabase.GetBindlessIndex(updateBuffer.AsResource()) : 0;
-        var removeBufferBindless = removeBuffer.IsValid ? ctx.ResourceDatabase.GetBindlessIndex(removeBuffer.AsResource()) : 0;
+        var sceneBufferBindless = updateCount > 0 ? ctx.ResourceDatabase.GetBindlessIndex(_gpuScene.SceneBuffer.AsResource(), BindlessAccess.UnorderedAccess) : 0u;
+        var activeIndicesBindless = patchCount > 0 ? ctx.ResourceDatabase.GetBindlessIndex(_gpuScene.ActiveIndicesBuffer.AsResource(), BindlessAccess.UnorderedAccess) : 0u;
+        var updateBufferBindless = updateBuffer.IsValid ? ctx.ResourceDatabase.GetBindlessIndex(updateBuffer.AsResource()) : 0u;
+        var patchBufferBindless = patchBuffer.IsValid ? ctx.ResourceDatabase.GetBindlessIndex(patchBuffer.AsResource()) : 0u;
 
-        // Apply swaps before updates so moved or reused slots cannot be overwritten out of order within the same dispatch.
-        if (removeCount > 0)
+        var properties = new InternalUpdateGPUSceneShaderProperties
         {
-            var removeProperty = new InternalUpdateGPUSceneShaderProperties
-            {
-                gpuSceneBuffer = sceneBufferBindless,
-                updateBuffer = 0,
-                updateCount = 0,
-                removeBuffer = removeBufferBindless,
-                removeCount = (uint)removeCount
-            };
+            gpuSceneBuffer = sceneBufferBindless,
+            activeIndicesBuffer = activeIndicesBindless,
+            updateBuffer = updateBufferBindless,
+            updateCount = (uint)updateCount,
+            patchBuffer = patchBufferBindless,
+            patchCount = (uint)patchCount
+        };
 
-            var removeGroups = new uint3((uint)Math.Ceiling(removeCount / 64.0), 1, 1);
-            ctx.DispatchCompute(commandBuffer, _gpuSceneResource.updateGPUSceneShader, 0, in removeProperty, removeGroups);
+        var maxCount = Math.Max(updateCount, patchCount);
+        var groups = new uint3((uint)Math.Ceiling(maxCount / 64.0), 1, 1);
+        ctx.DispatchCompute(commandBuffer, _gpuSceneResource.updateGPUSceneShader, 0, in properties, groups);
 
-            commandBuffer.Barrier(BarrierDesc.Buffer(_gpuScene.SceneBuffer, BarrierSync.ComputeShading, updateCount > 0 ? BarrierSync.ComputeShading : BarrierSync.AllShading, BarrierAccess.UnorderedAccess, updateCount > 0 ? BarrierAccess.UnorderedAccess : BarrierAccess.ShaderResource));
+        if (updateCount > 0 && patchCount > 0)
+        {
+            commandBuffer.Barrier(
+                BarrierDesc.Buffer(_gpuScene.SceneBuffer, BarrierSync.ComputeShading, BarrierSync.AllShading, BarrierAccess.UnorderedAccess, BarrierAccess.ShaderResource),
+                BarrierDesc.Buffer(_gpuScene.ActiveIndicesBuffer, BarrierSync.ComputeShading, BarrierSync.AllShading, BarrierAccess.UnorderedAccess, BarrierAccess.ShaderResource));
         }
-
-        if (updateCount > 0)
+        else if (updateCount > 0)
         {
-            var updateProperty = new InternalUpdateGPUSceneShaderProperties
-            {
-                gpuSceneBuffer = sceneBufferBindless,
-                updateBuffer = updateBufferBindless,
-                updateCount = (uint)updateCount,
-                removeBuffer = 0,
-                removeCount = 0
-            };
-
-            var updateGroups = new uint3((uint)Math.Ceiling(updateCount / 64.0), 1, 1);
-            ctx.DispatchCompute(commandBuffer, _gpuSceneResource.updateGPUSceneShader, 0, in updateProperty, updateGroups);
-
             commandBuffer.Barrier(BarrierDesc.Buffer(_gpuScene.SceneBuffer, BarrierSync.ComputeShading, BarrierSync.AllShading, BarrierAccess.UnorderedAccess, BarrierAccess.ShaderResource));
+        }
+        else
+        {
+            commandBuffer.Barrier(BarrierDesc.Buffer(_gpuScene.ActiveIndicesBuffer, BarrierSync.ComputeShading, BarrierSync.AllShading, BarrierAccess.UnorderedAccess, BarrierAccess.ShaderResource));
         }
     }
 }

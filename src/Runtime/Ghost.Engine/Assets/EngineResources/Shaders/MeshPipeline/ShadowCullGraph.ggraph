@@ -134,15 +134,17 @@ compute "Internal/ShadowCullGraph"
             [NodeId("HierarchyTraverseNode")] [MaxRecords(64)] NodeOutput<HierarchyNodeRecord> hierarchyQueue)
         {
 
-            uint instanceIndex = dispatchThreadId.x;
+            uint denseIndex = dispatchThreadId.x;
             uint shadowViewIndex = dispatchThreadId.y;
 
+            uint instanceIndex = 0u;
             bool isVisible = false;
-            if (instanceIndex < g_Properties.instanceCount && shadowViewIndex < g_Properties.shadowViewCount)
+            if (denseIndex < g_Properties.instanceCount && shadowViewIndex < g_Properties.shadowViewCount)
             {
                 GPUShadowCullingData shadowCull = LoadDataAtOffset<GPUShadowCullingData>(g_Properties.shadowViewsBuffer, sizeof(GPUShadowViewData) * shadowViewIndex); // Cull data at offset 0
                 if (shadowCull.size.z > 0.0f)
                 {
+                    instanceIndex = LoadData<uint>(g_FrameData.activeInstanceIndicesBuffer, denseIndex);
                     InstanceData instance = LoadData<InstanceData>(g_FrameData.sceneBuffer, instanceIndex);
                     if (IS_VALID_BUFFER(instance.meshBuffer))
                     {

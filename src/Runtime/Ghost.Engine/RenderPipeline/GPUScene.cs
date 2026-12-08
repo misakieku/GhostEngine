@@ -1,42 +1,83 @@
 using Ghost.Core;
 using Ghost.Graphics.RHI;
+using Misaki.HighPerformance.LowLevel.Buffer;
+using Misaki.HighPerformance.LowLevel.Collections;
 
 namespace Ghost.Engine.RenderPipeline;
 
 internal unsafe class GPUScene : IDisposable
 {
+    internal struct ActiveIndexPatch
+    {
+        public uint denseIndex;
+        public uint sparseId;
+    }
+
     private readonly IResourceAllocator _resourceAllocator;
     private readonly IResourceDatabase _resourceDatabase;
+    private readonly Lock _lock = new();
 
     private Handle<GPUBuffer> _sceneBuffer;
-    private uint _instanceCount;
-    private uint _capacity;
+    private Handle<GPUBuffer> _activeIndicesBuffer;
 
-    private uint _requiredResize;
+    private uint _sparseCount;
+    private uint _sparseCapacity;
+    private uint _liveCount;
+    private uint _denseCapacity;
+
+    private UnsafeList<uint> _freeIndices;
+    private UnsafeList<uint> _sparseToDense;
+    private UnsafeList<uint> _denseToSparse;
+    private UnsafeList<uint> _dirtyDenseIndices;
+    private UnsafeList<byte> _dirtyDenseMarks;
+
     private bool _disposed;
 
     public Handle<GPUBuffer> SceneBuffer => _sceneBuffer;
-    public uint InstanceCount => Volatile.Read(ref _instanceCount);
+    public Handle<GPUBuffer> ActiveIndicesBuffer => _activeIndicesBuffer;
+    public uint InstanceCount => Volatile.Read(ref _liveCount);
+    public uint SparseCount => Volatile.Read(ref _sparseCount);
 
     public uint SceneBufferSrvIndex => _resourceDatabase.GetBindlessIndex(_sceneBuffer.AsResource());
+    public uint ActiveIndicesBufferSrvIndex => _resourceDatabase.GetBindlessIndex(_activeIndicesBuffer.AsResource());
 
     internal GPUScene(IResourceAllocator resourceAllocator, IResourceDatabase resourceDatabase, uint initialCount)
     {
         _resourceAllocator = resourceAllocator;
         _resourceDatabase = resourceDatabase;
 
-        var bufferDesc = new BufferDesc
+        var capacity = Math.Max(initialCount, 64u);
+
+        var sceneDesc = new BufferDesc
         {
-            Size = initialCount * (ulong)sizeof(InstanceData),
+            Size = capacity * (ulong)sizeof(InstanceData),
             Stride = (uint)sizeof(InstanceData),
             Usage = BufferUsage.Raw | BufferUsage.UnorderedAccess | BufferUsage.ShaderResource,
             HeapType = HeapType.Default,
         };
 
-        _sceneBuffer = _resourceAllocator.CreateBuffer(in bufferDesc, "SceneBuffer");
+        _sceneBuffer = _resourceAllocator.CreateBuffer(in sceneDesc, "SceneBuffer");
         Logger.DebugAssert(_sceneBuffer.IsValid, "Failed to create GPUScene buffer.");
 
-        _capacity = initialCount;
+        var activeIndicesDesc = new BufferDesc
+        {
+            Size = capacity * sizeof(uint),
+            Stride = sizeof(uint),
+            Usage = BufferUsage.Raw | BufferUsage.UnorderedAccess | BufferUsage.ShaderResource,
+            HeapType = HeapType.Default,
+        };
+
+        _activeIndicesBuffer = _resourceAllocator.CreateBuffer(in activeIndicesDesc, "ActiveInstanceIndicesBuffer");
+        Logger.DebugAssert(_activeIndicesBuffer.IsValid, "Failed to create GPUScene active indices buffer.");
+
+        _sparseCapacity = capacity;
+        _denseCapacity = capacity;
+
+        _freeIndices = new UnsafeList<uint>(64, AllocationHandle.Persistent);
+        _sparseToDense = new UnsafeList<uint>((int)capacity, AllocationHandle.Persistent);
+        _denseToSparse = new UnsafeList<uint>((int)capacity, AllocationHandle.Persistent);
+        _dirtyDenseIndices = new UnsafeList<uint>(64, AllocationHandle.Persistent);
+        _dirtyDenseMarks = new UnsafeList<byte>((int)capacity, AllocationHandle.Persistent);
     }
 
     ~GPUScene()
@@ -44,63 +85,197 @@ internal unsafe class GPUScene : IDisposable
         Dispose();
     }
 
-    public void ResizeIfNeeded(ICommandBuffer cmd, uint currentInstanceCount = uint.MaxValue)
+    public void ResizeIfNeeded(ICommandBuffer cmd, uint requiredSparseCount = uint.MaxValue, uint requiredLiveCount = uint.MaxValue)
     {
-        if (_requiredResize == 0)
+        uint neededSparse;
+        uint neededDense;
+        lock (_lock)
         {
-            return;
+            neededSparse = requiredSparseCount != uint.MaxValue ? Math.Max(requiredSparseCount, _sparseCount) : _sparseCount;
+            neededDense = requiredLiveCount != uint.MaxValue ? Math.Max(requiredLiveCount, _liveCount) : _liveCount;
         }
 
-        var newCapacity = Math.Max(_capacity * 2, _capacity + _requiredResize);
-
-        var newBufferDesc = new BufferDesc
+        if (neededSparse > _sparseCapacity)
         {
-            Size = newCapacity * (ulong)sizeof(InstanceData),
-            Stride = (uint)sizeof(InstanceData),
-            Usage = BufferUsage.Raw | BufferUsage.UnorderedAccess | BufferUsage.ShaderResource,
-            HeapType = HeapType.Default,
-        };
+            var newSparseCapacity = Math.Max(_sparseCapacity * 2, neededSparse);
+            var newSceneDesc = new BufferDesc
+            {
+                Size = newSparseCapacity * (ulong)sizeof(InstanceData),
+                Stride = (uint)sizeof(InstanceData),
+                Usage = BufferUsage.Raw | BufferUsage.UnorderedAccess | BufferUsage.ShaderResource,
+                HeapType = HeapType.Default,
+            };
 
-        var newBuffer = _resourceAllocator.CreateBuffer(in newBufferDesc, "SceneBuffer_Resized");
-        Logger.DebugAssert(newBuffer.IsValid);
+            var newSceneBuffer = _resourceAllocator.CreateBuffer(in newSceneDesc, "SceneBuffer_Resized");
+            Logger.DebugAssert(newSceneBuffer.IsValid);
 
-        var copyCount = currentInstanceCount != uint.MaxValue ? Math.Min(currentInstanceCount, _capacity) : Math.Min(_instanceCount, _capacity);
+            if (_sparseCapacity > 0)
+            {
+                cmd.CopyBuffer(newSceneBuffer, _sceneBuffer, 0, 0, _sparseCapacity * (ulong)sizeof(InstanceData));
+            }
 
-        // Copy existing data to the new buffer
-        if (copyCount > 0)
-        {
-            cmd.CopyBuffer(newBuffer, _sceneBuffer, 0, 0, copyCount * (ulong)sizeof(InstanceData));
+            _resourceDatabase.ReleaseResource(_sceneBuffer.AsResource());
+            _sceneBuffer = newSceneBuffer;
+            _sparseCapacity = newSparseCapacity;
         }
 
-        // Replace old buffer with the new one
-        _resourceDatabase.ReleaseResource(_sceneBuffer.AsResource());
-        _sceneBuffer = newBuffer;
-        _capacity = newCapacity;
+        if (neededDense > _denseCapacity)
+        {
+            var newDenseCapacity = Math.Max(_denseCapacity * 2, neededDense);
+            var newActiveDesc = new BufferDesc
+            {
+                Size = newDenseCapacity * sizeof(uint),
+                Stride = sizeof(uint),
+                Usage = BufferUsage.Raw | BufferUsage.UnorderedAccess | BufferUsage.ShaderResource,
+                HeapType = HeapType.Default,
+            };
 
-        _requiredResize = 0;
+            var newActiveBuffer = _resourceAllocator.CreateBuffer(in newActiveDesc, "ActiveInstanceIndicesBuffer_Resized");
+            Logger.DebugAssert(newActiveBuffer.IsValid);
+
+            if (_denseCapacity > 0)
+            {
+                cmd.CopyBuffer(newActiveBuffer, _activeIndicesBuffer, 0, 0, _denseCapacity * sizeof(uint));
+            }
+
+            _resourceDatabase.ReleaseResource(_activeIndicesBuffer.AsResource());
+            _activeIndicesBuffer = newActiveBuffer;
+            _denseCapacity = newDenseCapacity;
+        }
     }
 
     public uint AddInstance()
     {
-        if (Volatile.Read(ref _instanceCount) >= _capacity)
+        lock (_lock)
         {
-            Interlocked.Increment(ref _requiredResize);
-        }
+            uint sparseId;
+            if (_freeIndices.Count > 0)
+            {
+                var lastFree = _freeIndices.Count - 1;
+                sparseId = _freeIndices[lastFree];
+                _freeIndices.UnsafeSetCount(lastFree);
+            }
+            else
+            {
+                sparseId = _sparseCount++;
+            }
 
-        var index = Interlocked.Increment(ref _instanceCount) - 1;
-        return index;
+            EnsureSparseCapacity((int)sparseId + 1);
+
+            var denseIdx = _liveCount++;
+            EnsureDenseCapacity((int)denseIdx + 1);
+
+            _denseToSparse[(int)denseIdx] = sparseId;
+            _sparseToDense[(int)sparseId] = denseIdx;
+            MarkDenseDirty(denseIdx);
+
+            return sparseId;
+        }
     }
 
-    public uint RemoveInstance(uint index)
+    public bool RemoveInstance(uint sparseId)
     {
-        if (index >= _capacity)
+        lock (_lock)
         {
-            return uint.MaxValue;
+            if (sparseId >= _sparseCount || (int)sparseId >= _sparseToDense.Count)
+            {
+                return false;
+            }
+
+            var denseIdx = _sparseToDense[(int)sparseId];
+            if (denseIdx == uint.MaxValue)
+            {
+                return false;
+            }
+
+            var lastDenseIdx = --_liveCount;
+            if (denseIdx != lastDenseIdx)
+            {
+                var lastSparseId = _denseToSparse[(int)lastDenseIdx];
+                _denseToSparse[(int)denseIdx] = lastSparseId;
+                _sparseToDense[(int)lastSparseId] = denseIdx;
+                MarkDenseDirty(denseIdx);
+            }
+
+            _sparseToDense[(int)sparseId] = uint.MaxValue;
+            _freeIndices.Add(sparseId);
+            return true;
+        }
+    }
+
+    internal void FlushActiveIndexPatches(ref UnsafeList<ActiveIndexPatch> outPatches, out uint liveCount, out uint sparseCount)
+    {
+        lock (_lock)
+        {
+            liveCount = _liveCount;
+            sparseCount = _sparseCount;
+
+            for (var i = 0; i < _dirtyDenseIndices.Count; i++)
+            {
+                var denseIdx = _dirtyDenseIndices[i];
+                _dirtyDenseMarks[(int)denseIdx] = 0;
+
+                if (denseIdx < _liveCount)
+                {
+                    outPatches.Add(new ActiveIndexPatch
+                    {
+                        denseIndex = denseIdx,
+                        sparseId = _denseToSparse[(int)denseIdx]
+                    });
+                }
+            }
+
+            _dirtyDenseIndices.Clear();
+        }
+    }
+
+    private void EnsureSparseCapacity(int requiredCount)
+    {
+        if (requiredCount > _sparseToDense.Capacity)
+        {
+            _sparseToDense.Resize(Math.Max(requiredCount, _sparseToDense.Capacity * 2));
         }
 
-        // Return the last index. We will swap the last instance data with the removed index on gpu to keep the buffer compact.
-        var last = Interlocked.Decrement(ref _instanceCount);
-        return last;
+        if (requiredCount > _sparseToDense.Count)
+        {
+            var oldCount = _sparseToDense.Count;
+            _sparseToDense.UnsafeSetCount(requiredCount);
+            _sparseToDense.AsSpan().Slice(oldCount, requiredCount - oldCount).Fill(uint.MaxValue);
+        }
+    }
+
+    private void EnsureDenseCapacity(int requiredCount)
+    {
+        if (requiredCount > _denseToSparse.Capacity)
+        {
+            _denseToSparse.Resize(Math.Max(requiredCount, _denseToSparse.Capacity * 2));
+        }
+
+        if (requiredCount > _denseToSparse.Count)
+        {
+            _denseToSparse.UnsafeSetCount(requiredCount);
+        }
+
+        if (requiredCount > _dirtyDenseMarks.Capacity)
+        {
+            _dirtyDenseMarks.Resize(Math.Max(requiredCount, _dirtyDenseMarks.Capacity * 2));
+        }
+
+        if (requiredCount > _dirtyDenseMarks.Count)
+        {
+            var oldCount = _dirtyDenseMarks.Count;
+            _dirtyDenseMarks.UnsafeSetCount(requiredCount);
+            _dirtyDenseMarks.AsSpan().Slice(oldCount, requiredCount - oldCount).Clear();
+        }
+    }
+
+    private void MarkDenseDirty(uint denseIdx)
+    {
+        if (_dirtyDenseMarks[(int)denseIdx] == 0)
+        {
+            _dirtyDenseMarks[(int)denseIdx] = 1;
+            _dirtyDenseIndices.Add(denseIdx);
+        }
     }
 
     public void Dispose()
@@ -111,6 +286,13 @@ internal unsafe class GPUScene : IDisposable
         }
 
         _resourceDatabase.ReleaseResource(_sceneBuffer.AsResource());
+        _resourceDatabase.ReleaseResource(_activeIndicesBuffer.AsResource());
+
+        _freeIndices.Dispose();
+        _sparseToDense.Dispose();
+        _denseToSparse.Dispose();
+        _dirtyDenseIndices.Dispose();
+        _dirtyDenseMarks.Dispose();
 
         _disposed = true;
         GC.SuppressFinalize(this);
