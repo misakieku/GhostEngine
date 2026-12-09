@@ -133,7 +133,7 @@ public sealed class RenderEngine : IDisposable
     {
         _graphicsEngine = desc.GraphicsEngine;
 
-        _resourceManager = new ResourceManager(_graphicsEngine.Device, _graphicsEngine.ResourceAllocator, _graphicsEngine.ResourceDatabase);
+        _resourceManager = new ResourceManager(_graphicsEngine.Device, _graphicsEngine.ResourceAllocator, _graphicsEngine.ResourceDatabase, desc.FrameBufferCount);
         _swapChainManager = new SwapChainManager(_graphicsEngine, desc.FrameBufferCount);
         _frameScheduler = new FrameScheduler(_graphicsEngine);
         _shaderLibrary = new ShaderLibrary(desc.ShaderCompilationBridge, _graphicsEngine.PipelineLibrary, desc.ShaderCacheDirectory);

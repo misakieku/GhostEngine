@@ -69,6 +69,7 @@ public sealed partial class ResourceManager : IDisposable
     private readonly Lock _shaderWriteLock;
     private readonly Lock _computeShaderWriteLock;
 
+    private readonly uint _frameBufferCount;
     private ulong _submittedFrame;
 
     private bool _disposed;
@@ -97,7 +98,7 @@ public sealed partial class ResourceManager : IDisposable
 
     public StaticSampler StaticSampler => _staticSampler;
 
-    public ResourceManager(IRenderDevice renderDevice, IResourceAllocator resourceAllocator, IResourceDatabase resourceDatabase)
+    public ResourceManager(IRenderDevice renderDevice, IResourceAllocator resourceAllocator, IResourceDatabase resourceDatabase, uint frameBufferCount = 1u)
     {
         _renderDevice = renderDevice;
         _resourceAllocator = resourceAllocator;
@@ -131,7 +132,9 @@ public sealed partial class ResourceManager : IDisposable
         _dirtyMaterials = new UnsafeList<Handle<Material>>(32, AllocationHandle.Persistent);
         _dirtyMaterialSet = new UnsafeHashSet<int>(32, AllocationHandle.Persistent);
 
-        InitializeTransientPool();
+        _frameBufferCount = frameBufferCount;
+
+        InitializeTransientPool((int)_frameBufferCount);
     }
 
     ~ResourceManager()
@@ -143,6 +146,7 @@ public sealed partial class ResourceManager : IDisposable
     {
         Logger.DebugAssert(!_disposed);
         _submittedFrame = submittedFrame;
+        BeginFramePool();
     }
 
     internal void EndFrame(ulong completedFrame)

@@ -152,7 +152,8 @@ internal unsafe class TextureAssetEntry : AssetEntry, ILoadableAssetEntry, IUplo
             copyCommandBuffer,
             pData,
             (nuint)dataSize,
-            in _desc);
+            in _desc,
+            AssetName);
 
         if (newHandle.IsInvalid)
         {

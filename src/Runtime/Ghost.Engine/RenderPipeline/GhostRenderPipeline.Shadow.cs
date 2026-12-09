@@ -140,6 +140,7 @@ internal unsafe partial class GhostRenderPipeline
         public uint shadowViewsBufferSrv;
         public uint atlasResolution;
         public uint swIndirectOffset;
+        public bool skipExecution;
     }
 
     private struct PunctualShadowRasterPassData
@@ -152,6 +153,7 @@ internal unsafe partial class GhostRenderPipeline
         public uint shadowViewsBufferSrv;
         public uint atlasResolution;
         public ShaderVariantRegistry variantRegistry;
+        public bool skipExecution;
     }
 
     private struct TransparentDirectionalShadowRasterPassData
@@ -600,17 +602,14 @@ internal unsafe partial class GhostRenderPipeline
 
         var shadowAtlas = rg.ImportTexture(_punctualShadowCache.AtlasTexture, ResourceBarrierData.Common, ResourceBarrierData.Common);
 
-        if (setup.dirtyShadowViewCount == 0 || instanceCount == 0)
-        {
-            return shadowAtlas;
-        }
-
         _meshPipelineResource.EnsureWorkGraphProgram(_renderEngine);
         var shadowProgram = _meshPipelineResource.shadowCullWorkGraphProgram;
         if (shadowProgram == null)
         {
             return shadowAtlas;
         }
+
+        var hasDirtyWork = setup.dirtyShadowViewCount > 0u && instanceCount > 0u;
 
         var entrypointIndex = shadowProgram.GetEntrypointIndex("InstanceCullNode");
         if (entrypointIndex == uint.MaxValue)
@@ -632,7 +631,7 @@ internal unsafe partial class GhostRenderPipeline
             Usage = BufferUsage.Raw | BufferUsage.UnorderedAccess | BufferUsage.ShaderResource
         }, "ShadowCounterBuffer");
 
-        rg.AddClearBufferPass(counterBuffer, _meshPipelineResource.clearBufferShader, counterBufferSize, passName: "ClearShadowCounterBuffer");
+        rg.AddClearBufferPass(counterBuffer, _meshPipelineResource.clearBufferShader, counterBufferSize, passName: "ClearShadowCounterBuffer", skip: !hasDirtyWork);
 
         using (var builder = rg.AddComputeRenderPass<ShadowCullPassData>("MeshletCull_Shadow"))
         {
@@ -664,6 +663,11 @@ internal unsafe partial class GhostRenderPipeline
 
             builder.SetRenderFunc<ShadowCullPassData>(static (ref readonly passData, computeCtx) =>
             {
+                if (passData.shadowViewCount == 0u || passData.instanceCount == 0u)
+                {
+                    return;
+                }
+
                 var visibleUav = computeCtx.GetActualBindlessIndex(passData.visibleMeshlets, BindlessAccess.UnorderedAccess);
                 var counterUav = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.UnorderedAccess);
 
@@ -734,12 +738,18 @@ internal unsafe partial class GhostRenderPipeline
                 shader = _meshPipelineResource.prepareIndirectArgsShader,
                 cullPassIndex = 0,
                 maxCount = _settings.MaxVisibleMeshletsOnScreen,
-                maxVariants = maxVariants
+                maxVariants = maxVariants,
+                skipExecution = !hasDirtyWork
             });
 
             builder.SetRenderFunc<PrepareIndirectArgsPassData>(static (ref readonly passData, computeCtx) =>
             {
-                var counterUav = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.UnorderedAccess);
+                if (passData.skipExecution)
+                {
+                    return;
+                }
+
+                var counterUav = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.ShaderResource);
                 var indirectUav = computeCtx.GetActualBindlessIndex(passData.indirectArgsBuffer, BindlessAccess.UnorderedAccess);
                 var binOffsetsUav = computeCtx.GetActualBindlessIndex(passData.binOffsetsBuffer, BindlessAccess.UnorderedAccess);
                 var binCountersUav = computeCtx.GetActualBindlessIndex(passData.binScatterCounters, BindlessAccess.UnorderedAccess);
@@ -790,22 +800,28 @@ internal unsafe partial class GhostRenderPipeline
                 shader = _meshPipelineResource.scatterMeshletsShader,
                 totalVisibleOffset = CullCommon.OFFSET_PASS1_VISIBLE_COUNT,
                 maxVisibleMeshlets = _settings.MaxVisibleMeshletsOnScreen,
-                isShadowPass = 1
+                isShadowPass = 1,
+                skipExecution = !hasDirtyWork
             });
 
             builder.SetRenderFunc<ScatterMeshletsPassData>(static (ref readonly passData, computeCtx) =>
             {
+                if (passData.skipExecution)
+                {
+                    return;
+                }
+
                 var unbinnedSrv = computeCtx.GetActualBindlessIndex(passData.unbinnedBuffer, BindlessAccess.ShaderResource);
                 var binnedUav = computeCtx.GetActualBindlessIndex(passData.binnedBuffer, BindlessAccess.UnorderedAccess);
                 var countersUav = computeCtx.GetActualBindlessIndex(passData.binScatterCounters, BindlessAccess.UnorderedAccess);
-                var counterBufUav = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.UnorderedAccess);
+                var counterBuf = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.ShaderResource);
 
                 var props = new InternalScatterMeshletsShaderProperties
                 {
                     unbinnedBuffer = unbinnedSrv,
                     binnedBuffer = binnedUav,
                     binScatterCounters = countersUav,
-                    counterBuffer = counterBufUav,
+                    counterBuffer = counterBuf,
                     totalVisibleOffset = passData.totalVisibleOffset,
                     maxVisibleMeshlets = passData.maxVisibleMeshlets,
                     isShadowPass = passData.isShadowPass
@@ -830,12 +846,17 @@ internal unsafe partial class GhostRenderPipeline
                 shadowAtlas = shadowAtlas,
                 shader = _lightingPipelineResource.clearShadowAtlasRectsShader,
                 dirtyRectsBufferSrv = setup.dirtyRectsBufferSrv,
-                rectCount = setup.dirtyShadowViewCount,
+                rectCount = hasDirtyWork ? setup.dirtyShadowViewCount : 0u,
                 maxTileSize = setup.maxDirtyTileSize,
             });
 
             builder.SetRenderFunc<ClearShadowAtlasRectsPassData>(static (ref readonly passData, computeCtx) =>
             {
+                if (passData.rectCount == 0u)
+                {
+                    return;
+                }
+
                 var shadowAtlasUav = computeCtx.ResourceDatabase.GetBindlessIndex(computeCtx.GetActualTexture(passData.shadowAtlas).AsResource(), BindlessAccess.UnorderedAccess);
                 var props = new InternalClearShadowAtlasRectsShaderProperties
                 {
@@ -869,10 +890,16 @@ internal unsafe partial class GhostRenderPipeline
                 shadowViewsBufferSrv = setup.dirtyShadowViewsBufferSrv,
                 atlasResolution = _punctualShadowCache.AtlasSize,
                 variantRegistry = _assetManager.ShaderVariants,
+                skipExecution = !hasDirtyWork,
             });
 
             builder.SetRenderFunc<PunctualShadowRasterPassData>(static (ref readonly passData, unsafeCtx) =>
             {
+                if (passData.skipExecution)
+                {
+                    return;
+                }
+
                 unsafeCtx.SetViewport(new ViewportDesc
                 {
                     X = 0,
@@ -917,11 +944,17 @@ internal unsafe partial class GhostRenderPipeline
                 commandSignature = _dispatchCommandSignature,
                 shadowViewsBufferSrv = setup.dirtyShadowViewsBufferSrv,
                 atlasResolution = _punctualShadowCache.AtlasSize,
-                swIndirectOffset = CullCommon.INDIRECT_OFFSET_PASS1_VARIANTS + 16u
+                swIndirectOffset = CullCommon.INDIRECT_OFFSET_PASS1_VARIANTS + 16u,
+                skipExecution = !hasDirtyWork
             });
 
             builder.SetRenderFunc<SoftwareShadowRasterPassData>(static (ref readonly passData, computeCtx) =>
             {
+                if (passData.skipExecution)
+                {
+                    return;
+                }
+
                 var shadowAtlasUav = computeCtx.GetActualBindlessIndex(passData.shadowAtlas, BindlessAccess.UnorderedAccess);
                 var binnedMeshletsSrv = computeCtx.GetActualBindlessIndex(passData.binnedMeshlets, BindlessAccess.ShaderResource);
                 var binOffsetsSrv = computeCtx.GetActualBindlessIndex(passData.binOffsetsBuffer, BindlessAccess.ShaderResource);
@@ -1529,14 +1562,14 @@ internal unsafe partial class GhostRenderPipeline
 
             builder.SetRenderFunc<PrepareIndirectArgsPassData>(static (ref readonly passData, computeCtx) =>
             {
-                var counterUav = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.UnorderedAccess);
+                var counterSrv = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.ShaderResource);
                 var indirectUav = computeCtx.GetActualBindlessIndex(passData.indirectArgsBuffer, BindlessAccess.UnorderedAccess);
                 var binOffsetsUav = computeCtx.GetActualBindlessIndex(passData.binOffsetsBuffer, BindlessAccess.UnorderedAccess);
                 var binCountersUav = computeCtx.GetActualBindlessIndex(passData.binScatterCounters, BindlessAccess.UnorderedAccess);
 
                 var props = new InternalPrepareMeshletIndirectArgsShaderProperties
                 {
-                    counterBuffer = counterUav,
+                    counterBuffer = counterSrv,
                     indirectArgsBuffer = indirectUav,
                     binOffsetsBuffer = binOffsetsUav,
                     binScatterCounters = binCountersUav,
@@ -1587,14 +1620,14 @@ internal unsafe partial class GhostRenderPipeline
                 var unbinnedSrv = computeCtx.GetActualBindlessIndex(passData.unbinnedBuffer, BindlessAccess.ShaderResource);
                 var binnedUav = computeCtx.GetActualBindlessIndex(passData.binnedBuffer, BindlessAccess.UnorderedAccess);
                 var countersUav = computeCtx.GetActualBindlessIndex(passData.binScatterCounters, BindlessAccess.UnorderedAccess);
-                var counterBufUav = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.UnorderedAccess);
+                var counterBufSrv = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.ShaderResource);
 
                 var props = new InternalScatterMeshletsShaderProperties
                 {
                     unbinnedBuffer = unbinnedSrv,
                     binnedBuffer = binnedUav,
                     binScatterCounters = countersUav,
-                    counterBuffer = counterBufUav,
+                    counterBuffer = counterBufSrv,
                     totalVisibleOffset = passData.totalVisibleOffset,
                     maxVisibleMeshlets = passData.maxVisibleMeshlets,
                     isShadowPass = passData.isShadowPass
@@ -1816,7 +1849,7 @@ internal unsafe partial class GhostRenderPipeline
             {
                 var props = new InternalPrepareMeshletIndirectArgsShaderProperties
                 {
-                    counterBuffer = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.UnorderedAccess),
+                    counterBuffer = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.ShaderResource),
                     indirectArgsBuffer = computeCtx.GetActualBindlessIndex(passData.indirectArgsBuffer, BindlessAccess.UnorderedAccess),
                     binOffsetsBuffer = computeCtx.GetActualBindlessIndex(passData.binOffsetsBuffer, BindlessAccess.UnorderedAccess),
                     binScatterCounters = computeCtx.GetActualBindlessIndex(passData.binScatterCounters, BindlessAccess.UnorderedAccess),
@@ -1869,7 +1902,7 @@ internal unsafe partial class GhostRenderPipeline
                     unbinnedBuffer = computeCtx.GetActualBindlessIndex(passData.unbinnedBuffer, BindlessAccess.ShaderResource),
                     binnedBuffer = computeCtx.GetActualBindlessIndex(passData.binnedBuffer, BindlessAccess.UnorderedAccess),
                     binScatterCounters = computeCtx.GetActualBindlessIndex(passData.binScatterCounters, BindlessAccess.UnorderedAccess),
-                    counterBuffer = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.UnorderedAccess),
+                    counterBuffer = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.ShaderResource),
                     totalVisibleOffset = passData.totalVisibleOffset,
                     maxVisibleMeshlets = passData.maxVisibleMeshlets,
                     isShadowPass = passData.isShadowPass

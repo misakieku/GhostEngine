@@ -30,8 +30,7 @@ compute "Internal/PrepareMeshletIndirectArgs"
         [numthreads(SCAN_THREADS, 1, 1)]
         void CSMain(uint3 dispatchThreadID : SV_DispatchThreadID)
         {
-
-            RWByteAddressBuffer counterBuffer = GET_BUFFER(g_Properties.counterBuffer);
+            ByteAddressBuffer counterBuffer = GET_BUFFER(g_Properties.counterBuffer);
             RWByteAddressBuffer indirectArgsBuffer = GET_BUFFER(g_Properties.indirectArgsBuffer);
             RWByteAddressBuffer binOffsets = GET_BUFFER(g_Properties.binOffsetsBuffer);
             RWByteAddressBuffer binCounters = GET_BUFFER(g_Properties.binScatterCounters);

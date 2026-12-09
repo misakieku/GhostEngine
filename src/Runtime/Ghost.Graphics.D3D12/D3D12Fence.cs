@@ -1,3 +1,4 @@
+using Ghost.Core;
 using Ghost.Graphics.RHI;
 
 namespace Ghost.Graphics.D3D12;
@@ -39,9 +40,16 @@ internal unsafe class D3D12Fence : D3D12Object<ID3D12Fence>, IFence
         {
             var waitEvent = GetThreadEvent();
             var handle = new HANDLE((void*)waitEvent.SafeWaitHandle.DangerousGetHandle());
-            if (pNativeObject->SetEventOnCompletion(value, handle).SUCCEEDED)
+            var hr = pNativeObject->SetEventOnCompletion(value, handle);
+            if (hr.SUCCEEDED)
             {
                 waitEvent.WaitOne();
+            }
+
+            var after = pNativeObject->GetCompletedValue();
+            if (after < value)
+            {
+                Logger.Fatal($"Fence wait returned early! hr={hr} after={after} target={value}");
             }
         }
     }

@@ -65,7 +65,7 @@ public static class RenderGraphUtility
     /// <param name="clearValue">The 32-bit dword value to fill with.</param>
     /// <param name="dstOffset">Byte offset into <paramref name="target"/> (must be 4-byte aligned).</param>
     /// <param name="passName">The name of the pass in the render graph.</param>
-    public static void AddClearBufferPass(this RenderGraph rg, Identifier<RGBuffer> target, Handle<ComputeShader> clearBufferShader, ulong sizeInBytes = 0, uint clearValue = 0, ulong dstOffset = 0, string passName = "ClearBuffer")
+    public static void AddClearBufferPass(this RenderGraph rg, Identifier<RGBuffer> target, Handle<ComputeShader> clearBufferShader, ulong sizeInBytes = 0, uint clearValue = 0, ulong dstOffset = 0, string passName = "ClearBuffer", bool skip = false)
     {
         if (clearBufferShader.IsInvalid || target.IsInvalid)
         {
@@ -98,7 +98,7 @@ public static class RenderGraphUtility
 
         var dwordOffset = (uint)(dstOffset >> 2);
         var dwordCount = (uint)(clearSizeInBytes >> 2);
-        var groupCountX = Math.Min((dwordCount + 63u) >> 6, 65535u);
+        var groupCountX = skip ? 0u : Math.Min((dwordCount + 63u) >> 6, 65535u);
         var isFullClear = dstOffset == 0 && clearSizeInBytes == bufferDesc.Size;
         var rawUavSubResource = bufferDesc.Usage.HasFlag(BufferUsage.Raw) ? IResourceDatabase.ALL_SUBRESOURCES : 1u;
 

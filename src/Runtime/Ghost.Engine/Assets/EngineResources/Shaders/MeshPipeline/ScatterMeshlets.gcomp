@@ -22,8 +22,7 @@ compute "Internal/ScatterMeshlets"
         [numthreads(64, 1, 1)]
         void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         {
-
-            RWByteAddressBuffer counterBuf = GET_BUFFER(g_Properties.counterBuffer);
+            ByteAddressBuffer counterBuf = GET_BUFFER(g_Properties.counterBuffer);
             uint totalVisible = counterBuf.Load(g_Properties.totalVisibleOffset);
             if (totalVisible > g_Properties.maxVisibleMeshlets)
             {

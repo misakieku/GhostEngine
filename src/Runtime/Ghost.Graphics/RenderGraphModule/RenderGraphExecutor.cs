@@ -108,6 +108,15 @@ internal sealed class RenderGraphExecutor : IDisposable
             var activeQueueType = _commandBufferQueueTypes[_commandBufferCount - 1];
             context.BeginNewFrame(activeCommandBuffer);
 
+            if (!graph.cacheHit && graph.reusedResourceHeap && _previousGraphicsSubmission.IsValid)
+            {
+                // Placed textures are deactivated via per-texture closing barriers; this flushes any remaining buffer writes on the reused heap.
+                const BarrierAccess bufferWrites = BarrierAccess.UnorderedAccess
+                    | BarrierAccess.CopyDest
+                    | BarrierAccess.RaytracingAccelerationStructureWrite;
+                activeCommandBuffer.Barrier(BarrierDesc.Global(BarrierSync.All, BarrierSync.All, bufferWrites, BarrierAccess.NoAccess));
+            }
+
             var pPassRTDescs = stackalloc PassRenderTargetDesc[8];
             var pRtFormats = stackalloc TextureFormat[8];
             var reader = new SpanReader(graph.commandStream);

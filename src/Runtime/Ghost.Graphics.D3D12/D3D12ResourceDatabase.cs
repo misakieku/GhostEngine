@@ -230,6 +230,14 @@ internal unsafe class D3D12ResourceDatabase : IResourceDatabase
                 {
                     pResource->SetName(name);
                 }
+                else
+                {
+                    var heap = allocation->GetHeap();
+                    if (heap != null)
+                    {
+                        heap->SetName(name);
+                    }
+                }
 #if GHOST_SAFETY_CHECKS
                 _resourceName[handle] = name;
 #endif
@@ -808,10 +816,13 @@ internal unsafe class D3D12ResourceDatabase : IResourceDatabase
             }
         }
 
-        while (_releaseQueue.TryPeek(out var toRelease) && toRelease.fenceValue < gpuFrame)
+        lock (_writeLock)
         {
-            _releaseQueue.Dequeue();
-            toRelease.record.Release(_descriptorAllocator);
+            while (_releaseQueue.TryPeek(out var toRelease) && toRelease.fenceValue < gpuFrame)
+            {
+                _releaseQueue.Dequeue();
+                toRelease.record.Release(_descriptorAllocator);
+            }
         }
     }
 

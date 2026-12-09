@@ -1025,7 +1025,42 @@ internal unsafe partial class RenderGraphCompiler
         }
     }
 
-    private int EmitClosingBarriers(ref BufferWriter writer, CommandQueueType activeQueue, Span<CompiledResourceState> resourceStates)
+    private static bool ShouldCloseTransientResource(int logicalResourceIndex, RGResourceType resourceType, ref AliasingPlan aliasingPlan, RenderGraphResourceOrdering resourceOrdering)
+    {
+        var placedIndex = aliasingPlan.GetPlacedResourceIndex(logicalResourceIndex);
+        if (placedIndex < 0)
+        {
+            return false;
+        }
+
+        var placed = aliasingPlan.GetPlacedResource(placedIndex);
+        if (placed.IsFailure)
+        {
+            return false;
+        }
+
+        // Buffers have no layout state, so only aliased buffers need an explicit closing sync.
+        // Placed textures always deactivate to UNDEFINED at frame end so a future cache-miss layout on the same heap is safe.
+        if (resourceType == RGResourceType.Buffer && placed.Value.aliasedLogicalResources.Count <= 1)
+        {
+            return false;
+        }
+
+        var members = placed.Value.aliasedLogicalResources.AsSpan();
+        for (var i = 0; i < members.Length; i++)
+        {
+            var otherLogicalIndex = members[i];
+            if (otherLogicalIndex != logicalResourceIndex && resourceOrdering.AllUsesHappenBefore(logicalResourceIndex, otherLogicalIndex))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private int EmitClosingBarriers(ref BufferWriter writer, CommandQueueType activeQueue, ReadOnlySpan<CommandQueueType> effectiveQueues,
+        ref AliasingPlan aliasingPlan, RenderGraphResourceOrdering resourceOrdering, Span<CompiledResourceState> resourceStates, ReadOnlySpan<bool> aliasingFlushed)
     {
         var startPos = writer.Position;
         writer.Write(RGExecutionOpType.IssueBarriers);
@@ -1114,6 +1149,43 @@ internal unsafe partial class RenderGraphCompiler
                         break;
                     }
                 }
+            }
+            else if (!resource.isExtracted && activeQueue != CommandQueueType.Copy)
+            {
+                // Flush and deactivate transient placed textures and aliased buffers that are still live at frame end
+                // so the next frame (or a cache-miss layout on the same heap) cannot overlap in-flight accesses.
+                if (aliasingFlushed[i] || !ShouldCloseTransientResource(i, resource.type, ref aliasingPlan, resourceOrdering))
+                {
+                    continue;
+                }
+
+                ref var currentState = ref resourceStates[i];
+                if (!currentState.isValid || currentState.state.sync == BarrierSync.None)
+                {
+                    continue;
+                }
+
+                if (resource.type == RGResourceType.Texture && currentState.state.layout == BarrierLayout.Undefined)
+                {
+                    continue;
+                }
+
+                var lastUse = resourceOrdering.GetLastUseScheduleIndex(i);
+                if (lastUse < 0 || effectiveQueues[lastUse] != activeQueue)
+                {
+                    continue;
+                }
+
+                var closingState = new ResourceBarrierData(BarrierLayout.Undefined, BarrierAccess.NoAccess, BarrierSync.All);
+                count += AddTransition(
+                    new Identifier<RGResource>(i),
+                    currentState.state,
+                    closingState,
+                    Identifier<RGResource>.Invalid,
+                    BarrierFlags.ExplicitSource | BarrierFlags.Force,
+                    activeQueue,
+                    ref writer);
+                currentState = new CompiledResourceState(closingState, writes: false, currentState.commandBufferId);
             }
         }
 
