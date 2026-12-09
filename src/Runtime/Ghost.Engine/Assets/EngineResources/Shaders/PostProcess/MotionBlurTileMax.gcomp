@@ -1,0 +1,84 @@
+compute "PostProcess/MotionBlurTileMax"
+{
+    properties
+    {
+        Texture2D motionVectorSrc;
+        Texture2D depthSrc;
+        Texture2D tileMaxDst;
+
+        float intensity;
+        float maxVelocityPixels;
+        uint2 renderSize;
+        uint2 tileCount;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+    }
+
+    hlsl
+    {
+        #define TILE_SIZE 16
+        #define THREAD_COUNT 256
+
+        groupshared float2 s_vel[THREAD_COUNT];
+
+        float2 ComputeSkyMotionVector(float2 uv)
+        {
+            float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
+            float4 dirRWS = mul(g_ViewData.invViewProjectionMatrix, float4(ndc, 0.0001f, 1.0f));
+            float4 prevClip = mul(g_ViewData.preVPMatrix, float4(dirRWS.xyz, 0.0f));
+            float prevInvW = (abs(prevClip.w) > 1e-7f) ? rcp(prevClip.w) : 0.0f;
+            float2 prevUV = float2(prevClip.x * prevInvW * 0.5f + 0.5f, 1.0f - (prevClip.y * prevInvW * 0.5f + 0.5f));
+            return uv - prevUV;
+        }
+
+        [numthreads(TILE_SIZE, TILE_SIZE, 1)]
+        void CSMain(uint3 groupID : SV_GroupID, uint groupIndex : SV_GroupIndex, uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint2 px = dispatchThreadId.xy;
+            float2 velPx = float2(0.0f, 0.0f);
+
+            if (px.x < g_Properties.renderSize.x && px.y < g_Properties.renderSize.y)
+            {
+                Texture2D<float2> mvTex = GET_TEXTURE2D(g_Properties.motionVectorSrc);
+                Texture2D<float> depthTex = GET_TEXTURE2D(g_Properties.depthSrc);
+                float2 renderSizeF = float2(g_Properties.renderSize);
+                float2 uv = (float2(px) + 0.5f) * rcp(renderSizeF);
+                float depth = depthTex[px];
+                float2 mv = (depth > 0.0f) ? mvTex[px] : ComputeSkyMotionVector(uv);
+
+                velPx = mv * renderSizeF * g_Properties.intensity;
+                float speed = length(velPx);
+                if (speed > g_Properties.maxVelocityPixels && speed > 1e-5f)
+                {
+                    velPx *= (g_Properties.maxVelocityPixels / speed);
+                }
+            }
+
+            s_vel[groupIndex] = velPx;
+            GroupMemoryBarrierWithGroupSync();
+
+            [unroll]
+            for (uint stride = 128u; stride > 0u; stride >>= 1u)
+            {
+                if (groupIndex < stride)
+                {
+                    float2 a = s_vel[groupIndex];
+                    float2 b = s_vel[groupIndex + stride];
+                    s_vel[groupIndex] = (dot(b, b) > dot(a, a)) ? b : a;
+                }
+                GroupMemoryBarrierWithGroupSync();
+            }
+
+            if (groupIndex == 0u && groupID.x < g_Properties.tileCount.x && groupID.y < g_Properties.tileCount.y)
+            {
+                RWTexture2D<float2> tileMaxDst = GET_TEXTURE2D(g_Properties.tileMaxDst);
+                tileMaxDst[groupID.xy] = s_vel[0];
+            }
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

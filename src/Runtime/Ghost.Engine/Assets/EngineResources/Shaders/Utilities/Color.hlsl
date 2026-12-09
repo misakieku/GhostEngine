@@ -83,4 +83,86 @@ float3 AgxToneMapping(float3 color, bool punchy = false)
     return saturate(val);
 }
 
+static const float AGX_LOG_MIN_EV = -12.47393f;
+static const float AGX_LOG_MAX_EV =  6.49511f;
+
+float3 LinearToAgxLog(float3 color)
+{
+    return saturate((log2(max(color, 1e-6f)) - AGX_LOG_MIN_EV) / (AGX_LOG_MAX_EV - AGX_LOG_MIN_EV));
+}
+
+float3 AgxLogToLinear(float3 logColor)
+{
+    return exp2(logColor * (AGX_LOG_MAX_EV - AGX_LOG_MIN_EV) + AGX_LOG_MIN_EV);
+}
+
+float ColorLuminance(float3 color)
+{
+    return dot(color, float3(0.2126f, 0.7152f, 0.0722f));
+}
+
+float3 RgbToHsv(float3 c)
+{
+    float4 K = float4(0.0f, -1.0f / 3.0f, 2.0f / 3.0f, -1.0f);
+    float4 p = lerp(float4(c.bg, K.wz), float4(c.gb, K.xy), step(c.b, c.g));
+    float4 q = lerp(float4(p.xyw, c.r), float4(c.r, p.yzx), step(p.x, c.r));
+    float d = q.x - min(q.w, q.y);
+    float e = 1e-10f;
+    return float3(abs(q.z + (q.w - q.y) / (6.0f * d + e)), d / (q.x + e), q.x);
+}
+
+float3 HsvToRgb(float3 c)
+{
+    float4 K = float4(1.0f, 2.0f / 3.0f, 1.0f / 3.0f, 3.0f);
+    float3 p = abs(frac(c.xxx + K.xyz) * 6.0f - K.www);
+    return c.z * lerp(K.xxx, saturate(p - K.xxx), c.y);
+}
+
+// White balance LMS coefficients adapted from Unity ColorUtils
+float3 ComputeWhiteBalanceCoeffs(float temperature, float tint)
+{
+    float t1 = temperature / 65.0f;
+    float t2 = tint / 65.0f;
+
+    float x = 0.31271f - t1 * (t1 < 0.0f ? 0.1f : 0.05f);
+    float y = 2.87f * x - 3.0f * x * x - 0.27509507f + t2 * 0.05f;
+
+    float X = x / max(y, 1e-5f);
+    float Z = (1.0f - x - y) / max(y, 1e-5f);
+
+    float3 w1 = float3(0.949237f, 1.03542f, 1.08728f); // D65 in LMS
+    float3 w2 = float3(
+         0.7328f * X + 0.4296f - 0.1624f * Z,
+        -0.7036f * X + 1.6975f + 0.0061f * Z,
+         0.0030f * X + 0.0136f + 0.9834f * Z
+    );
+
+    return w1 / max(w2, 1e-5f);
+}
+
+float3 ApplyWhiteBalance(float3 color, float3 lmsCoeffs)
+{
+    static const float3x3 LIN_2_LMS_MAT = float3x3(
+        3.90405e-1f, 5.49941e-1f, 8.92632e-3f,
+        7.08416e-2f, 9.63172e-1f, 1.35775e-3f,
+        2.31082e-2f, 1.28021e-1f, 9.36245e-1f
+    );
+    static const float3x3 LMS_2_LIN_MAT = float3x3(
+         2.85847e+0f, -1.62879e+0f, -2.48910e-2f,
+        -2.10182e-1f,  1.15820e+0f,  3.24281e-4f,
+        -4.18120e-2f, -1.18169e-1f,  1.06867e+0f
+    );
+
+    float3 lms = mul(LIN_2_LMS_MAT, color);
+    lms *= lmsCoeffs;
+    return max(mul(LMS_2_LIN_MAT, lms), 0.0f);
+}
+
+float3 SoftLight(float3 baseCol, float3 blendCol)
+{
+    float3 r1 = 2.0f * baseCol * blendCol + baseCol * baseCol * (1.0f - 2.0f * blendCol);
+    float3 r2 = sqrt(max(baseCol, 0.0f)) * (2.0f * blendCol - 1.0f) + 2.0f * baseCol * (1.0f - blendCol);
+    return lerp(r1, r2, step(0.5f, blendCol));
+}
+
 #endif // GHOST_COLOR_HLSL

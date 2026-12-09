@@ -68,6 +68,7 @@ public sealed class GPUViewContext : IDisposable
     private uint2 _renderSize;
     public float4x4 prevViewProjMatrix;
     public float3 prevCameraPosition;
+    public float2 prevJitterUV;
     public ulong prevSkyHash;
     public bool isExposureInitialized;
 
@@ -185,6 +186,7 @@ public sealed class GPUViewContext : IDisposable
         {
             prevViewProjMatrix = default;
             prevCameraPosition = default;
+            prevJitterUV = default;
             _renderSize = renderSize;
         }
     }
@@ -205,6 +207,7 @@ public sealed class GPUViewContext : IDisposable
         _renderSize = default;
         prevViewProjMatrix = default;
         prevCameraPosition = default;
+        prevJitterUV = default;
         prevSkyHash = 0;
         isExposureInitialized = false;
     }

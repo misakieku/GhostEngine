@@ -58,6 +58,9 @@ public sealed partial class ResourceManager : IDisposable
     private uint _materialPoolCapacity;
     private uint _materialPoolAllocatedBytes;
     private UnsafeList<MaterialPoolFreeBlock> _materialPoolFreeList;
+    private int _transparentDepthMaterialCount;
+
+    public bool HasTransparentDepthMaterials => Volatile.Read(ref _transparentDepthMaterialCount) > 0;
     private UnsafeList<Handle<Material>> _dirtyMaterials;
     private UnsafeHashSet<int> _dirtyMaterialSet;
 
@@ -284,6 +287,15 @@ public sealed partial class ResourceManager : IDisposable
 
             if (material.SurfaceType != oldSurfaceType || material.ChromaticTransmittance != oldChromatic)
             {
+                if (oldSurfaceType == MaterialSurfaceType.TransparentDepth && material.SurfaceType != MaterialSurfaceType.TransparentDepth)
+                {
+                    _transparentDepthMaterialCount--;
+                }
+                else if (oldSurfaceType != MaterialSurfaceType.TransparentDepth && material.SurfaceType == MaterialSurfaceType.TransparentDepth)
+                {
+                    _transparentDepthMaterialCount++;
+                }
+
                 _materialPalettes.MarkGpuDirty();
             }
 
@@ -314,6 +326,15 @@ public sealed partial class ResourceManager : IDisposable
             ref var material = ref r.Value;
             if (material.SurfaceType != surfaceType)
             {
+                if (material.SurfaceType == MaterialSurfaceType.TransparentDepth)
+                {
+                    _transparentDepthMaterialCount--;
+                }
+                else if (surfaceType == MaterialSurfaceType.TransparentDepth)
+                {
+                    _transparentDepthMaterialCount++;
+                }
+
                 material.SetSurfaceType(surfaceType);
                 _materialPalettes.MarkGpuDirty();
             }
@@ -467,6 +488,11 @@ public sealed partial class ResourceManager : IDisposable
         {
             if (_materials.Remove(handle.ID, handle.Generation, out var material))
             {
+                if (material.SurfaceType == MaterialSurfaceType.TransparentDepth)
+                {
+                    _transparentDepthMaterialCount--;
+                }
+
                 FreeMaterialBlock(material.PoolOffset, material.PropertySize);
                 material.ReleaseResource(_resourceDatabase);
                 _dirtyMaterialSet.Remove(handle.ID);

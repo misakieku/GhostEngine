@@ -1,0 +1,120 @@
+compute "PostProcess/BloomPrefilter"
+{
+    properties
+    {
+        Texture2D src;
+        Texture2D dst;
+
+        uint persistentViewStateBufferSrv;
+        uint viewId;
+        float threshold;
+        float clampMax;
+        uint highQuality;
+        uint2 srcSize;
+        uint2 dstSize;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/PostProcess/ExposureCommon.hlsl";
+    }
+
+    hlsl
+    {
+        #define GROUP_SIZE 8
+
+        float LuminanceRec709(float3 c)
+        {
+            return dot(c, float3(0.2126f, 0.7152f, 0.0722f));
+        }
+
+        float3 QuadraticThreshold(float3 color, float threshold, float3 curve)
+        {
+            float br = max(color.r, max(color.g, color.b));
+            float rq = clamp(br - curve.x, 0.0f, curve.y);
+            rq = curve.z * rq * rq;
+            color *= max(rq, br - threshold) / max(br, 1e-4f);
+            return max(color, 0.0f);
+        }
+
+        float3 SamplePrefilter(float2 uv, float2 offsetPx, float2 invSrcSize, float exposureRatio, float threshold, float3 curve, out float weight)
+        {
+            float2 sampleUV = clamp(uv + offsetPx * invSrcSize, 0.0f, 1.0f);
+            float3 c = SampleTexture2DLevel<float3>(g_Properties.src, LINEAR_CLAMP_SAMPLER, sampleUV, 0.0f);
+            c = max(c * exposureRatio, 0.0f);
+            c = min(c, g_Properties.clampMax);
+            c = QuadraticThreshold(c, threshold, curve);
+            weight = rcp(LuminanceRec709(c) + 1.0f);
+            return c;
+        }
+
+        float3 PartialAverage(float3 c0, float3 c1, float3 c2, float3 c3, float w0, float w1, float w2, float w3)
+        {
+            return (c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3) / max(w0 + w1 + w2 + w3, 1e-5f);
+        }
+
+        [numthreads(GROUP_SIZE, GROUP_SIZE, 1)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint2 px = dispatchThreadId.xy;
+            if (px.x >= g_Properties.dstSize.x || px.y >= g_Properties.dstSize.y)
+            {
+                return;
+            }
+
+            float4 exposureState = LoadViewExposureState(g_Properties.persistentViewStateBufferSrv, g_Properties.viewId);
+            float exposureRatio = exposureState.x / max(exposureState.y, 1e-6f);
+
+            float threshold = max(g_Properties.threshold, 0.0f);
+            float knee = max(threshold * 0.5f, 1e-4f);
+            float3 curve = float3(threshold - knee, knee * 2.0f, 0.25f / knee);
+
+            float2 invSrcSize = rcp(float2(g_Properties.srcSize));
+            float2 uv = (float2(px) + 0.5f) / float2(g_Properties.dstSize);
+
+            float3 output;
+            if (g_Properties.highQuality == 0u)
+            {
+                float w0, w1, w2, w3, w4;
+                float3 c0 = SamplePrefilter(uv, float2( 0.0f,  0.0f), invSrcSize, exposureRatio, threshold, curve, w0);
+                float3 c1 = SamplePrefilter(uv, float2( 0.9f, -0.4f), invSrcSize, exposureRatio, threshold, curve, w1);
+                float3 c2 = SamplePrefilter(uv, float2(-0.9f,  0.4f), invSrcSize, exposureRatio, threshold, curve, w2);
+                float3 c3 = SamplePrefilter(uv, float2( 0.4f,  0.9f), invSrcSize, exposureRatio, threshold, curve, w3);
+                float3 c4 = SamplePrefilter(uv, float2(-0.4f, -0.9f), invSrcSize, exposureRatio, threshold, curve, w4);
+
+                float wSum = max(w0 + w1 + w2 + w3 + w4, 1e-5f);
+                output = (c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3 + c4 * w4) / wSum;
+            }
+            else
+            {
+                float wA, wB, wC, wD, wE, wF, wG, wH, wI, wJ, wK, wL, wM;
+                float3 A = SamplePrefilter(uv, float2(-1.0f, -1.0f), invSrcSize, exposureRatio, threshold, curve, wA);
+                float3 B = SamplePrefilter(uv, float2( 0.0f, -1.0f), invSrcSize, exposureRatio, threshold, curve, wB);
+                float3 C = SamplePrefilter(uv, float2( 1.0f, -1.0f), invSrcSize, exposureRatio, threshold, curve, wC);
+                float3 D = SamplePrefilter(uv, float2(-0.5f, -0.5f), invSrcSize, exposureRatio, threshold, curve, wD);
+                float3 E = SamplePrefilter(uv, float2( 0.5f, -0.5f), invSrcSize, exposureRatio, threshold, curve, wE);
+                float3 F = SamplePrefilter(uv, float2(-1.0f,  0.0f), invSrcSize, exposureRatio, threshold, curve, wF);
+                float3 G = SamplePrefilter(uv, float2( 0.0f,  0.0f), invSrcSize, exposureRatio, threshold, curve, wG);
+                float3 H = SamplePrefilter(uv, float2( 1.0f,  0.0f), invSrcSize, exposureRatio, threshold, curve, wH);
+                float3 I = SamplePrefilter(uv, float2(-0.5f,  0.5f), invSrcSize, exposureRatio, threshold, curve, wI);
+                float3 J = SamplePrefilter(uv, float2( 0.5f,  0.5f), invSrcSize, exposureRatio, threshold, curve, wJ);
+                float3 K = SamplePrefilter(uv, float2(-1.0f,  1.0f), invSrcSize, exposureRatio, threshold, curve, wK);
+                float3 L = SamplePrefilter(uv, float2( 0.0f,  1.0f), invSrcSize, exposureRatio, threshold, curve, wL);
+                float3 M = SamplePrefilter(uv, float2( 1.0f,  1.0f), invSrcSize, exposureRatio, threshold, curve, wM);
+
+                output = 0.0f;
+                output += PartialAverage(D, E, I, J, wD, wE, wI, wJ) * 0.5f;
+                output += PartialAverage(A, B, F, G, wA, wB, wF, wG) * 0.125f;
+                output += PartialAverage(B, C, G, H, wB, wC, wG, wH) * 0.125f;
+                output += PartialAverage(F, G, K, L, wF, wG, wK, wL) * 0.125f;
+                output += PartialAverage(G, H, L, M, wG, wH, wL, wM) * 0.125f;
+            }
+
+            RWTexture2D<float4> dst = GET_TEXTURE2D(g_Properties.dst);
+            dst[px] = float4(max(output, 0.0f), 1.0f);
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

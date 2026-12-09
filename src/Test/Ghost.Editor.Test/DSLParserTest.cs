@@ -481,6 +481,7 @@ shader ""Custom/AttributeTest"" : ""Lit""
         Assert.IsNotNull(surfaceTypeField);
         var enumOpts = surfaceTypeField.GetCustomAttribute<EnumOptionsAttribute>();
         Assert.IsNotNull(enumOpts);
-        Assert.HasCount(3, enumOpts.Options);
+        Assert.HasCount(4, enumOpts.Options);
+        Assert.AreEqual("Transparent Depth", enumOpts.Options[3]);
     }
 }

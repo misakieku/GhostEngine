@@ -1,0 +1,52 @@
+compute "PostProcess/DepthOfFieldCombine"
+{
+    properties
+    {
+        Texture2D sharpSrc;
+        Texture2D cocSrc;
+        Texture2D nearSrc;
+        Texture2D farSrc;
+        Texture2D dst;
+
+        uint2 renderSize;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+    }
+
+    hlsl
+    {
+        #define GROUP_SIZE 8
+
+        [numthreads(GROUP_SIZE, GROUP_SIZE, 1)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint2 px = dispatchThreadId.xy;
+            if (px.x >= g_Properties.renderSize.x || px.y >= g_Properties.renderSize.y)
+            {
+                return;
+            }
+
+            Texture2D<float4> sharpTex = GET_TEXTURE2D(g_Properties.sharpSrc);
+            Texture2D<float> cocTex = GET_TEXTURE2D(g_Properties.cocSrc);
+            RWTexture2D<float4> dst = GET_TEXTURE2D(g_Properties.dst);
+
+            float2 uv = (float2(px) + 0.5f) * rcp(float2(g_Properties.renderSize));
+            float3 sharp = sharpTex[px].rgb;
+            float coc = cocTex[px];
+
+            float4 farTap = SampleTexture2DLevel<float4>(g_Properties.farSrc, LINEAR_CLAMP_SAMPLER, uv, 0.0f);
+            float4 nearTap = SampleTexture2DLevel<float4>(g_Properties.nearSrc, LINEAR_CLAMP_SAMPLER, uv, 0.0f);
+
+            float farBlend = smoothstep(0.02f, 0.35f, max(coc, 0.0f));
+            float3 result = lerp(sharp, farTap.rgb, farBlend);
+            result = lerp(result, nearTap.rgb, saturate(nearTap.a));
+
+            dst[px] = float4(max(result, 0.0f), 1.0f);
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

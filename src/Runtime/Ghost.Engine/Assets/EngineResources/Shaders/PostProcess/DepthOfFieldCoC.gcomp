@@ -1,0 +1,83 @@
+compute "PostProcess/DepthOfFieldCoC"
+{
+    properties
+    {
+        Texture2D depthSrc;
+        Texture2D cocDst;
+
+        uint mode;
+        float focusDistance;
+        float aperture;
+        float focalLength;
+        float sensorHeightMM;
+        float nearStart;
+        float nearEnd;
+        float farStart;
+        float farEnd;
+        float maxBokehRadius;
+        uint2 renderSize;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+    }
+
+    hlsl
+    {
+        #define GROUP_SIZE 8
+        #define DOF_MODE_PHYSICAL 0u
+
+        float LinearizeReversedZ(float depth)
+        {
+            float n = g_ViewData.nearClip;
+            float f = g_ViewData.farClip;
+            return (n * f) / max((f - n) * depth + n, 1e-6f);
+        }
+
+        [numthreads(GROUP_SIZE, GROUP_SIZE, 1)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint2 px = dispatchThreadId.xy;
+            if (px.x >= g_Properties.renderSize.x || px.y >= g_Properties.renderSize.y)
+            {
+                return;
+            }
+
+            Texture2D<float> depthTex = GET_TEXTURE2D(g_Properties.depthSrc);
+            RWTexture2D<float> cocDst = GET_TEXTURE2D(g_Properties.cocDst);
+
+            float depth = depthTex[px];
+            float zView = (depth > 0.0f) ? LinearizeReversedZ(depth) : g_ViewData.farClip;
+
+            float signedCoc = 0.0f;
+            if (g_Properties.mode == DOF_MODE_PHYSICAL)
+            {
+                float F = max(g_Properties.focalLength * 0.001f, 1e-4f);
+                float A = max(g_Properties.aperture, 0.1f);
+                float D = max(g_Properties.focusDistance, F + 0.01f);
+                float sensorH = max(g_Properties.sensorHeightMM * 0.001f, 1e-4f);
+
+                float maxCocMeters = (F * F) / (A * max(D - F, 1e-4f));
+                float cocMeters = maxCocMeters * ((zView - D) / max(zView, 1e-4f));
+                float cocHalfResPx = (cocMeters / sensorH) * (float(g_Properties.renderSize.y) * 0.5f);
+                signedCoc = clamp(cocHalfResPx / max(g_Properties.maxBokehRadius, 1.0f), -1.0f, 1.0f);
+            }
+            else
+            {
+                if (zView < g_Properties.nearEnd)
+                {
+                    signedCoc = -saturate((g_Properties.nearEnd - zView) / max(g_Properties.nearEnd - g_Properties.nearStart, 1e-4f));
+                }
+                else if (zView > g_Properties.farStart)
+                {
+                    signedCoc = saturate((zView - g_Properties.farStart) / max(g_Properties.farEnd - g_Properties.farStart, 1e-4f));
+                }
+            }
+
+            cocDst[px] = signedCoc;
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

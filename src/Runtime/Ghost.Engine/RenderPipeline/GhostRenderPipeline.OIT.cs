@@ -228,6 +228,16 @@ internal partial class GhostRenderPipeline
         public uint2 occTiles;
     }
 
+    private struct TransparentDepthPostpassData
+    {
+        public Identifier<RGBuffer> visibleMeshlets;
+        public Identifier<RGBuffer> binOffsetsBuffer;
+        public Identifier<RGBuffer> indirectArgsBuffer;
+        public ICommandSignature commandSignature;
+        public ShaderVariantRegistry variantRegistry;
+        public uint depthPostpassBinOffset;
+    }
+
     private void InitializeOit()
     {
     }
@@ -236,23 +246,23 @@ internal partial class GhostRenderPipeline
     {
     }
 
-    private void AddOitPasses(RenderGraph rg, uint viewId, GhostRenderPayload ghostPayload, in SkyContext skyContext, Identifier<RGBuffer> persistentViewStateBuffer, Identifier<RGTexture> litColor, Identifier<RGTexture> sceneDepthTexture, uint2 renderSize)
+    private Identifier<RGTexture> AddOitPasses(RenderGraph rg, uint viewId, GhostRenderPayload ghostPayload, in SkyContext skyContext, Identifier<RGBuffer> persistentViewStateBuffer, Identifier<RGTexture> litColor, Identifier<RGTexture> sceneDepthTexture, Identifier<RGTexture> motionVectors, uint2 renderSize)
     {
         if (!_settings.EnableOit || renderSize.x == 0u || renderSize.y == 0u)
         {
-            return;
+            return sceneDepthTexture;
         }
 
         ref readonly var transVis = ref rg.Blackboard.TryGet<TransparentVisibilityData>(out var hasTransVis);
         if (!hasTransVis || !transVis.isValid)
         {
-            return;
+            return sceneDepthTexture;
         }
 
         ref readonly var clusterLightData = ref rg.Blackboard.TryGet<ClusterLightData>(out var hasClusterLight);
         if (!hasClusterLight)
         {
-            return;
+            return sceneDepthTexture;
         }
 
         var config = BuildOitFrameConfig(viewId, renderSize);
@@ -275,6 +285,20 @@ internal partial class GhostRenderPipeline
         AddOitEarlyDepthPrimePass(rg, in resources, in config);
         AddOitTransparentForwardPass(rg, ghostPayload, in transVis, in clusterLightData, in skyContext, persistentViewStateBuffer, sceneDepthTexture, in resources, in config);
         AddOitResolvePass(rg, litColor, in resources, in config);
+
+        if (_renderEngine.ResourceManager.HasTransparentDepthMaterials &&
+            _assetManager.ShaderVariants.GetVariants(PassSemantic.TransparentDepthPostpass).Length > 0 &&
+            _oitPipelineResource.copySceneDepthShader.IsValid)
+        {
+            var postTransparentDepthDesc = RGTextureDesc.AbsoluteDepth(config.renderSize.x, config.renderSize.y, TextureFormat.R32_Typeless, clearDepth: 0.0f, clearAtFirstUse: false, discardAtLastUse: true,
+                usage: TextureUsage.DepthStencil | TextureUsage.ShaderResource, typelessViewFormat: new TypelessFormatDesc { Dsv = TextureFormat.D32_Float, Srv = TextureFormat.R32_Float });
+            var postTransparentDepth = rg.CreateTexture(in postTransparentDepthDesc, "PostTransparentDepth");
+            AddOitCopySceneDepthPass(rg, sceneDepthTexture, postTransparentDepth, 0, in config, "OitCopySceneDepthForPostpass");
+            AddOitTransparentDepthPostpass(rg, in transVis, postTransparentDepth, motionVectors);
+            return postTransparentDepth;
+        }
+
+        return sceneDepthTexture;
     }
 
     private OitFrameConfig BuildOitFrameConfig(uint viewId, uint2 renderSize)
@@ -1042,6 +1066,56 @@ internal partial class GhostRenderPipeline
 
             var actualIndirectBuf = computeCtx.GetActualBuffer(passData.indirectArgsBuffer);
             computeCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, OIT_INDIRECT_RESOLVE);
+        });
+    }
+
+    private void AddOitTransparentDepthPostpass(RenderGraph rg, in TransparentVisibilityData transVis, Identifier<RGTexture> postTransparentDepth, Identifier<RGTexture> motionVectors)
+    {
+        using var builder = rg.AddRasterRenderPass<TransparentDepthPostpassData>("TransparentDepthPostpass");
+        builder.SetColorAttachment(motionVectors, 0, AccessFlags.ReadWrite);
+        builder.SetDepthAttachment(postTransparentDepth, AccessFlags.ReadWrite);
+        builder.UseBuffer(transVis.visibleMeshlets, AccessFlags.Read);
+        builder.UseBuffer(transVis.binOffsetsBuffer, AccessFlags.Read);
+        builder.UseBuffer(transVis.indirectArgsBuffer, AccessFlags.Read);
+
+        builder.SetPassData(new TransparentDepthPostpassData
+        {
+            visibleMeshlets = transVis.visibleMeshlets,
+            binOffsetsBuffer = transVis.binOffsetsBuffer,
+            indirectArgsBuffer = transVis.indirectArgsBuffer,
+            commandSignature = _dispatchMeshCommandSignature,
+            variantRegistry = _assetManager.ShaderVariants,
+            depthPostpassBinOffset = transVis.depthPostpassBinOffset
+        });
+
+        builder.SetRenderFunc<TransparentDepthPostpassData>(static (ref readonly passData, rasterCtx) =>
+        {
+            var actualIndirectBuf = rasterCtx.GetActualBuffer(passData.indirectArgsBuffer);
+            var visibleSrv = rasterCtx.GetActualBindlessIndex(passData.visibleMeshlets, BindlessAccess.ShaderResource);
+            var binOffsetsSrv = rasterCtx.GetActualBindlessIndex(passData.binOffsetsBuffer, BindlessAccess.ShaderResource);
+
+            var variants = passData.variantRegistry.GetVariants(PassSemantic.TransparentDepthPostpass);
+            for (var i = 0; i < variants.Length; i++)
+            {
+                var variantIndex = variants[i];
+                ref readonly var variant = ref passData.variantRegistry.GetVariant(variantIndex);
+                if (!passData.variantRegistry.IsBytecodeReady(variant.Index) ||
+                    !rasterCtx.TrySetActiveShaderPass(variant.Shader, PassSemantic.TransparentDepthPostpass))
+                {
+                    continue;
+                }
+
+                var bin = passData.depthPostpassBinOffset + (uint)variantIndex.Value;
+                var props = new TransparentDepthPostpassShaderProperties
+                {
+                    visibleMeshletsBufferIndex = visibleSrv,
+                    binOffsetsBufferIndex = binOffsetsSrv,
+                    binIndex = bin
+                };
+
+                rasterCtx.SetUserDataWithProperties(in props, target: DataTarget.Graphics);
+                rasterCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, (ulong)bin * INDIRECT_ARGS_STRIDE);
+            }
         });
     }
 }

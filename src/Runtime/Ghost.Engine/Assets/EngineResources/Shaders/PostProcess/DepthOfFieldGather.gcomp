@@ -1,0 +1,115 @@
+compute "PostProcess/DepthOfFieldGather"
+{
+    properties
+    {
+        Texture2D prefilterSrc;
+        Texture2D nearCocSrc;
+        Texture2D stbnTexture;
+        Texture2D nearDst;
+        Texture2D farDst;
+
+        float maxBokehRadius;
+        uint sampleCount;
+        uint frameIndex;
+        uint2 halfSize;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Utilities/Random.hlsl";
+    }
+
+    hlsl
+    {
+        #define GROUP_SIZE 8
+        #define GOLDEN_ANGLE 2.39996323f
+
+        [numthreads(GROUP_SIZE, GROUP_SIZE, 1)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint2 hpx = dispatchThreadId.xy;
+            if (hpx.x >= g_Properties.halfSize.x || hpx.y >= g_Properties.halfSize.y)
+            {
+                return;
+            }
+
+            Texture2D<float4> prefilterTex = GET_TEXTURE2D(g_Properties.prefilterSrc);
+            Texture2D<float> nearCocTex = GET_TEXTURE2D(g_Properties.nearCocSrc);
+            RWTexture2D<float4> nearDst = GET_TEXTURE2D(g_Properties.nearDst);
+            RWTexture2D<float4> farDst = GET_TEXTURE2D(g_Properties.farDst);
+
+            float4 center = prefilterTex[hpx];
+            float centerCoc = center.a;
+            float nearMaxCoc = nearCocTex[hpx];
+            float farCoc = max(centerCoc, 0.0f);
+
+            if (nearMaxCoc <= 0.005f && farCoc <= 0.005f)
+            {
+                nearDst[hpx] = float4(center.rgb, 0.0f);
+                farDst[hpx] = float4(center.rgb, 0.0f);
+                return;
+            }
+
+            float2 halfSizeF = float2(g_Properties.halfSize);
+            float2 invHalfSize = rcp(halfSizeF);
+            float2 uv = (float2(hpx) + 0.5f) * invHalfSize;
+            float jitterAngle = SampleStbn1D(g_Properties.stbnTexture, hpx, g_Properties.frameIndex) * 6.2831853f;
+            float maxRadius = max(nearMaxCoc, farCoc) * g_Properties.maxBokehRadius;
+
+            float3 farAcc = 0.0f;
+            float farWAcc = 0.0f;
+            float3 nearAcc = 0.0f;
+            float nearWAcc = 0.0f;
+            float nearAlphaAcc = 0.0f;
+
+            uint count = clamp(g_Properties.sampleCount, 4u, 64u);
+            float invCount = rcp(float(count));
+
+            for (uint i = 0u; i < count; i++)
+            {
+                float r = sqrt((float(i) + 0.5f) * invCount);
+                float theta = float(i) * GOLDEN_ANGLE + jitterAngle;
+                float2 dir = float2(cos(theta), sin(theta));
+                float2 offsetPx = dir * (r * maxRadius);
+                float2 sampleUV = clamp(uv + offsetPx * invHalfSize, 0.0f, 1.0f);
+
+                float4 tap = SampleTexture2DLevel<float4>(g_Properties.prefilterSrc, LINEAR_CLAMP_SAMPLER, sampleUV, 0.0f);
+                float tapCoc = tap.a;
+
+                float sampleDist = r * maxRadius;
+
+                // Far field: prevent sharp foreground/midground from leaking into far background
+                if (farCoc > 0.005f && tapCoc > 0.0f)
+                {
+                    float tapRadius = tapCoc * g_Properties.maxBokehRadius;
+                    float cocCompare = saturate((tapCoc - centerCoc) * 4.0f + 1.0f);
+                    float w = cocCompare * step(sampleDist, max(tapRadius, farCoc * g_Properties.maxBokehRadius) + 0.75f);
+                    farAcc += tap.rgb * w;
+                    farWAcc += w;
+                }
+
+                // Near field: foreground bleeds outward over sharp background
+                if (nearMaxCoc > 0.005f)
+                {
+                    float tapNear = max(-tapCoc, 0.0f);
+                    float tapNearRadius = tapNear * g_Properties.maxBokehRadius;
+                    float coverage = saturate((tapNearRadius - sampleDist) + 1.0f);
+                    float w = max(tapNear, 0.001f) * coverage;
+                    nearAcc += tap.rgb * w;
+                    nearWAcc += w;
+                    nearAlphaAcc += tapNear * coverage;
+                }
+            }
+
+            float3 farColor = (farWAcc > 1e-4f) ? (farAcc / farWAcc) : center.rgb;
+            float3 nearColor = (nearWAcc > 1e-4f) ? (nearAcc / nearWAcc) : center.rgb;
+            float nearAlpha = saturate(nearAlphaAcc * invCount * 2.2f);
+
+            nearDst[hpx] = float4(nearColor, nearAlpha);
+            farDst[hpx] = float4(farColor, saturate(farCoc));
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

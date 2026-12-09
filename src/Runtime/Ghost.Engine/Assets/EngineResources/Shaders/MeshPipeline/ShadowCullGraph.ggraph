@@ -458,7 +458,7 @@ compute "Internal/ShadowCullGraph"
                         uint packedMaterial = LoadMaterialBindlessIndex(g_FrameData.paletteOffsetBuffer, g_FrameData.materialIndexBuffer, materialPaletteIndex, localMaterialIndex);
                         uint variantIndex = UnpackMaterialVariantIndex(packedMaterial);
                         uint surfaceType = UnpackMaterialSurfaceType(packedMaterial);
-                        if (surfaceType == MATERIAL_SURFACE_TRANSPARENT)
+                        if (surfaceType >= MATERIAL_SURFACE_TRANSPARENT)
                         {
                             isVisible = false;
 #if defined(SHADOWCULL_DIRECTIONAL)

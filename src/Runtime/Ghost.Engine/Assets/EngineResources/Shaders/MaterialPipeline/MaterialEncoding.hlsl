@@ -14,6 +14,7 @@
 #define MATERIAL_SURFACE_OPAQUE 0u
 #define MATERIAL_SURFACE_ALPHA_CLIP 1u
 #define MATERIAL_SURFACE_TRANSPARENT 2u
+#define MATERIAL_SURFACE_TRANSPARENT_DEPTH 3u
 
 uint PackMaterial(uint materialByteOffset, uint variantIndex, uint surfaceType, uint chromaticTransmittance)
 {
@@ -46,7 +47,12 @@ uint UnpackMaterialHasAlpha(uint packedMaterial)
 
 uint UnpackMaterialIsTransparent(uint packedMaterial)
 {
-    return UnpackMaterialSurfaceType(packedMaterial) == MATERIAL_SURFACE_TRANSPARENT ? 1u : 0u;
+    return UnpackMaterialSurfaceType(packedMaterial) >= MATERIAL_SURFACE_TRANSPARENT ? 1u : 0u;
+}
+
+uint UnpackMaterialIsTransparentDepth(uint packedMaterial)
+{
+    return UnpackMaterialSurfaceType(packedMaterial) == MATERIAL_SURFACE_TRANSPARENT_DEPTH ? 1u : 0u;
 }
 
 uint UnpackMaterialChromaticTransmittance(uint packedMaterial)

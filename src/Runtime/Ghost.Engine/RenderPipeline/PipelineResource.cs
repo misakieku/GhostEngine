@@ -206,6 +206,48 @@ internal partial class PostProcessPipelineResource : IPipelineResource
     [ResolveAsset("EngineResources/Shaders/PostProcess/AutoExposureAdapt")]
     public Handle<ComputeShader> autoExposureAdaptShader;
 
+    [ResolveAsset("EngineResources/Shaders/PostProcess/TaaResolve")]
+    public Handle<ComputeShader> taaResolveShader;
+
+    [ResolveAsset("EngineResources/Shaders/PostProcess/ContrastAdaptiveSharpen")]
+    public Handle<ComputeShader> casShader;
+
+    [ResolveAsset("EngineResources/Shaders/PostProcess/DepthOfFieldCoC")]
+    public Handle<ComputeShader> dofCocShader;
+
+    [ResolveAsset("EngineResources/Shaders/PostProcess/DepthOfFieldPrefilter")]
+    public Handle<ComputeShader> dofPrefilterShader;
+
+    [ResolveAsset("EngineResources/Shaders/PostProcess/DepthOfFieldGather")]
+    public Handle<ComputeShader> dofGatherShader;
+
+    [ResolveAsset("EngineResources/Shaders/PostProcess/DepthOfFieldCombine")]
+    public Handle<ComputeShader> dofCombineShader;
+
+    [ResolveAsset("EngineResources/Shaders/PostProcess/MotionBlurTileMax")]
+    public Handle<ComputeShader> motionBlurTileMaxShader;
+
+    [ResolveAsset("EngineResources/Shaders/PostProcess/MotionBlurNeighborMax")]
+    public Handle<ComputeShader> motionBlurNeighborMaxShader;
+
+    [ResolveAsset("EngineResources/Shaders/PostProcess/MotionBlurGather")]
+    public Handle<ComputeShader> motionBlurGatherShader;
+
+    [ResolveAsset("EngineResources/Shaders/PostProcess/BloomPrefilter")]
+    public Handle<ComputeShader> bloomPrefilterShader;
+
+    [ResolveAsset("EngineResources/Shaders/PostProcess/BloomDownsample")]
+    public Handle<ComputeShader> bloomDownsampleShader;
+
+    [ResolveAsset("EngineResources/Shaders/PostProcess/BloomUpsample")]
+    public Handle<ComputeShader> bloomUpsampleShader;
+
+    [ResolveAsset("EngineResources/Shaders/PostProcess/LensFlareScreenSpace")]
+    public Handle<ComputeShader> lensFlareScreenSpaceShader;
+
+    [ResolveAsset("EngineResources/Shaders/PostProcess/ColorGradingLut3D")]
+    public Handle<ComputeShader> colorGradingLut3DShader;
+
     [ResolveAsset("EngineResources/Shaders/PostProcess/UberPost")]
     public Handle<ComputeShader> uberPostShader;
 }

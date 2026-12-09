@@ -103,8 +103,8 @@ InterpolatedAttributes EvaluateBarycentricsAndDerivatives(uint2 pixelCoord, floa
 
     float4 color = bary.x * v0.color + bary.y * v1.color + bary.z * v2.color;
 
-    // Motion Vectors
-    float2 currentScreenUV = pixelPos * g_ViewData.screenSize.zw;
+    // Motion Vectors (de-jittered so stationary geometry yields zero motion under TAA jitter)
+    float2 currentScreenUV = pixelPos * g_ViewData.screenSize.zw - g_ViewData.jitterParams.xy;
     float4 prevClip = mul(g_ViewData.preVPMatrix, float4(positionRWS, 1.0f));
     float prevInvW = (abs(prevClip.w) > 1e-7f) ? rcp(prevClip.w) : 0.0f;
     float2 prevScreenUV = float2(prevClip.x * prevInvW * 0.5f + 0.5f, 1.0f - (prevClip.y * prevInvW * 0.5f + 0.5f));

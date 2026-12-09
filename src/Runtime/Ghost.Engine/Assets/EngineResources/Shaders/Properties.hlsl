@@ -49,12 +49,16 @@ struct ViewData
     float4x4 projectionMatrix;
     float4x4 viewProjectionMatrix;
     float4x4 preVPMatrix;
+    float4x4 invViewProjectionMatrix;
     float3 cameraPositionWS;
     float nearClip;
     float3 cameraDirection;
     float farClip;
     float4 screenSize;  // xy: size, zw: 1/size
     float4 scaleBias;   // For dynamic resolution and relative mode texture. xy: scale, zw: offset
+    float4 jitterParams; // xy: current UV jitter, zw: previous UV jitter
+    uint frameIndex;
+    uint3 _viewDataPad;
     Frustum frustum;
 };
 

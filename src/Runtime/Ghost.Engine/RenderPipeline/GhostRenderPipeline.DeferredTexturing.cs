@@ -1,6 +1,7 @@
 using Ghost.Core;
 using Ghost.Core.Graphics;
 using Ghost.Engine.Streaming;
+using Ghost.Engine.Utilities;
 using Ghost.Graphics;
 using Ghost.Graphics.RenderGraphModule;
 using Ghost.Graphics.RHI;
@@ -106,6 +107,14 @@ internal partial class GhostRenderPipeline
 
         var tilesX = (screenSize.x + CLASSIFICATION_TILE_SIZE - 1u) / CLASSIFICATION_TILE_SIZE;
 
+        var motionVectorDesc = RGTextureDesc.Relative(
+            1.0f,
+            TextureFormat.R16G16_Float,
+            clearAtFirstUse: false,
+            usage: TextureUsage.UnorderedAccess | TextureUsage.ShaderResource | TextureUsage.RenderTarget);
+        var motionVector = rg.CreateTexture(in motionVectorDesc, "MotionVectors");
+        rg.AddClearRenderTargetPass(motionVector, default, "ClearMotionVectors");
+
         using var builder = rg.AddComputeRenderPass<DeferredTexturingPassData>("DeferredTexturing");
 
         // GBuffer0; // R8G8B8A8_Typeless:  BaseColor (rgb) + Metallic (a)
@@ -136,11 +145,6 @@ internal partial class GhostRenderPipeline
             TextureFormat.R11G11B10_Float,
             usage: TextureUsage.UnorderedAccess | TextureUsage.ShaderResource), "GBuffer3_Emissive");
 
-        var motionVector = builder.CreateTexture(RGTextureDesc.Relative(
-            1.0f,
-            TextureFormat.R16G16_Float,
-            usage: TextureUsage.UnorderedAccess | TextureUsage.ShaderResource), "MotionVectors");
-
         builder.UseTexture(visBuffer, AccessFlags.Read);
         builder.UseBuffer(visibleMeshlets0, AccessFlags.Read);
         builder.UseBuffer(visibleMeshlets1, AccessFlags.Read);
@@ -152,7 +156,7 @@ internal partial class GhostRenderPipeline
         builder.UseTexture(gbuffer1, AccessFlags.Write);
         builder.UseTexture(gbuffer2, AccessFlags.Write);
         builder.UseTexture(gbuffer3, AccessFlags.Write);
-        builder.UseTexture(motionVector, AccessFlags.Write);
+        builder.UseTexture(motionVector, AccessFlags.ReadWrite);
 
         builder.SetPassData(new DeferredTexturingPassData
         {

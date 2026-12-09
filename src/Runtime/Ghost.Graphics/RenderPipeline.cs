@@ -219,6 +219,17 @@ public static unsafe class RenderPipelineUtility
         GetVPMatrices(in request, screenSize, out view, out projection, reversedZ: true);
     }
 
+    public static void GetVPMatricesReversedZ(scoped in RenderRequest request, uint2 screenSize, float2 jitterPixels, out float4x4 view, out float4x4 jitteredProjection, out float4x4 unjitteredProjection)
+    {
+        GetVPMatrices(in request, screenSize, out view, out unjitteredProjection, reversedZ: true);
+        jitteredProjection = unjitteredProjection;
+        if (screenSize.x > 0u && screenSize.y > 0u)
+        {
+            jitteredProjection.c2.x += 2.0f * jitterPixels.x / screenSize.x;
+            jitteredProjection.c2.y -= 2.0f * jitterPixels.y / screenSize.y;
+        }
+    }
+
     public static Handle<GPUBuffer> CreateFrameBuffer(ResourceContext ctx, uint sceneBuffer, uint punctualLightsBuffer, uint punctualLightCount, uint directionalLightBuffer,
         uint directionalLightCount = 0, int primaryDirectionalLightIndex = -1, uint pagePoolBuffer = uint.MaxValue, uint pageTableBuffer = uint.MaxValue, uint activeInstanceIndicesBuffer = 0)
     {
@@ -254,8 +265,7 @@ public static unsafe class RenderPipelineUtility
         return frameGpuBuffer;
     }
 
-    public static Handle<GPUBuffer> CreateViewDataBuffer(ResourceContext ctx, RenderRequest request, RenderViewData renderView, float4x4 viewMatrix, float4x4 projMatrix, float4x4 viewProjMatrix,
-        Frustum frustum, ref float4x4 prevVP, ref float3 prevCameraPos)
+    public static Handle<GPUBuffer> CreateViewDataBuffer(ResourceContext ctx, RenderRequest request, RenderViewData renderView, float4x4 viewMatrix, float4x4 projMatrix, float4x4 viewProjMatrix, float4x4 unjitteredViewProjMatrix, Frustum frustum, ref float4x4 prevVP, ref float3 prevCameraPos, float2 currentJitterUV, ref float2 prevJitterUV, uint frameIndex)
     {
         var camPos = request.view.localToWorld.c3.xyz;
         var camDelta = camPos - prevCameraPos;
@@ -274,16 +284,20 @@ public static unsafe class RenderPipelineUtility
             projectionMatrix = projMatrix,
             viewProjectionMatrix = viewProjMatrix,
             preVPMatrix = preVP,
+            invViewProjectionMatrix = math.inverse(unjitteredViewProjMatrix),
             cameraPosition = camPos,
             nearClip = request.view.nearClipPlane,
             cameraDirection = request.view.localToWorld.c2.xyz,
             farClip = request.view.farClipPlane,
             screenSize = new float4(renderView.ScreenSize.x, renderView.ScreenSize.y, 1.0f / renderView.ScreenSize.x, 1.0f / renderView.ScreenSize.y),
+            jitterParams = new float4(currentJitterUV.x, currentJitterUV.y, prevJitterUV.x, prevJitterUV.y),
+            frameIndex = frameIndex,
             frustum = frustum
         };
 
-        prevVP = viewProjMatrix;
+        prevVP = unjitteredViewProjMatrix;
         prevCameraPos = camPos;
+        prevJitterUV = currentJitterUV;
 
         var alignedSize = ((uint)sizeof(ViewData) + 255u) & ~255u;
         var viewDesc = new BufferDesc

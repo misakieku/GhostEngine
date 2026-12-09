@@ -1,0 +1,170 @@
+compute "PostProcess/LensFlareScreenSpace"
+{
+    properties
+    {
+        Texture2D bloomMipSrc;
+        Texture2D streakSrc;
+        Texture2D dst;
+
+        float3 tint;
+        float threshold;
+        float intensity;
+        float firstFlareIntensity;
+        float secondaryFlareIntensity;
+        float haloIntensity;
+        float haloScale;
+        float chromaticAberration;
+        float streakIntensity;
+        float streakLength;
+        float streakOrientation;
+        float vignetteIntensity;
+        uint2 srcSize;
+        uint2 dstSize;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+    }
+
+    hlsl
+    {
+        #define GROUP_SIZE 8
+
+        float3 ThresholdBloom(float3 c, float threshold)
+        {
+            float br = max(c.r, max(c.g, c.b));
+            return c * saturate((br - threshold) / max(br, 1e-4f));
+        }
+
+        float3 SampleBloomChromatic(TEXTURE2D texId, float2 uv, float chromaStrength, float threshold)
+        {
+            if (chromaStrength <= 1e-4f)
+            {
+                float3 s = SampleTexture2DLevel<float3>(texId, LINEAR_CLAMP_SAMPLER, saturate(uv), 0.0f);
+                return ThresholdBloom(s, threshold);
+            }
+
+            float2 toCenter = uv - 0.5f;
+            float2 shift = toCenter * (chromaStrength * 0.06f);
+            float r = SampleTexture2DLevel<float3>(texId, LINEAR_CLAMP_SAMPLER, saturate(uv + shift), 0.0f).r;
+            float g = SampleTexture2DLevel<float3>(texId, LINEAR_CLAMP_SAMPLER, saturate(uv), 0.0f).g;
+            float b = SampleTexture2DLevel<float3>(texId, LINEAR_CLAMP_SAMPLER, saturate(uv - shift), 0.0f).b;
+            return ThresholdBloom(float3(r, g, b), threshold);
+        }
+
+        [numthreads(GROUP_SIZE, GROUP_SIZE, 1)]
+        void CSStreaks(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint2 px = dispatchThreadId.xy;
+            if (px.x >= g_Properties.dstSize.x || px.y >= g_Properties.dstSize.y)
+            {
+                return;
+            }
+
+            float2 uv = (float2(px) + 0.5f) / float2(g_Properties.dstSize);
+            float angle = g_Properties.streakOrientation * 3.14159265f;
+            float2 dir = float2(cos(angle), sin(angle));
+            float span = saturate(g_Properties.streakLength) * 0.35f;
+
+            float3 acc = 0.0f;
+            float wSum = 0.0f;
+            const int HALF_TAPS = 8;
+
+            [unroll]
+            for (int i = -HALF_TAPS; i <= HALF_TAPS; i++)
+            {
+                float t = float(i) / float(HALF_TAPS);
+                float2 sampleUV = uv + dir * (t * span);
+                if (all(sampleUV >= 0.0f) && all(sampleUV <= 1.0f))
+                {
+                    float w = exp(-abs(t) * 2.5f);
+                    float3 c = SampleTexture2DLevel<float3>(g_Properties.bloomMipSrc, LINEAR_CLAMP_SAMPLER, sampleUV, 0.0f);
+                    acc += ThresholdBloom(c, g_Properties.threshold) * w;
+                    wSum += w;
+                }
+            }
+
+            RWTexture2D<float4> dst = GET_TEXTURE2D(g_Properties.dst);
+            dst[px] = float4(acc / max(wSum, 1e-4f), 1.0f);
+        }
+
+        [numthreads(GROUP_SIZE, GROUP_SIZE, 1)]
+        void CSFlareCompose(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint2 px = dispatchThreadId.xy;
+            if (px.x >= g_Properties.dstSize.x || px.y >= g_Properties.dstSize.y)
+            {
+                return;
+            }
+
+            float2 uv = (float2(px) + 0.5f) / float2(g_Properties.dstSize);
+            float2 invUV = 1.0f - uv;
+            float2 fromCenter = uv - 0.5f;
+            float distFromCenter = length(fromCenter);
+
+            float3 flare = 0.0f;
+
+            // Primary inverted ghost
+            if (g_Properties.firstFlareIntensity > 0.0f)
+            {
+                float3 g0 = SampleBloomChromatic(g_Properties.bloomMipSrc, invUV, g_Properties.chromaticAberration, g_Properties.threshold);
+                flare += g0 * (g_Properties.firstFlareIntensity * 0.25f);
+            }
+
+            // Secondary multi-scale ghosts
+            if (g_Properties.secondaryFlareIntensity > 0.0f)
+            {
+                static const float GHOST_SCALES[4] = { -0.45f, -0.85f, 1.35f, -1.7f };
+                static const float3 GHOST_TINTS[4] = {
+                    float3(1.0f, 0.85f, 0.7f),
+                    float3(0.75f, 0.9f, 1.0f),
+                    float3(0.95f, 0.8f, 1.0f),
+                    float3(0.8f, 1.0f, 0.85f)
+                };
+
+                float3 sec = 0.0f;
+                [unroll]
+                for (int i = 0; i < 4; i++)
+                {
+                    float2 ghostUV = (uv - 0.5f) * GHOST_SCALES[i] + 0.5f;
+                    if (all(ghostUV >= 0.0f) && all(ghostUV <= 1.0f))
+                    {
+                        float weight = saturate(1.0f - length(ghostUV - 0.5f) * 1.414f);
+                        sec += SampleBloomChromatic(g_Properties.bloomMipSrc, ghostUV, g_Properties.chromaticAberration, g_Properties.threshold) * GHOST_TINTS[i] * weight;
+                    }
+                }
+                flare += sec * (g_Properties.secondaryFlareIntensity * 0.15f);
+            }
+
+            // Circular lens halo
+            if (g_Properties.haloIntensity > 0.0f)
+            {
+                float haloRadius = max(g_Properties.haloScale, 0.1f) * 0.45f;
+                float ringWeight = exp(-pow((distFromCenter - haloRadius) * 8.0f, 2.0f));
+                if (ringWeight > 1e-3f)
+                {
+                    float2 haloUV = 0.5f + normalize(fromCenter + 1e-5f) * (distFromCenter - haloRadius * 0.35f);
+                    float3 haloCol = SampleBloomChromatic(g_Properties.bloomMipSrc, haloUV, g_Properties.chromaticAberration, g_Properties.threshold);
+                    flare += haloCol * (ringWeight * g_Properties.haloIntensity * 0.2f);
+                }
+            }
+
+            // Directional anamorphic streaks
+            if (g_Properties.streakIntensity > 0.0f && IS_VALID_TEXTURE(g_Properties.streakSrc))
+            {
+                float3 streakCol = SampleTexture2DLevel<float3>(g_Properties.streakSrc, LINEAR_CLAMP_SAMPLER, uv, 0.0f);
+                flare += streakCol * (g_Properties.streakIntensity * 0.35f);
+            }
+
+            float vignette = 1.0f - saturate(distFromCenter * 1.414f * g_Properties.vignetteIntensity);
+            flare *= vignette * g_Properties.tint * g_Properties.intensity;
+
+            RWTexture2D<float4> dst = GET_TEXTURE2D(g_Properties.dst);
+            dst[px] = float4(max(flare, 0.0f), 1.0f);
+        }
+    }
+
+    cs "hlsl_block" : "CSStreaks";
+    cs "hlsl_block" : "CSFlareCompose";
+}
