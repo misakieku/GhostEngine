@@ -265,7 +265,7 @@ public static unsafe class RenderPipelineUtility
         return frameGpuBuffer;
     }
 
-    public static Handle<GPUBuffer> CreateViewDataBuffer(ResourceContext ctx, RenderRequest request, RenderViewData renderView, float4x4 viewMatrix, float4x4 projMatrix, float4x4 viewProjMatrix, float4x4 unjitteredViewProjMatrix, Frustum frustum, ref float4x4 prevVP, ref float3 prevCameraPos, float2 currentJitterUV, ref float2 prevJitterUV, uint frameIndex)
+    public static Handle<GPUBuffer> CreateViewDataBuffer(ResourceContext ctx, RenderRequest request, RenderViewData renderView, float4x4 viewMatrix, float4x4 projMatrix, float4x4 viewProjMatrix, float4x4 unjitteredViewProjMatrix, Frustum frustum, ref float4x4 prevVP, ref float3 prevCameraPos, float2 currentJitterUV, ref float2 prevJitterUV, uint frameIndex, float4 heightFogParams = default)
     {
         var camPos = request.view.localToWorld.c3.xyz;
         var camDelta = camPos - prevCameraPos;
@@ -292,6 +292,7 @@ public static unsafe class RenderPipelineUtility
             screenSize = new float4(renderView.ScreenSize.x, renderView.ScreenSize.y, 1.0f / renderView.ScreenSize.x, 1.0f / renderView.ScreenSize.y),
             jitterParams = new float4(currentJitterUV.x, currentJitterUV.y, prevJitterUV.x, prevJitterUV.y),
             frameIndex = frameIndex,
+            heightFogParams = heightFogParams,
             frustum = frustum
         };
 

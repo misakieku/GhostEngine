@@ -1,4 +1,5 @@
 using Ghost.Core;
+using Ghost.Core.Graphics;
 using Ghost.DSL.ShaderCompiler;
 using Ghost.Engine.ShaderProperties;
 using System.Reflection;
@@ -354,8 +355,9 @@ shader ""Custom/KeywordsTest""
         Assert.AreEqual("GLOBAL_FEATURE", passDesc.keywordGroups[0].Name);
         Assert.AreEqual("SHADOW_MODE", passDesc.keywordGroups[1].Name);
         CollectionAssert.AreEqual(new[] { "_SHADOW_PCF", "_SHADOW_VSM", "_SHADOW_RIS" }, passDesc.keywordGroups[1].Keywords);
+        Assert.IsInstanceOfType<KeywordDef>(passDesc.keywordGroups[2]);
         Assert.AreEqual("_DEBUG_OVERLAY", passDesc.keywordGroups[2].Name);
-        CollectionAssert.AreEqual(new[] { "_DEBUG_OVERLAY" }, passDesc.keywordGroups[2].Keywords);
+        CollectionAssert.AreEqual(new[] { string.Empty, "_DEBUG_OVERLAY" }, passDesc.keywordGroups[2].Keywords);
     }
 
     [TestMethod]
@@ -400,8 +402,9 @@ compute ""Custom/ComputeKeywordsTest""
         Assert.HasCount(2, descriptor.KeywordGroups);
         Assert.AreEqual("CULL_MODE", descriptor.KeywordGroups[0].Name);
         CollectionAssert.AreEqual(new[] { "_CULL_FRUSTUM", "_CULL_HZB" }, descriptor.KeywordGroups[0].Keywords);
+        Assert.IsInstanceOfType<KeywordDef>(descriptor.KeywordGroups[1]);
         Assert.AreEqual("_INDIRECT_DISPATCH", descriptor.KeywordGroups[1].Name);
-        CollectionAssert.AreEqual(new[] { "_INDIRECT_DISPATCH" }, descriptor.KeywordGroups[1].Keywords);
+        CollectionAssert.AreEqual(new[] { string.Empty, "_INDIRECT_DISPATCH" }, descriptor.KeywordGroups[1].Keywords);
     }
 
     [TestMethod]

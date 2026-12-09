@@ -493,16 +493,12 @@ internal unsafe partial class GhostRenderPipeline
 
         builder.SetRenderFunc<ScreenSpaceDirectionalShadowPassData>(static (ref readonly passData, computeCtx) =>
         {
-            var hzbSrv = passData.hzbTexture.IsValid ? computeCtx.GetActualBindlessIndex(passData.hzbTexture, BindlessAccess.ShaderResource) : RHIUtility.INVALID_BINDLESS_INDEX;
+            var hzbSrv = computeCtx.GetActualBindlessIndex(passData.hzbTexture, BindlessAccess.ShaderResource);
             var hzbUvFactor = (passData.hzbSize.x > 0 && passData.hzbSize.y > 0)
                 ? new float2(passData.renderSize.x * 0.5f / passData.hzbSize.x, passData.renderSize.y * 0.5f / passData.hzbSize.y)
                 : new float2(1.0f, 1.0f);
-            var dirTransAtlasSrv = passData.directionalTransmittanceAtlas.IsValid
-                ? computeCtx.GetActualBindlessIndex(passData.directionalTransmittanceAtlas, BindlessAccess.ShaderResource)
-                : RHIUtility.INVALID_BINDLESS_INDEX;
-            var dirTransDepthAtlasSrv = passData.directionalTransmittanceDepthAtlas.IsValid
-                ? computeCtx.GetActualBindlessIndex(passData.directionalTransmittanceDepthAtlas, BindlessAccess.ShaderResource)
-                : RHIUtility.INVALID_BINDLESS_INDEX;
+            var dirTransAtlasSrv = computeCtx.GetActualBindlessIndex(passData.directionalTransmittanceAtlas, BindlessAccess.ShaderResource);
+            var dirTransDepthAtlasSrv = computeCtx.GetActualBindlessIndex(passData.directionalTransmittanceDepthAtlas, BindlessAccess.ShaderResource);
 
             var props = new LightingScreenSpaceDirectionalShadowShaderProperties
             {
@@ -683,15 +679,9 @@ internal unsafe partial class GhostRenderPipeline
             var tileLightListSrv = computeCtx.GetActualBindlessIndex(passData.tileLightList, BindlessAccess.ShaderResource);
             var litColorUav = computeCtx.GetActualBindlessIndex(passData.litColorTarget, BindlessAccess.UnorderedAccess);
             var shadowAtlasSrv = computeCtx.GetActualBindlessIndex(passData.shadowAtlas, BindlessAccess.ShaderResource);
-            var directionalShadowAtlasSrv = passData.directionalShadowAtlas.IsValid
-                ? computeCtx.GetActualBindlessIndex(passData.directionalShadowAtlas, BindlessAccess.ShaderResource)
-                : RHIUtility.INVALID_BINDLESS_INDEX;
-            var directionalTransmittanceAtlasSrv = passData.directionalTransmittanceAtlas.IsValid
-                ? computeCtx.GetActualBindlessIndex(passData.directionalTransmittanceAtlas, BindlessAccess.ShaderResource)
-                : RHIUtility.INVALID_BINDLESS_INDEX;
-            var directionalTransmittanceDepthAtlasSrv = passData.directionalTransmittanceDepthAtlas.IsValid
-                ? computeCtx.GetActualBindlessIndex(passData.directionalTransmittanceDepthAtlas, BindlessAccess.ShaderResource)
-                : RHIUtility.INVALID_BINDLESS_INDEX;
+            var directionalShadowAtlasSrv = computeCtx.GetActualBindlessIndex(passData.directionalShadowAtlas, BindlessAccess.ShaderResource);
+            var directionalTransmittanceAtlasSrv = computeCtx.GetActualBindlessIndex(passData.directionalTransmittanceAtlas, BindlessAccess.ShaderResource);
+            var directionalTransmittanceDepthAtlasSrv = computeCtx.GetActualBindlessIndex(passData.directionalTransmittanceDepthAtlas, BindlessAccess.ShaderResource);
             var tileShadingModelMaskSrv = computeCtx.GetActualBindlessIndex(passData.tileShadingModelMaskBuffer, BindlessAccess.ShaderResource);
             var skyboxSrv = computeCtx.GetActualBindlessIndex(passData.skyContext.skyboxTexture, BindlessAccess.ShaderResource);
             var iblLutSrv = computeCtx.GetActualBindlessIndex(passData.skyContext.iblLutTexture, BindlessAccess.ShaderResource);
@@ -700,9 +690,7 @@ internal unsafe partial class GhostRenderPipeline
             var risDiffSrv = computeCtx.GetActualBindlessIndex(passData.risResolvedDiffuse, BindlessAccess.ShaderResource);
             var risSpecSrv = computeCtx.GetActualBindlessIndex(passData.risResolvedSpecular, BindlessAccess.ShaderResource);
             var tlasSrv = computeCtx.GetActualBindlessIndex(passData.tlas, BindlessAccess.ShaderResource);
-            var ssDirShadowSrv = passData.screenSpaceDirectionalShadow.IsValid
-                ? computeCtx.GetActualBindlessIndex(passData.screenSpaceDirectionalShadow, BindlessAccess.ShaderResource)
-                : RHIUtility.INVALID_BINDLESS_INDEX;
+            var ssDirShadowSrv = computeCtx.GetActualBindlessIndex(passData.screenSpaceDirectionalShadow, BindlessAccess.ShaderResource);
 
             var hzbUvFactor = (passData.hzbSize.x > 0 && passData.hzbSize.y > 0)
                 ? new float2(passData.renderSize.x * 0.5f / passData.hzbSize.x, passData.renderSize.y * 0.5f / passData.hzbSize.y)
@@ -998,9 +986,7 @@ internal unsafe partial class GhostRenderPipeline
                 var gb0Srv = computeCtx.GetActualBindlessIndex(passData.gbuffer0, BindlessAccess.ShaderResource);
                 var gb1Srv = computeCtx.GetActualBindlessIndex(passData.gbuffer1, BindlessAccess.ShaderResource);
                 var tileLightListSrv = computeCtx.GetActualBindlessIndex(passData.tileLightList, BindlessAccess.ShaderResource);
-                var historyHashSrv = passData.visibleLightHashHistory.IsValid
-                    ? computeCtx.GetActualBindlessIndex(passData.visibleLightHashHistory, BindlessAccess.ShaderResource)
-                    : RHIUtility.INVALID_BINDLESS_INDEX;
+                var historyHashSrv = computeCtx.GetActualBindlessIndex(passData.visibleLightHashHistory, BindlessAccess.ShaderResource);
                 var stbnSrv = computeCtx.GetActualBindlessIndex(passData.stbnTexture, BindlessAccess.ShaderResource);
                 var persistentViewStateSrv = computeCtx.GetActualBindlessIndex(passData.persistentViewStateBuffer, BindlessAccess.ShaderResource);
                 var samplesUav = computeCtx.GetActualBindlessIndex(passData.risLightSamples, BindlessAccess.UnorderedAccess);
@@ -1213,7 +1199,7 @@ internal unsafe partial class GhostRenderPipeline
                 var raysSrv = computeCtx.GetActualBindlessIndex(passData.unresolvedRaysBuffer, BindlessAccess.ShaderResource);
                 var counterSrv = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.ShaderResource);
                 var actualIndirectBuf = computeCtx.GetActualBuffer(passData.indirectArgsBuffer);
-                var tlasSrv = passData.tlas.IsValid ? computeCtx.GetActualBindlessIndex(passData.tlas, BindlessAccess.ShaderResource) : RHIUtility.INVALID_BINDLESS_INDEX;
+                var tlasSrv = computeCtx.GetActualBindlessIndex(passData.tlas, BindlessAccess.ShaderResource);
 
                 var props = new InternalRisRayTraceShaderProperties
                 {

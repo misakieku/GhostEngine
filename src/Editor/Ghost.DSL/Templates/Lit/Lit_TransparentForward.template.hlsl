@@ -249,6 +249,17 @@ TransparentForwardOutput PSMain(TransparentForwardPixelInput input, bool isFront
 
     float3 litColor = light.diffuse + light.specular;
     float4 fog = SampleVolumetricFog(g_Properties.volumetricFogIntegratedSrv, screenUV, viewZ, g_ViewData.nearClip, g_Properties.volumetricFogMaxDistance, g_Properties.volumetricFogDepthDistribution, g_Properties.volumetricFogUvScale, g_Properties.volumetricFogSliceCount);
+    if (g_Properties.volumetricFogExtinction > 1e-6f && viewZ > g_Properties.volumetricFogMaxDistance)
+    {
+        float fragDist = length(input.positionRWS);
+        float3 dirWS = input.positionRWS / max(fragDist, 1e-5f);
+        float cosForward = max(dot(dirWS, normalize(g_ViewData.cameraDirection)), 1e-4f);
+        float volFogEndDist = g_Properties.volumetricFogMaxDistance / cosForward;
+        fog = AppendAnalyticalHeightFogFallback(fog, g_ViewData.cameraPositionWS, dirWS, volFogEndDist, fragDist,
+            g_Properties.volumetricFogExtinction, g_Properties.volumetricFogHeightFalloff, g_Properties.volumetricFogBaseHeight, g_Properties.volumetricFogAlbedo,
+            g_Properties.skyboxTextureSrv, g_Properties.skyboxMipCount, g_Properties.skyboxTintAndIntensity, g_Properties.skyboxRotationSinCos,
+            g_Properties.persistentViewStateBufferSrv, g_Properties.viewId);
+    }
     litColor = litColor * fog.a + fog.rgb;
     float3 weight = OitSampleTransmittanceWeight(g_Properties.oitIntegralLutSrv, g_Properties.oitDepthWarpLutSrv, screenUV, viewZ, g_Properties.oitSampleBias);
 

@@ -209,6 +209,10 @@ internal partial class GhostRenderPipeline
         public float volumetricFogMaxDistance;
         public float volumetricFogDepthDistribution;
         public uint volumetricFogSliceCount;
+        public float volumetricFogExtinction;
+        public float volumetricFogHeightFalloff;
+        public float volumetricFogBaseHeight;
+        public float3 volumetricFogAlbedo;
         public ICommandSignature commandSignature;
         public ShaderVariantRegistry variantRegistry;
         public OitFrameConfig config;
@@ -919,6 +923,10 @@ internal partial class GhostRenderPipeline
             volumetricFogMaxDistance = hasVolumetricFog ? volumetricFog.maxDistance : 0.0f,
             volumetricFogDepthDistribution = hasVolumetricFog ? volumetricFog.depthDistribution : 1.0f,
             volumetricFogSliceCount = hasVolumetricFog ? volumetricFog.volumeDepth : 0u,
+            volumetricFogExtinction = hasVolumetricFog ? volumetricFog.extinction : 0.0f,
+            volumetricFogHeightFalloff = hasVolumetricFog ? volumetricFog.heightFalloff : 0.0f,
+            volumetricFogBaseHeight = hasVolumetricFog ? volumetricFog.baseHeight : 0.0f,
+            volumetricFogAlbedo = hasVolumetricFog ? volumetricFog.albedo : float3.one,
             commandSignature = _dispatchMeshCommandSignature,
             variantRegistry = _assetManager.ShaderVariants,
             config = config
@@ -1013,7 +1021,11 @@ internal partial class GhostRenderPipeline
                     volumetricFogUvScale = passData.volumetricFogUvScale,
                     volumetricFogMaxDistance = passData.volumetricFogMaxDistance,
                     volumetricFogDepthDistribution = passData.volumetricFogDepthDistribution,
-                    volumetricFogSliceCount = passData.volumetricFogSliceCount
+                    volumetricFogSliceCount = passData.volumetricFogSliceCount,
+                    volumetricFogExtinction = passData.volumetricFogExtinction,
+                    volumetricFogHeightFalloff = passData.volumetricFogHeightFalloff,
+                    volumetricFogBaseHeight = passData.volumetricFogBaseHeight,
+                    volumetricFogAlbedo = passData.volumetricFogAlbedo
                 };
 
                 rasterCtx.SetUserDataWithProperties(in props, target: DataTarget.Graphics);

@@ -59,6 +59,7 @@ struct ViewData
     float4 jitterParams; // xy: current UV jitter, zw: previous UV jitter
     uint frameIndex;
     uint3 _viewDataPad;
+    float4 heightFogParams; // x: extinction, y: heightFalloff, z: baseHeight, w: maxDistance
     Frustum frustum;
 };
 

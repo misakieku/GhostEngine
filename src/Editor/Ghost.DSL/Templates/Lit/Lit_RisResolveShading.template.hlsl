@@ -12,6 +12,7 @@ cbuffer PassProperties : register(b3, space0)
 #include "EngineResources/Shaders/MaterialPipeline/ClassificationCommon.hlsl"
 #include "EngineResources/Shaders/MaterialPipeline/GBufferPacking.hlsl"
 #include "EngineResources/Shaders/Lighting/RisCommon.hlsl"
+#include "EngineResources/Shaders/Lighting/VolumetricFogCommon.hlsl"
 #include "EngineResources/Shaders/Generated/GPULightData.hlsl"
 #include "EngineResources/Shaders/Lighting/LightEvaluation.hlsl"
 #include "EngineResources/Shaders/PostProcess/ExposureCommon.hlsl"
@@ -97,6 +98,7 @@ void CSMain(
     float zView;
     float2 ndc;
     float3 positionRWS = ReconstructPositionRWS(pixelCoord, depth, zView, ndc);
+    float3 surfacePosWS = TransformCameraRelativeToAbsoluteWorld(positionRWS);
     float3 V = GetWorldSpaceNormalizeViewDir(positionRWS);
 
     // Unpack Surface & BSDF Data
@@ -123,7 +125,8 @@ void CSMain(
 
         if (dirLight.lightDimmer > 0.0f && strategy.IsNonZeroBSDF(V, L, bsdf))
         {
-            float3 lightRadiance = dirLight.color * (dirLight.lightDimmer * shadow * sampleData.weight * preExposure);
+            float fogTransmittance = ComputeHeightFogDirectionalTransmittance(surfacePosWS, L);
+            float3 lightRadiance = dirLight.color * (dirLight.lightDimmer * shadow * sampleData.weight * fogTransmittance * preExposure);
             if (any(lightRadiance > 0.0f))
             {
                 if (dirLight.angularDiameter > 0.0f)
@@ -172,7 +175,8 @@ void CSMain(
                     attenuation *= spotAtten * spotAtten;
                 }
 
-                float3 lightRadiance = light.color * (attenuation * light.lightDimmer * shadow * sampleData.weight * preExposure);
+                float fogTransmittance = ComputeHeightFogSegmentTransmittance(surfacePosWS, light.positionWS);
+                float3 lightRadiance = light.color * (attenuation * light.lightDimmer * shadow * sampleData.weight * fogTransmittance * preExposure);
                 if (any(lightRadiance > 0.0f))
                 {
                     strategy.ClampRoughness(bsdf, light.minRoughness);

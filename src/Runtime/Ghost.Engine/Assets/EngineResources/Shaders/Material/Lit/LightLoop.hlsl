@@ -2,9 +2,11 @@
 #define GHOST_LIGHT_LOOP_HLSL
 
 #include "EngineResources/Shaders/Properties.hlsl"
+#include "EngineResources/Shaders/Utilities/SpaceTransforms.hlsl"
 #include "EngineResources/Shaders/Lighting/LightGridCommon.hlsl"
 #include "EngineResources/Shaders/Lighting/LightEvaluation.hlsl"
 #include "EngineResources/Shaders/Lighting/ShadowSampling.hlsl"
+#include "EngineResources/Shaders/Lighting/VolumetricFogCommon.hlsl"
 #include "EngineResources/Shaders/Material/Lit/Lit.hlsl"
 #include "EngineResources/Shaders/PostProcess/ExposureCommon.hlsl"
 #include "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl"
@@ -140,7 +142,8 @@ DirectLighting ShadeSurface_Punctual(ShadingContext ctx, BSDFData bsdf, T strate
         return lighting;
     }
 
-    float3 lightColor = lightRgb * (attenuation * lightDimmer);
+    float fogTransmittance = ComputeHeightFogSegmentTransmittance(TransformCameraRelativeToAbsoluteWorld(ctx.positionRWS), posAndRange.xyz);
+    float3 lightColor = lightRgb * (attenuation * lightDimmer * fogTransmittance);
     float2 shadowAndMinRough = tailProps.yz; // x: shadowDimmer, y: minRoughness
     float sizeX = asfloat(lightsBuf.Load(byteBase + 48u));
 
@@ -217,7 +220,8 @@ LightLoopOutput ExecuteLightLoop(ShadingContext ctx, BSDFData bsdf, T strategy, 
                 float3 L = normalize(-dirLight.directionWS);
                 if (dirLight.lightDimmer > 0.0f && any(dirLight.color > 0.0f) && strategy.IsNonZeroBSDF(V, L, bsdf))
                 {
-                    float3 lightColor = dirLight.color * dirLight.lightDimmer;
+                    float fogTransmittance = ComputeHeightFogDirectionalTransmittance(TransformCameraRelativeToAbsoluteWorld(ctx.positionRWS), L);
+                    float3 lightColor = dirLight.color * (dirLight.lightDimmer * fogTransmittance);
                     if ((int)dirIdx == g_FrameData.primaryDirectionalLightIndex && dirLight.castShadows != 0u && dirLight.shadowDimmer > 0.0f)
                     {
                         ShadowType shadow = (ShadowType)1.0f;

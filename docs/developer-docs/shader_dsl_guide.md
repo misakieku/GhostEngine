@@ -809,7 +809,8 @@ keywords
 ```
 
 - `GROUP: A, B, C;` — group name explicit. The name is metadata; the defines are the keywords.
-- `A, B, C;` or `A;` — group name defaults to the first keyword.
+- `A, B, C;` — multi-keyword group whose name defaults to `A`; one variant is emitted for each item.
+- `A;` — single ungrouped keyword; emitted as an on/off `KeywordDef` toggle with both disabled (no define) and enabled (`-D A`) variants.
 - Keywords must be identifiers (`_NAME`, `NAME`), not strings.
 - In a **non-template** `.gshdr`, a shader-level block applies to every pass; a pass-level block
   applies to that pass only and is appended after the shader-level groups.
@@ -818,9 +819,10 @@ keywords
   the `SHADOW_MODE` group).
 - In a `.gcomp` / `.ggraph`, the block is top-level and applies to all entries.
 - Variants are the **cartesian product** of all groups: 2 groups with 3 and 2 keywords produce 6
-  variants, each containing exactly one keyword from each group.
-- There is no "no keyword selected" state. If a pass must also compile without a keyword, add a
-  sentinel such as `_SHADOW_NONE` and test for it explicitly.
+  variants, each containing one item from each group.
+- Multi-item groups (`GROUP: A, B;` or `GROUP: A;`) have no implicit "off" state — include an
+  explicit sentinel (e.g. `_SHADOW_NONE`) if a named/multi-keyword group needs an off variant.
+  Single ungrouped keywords (`A;`) automatically include the disabled permutation (`KeywordDef`).
 - Groups are combined as a flat permutation list; a keyword does not imply another keyword.
 
 ---
@@ -855,7 +857,7 @@ Use this when a shader "compiles" but does nothing, or when properties read as z
     `blend` -> opaque).
 17. Custom Lit shading model without `static const uint ShadingModelID = n;` -> defaults to `1u`
     and may collide with `SimpleLit`.
-18. Expecting a keyword group to have an "off" variant -> there is none; add a sentinel keyword.
+18. Expecting a multi-keyword `GROUP: A, B;` group to have an "off" variant -> add a sentinel keyword (only single ungrouped `A;` declarations auto-generate an off variant).
 19. Entry path is a "virtual" engine path but the file is read as a path relative to the
     `.gshdr`. Entry files are read from disk; only `#include` and strategy paths use asset roots.
 20. Declaring `keywords` in a template shader -> ignored; the template owns the keyword groups.

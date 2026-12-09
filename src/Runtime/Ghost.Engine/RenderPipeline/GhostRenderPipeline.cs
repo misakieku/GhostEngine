@@ -464,8 +464,11 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
                 viewContext.prevJitterUV = currentJitterUV;
             }
 
+            ref readonly var fogSettings = ref ghostPayload.GetViewVolumeData<VolumetricFogSettings>(request.viewId);
+            var heightFogParams = ResolveHeightFogParams(in fogSettings, request.view.nearClipPlane, request.view.farClipPlane);
+
             var viewBuffer = RenderPipelineUtility.CreateViewDataBuffer(ctx, request, renderView, viewMatrix, projMatrix, viewProjMatrix, unjitteredViewProjMatrix, frustum,
-                ref viewContext.prevViewProjMatrix, ref viewContext.prevCameraPosition, currentJitterUV, ref viewContext.prevJitterUV, (uint)frameNumber);
+                ref viewContext.prevViewProjMatrix, ref viewContext.prevCameraPosition, currentJitterUV, ref viewContext.prevJitterUV, (uint)frameNumber, heightFogParams);
 
             var renderGraph = viewContext.RenderGraph;
 
@@ -539,12 +542,12 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
 
             // Sky & Lighting
             var skyContext = PrepareSky(renderGraph, viewContext, in request, ghostPayload, persistentViewStateBuffer);
-            AddVolumetricFogPasses(renderGraph, viewContext, in request, ghostPayload, persistentViewStateBuffer, (uint)frameNumber, viewPort.Size);
+            AddVolumetricFogPasses(renderGraph, viewContext, in request, ghostPayload, persistentViewStateBuffer, historyHzb, hzbHistory.HzbMipCount, hzbHistory.HzbSize, (uint)frameNumber, viewPort.Size);
             var litColor = AddDeferredLightingPass(renderGraph, ghostPayload, in skyContext, persistentViewStateBuffer, historyHzb, hzbHistory.HzbMipCount, hzbHistory.HzbSize,
                     depthTexture, tlasBuffer, screenSpaceDirectionalShadow, request.viewId, viewPort.Size);
 
             AddSkyPass(renderGraph, in skyContext, litColor, depthTexture, request.viewId);
-            AddVolumetricFogCompositePass(renderGraph, litColor, depthTexture, viewPort.Size);
+            AddVolumetricFogCompositePass(renderGraph, in skyContext, persistentViewStateBuffer, request.viewId, litColor, depthTexture, viewPort.Size);
             var postProcessDepth = AddOitPasses(renderGraph, request.viewId, ghostPayload, in skyContext, persistentViewStateBuffer, litColor, depthTexture, gbuffer.MotionVectors, viewPort.Size);
 
             // Auto Exposure & Post-Processing

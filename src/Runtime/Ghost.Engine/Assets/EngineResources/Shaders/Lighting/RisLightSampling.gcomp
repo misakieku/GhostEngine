@@ -21,9 +21,11 @@ compute "Internal/RisLightSampling"
     {
         "EngineResources/Shaders/Properties.hlsl";
         "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/Utilities/SpaceTransforms.hlsl";
         "EngineResources/Shaders/MaterialPipeline/GBufferPacking.hlsl";
         "EngineResources/Shaders/Lighting/LightGridCommon.hlsl";
         "EngineResources/Shaders/Lighting/LightEvaluation.hlsl";
+        "EngineResources/Shaders/Lighting/VolumetricFogCommon.hlsl";
         "EngineResources/Shaders/Material/Lit/BSDF.hlsl";
         "EngineResources/Shaders/Utilities/Random.hlsl";
         "EngineResources/Shaders/PostProcess/ExposureCommon.hlsl";
@@ -136,6 +138,7 @@ compute "Internal/RisLightSampling"
             float zView;
             float2 ndc;
             float3 positionRWS = ReconstructPositionRWS(pixelCoord, depth, zView, ndc);
+            float3 surfacePosWS = TransformCameraRelativeToAbsoluteWorld(positionRWS);
             float3 V = GetWorldSpaceNormalizeViewDir(positionRWS);
             float preExposure = GetViewPreExposure(g_Properties.persistentViewStateBufferSrv, g_Properties.viewId);
 
@@ -234,7 +237,8 @@ compute "Internal/RisLightSampling"
                     continue;
                 }
 
-                float lightRadianceLum = cand.radianceLum * attenuation;
+                float fogTransmittance = ComputeHeightFogSegmentTransmittance(surfacePosWS, TransformCameraRelativeToAbsoluteWorld(cand.positionRWS));
+                float lightRadianceLum = cand.radianceLum * (attenuation * fogTransmittance);
 
                 // Scalar Lambertian diffuse target term
                 float diffTerm = (clampedNdotL * INV_PI) * (cand.diffuseDimmer * diffuseWeightLum);
@@ -329,7 +333,8 @@ compute "Internal/RisLightSampling"
 
                     float specTerm = (F * D * V_fast) * clampedNdotL * dirLight.specularDimmer;
 
-                    float dirRadianceLum = Luminance(dirLight.color * dirLight.lightDimmer);
+                    float dirTransmittance = ComputeHeightFogDirectionalTransmittance(surfacePosWS, L);
+                    float dirRadianceLum = Luminance(dirLight.color * dirLight.lightDimmer) * dirTransmittance;
                     float linearLum = dirRadianceLum * (diffTerm + specTerm);
                     float exposedLum = linearLum * preExposure;
                     if (exposedLum > 1e-6f)

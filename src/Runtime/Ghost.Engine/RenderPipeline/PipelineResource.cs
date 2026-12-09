@@ -181,6 +181,9 @@ internal partial class LightingPipelineResource : IPipelineResource
     [ResolveAsset("EngineResources/Shaders/Lighting/VolumetricFogIntegrate")]
     public Handle<ComputeShader> volumetricFogIntegrateShader;
 
+    [ResolveAsset("EngineResources/Shaders/Lighting/VolumetricFogFilter")]
+    public Handle<ComputeShader> volumetricFogFilterShader;
+
     [ResolveAsset("EngineResources/Shaders/Lighting/VolumetricFogComposite")]
     public Handle<ComputeShader> volumetricFogCompositeShader;
 

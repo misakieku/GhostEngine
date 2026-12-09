@@ -26,6 +26,9 @@ internal partial class GhostRenderPipeline
         public Identifier<RGTexture> directionalTransmittanceAtlas;
         public Identifier<RGTexture> directionalTransmittanceDepthAtlas;
         public uint directionalShadowViewsBufferSrv;
+        public Identifier<RGTexture> hzbTexture;
+        public uint hzbMipCount;
+        public uint2 hzbSize;
         public uint viewId;
         public uint frameIndex;
         public uint historyValid;
@@ -65,21 +68,54 @@ internal partial class GhostRenderPipeline
         public float depthDistribution;
     }
 
+    private struct VolumetricFogFilterPassData
+    {
+        public Handle<ComputeShader> shader;
+        public Identifier<RGTexture> inputVolume;
+        public Identifier<RGTexture> outputVolume;
+        public uint3 volumeSize;
+    }
+
     private struct VolumetricFogCompositePassData
     {
         public Handle<ComputeShader> shader;
         public Identifier<RGTexture> depthTexture;
         public Identifier<RGTexture> integratedFog;
         public Identifier<RGTexture> litColor;
+        public SkyContext skyContext;
+        public Identifier<RGBuffer> persistentViewStateBuffer;
+        public uint viewId;
         public uint2 renderSize;
         public uint volumeDepth;
         public float maxDistance;
         public float depthDistribution;
         public float2 uvScale;
         public float skyFogFactor;
+        public float extinction;
+        public float3 albedo;
+        public float heightFalloff;
+        public float baseHeight;
     }
 
-    private void AddVolumetricFogPasses(RenderGraph renderGraph, GPUViewContext viewContext, in RenderRequest request, GhostRenderPayload payload, Identifier<RGBuffer> persistentViewStateBuffer, uint frameIndex, uint2 renderSize)
+    private static float4 ResolveHeightFogParams(in VolumetricFogSettings fogSettings, float nearClipPlane, float farClipPlane)
+    {
+        var defaults = VolumetricFogSettings.Default;
+        if (!fogSettings.enabled.GetValueOrDefault(defaults.enabled!.Value))
+        {
+            return float4.zero;
+        }
+
+        var nearClip = math.max(nearClipPlane, 1e-4f);
+        var farClip = math.max(farClipPlane, nearClip + 0.01f);
+        var maxDistance = math.clamp(fogSettings.maxDistance.GetValueOrDefault(defaults.maxDistance!.Value), nearClip + 0.01f, farClip);
+        var extinction = math.max(fogSettings.extinction.GetValueOrDefault(defaults.extinction!.Value), 0.0f);
+        var heightFalloff = math.max(fogSettings.heightFalloff.GetValueOrDefault(defaults.heightFalloff!.Value), 0.0f);
+        var baseHeight = fogSettings.baseHeight.GetValueOrDefault(defaults.baseHeight!.Value);
+        return new float4(extinction, heightFalloff, baseHeight, maxDistance);
+    }
+
+    private void AddVolumetricFogPasses(RenderGraph renderGraph, GPUViewContext viewContext, in RenderRequest request, GhostRenderPayload payload, Identifier<RGBuffer> persistentViewStateBuffer,
+        Identifier<RGTexture> hzbTexture, uint hzbMipCount, uint2 hzbSize, uint frameIndex, uint2 renderSize)
     {
         if (renderSize.x == 0u || renderSize.y == 0u)
         {
@@ -105,15 +141,14 @@ internal partial class GhostRenderPipeline
         var volumeSize = new uint3(volumeWidth, volumeHeight, volumeDepth);
         var uvScale = new float2((float)renderSize.x / (volumeWidth * tileSize), (float)renderSize.y / (volumeHeight * tileSize));
 
-        var nearClip = math.max(request.view.nearClipPlane, 1e-4f);
-        var farClip = math.max(request.view.farClipPlane, nearClip + 0.01f);
-        var maxDistance = math.clamp(fogSettings.maxDistance.GetValueOrDefault(defaults.maxDistance!.Value), nearClip + 0.01f, farClip);
+        var fogParams = ResolveHeightFogParams(in fogSettings, request.view.nearClipPlane, request.view.farClipPlane);
+        var extinction = fogParams.x;
+        var heightFalloff = fogParams.y;
+        var baseHeight = fogParams.z;
+        var maxDistance = fogParams.w;
         var depthDistribution = math.clamp(fogSettings.depthDistribution.GetValueOrDefault(defaults.depthDistribution!.Value), 0.1f, 4.0f);
         var albedo = math.max(fogSettings.albedo.GetValueOrDefault(defaults.albedo!.Value), float3.zero);
-        var extinction = math.max(fogSettings.extinction.GetValueOrDefault(defaults.extinction!.Value), 0.0f);
         var anisotropy = math.clamp(fogSettings.anisotropy.GetValueOrDefault(defaults.anisotropy!.Value), -0.95f, 0.95f);
-        var baseHeight = fogSettings.baseHeight.GetValueOrDefault(defaults.baseHeight!.Value);
-        var heightFalloff = math.max(fogSettings.heightFalloff.GetValueOrDefault(defaults.heightFalloff!.Value), 0.0f);
         var ambientIntensity = math.max(fogSettings.ambientIntensity.GetValueOrDefault(defaults.ambientIntensity!.Value), 0.0f);
         var skyFogFactor = math.clamp(fogSettings.skyFogFactor.GetValueOrDefault(defaults.skyFogFactor!.Value), 0.0f, 1.0f);
         var temporalBlend = math.clamp(fogSettings.temporalBlend.GetValueOrDefault(defaults.temporalBlend!.Value), 0.0f, 0.98f);
@@ -195,6 +230,11 @@ internal partial class GhostRenderPipeline
                 builder.UseTexture(directionalTransmittanceDepthAtlas, AccessFlags.Read);
             }
 
+            if (hzbTexture.IsValid)
+            {
+                builder.UseTexture(hzbTexture, AccessFlags.Read);
+            }
+
             builder.SetPassData(new VolumetricFogLightInjectionPassData
             {
                 shader = _lightingPipelineResource.volumetricFogLightInjectionShader,
@@ -211,6 +251,9 @@ internal partial class GhostRenderPipeline
                 directionalTransmittanceAtlas = directionalTransmittanceAtlas,
                 directionalTransmittanceDepthAtlas = directionalTransmittanceDepthAtlas,
                 directionalShadowViewsBufferSrv = hasShadowMap ? shadowMap.directionalShadowViewsBufferSrv : RHIUtility.INVALID_BINDLESS_INDEX,
+                hzbTexture = hzbTexture,
+                hzbMipCount = hzbMipCount,
+                hzbSize = hzbSize,
                 viewId = request.viewId,
                 frameIndex = frameIndex,
                 historyValid = historyValid ? 1u : 0u,
@@ -267,6 +310,9 @@ internal partial class GhostRenderPipeline
                 var dirTransDepthAtlasSrv = passData.directionalTransmittanceDepthAtlas.IsValid
                     ? computeCtx.GetActualBindlessIndex(passData.directionalTransmittanceDepthAtlas, BindlessAccess.ShaderResource)
                     : RHIUtility.INVALID_BINDLESS_INDEX;
+                var hzbSrv = passData.hzbTexture.IsValid
+                    ? computeCtx.GetActualBindlessIndex(passData.hzbTexture, BindlessAccess.ShaderResource)
+                    : RHIUtility.INVALID_BINDLESS_INDEX;
 
                 var props = new LightingVolumetricFogLightInjectionShaderProperties
                 {
@@ -283,6 +329,9 @@ internal partial class GhostRenderPipeline
                     directionalTransmittanceAtlasSrv = dirTransAtlasSrv,
                     directionalTransmittanceDepthAtlasSrv = dirTransDepthAtlasSrv,
                     directionalShadowViewsBufferSrv = passData.directionalShadowViewsBufferSrv,
+                    hzbTextureSrv = hzbSrv,
+                    hzbMipCount = passData.hzbMipCount,
+                    hzbBaseSize = passData.hzbSize,
                     viewId = passData.viewId,
                     frameIndex = passData.frameIndex,
                     historyValid = passData.historyValid,
@@ -365,21 +414,65 @@ internal partial class GhostRenderPipeline
             });
         }
 
+        var finalIntegratedVolume = integratedVolume;
+        if (_lightingPipelineResource.volumetricFogFilterShader.IsValid)
+        {
+            var filteredDesc = RGTextureDesc.Absolute(volumeWidth, volumeHeight, TextureFormat.R16G16B16A16_Float, clearAtFirstUse: false, discardAtLastUse: true,
+                dimension: TextureDimension.Texture3D, mipLevels: 1, slice: (ushort)volumeDepth, usage: TextureUsage.UnorderedAccess | TextureUsage.ShaderResource);
+            var filteredVolume = renderGraph.CreateTexture(in filteredDesc, "VolumetricFogFiltered");
+
+            using (var builder = renderGraph.AddComputeRenderPass<VolumetricFogFilterPassData>("VolumetricFogFilter"))
+            {
+                builder.UseTexture(integratedVolume, AccessFlags.Read);
+                builder.UseTexture(filteredVolume, AccessFlags.Write);
+
+                builder.SetPassData(new VolumetricFogFilterPassData
+                {
+                    shader = _lightingPipelineResource.volumetricFogFilterShader,
+                    inputVolume = integratedVolume,
+                    outputVolume = filteredVolume,
+                    volumeSize = volumeSize
+                });
+
+                builder.SetRenderFunc<VolumetricFogFilterPassData>(static (ref readonly passData, computeCtx) =>
+                {
+                    var props = new LightingVolumetricFogFilterShaderProperties
+                    {
+                        inputVolumeSrv = computeCtx.GetActualBindlessIndex(passData.inputVolume, BindlessAccess.ShaderResource),
+                        outputVolumeUav = computeCtx.GetActualBindlessIndex(passData.outputVolume, BindlessAccess.UnorderedAccess),
+                        volumeWidth = passData.volumeSize.x,
+                        volumeHeight = passData.volumeSize.y,
+                        volumeDepth = passData.volumeSize.z
+                    };
+
+                    computeCtx.SetActiveCompute(passData.shader, 0);
+                    computeCtx.SetPassProperties(in props);
+                    computeCtx.DispatchCompute((passData.volumeSize.x + 7u) / 8u, (passData.volumeSize.y + 7u) / 8u, passData.volumeSize.z);
+                });
+            }
+
+            finalIntegratedVolume = filteredVolume;
+        }
+
         fogResource.AdvanceFrame();
 
         var fogPassData = new VolumetricFogPassData
         {
-            integratedVolume = integratedVolume,
+            integratedVolume = finalIntegratedVolume,
             volumeDepth = volumeDepth,
             maxDistance = maxDistance,
             depthDistribution = depthDistribution,
             uvScale = uvScale,
-            skyFogFactor = skyFogFactor
+            skyFogFactor = skyFogFactor,
+            albedo = albedo,
+            extinction = extinction,
+            heightFalloff = heightFalloff,
+            baseHeight = baseHeight
         };
         renderGraph.Blackboard.Add(ref fogPassData);
     }
 
-    private void AddVolumetricFogCompositePass(RenderGraph renderGraph, Identifier<RGTexture> litColor, Identifier<RGTexture> depthTexture, uint2 renderSize)
+    private void AddVolumetricFogCompositePass(RenderGraph renderGraph, in SkyContext skyContext, Identifier<RGBuffer> persistentViewStateBuffer, uint viewId, Identifier<RGTexture> litColor, Identifier<RGTexture> depthTexture, uint2 renderSize)
     {
         if (renderSize.x == 0u || renderSize.y == 0u || !_lightingPipelineResource.volumetricFogCompositeShader.IsValid)
         {
@@ -395,6 +488,14 @@ internal partial class GhostRenderPipeline
         using var builder = renderGraph.AddComputeRenderPass<VolumetricFogCompositePassData>("VolumetricFogComposite");
         builder.UseTexture(depthTexture, AccessFlags.Read);
         builder.UseTexture(fogData.integratedVolume, AccessFlags.Read);
+        if (skyContext.hasSky && skyContext.skyboxTexture.IsValid)
+        {
+            builder.UseTexture(skyContext.skyboxTexture, AccessFlags.Read);
+        }
+        if (persistentViewStateBuffer.IsValid)
+        {
+            builder.UseBuffer(persistentViewStateBuffer, AccessFlags.Read);
+        }
         builder.UseTexture(litColor, AccessFlags.ReadWrite);
 
         builder.SetPassData(new VolumetricFogCompositePassData
@@ -403,28 +504,52 @@ internal partial class GhostRenderPipeline
             depthTexture = depthTexture,
             integratedFog = fogData.integratedVolume,
             litColor = litColor,
+            skyContext = skyContext,
+            persistentViewStateBuffer = persistentViewStateBuffer,
+            viewId = viewId,
             renderSize = renderSize,
             volumeDepth = fogData.volumeDepth,
             maxDistance = fogData.maxDistance,
             depthDistribution = fogData.depthDistribution,
             uvScale = fogData.uvScale,
-            skyFogFactor = fogData.skyFogFactor
+            skyFogFactor = fogData.skyFogFactor,
+            extinction = fogData.extinction,
+            albedo = fogData.albedo,
+            heightFalloff = fogData.heightFalloff,
+            baseHeight = fogData.baseHeight
         });
 
         builder.SetRenderFunc<VolumetricFogCompositePassData>(static (ref readonly passData, computeCtx) =>
         {
+            var skyboxSrv = passData.skyContext.hasSky && passData.skyContext.skyboxTexture.IsValid
+                ? computeCtx.GetActualBindlessIndex(passData.skyContext.skyboxTexture, BindlessAccess.ShaderResource)
+                : RHIUtility.INVALID_BINDLESS_INDEX;
+            var viewStateSrv = passData.persistentViewStateBuffer.IsValid
+                ? computeCtx.GetActualBindlessIndex(passData.persistentViewStateBuffer, BindlessAccess.ShaderResource)
+                : RHIUtility.INVALID_BINDLESS_INDEX;
+
             var props = new LightingVolumetricFogCompositeShaderProperties
             {
                 depthTextureSrv = computeCtx.GetActualBindlessIndex(passData.depthTexture, BindlessAccess.ShaderResource),
                 integratedFogSrv = computeCtx.GetActualBindlessIndex(passData.integratedFog, BindlessAccess.ShaderResource),
                 litColorUav = computeCtx.GetActualBindlessIndex(passData.litColor, BindlessAccess.UnorderedAccess),
+                persistentViewStateBufferSrv = viewStateSrv,
+                skyboxTextureSrv = skyboxSrv,
+                skyboxMipCount = passData.skyContext.hasSky ? passData.skyContext.skyboxMipCount : 0u,
+                viewId = passData.viewId,
                 renderWidth = passData.renderSize.x,
                 renderHeight = passData.renderSize.y,
                 volumeDepth = passData.volumeDepth,
                 maxDistance = passData.maxDistance,
                 depthDistribution = passData.depthDistribution,
                 uvScale = passData.uvScale,
-                skyFogFactor = passData.skyFogFactor
+                skyFogFactor = passData.skyFogFactor,
+                extinction = passData.extinction,
+                albedo = passData.albedo,
+                heightFalloff = passData.heightFalloff,
+                baseHeight = passData.baseHeight,
+                skyboxRotationSinCos = passData.skyContext.skyRotationSinCos,
+                skyboxTintAndIntensity = passData.skyContext.skyTintAndIntensity
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);

@@ -1,0 +1,84 @@
+compute "Lighting/VolumetricFogFilter"
+{
+    properties
+    {
+        uint inputVolumeSrv;
+        uint outputVolumeUav;
+        uint volumeWidth;
+        uint volumeHeight;
+        uint volumeDepth;
+        uint _pad0;
+        uint _pad1;
+        uint _pad2;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+    }
+
+    hlsl
+    {
+        #define FILTER_GROUP_SIZE 8
+        #define FILTER_TILE_DIM (FILTER_GROUP_SIZE + 2)
+        #define FILTER_LDS_COUNT (FILTER_TILE_DIM * FILTER_TILE_DIM)
+
+        groupshared float4 s_fogCache[FILTER_LDS_COUNT];
+
+        float FogGaussianWeight(int dx, int dy)
+        {
+            float dist2 = float(dx * dx + dy * dy);
+            return exp(-dist2);
+        }
+
+        [numthreads(FILTER_GROUP_SIZE, FILTER_GROUP_SIZE, 1)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupThreadID, uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupIndex)
+        {
+            if (dispatchThreadId.z >= g_Properties.volumeDepth)
+            {
+                return;
+            }
+
+            Texture3D<float4> inVol = GET_TEXTURE3D(g_Properties.inputVolumeSrv);
+            int2 maxCoord = int2(int(max(g_Properties.volumeWidth, 1u)) - 1, int(max(g_Properties.volumeHeight, 1u)) - 1);
+            int2 tileOrigin = int2(groupId.xy * FILTER_GROUP_SIZE) - 1;
+
+            for (uint loadIdx = groupIndex; loadIdx < FILTER_LDS_COUNT; loadIdx += (FILTER_GROUP_SIZE * FILTER_GROUP_SIZE))
+            {
+                int lx = int(loadIdx % FILTER_TILE_DIM);
+                int ly = int(loadIdx / FILTER_TILE_DIM);
+                int2 coord = clamp(tileOrigin + int2(lx, ly), int2(0, 0), maxCoord);
+                s_fogCache[loadIdx] = inVol[uint3(uint2(coord), dispatchThreadId.z)];
+            }
+
+            GroupMemoryBarrierWithGroupSync();
+
+            if (dispatchThreadId.x >= g_Properties.volumeWidth || dispatchThreadId.y >= g_Properties.volumeHeight)
+            {
+                return;
+            }
+
+            int2 centerLds = int2(groupThreadId.xy) + 1;
+            float4 accum = 0.0f;
+            float weightSum = 0.0f;
+
+            [unroll]
+            for (int dy = -1; dy <= 1; ++dy)
+            {
+                [unroll]
+                for (int dx = -1; dx <= 1; ++dx)
+                {
+                    int2 tap = centerLds + int2(dx, dy);
+                    float w = FogGaussianWeight(dx, dy);
+                    accum += s_fogCache[tap.y * FILTER_TILE_DIM + tap.x] * w;
+                    weightSum += w;
+                }
+            }
+
+            RWTexture3D<float4> outVol = GET_TEXTURE3D(g_Properties.outputVolumeUav);
+            outVol[dispatchThreadId] = accum / max(weightSum, 1e-5f);
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}
