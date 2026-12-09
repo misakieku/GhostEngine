@@ -133,6 +133,34 @@ When two consecutive passes write to the same UAV buffer or texture without chan
 - The compiler sets `flags |= BarrierFlags.Force`.
 - D3D12 emits a pipeline barrier (`SyncBefore = ComputeShading, SyncAfter = ComputeShading, AccessBefore = UnorderedAccess, AccessAfter = UnorderedAccess`) ensuring back-to-back shader writes serialize correctly without data hazard races.
 
+### 3.4 Cross-Frame Transient Aliasing &amp; Topology Switch Barriers
+
+In Direct3D 12, consecutive frames submitted to the same queue do **not** implicitly drain the GPU pipeline between command lists. The trailing passes of Frame $N$ (e.g., volumetric fog filtering or post-processing) can execute concurrently on the GPU with the leading passes of Frame $N+1$ (e.g., meshlet culling or visibility buffer clear).
+
+Because intra-frame dependency checks (`TryGetMostRecentAliasingPredecessor`) only look backward within the current frame, early-frame transient resources in Frame $N+1$ start with `SyncBefore = None` and `AccessBefore = NoAccess`. Without explicit frame-boundary synchronization, Frame $N+1$ can overwrite or read shared placed-heap bytes while Frame $N$ is still in flight.
+
+To close this cross-frame hazard without inserting heavy queue-level GPU fence waits:
+
+1. **Frame-End Transient Deactivation (`EmitClosingBarriers`)**:
+   - **All live placed textures** (`!isImported && !isExtracted && state.isValid && !aliasingFlushed[i]`, whether aliased or unaliased) transition to `LayoutAfter = BarrierLayout.Undefined`, `AccessAfter = BarrierAccess.NoAccess`, and `SyncAfter = BarrierSync.All` (`Force = true`). This flushes texture metadata/caches and drains in-flight readers before Frame $N+1$ issues `DISCARD`.
+   - **Final live aliased placed buffers** (`aliasedLogicalResources.Count > 1` and `IsFinalAliasedResource` is true) emit a closing buffer barrier (`SyncAfter = All, AccessAfter = NoAccess`) to drain late-frame writes/reads. Superseded earlier aliased resources are skipped so dead textures/buffers are never transitioned alongside the live owner of that heap region.
+2. **Cache-Miss Heap Reuse Prologue (`GlobalBarrier`)**:
+   - When a graph compilation cache miss occurs and reuses the existing transient heap without reallocation (`!graph.cacheHit && graph.reusedResourceHeap`), a previously *unaliased* (`Count == 1`) transient buffer from Frame $N$ may be placed at an offset assigned to a different resource in Frame $N+1$.
+   - `RenderGraphExecutor` emits a single prologue `GlobalBarrier` before the first pass:
+     ```csharp
+     new BarrierDesc
+     {
+         Type = BarrierType.Global,
+         SyncBefore = BarrierSync.All,
+         SyncAfter = BarrierSync.All,
+         AccessBefore = BarrierAccess.UnorderedAccess
+                      | BarrierAccess.CopyDest
+                      | BarrierAccess.RaytracingAccelerationStructureWrite,
+         AccessAfter = BarrierAccess.NoAccess
+     }
+     ```
+   - **Invariant**: Layout-coupled access bits (`RenderTarget`, `DepthStencilWrite`) must **never** be included in a `GlobalBarrier` (D3D12 Enhanced Barriers prohibits layout transitions in global barriers); placed textures are already deactivated via per-texture closing barriers.
+
 ---
 
 ## 4. Cross-Queue Synchronization &amp; Queue Handoffs (Async Compute)
@@ -310,6 +338,19 @@ This section documents real-world bugs encountered and resolved during engine de
 - **Cause**: `RenderEngine` unconditionally submitted `preludeCmd` every frame even when no streaming uploads or prelude draws occurred (`CommandCount == 0`), or submitted standalone `epilogueCmd` buffers containing only present transitions.
 - **Solution**: Guard submission with `if (cmd.State.CommandCount > 0)` and let the Render Graph's internal closing barrier handle the present transition at the tail of the existing graphics submission.
 
+### Failure 5: Cross-Frame Transient Aliasing Race &amp; Misleading Aftermath Page Faults
+
+- **Symptom**:
+  - Under high frame rates (VSync off, Debug Layer off), Nsight Aftermath reported an intermittent GPU MMU page fault (`Failed to translate the virtual address` / `Read of a destroyed unnamed resource`) when graph topology changed rapidly during meshlet streaming, alongside single-frame floating/corrupted meshlets.
+  - Enabling VSync or the D3D12 Debug Layer masked the issue by slowing CPU/GPU frame pacing, and single-frame barrier dumps showed zero validation errors.
+- **Cause**:
+  1. Late-frame transient resources (such as 3D volumetric fog textures) shared placed-heap offsets with early-frame geometry/visibility buffers in Frame $N+1$. Because `EmitClosingBarriers` previously only transitioned `imported` and `extracted` resources, Frame $N$'s tail overlapped Frame $N+1$'s head on the same physical heap bytes.
+  2. When a cache miss reused `_resourceHeap` (`reallocateHeap == false`), changing graph topologies reassigned offsets of previously unaliased transient buffers across consecutive frames without an intervening flush.
+  3. *(Secondary pitfall during fix)* Including `RenderTarget` or `DepthStencilWrite` in the cache-miss prologue `GlobalBarrier` triggered `D3D12 ERROR #1331: INCOMPATIBLE_BARRIER_VALUES`, because layout-coupled access flags require per-texture barriers rather than a global barrier.
+- **Solution**:
+  - Updated `EmitClosingBarriers` to deactivate all live placed textures (`LayoutAfter = Undefined, AccessAfter = NoAccess, SyncAfter = All`) and flush the final live owner of every aliased placed buffer group at frame end.
+  - Added a prologue buffer-domain `GlobalBarrier` (`UnorderedAccess | CopyDest | RaytracingAccelerationStructureWrite` $\rightarrow$ `NoAccess`) in `RenderGraphExecutor` strictly when `!cacheHit && reusedResourceHeap`.
+
 ---
 
 ## 8. Summary Best Practices Checklist
@@ -319,4 +360,5 @@ This section documents real-world bugs encountered and resolved during engine de
 3. **Always Discard Ephemeral Resources on First Use**: Ensure transient resources emit `BarrierLayout.Undefined` with `BarrierFlags.Discard` on their first pass.
 4. **Never Discard Imported or Extracted Textures**: Ensure `InferLoadStoreOps` selects `AttachmentStoreOp.Store` (`PRESERVE`) for any resource whose lifetime extends beyond the graph.
 5. **No Empty Command List Submissions**: Check `CommandCount > 0` before submitting standalone prelude or utility command buffers to the GPU scheduler.
+6. **Drain Transient Placed Resources Across Frame Boundaries**: Deactivate all live placed textures (`LayoutAfter = Undefined`) and flush final aliased buffers in `EmitClosingBarriers` at frame end, and emit a buffer-only prologue `GlobalBarrier` (never with `RenderTarget` or `DepthStencilWrite`) whenever a cache miss reuses the existing transient heap.
 

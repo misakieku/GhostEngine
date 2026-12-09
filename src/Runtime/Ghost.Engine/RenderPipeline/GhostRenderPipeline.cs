@@ -179,7 +179,6 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         _assetManager.MeshletStreamingManager.ConsumeUploadedMeshes(_streamedMeshesScratch);
         if (_streamedMeshesScratch.Count > 0)
         {
-            // FIXME: There sometimes when meshlet stream in, there may be some meshlets been rendered in some places they should not be for a frame?
             _punctualShadowCache.OnMeshesStreamed(ctx.ResourceManager, CollectionsMarshal.AsSpan(_streamedMeshesScratch));
         }
 

@@ -532,8 +532,6 @@ internal sealed class RenderGraphResourceRegistry : IDisposable
     {
         var reallocateHeap = plan.totalHeapSize > _lastHeapSize;
         reusedResourceHeap = !reallocateHeap && _resourceHeap.IsValid && plan.totalHeapSize > 0;
-        // FIXME: Why set reallocateHeap to true will cause a access destroyed resources bug if fps is very high?
-        // var reallocateHeap = true;
         if (_allocatedBackingResources.Count > 0 || _resourceHeap.IsValid)
         {
             for (var i = 0; i < _allocatedBackingResources.Count; i++)
