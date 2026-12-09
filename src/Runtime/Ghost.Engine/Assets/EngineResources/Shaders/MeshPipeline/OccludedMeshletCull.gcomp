@@ -60,7 +60,7 @@ compute "Internal/OccludedMeshletCull"
                 uint surfaceType = UnpackMaterialSurfaceType(packedMaterial);
                 cullBin = (surfaceType == MATERIAL_SURFACE_ALPHA_CLIP) ? (64u + variantIndex) : 0u;
 
-                if (surfaceType != MATERIAL_SURFACE_TRANSPARENT)
+                if (surfaceType < MATERIAL_SURFACE_TRANSPARENT)
                 {
                     float4x4 localToRWS = ApplyCameraTranslationToMatrix(instance.localToWorld);
                     BBoxFrustumResult cullResult = BBoxIntersectFrustum<false>(meshlet.boundingBoxMin, meshlet.boundingBoxMax, localToRWS);

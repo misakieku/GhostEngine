@@ -96,4 +96,14 @@ internal partial class GhostRenderPipeline
         public uint transAtlasResolution;
         public uint directionalTransmittanceDepthUav;
     }
+
+    [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl")]
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TransparentDepthPostpassShaderProperties
+    {
+        public uint visibleMeshletsBufferIndex;
+        public uint binOffsetsBufferIndex;
+        public uint binIndex;
+        public uint _pad0;
+    }
 }

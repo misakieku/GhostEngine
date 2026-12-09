@@ -385,6 +385,7 @@ internal unsafe partial class GhostRenderPipeline
                 occludedCountOffset = occludedCountOffset,
                 cullArgsOffset = cullArgsOffset,
                 swArgsOffset = swArgsOffset,
+                isTransparent = passData.cullPassIndex == 2u ? 1u : 0u,
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);
@@ -717,6 +718,7 @@ internal unsafe partial class GhostRenderPipeline
             binOffsetsBuffer = binOffsets,
             indirectArgsBuffer = indirectArgs,
             counterBuffer = counterBuffer,
+            depthPostpassBinOffset = GetMaxCullVariants() >> 1,
             isValid = true,
         };
         rg.Blackboard.Add(ref data);

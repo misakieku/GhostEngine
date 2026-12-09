@@ -6,6 +6,7 @@ shader "Hidden/Blit"
         SamplerState sampler_mainTex;
         bool linearToSRGB;
         float ditherScale;
+        uint frameIndex;
     }
 
     pass "Forward"
@@ -63,7 +64,7 @@ shader "Hidden/Blit"
 
                 if (g_Properties.ditherScale > 0.0f)
                 {
-                    float dither = (InterleavedGradientNoise(input.position.xy, 0) - 0.5f) * g_Properties.ditherScale;
+                    float dither = (InterleavedGradientNoise(input.position.xy, int(g_Properties.frameIndex & 63u)) - 0.5f) * g_Properties.ditherScale;
                     color.rgb = saturate(color.rgb + dither);
                 }
 

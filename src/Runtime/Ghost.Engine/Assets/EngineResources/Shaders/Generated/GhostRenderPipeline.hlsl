@@ -191,6 +191,14 @@ struct TransparentShadowShaderProperties
     uint directionalTransmittanceDepthUav;
 };
 
+struct TransparentDepthPostpassShaderProperties
+{
+    uint visibleMeshletsBufferIndex;
+    uint binOffsetsBufferIndex;
+    uint binIndex;
+    uint _pad0;
+};
+
 
 struct TransparentPickingShaderProperties
 {

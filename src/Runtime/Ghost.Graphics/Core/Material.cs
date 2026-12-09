@@ -32,7 +32,8 @@ public struct Material : IResourceReleasable
     public readonly uint PropertySize => _propertySize;
     public readonly MaterialSurfaceType SurfaceType => _surfaceType;
     public readonly bool HasAlphaClip => _surfaceType == MaterialSurfaceType.AlphaClip;
-    public readonly bool IsTransparent => _surfaceType == MaterialSurfaceType.Transparent;
+    public readonly bool IsTransparent => _surfaceType >= MaterialSurfaceType.Transparent;
+    public readonly bool IsTransparentDepth => _surfaceType == MaterialSurfaceType.TransparentDepth;
     public readonly bool ChromaticTransmittance => _chromaticTransmittance;
     public readonly bool IsCreated => _propertySize != 0 && _cpuData.IsCreated;
 
@@ -180,6 +181,7 @@ public struct Material : IResourceReleasable
         {
             (uint)MaterialSurfaceType.AlphaClip => MaterialSurfaceType.AlphaClip,
             (uint)MaterialSurfaceType.Transparent => MaterialSurfaceType.Transparent,
+            (uint)MaterialSurfaceType.TransparentDepth => MaterialSurfaceType.TransparentDepth,
             _ => MaterialSurfaceType.Opaque,
         };
 

@@ -1,0 +1,152 @@
+compute "PostProcess/MotionBlurGather"
+{
+    properties
+    {
+        Texture2D colorSrc;
+        Texture2D depthSrc;
+        Texture2D motionVectorSrc;
+        Texture2D neighborMaxSrc;
+        Texture2D stbnTexture;
+        Texture2D dst;
+
+        float intensity;
+        float maxVelocityPixels;
+        uint sampleCount;
+        uint frameIndex;
+        uint2 renderSize;
+        uint2 tileCount;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Utilities/Random.hlsl";
+    }
+
+    hlsl
+    {
+        #define GROUP_SIZE 8
+        #define TILE_SIZE 16u
+
+        float LinearizeReversedZ(float depth)
+        {
+            float n = g_ViewData.nearClip;
+            float f = g_ViewData.farClip;
+            return (n * f) / max((f - n) * depth + n, 1e-6f);
+        }
+
+        float2 ComputeSkyMotionVector(float2 uv)
+        {
+            float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
+            float4 dirRWS = mul(g_ViewData.invViewProjectionMatrix, float4(ndc, 0.0001f, 1.0f));
+            float4 prevClip = mul(g_ViewData.preVPMatrix, float4(dirRWS.xyz, 0.0f));
+            float prevInvW = (abs(prevClip.w) > 1e-7f) ? rcp(prevClip.w) : 0.0f;
+            float2 prevUV = float2(prevClip.x * prevInvW * 0.5f + 0.5f, 1.0f - (prevClip.y * prevInvW * 0.5f + 0.5f));
+            return uv - prevUV;
+        }
+
+        float2 ClampVelocityPx(float2 mv, float2 renderSizeF)
+        {
+            float2 v = mv * renderSizeF * g_Properties.intensity;
+            float speed = length(v);
+            if (speed > g_Properties.maxVelocityPixels && speed > 1e-5f)
+            {
+                v *= (g_Properties.maxVelocityPixels / speed);
+            }
+            return v;
+        }
+
+        float SoftDepthCompare(float zA, float zB)
+        {
+            return saturate(1.0f - (zA - zB) / max(min(zA, zB) * 0.1f, 0.05f));
+        }
+
+        float ConeWeight(float distPx, float velLenPx)
+        {
+            return saturate(1.0f - distPx / max(velLenPx, 1e-4f));
+        }
+
+        float CylinderWeight(float distPx, float velLenPx)
+        {
+            return 1.0f - smoothstep(0.95f * velLenPx, 1.05f * velLenPx, distPx);
+        }
+
+        [numthreads(GROUP_SIZE, GROUP_SIZE, 1)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint2 px = dispatchThreadId.xy;
+            if (px.x >= g_Properties.renderSize.x || px.y >= g_Properties.renderSize.y)
+            {
+                return;
+            }
+
+            Texture2D<float4> colorTex = GET_TEXTURE2D(g_Properties.colorSrc);
+            Texture2D<float> depthTex = GET_TEXTURE2D(g_Properties.depthSrc);
+            Texture2D<float2> mvTex = GET_TEXTURE2D(g_Properties.motionVectorSrc);
+            Texture2D<float2> neighborTex = GET_TEXTURE2D(g_Properties.neighborMaxSrc);
+            RWTexture2D<float4> dst = GET_TEXTURE2D(g_Properties.dst);
+
+            float3 centerColor = colorTex[px].rgb;
+            uint2 tile = min(px / TILE_SIZE, g_Properties.tileCount - 1u);
+            float2 neighborVel = neighborTex[tile];
+            float neighborSpeed = length(neighborVel);
+
+            if (neighborSpeed < 0.5f)
+            {
+                dst[px] = float4(centerColor, 1.0f);
+                return;
+            }
+
+            float2 renderSizeF = float2(g_Properties.renderSize);
+            float2 invRenderSize = rcp(renderSizeF);
+            float2 uv = (float2(px) + 0.5f) * invRenderSize;
+
+            float centerDepthRaw = depthTex[px];
+            float centerZ = (centerDepthRaw > 0.0f) ? LinearizeReversedZ(centerDepthRaw) : g_ViewData.farClip;
+            float2 centerMV = (centerDepthRaw > 0.0f) ? mvTex[px] : ComputeSkyMotionVector(uv);
+            float2 centerVel = ClampVelocityPx(centerMV, renderSizeF);
+            float centerSpeed = length(centerVel);
+
+            float jitter = SampleStbn1D(g_Properties.stbnTexture, px, g_Properties.frameIndex) - 0.5f;
+
+            uint count = clamp(g_Properties.sampleCount, 3u, 31u);
+            float totalWeight = 1.0f / max(centerSpeed, 0.5f);
+            float3 accum = centerColor * totalWeight;
+
+            for (uint i = 0u; i < count; i++)
+            {
+                if (i == count / 2u)
+                {
+                    continue;
+                }
+
+                float t = (float(i) + 0.5f + jitter) / float(count) - 0.5f;
+                float2 velDir = ((i & 1u) != 0u && centerSpeed >= 0.5f) ? centerVel : neighborVel;
+                float2 sampleOffsetPx = velDir * t;
+                float distPx = length(sampleOffsetPx);
+                float2 sampleUV = clamp(uv + sampleOffsetPx * invRenderSize, 0.0f, 1.0f);
+
+                float3 sampleColor = SampleTexture2DLevel<float3>(g_Properties.colorSrc, LINEAR_CLAMP_SAMPLER, sampleUV, 0.0f);
+                float sampleDepthRaw = SampleTexture2DLevel<float>(g_Properties.depthSrc, POINT_CLAMP_SAMPLER, sampleUV, 0.0f);
+                float sampleZ = (sampleDepthRaw > 0.0f) ? LinearizeReversedZ(sampleDepthRaw) : g_ViewData.farClip;
+                float2 sampleMV = (sampleDepthRaw > 0.0f)
+                    ? SampleTexture2DLevel<float2>(g_Properties.motionVectorSrc, POINT_CLAMP_SAMPLER, sampleUV, 0.0f)
+                    : ComputeSkyMotionVector(sampleUV);
+                float sampleSpeed = length(ClampVelocityPx(sampleMV, renderSizeF));
+
+                float f = SoftDepthCompare(centerZ, sampleZ);
+                float b = SoftDepthCompare(sampleZ, centerZ);
+                float weight = f * ConeWeight(distPx, sampleSpeed)
+                             + b * ConeWeight(distPx, centerSpeed)
+                             + CylinderWeight(distPx, sampleSpeed) * CylinderWeight(distPx, centerSpeed) * 2.0f;
+
+                accum += sampleColor * weight;
+                totalWeight += weight;
+            }
+
+            dst[px] = float4(max(accum / max(totalWeight, 1e-5f), 0.0f), 1.0f);
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

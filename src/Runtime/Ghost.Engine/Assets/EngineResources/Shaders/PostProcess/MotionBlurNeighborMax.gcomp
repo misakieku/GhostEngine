@@ -1,0 +1,58 @@
+compute "PostProcess/MotionBlurNeighborMax"
+{
+    properties
+    {
+        Texture2D tileMaxSrc;
+        Texture2D neighborMaxDst;
+
+        uint2 tileCount;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+    }
+
+    hlsl
+    {
+        #define GROUP_SIZE 8
+
+        [numthreads(GROUP_SIZE, GROUP_SIZE, 1)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint2 tile = dispatchThreadId.xy;
+            if (tile.x >= g_Properties.tileCount.x || tile.y >= g_Properties.tileCount.y)
+            {
+                return;
+            }
+
+            Texture2D<float2> tileMaxTex = GET_TEXTURE2D(g_Properties.tileMaxSrc);
+            RWTexture2D<float2> neighborMaxDst = GET_TEXTURE2D(g_Properties.neighborMaxDst);
+
+            int2 maxTile = int2(g_Properties.tileCount) - 1;
+            float2 bestVel = float2(0.0f, 0.0f);
+            float bestLenSq = -1.0f;
+
+            [unroll]
+            for (int dy = -1; dy <= 1; dy++)
+            {
+                [unroll]
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    int2 tc = clamp(int2(tile) + int2(dx, dy), int2(0, 0), maxTile);
+                    float2 v = tileMaxTex[tc];
+                    float lenSq = dot(v, v);
+                    if (lenSq > bestLenSq)
+                    {
+                        bestLenSq = lenSq;
+                        bestVel = v;
+                    }
+                }
+            }
+
+            neighborMaxDst[tile] = bestVel;
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

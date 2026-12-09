@@ -1,0 +1,202 @@
+compute "PostProcess/TaaResolve"
+{
+    properties
+    {
+        Texture2D colorSrc;
+        Texture2D depthSrc;
+        Texture2D motionVectorSrc;
+        Texture2D historySrc;
+        Texture2D dst;
+
+        uint persistentViewStateBufferSrv;
+        uint viewId;
+        uint historyValid;
+        float baseBlendFactor;
+        float historyClampGamma;
+        uint2 renderSize;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Utilities/Color.hlsl";
+        "EngineResources/Shaders/PostProcess/ExposureCommon.hlsl";
+    }
+
+    hlsl
+    {
+        #define GROUP_SIZE 8
+
+        float3 RGBToYCoCg(float3 rgb)
+        {
+            float y  = dot(rgb, float3( 0.25f, 0.50f,  0.25f));
+            float co = dot(rgb, float3( 0.50f, 0.00f, -0.50f));
+            float cg = dot(rgb, float3(-0.25f, 0.50f, -0.25f));
+            return float3(y, co, cg);
+        }
+
+        float3 YCoCgToRGB(float3 ycocg)
+        {
+            float tmp = ycocg.x - ycocg.z;
+            float r = tmp + ycocg.y;
+            float g = ycocg.x + ycocg.z;
+            float b = tmp - ycocg.y;
+            return max(float3(r, g, b), 0.0f);
+        }
+
+        float LuminanceRec709(float3 c)
+        {
+            return dot(c, float3(0.2126f, 0.7152f, 0.0722f));
+        }
+
+        float3 TonemapKaris(float3 c)
+        {
+            return c * rcp(1.0f + LuminanceRec709(max(c, 0.0f)));
+        }
+
+        float3 UntonemapKaris(float3 c)
+        {
+            return c * rcp(max(1.0f - LuminanceRec709(max(c, 0.0f)), 1e-4f));
+        }
+
+        float2 ComputeSkyMotionVector(float2 uv)
+        {
+            float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
+            float4 dirRWS = mul(g_ViewData.invViewProjectionMatrix, float4(ndc, 0.0001f, 1.0f));
+            float4 prevClip = mul(g_ViewData.preVPMatrix, float4(dirRWS.xyz, 0.0f));
+            float prevInvW = (abs(prevClip.w) > 1e-7f) ? rcp(prevClip.w) : 0.0f;
+            float2 prevUV = float2(prevClip.x * prevInvW * 0.5f + 0.5f, 1.0f - (prevClip.y * prevInvW * 0.5f + 0.5f));
+            return uv - prevUV;
+        }
+
+        float3 SampleHistoryCatmullRom(TEXTURE2D texId, float2 uv, float2 texSize, float2 invTexSize)
+        {
+            float2 samplePos = uv * texSize;
+            float2 texPos1 = floor(samplePos - 0.5f) + 0.5f;
+            float2 f = samplePos - texPos1;
+
+            float2 w0 = f * (-0.5f + f * (1.0f - 0.5f * f));
+            float2 w1 = 1.0f + f * f * (-2.5f + 1.5f * f);
+            float2 w2 = f * (0.5f + f * (2.0f - 1.5f * f));
+            float2 w3 = f * f * (-0.5f + 0.5f * f);
+
+            float2 w12 = w1 + w2;
+            float2 offset12 = w2 / max(w12, 1e-6f);
+
+            float2 tc0  = (texPos1 - 1.0f) * invTexSize;
+            float2 tc3  = (texPos1 + 2.0f) * invTexSize;
+            float2 tc12 = (texPos1 + offset12) * invTexSize;
+
+            float3 result = 0.0f;
+            result += SampleTexture2DLevel<float3>(texId, LINEAR_CLAMP_SAMPLER, float2(tc12.x, tc0.y),  0.0f) * (w12.x * w0.y);
+            result += SampleTexture2DLevel<float3>(texId, LINEAR_CLAMP_SAMPLER, float2(tc0.x,  tc12.y), 0.0f) * (w0.x  * w12.y);
+            result += SampleTexture2DLevel<float3>(texId, LINEAR_CLAMP_SAMPLER, float2(tc12.x, tc12.y), 0.0f) * (w12.x * w12.y);
+            result += SampleTexture2DLevel<float3>(texId, LINEAR_CLAMP_SAMPLER, float2(tc3.x,  tc12.y), 0.0f) * (w3.x  * w12.y);
+            result += SampleTexture2DLevel<float3>(texId, LINEAR_CLAMP_SAMPLER, float2(tc12.x, tc3.y),  0.0f) * (w12.x * w3.y);
+            return max(result, 0.0f);
+        }
+
+        float3 ClipToAABB(float3 aabbMin, float3 aabbMax, float3 center, float3 history)
+        {
+            float3 rayDir = history - center;
+            float3 invDir = rcp(abs(rayDir) + 1e-6f);
+            float3 tMin = (aabbMin - center) * invDir;
+            float3 tMax = (aabbMax - center) * invDir;
+            float3 tEnter = min(tMin, tMax);
+            float maxT = max(tEnter.x, max(tEnter.y, tEnter.z));
+            float clampT = saturate(maxT);
+            return lerp(center, history, clampT);
+        }
+
+        [numthreads(GROUP_SIZE, GROUP_SIZE, 1)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint2 px = dispatchThreadId.xy;
+            if (px.x >= g_Properties.renderSize.x || px.y >= g_Properties.renderSize.y)
+            {
+                return;
+            }
+
+            Texture2D<float4> colorTex = GET_TEXTURE2D(g_Properties.colorSrc);
+            Texture2D<float> depthTex = GET_TEXTURE2D(g_Properties.depthSrc);
+            Texture2D<float2> mvTex = GET_TEXTURE2D(g_Properties.motionVectorSrc);
+            RWTexture2D<float4> dst = GET_TEXTURE2D(g_Properties.dst);
+
+            float4 exposureState = LoadViewExposureState(g_Properties.persistentViewStateBufferSrv, g_Properties.viewId);
+            float exposureRatio = exposureState.x / max(exposureState.y, 1e-6f);
+            float histExposureAlign = exposureState.y / max(exposureState.z, 1e-6f);
+
+            int2 maxCoord = int2(g_Properties.renderSize) - 1;
+            float3 m1 = 0.0f;
+            float3 m2 = 0.0f;
+            float3 centerColor = 0.0f;
+            float maxDepth = -1.0f;
+            int2 closestCoord = int2(px);
+
+            [unroll]
+            for (int dy = -1; dy <= 1; dy++)
+            {
+                [unroll]
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    int2 sc = clamp(int2(px) + int2(dx, dy), int2(0, 0), maxCoord);
+                    float3 c = max(colorTex[sc].rgb, 0.0f);
+                    if (dx == 0 && dy == 0)
+                    {
+                        centerColor = c;
+                    }
+
+                    float d = depthTex[sc];
+                    if (d > maxDepth)
+                    {
+                        maxDepth = d;
+                        closestCoord = sc;
+                    }
+
+                    float3 cYCoCg = RGBToYCoCg(TonemapKaris(c * exposureRatio));
+                    m1 += cYCoCg;
+                    m2 += cYCoCg * cYCoCg;
+                }
+            }
+
+            if (g_Properties.historyValid == 0u)
+            {
+                dst[px] = float4(centerColor, 1.0f);
+                return;
+            }
+
+            float2 texSize = float2(g_Properties.renderSize);
+            float2 invTexSize = rcp(texSize);
+            float2 uv = (float2(px) + 0.5f) * invTexSize;
+            float2 velocity = (maxDepth > 0.0f) ? mvTex[closestCoord] : ComputeSkyMotionVector(uv);
+            float2 prevUV = uv - velocity;
+
+            if (any(prevUV < 0.0f) || any(prevUV > 1.0f))
+            {
+                dst[px] = float4(centerColor, 1.0f);
+                return;
+            }
+
+            float3 mean = m1 * (1.0f / 9.0f);
+            float3 stdDev = sqrt(max(m2 * (1.0f / 9.0f) - mean * mean, 0.0f));
+            float gamma = g_Properties.historyClampGamma;
+            float3 boxMin = mean - gamma * stdDev;
+            float3 boxMax = mean + gamma * stdDev;
+
+            float3 historyLinear = SampleHistoryCatmullRom(g_Properties.historySrc, prevUV, texSize, invTexSize) * histExposureAlign;
+            float3 historyYCoCg = RGBToYCoCg(TonemapKaris(historyLinear * exposureRatio));
+            float3 centerYCoCg = RGBToYCoCg(TonemapKaris(centerColor * exposureRatio));
+
+            historyYCoCg = clamp(historyYCoCg, boxMin, boxMax);
+
+            float speedPx = length(velocity * texSize);
+            float blend = saturate(g_Properties.baseBlendFactor + saturate(speedPx * 0.05f) * 0.25f);
+
+            float3 resolvedTonemapped = YCoCgToRGB(lerp(historyYCoCg, centerYCoCg, blend));
+            float3 resolvedHDR = UntonemapKaris(resolvedTonemapped) / max(exposureRatio, 1e-6f);
+            dst[px] = float4(max(resolvedHDR, 0.0f), 1.0f);
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

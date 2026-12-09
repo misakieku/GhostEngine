@@ -13,6 +13,7 @@ using Ghost.Entities;
 using Ghost.Graphics.Core;
 using Ghost.Graphics.D3D12;
 using Ghost.Graphics.RHI;
+using Ghost.Graphics.Services;
 using Misaki.HighPerformance.Jobs;
 using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.Mathematics;
@@ -30,6 +31,9 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
     private Entity _globalVolumeEntity;
     private ExposureMode _exposureMode = ExposureMode.AutomaticHistogram;
     private bool _enableColoredShadows = true;
+    private bool _enableFullPostProcess = false;
+    private Handle<Material> _dragonMaterialHandle;
+    private ResourceManager _resourceManager = null!;
 
     private readonly GhostRenderPipelineSettings _renderPipelineSettings = new GhostRenderPipelineSettings
     {
@@ -107,6 +111,7 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
         //Logger.LogFilePath = "C:\\Users\\Misaki\\Downloads\\TestGame.log";
 
         _world = World.Create(engine.JobScheduler, entityCapacity);
+        _resourceManager = engine.RenderEngine.ResourceManager;
 
         using var scope = AllocationManager.CreateStackScope();
         _world.EntityManager.CreateEntity(
@@ -137,36 +142,37 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
 
         PrefabUtility.Instantiate(_world, _floorPrefab, new float3(0.0f, -3.0f, 0.0f), quaternion.identity, new float3(20.0f, 0.25f, 20.0f));
 
-        var mat = engine.AssetManager.ResolveAsset("Meshes/dragon#Materials/Material_0");
+        //var mat = engine.AssetManager.ResolveAsset("Meshes/dragon#Materials/Material_0");
 
-        Task.Run(async () =>
-        {
-            while (!mat.IsLoadingComplete)
-            {
-                await Task.Delay(10);
-            }
+        //Task.Run(async () =>
+        //{
+        //    while (!mat.IsLoadingComplete)
+        //    {
+        //        await Task.Delay(10);
+        //    }
 
-            if (mat.State != AssetState.Ready)
-            {
-                return;
-            }
+        //    if (mat.State != AssetState.Ready)
+        //    {
+        //        return;
+        //    }
 
-            var matHandle = default(Handle<Material>);
-            mat.ReadAssetData(ref matHandle);
+        //    var matHandle = default(Handle<Material>);
+        //    mat.ReadAssetData(ref matHandle);
+        //    _dragonMaterialHandle = matHandle;
 
-            engine.RenderEngine.ResourceManager.SetMaterialProperty(matHandle, new GhostStandardLitShaderProperties
-            {
-                baseColor = float3.one, // new float3(0.95f, 0.2f, 0.2f),
-                roughness = 0.08f,
-                metallic = 0.0f,
-                opacity = 0.75f,
-                surfaceType = (uint)MaterialSurfaceType.Transparent,
-                chromaticTransmittance = 1u,
-                transmittanceColor = new float3(0.92f, 0.12f, 0.12f),
-            });
+        //    engine.RenderEngine.ResourceManager.SetMaterialProperty(matHandle, new GhostStandardLitShaderProperties
+        //    {
+        //        baseColor = float3.one, // new float3(0.95f, 0.2f, 0.2f),
+        //        roughness = 0.08f,
+        //        metallic = 0.0f,
+        //        opacity = 0.75f,
+        //        surfaceType = (uint)MaterialSurfaceType.Transparent,
+        //        chromaticTransmittance = 1u,
+        //        transmittanceColor = new float3(0.92f, 0.12f, 0.12f),
+        //    });
 
-            mat.Release();
-        });
+        //    mat.Release();
+        //});
 
         for (var i = 0; i < entityCapacity; i++)
         {
@@ -247,7 +253,7 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
         });
         volumeData.Set(new HDRISettings
         {
-            intensity = 500.0f,
+            intensity = 2500.0f,
             tint = new float3(1.0f, 1.0f, 1.0f),
             texture = skyboxHandle,
         });
@@ -271,6 +277,7 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
         volumeData.Set(new VolumetricFogSettings
         {
             enabled = true,
+            extinction = 0.05f,
         });
 
         _globalVolumeEntity = _world.EntityManager.CreateEntity(
@@ -334,6 +341,57 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
                     enableColoredShadows = _enableColoredShadows,
                 });
                 Logger.Info($"[TestGame] Toggled EnableColoredShadows: {_enableColoredShadows}");
+            }
+            else if (e.key.key == SDL_Keycode.SDLK_F5)
+            {
+                _enableFullPostProcess = !_enableFullPostProcess;
+                ref var volData = ref _world.EntityManager.GetComponent<RenderVolumeDataContainer>(_globalVolumeEntity);
+
+                var dof = DepthOfFieldSettings.Default;
+                dof.enabled = _enableFullPostProcess;
+                dof.mode = DepthOfFieldMode.Manual;
+                dof.nearStart = 0.1f;
+                dof.nearEnd = 0.8f;
+                dof.farStart = 12.0f;
+                dof.farEnd = 45.0f;
+                volData.Set(dof);
+
+                var mb = MotionBlurSettings.Default;
+                mb.enabled = _enableFullPostProcess;
+                volData.Set(mb);
+
+                var flare = ScreenSpaceLensFlareSettings.Default;
+                flare.enabled = _enableFullPostProcess;
+                volData.Set(flare);
+
+                var grading = ColorGradingSettings.Default;
+                grading.enabled = _enableFullPostProcess;
+                if (_enableFullPostProcess)
+                {
+                    grading.contrast = 15.0f;
+                    grading.temperature = 10.0f;
+                    grading.saturation = 10.0f;
+                }
+                volData.Set(grading);
+
+                var ca = ChromaticAberrationSettings.Default;
+                ca.intensity = _enableFullPostProcess ? 0.35f : 0.0f;
+                volData.Set(ca);
+
+                var vig = VignetteSettings.Default;
+                vig.intensity = _enableFullPostProcess ? 0.35f : 0.0f;
+                volData.Set(vig);
+
+                var grain = FilmGrainSettings.Default;
+                grain.intensity = _enableFullPostProcess ? 0.25f : 0.0f;
+                volData.Set(grain);
+
+                if (_dragonMaterialHandle.IsValid)
+                {
+                    _resourceManager.SetMaterialSurfaceType(_dragonMaterialHandle, _enableFullPostProcess ? MaterialSurfaceType.TransparentDepth : MaterialSurfaceType.Transparent);
+                }
+
+                Logger.Info($"[TestGame] Toggled FullPostProcess (DoF/MB/Flare/LUT/CA/Vignette/Grain/TransparentDepth): {_enableFullPostProcess}");
             }
         }
     }

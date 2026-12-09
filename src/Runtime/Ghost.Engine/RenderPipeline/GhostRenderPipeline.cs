@@ -366,6 +366,40 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         return depthtexture;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static float Halton(uint index, uint radix)
+    {
+        var result = 0.0f;
+        var fraction = 1.0f / radix;
+        while (index > 0u)
+        {
+            result += (index % radix) * fraction;
+            index /= radix;
+            fraction /= radix;
+        }
+
+        return result;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static float2 ComputeTaaJitterPixels(ulong frameNumber, in TaaSettings taaSettings)
+    {
+        var defaults = TaaSettings.Default;
+        if (!taaSettings.enabled.GetValueOrDefault(defaults.enabled!.Value))
+        {
+            return float2.zero;
+        }
+
+        var jitterScale = math.clamp(taaSettings.jitterScale.GetValueOrDefault(defaults.jitterScale!.Value), 0.0f, 1.0f);
+        if (jitterScale <= 0.0f)
+        {
+            return float2.zero;
+        }
+
+        var sampleIdx = (uint)(frameNumber % 16ul) + 1u;
+        return new float2(Halton(sampleIdx, 2u) - 0.5f, Halton(sampleIdx, 3u) - 0.5f) * jitterScale;
+    }
+
     public Result ExecuteGraph(scoped in ResourceContext ctx, int frameIndex, ulong frameNumber, IRenderPayload payload, in RenderGraphExecutionContext executionContext)
     {
         var ghostPayload = (GhostRenderPayload)payload;
@@ -400,10 +434,17 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             var viewPort = new ViewportState(renderView.ScreenSize.x, renderView.ScreenSize.y, renderView.ScreenSize.x, renderView.ScreenSize.y);
 
             // Upload ViewData (Reversed-Z: near=1.0, far=0.0)
-            RenderPipelineUtility.GetVPMatricesReversedZ(in request, viewPort.Size, out var viewMatrix, out var projMatrix);
+            ref readonly var taaSettings = ref ghostPayload.GetViewVolumeData<TaaSettings>(request.viewId);
+            var jitterPixels = _postProcessPipelineResource.taaResolveShader.IsValid
+                ? ComputeTaaJitterPixels(frameNumber, in taaSettings)
+                : float2.zero;
+            var currentJitterUV = new float2(jitterPixels.x / viewPort.Size.x, jitterPixels.y / viewPort.Size.y);
+
+            RenderPipelineUtility.GetVPMatricesReversedZ(in request, viewPort.Size, jitterPixels, out var viewMatrix, out var projMatrix, out var unjitteredProjMatrix);
 
             var viewProjMatrix = math.mul(projMatrix, viewMatrix);
-            var frustum = Frustum.Create(viewProjMatrix, float3.zero, request.view.localToWorld.c2.xyz, request.view.nearClipPlane, request.view.farClipPlane);
+            var unjitteredViewProjMatrix = math.mul(unjitteredProjMatrix, viewMatrix);
+            var frustum = Frustum.Create(unjitteredViewProjMatrix, float3.zero, request.view.localToWorld.c2.xyz, request.view.nearClipPlane, request.view.farClipPlane);
 
             var shadowSettings = ghostPayload.GetViewVolumeData<ShadowSettings>(request.viewId);
             ModifyVolumeSettings(ref shadowSettings);
@@ -418,12 +459,13 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
 
             if (viewContext.prevViewProjMatrix.Equals(float4x4.zero))
             {
-                viewContext.prevViewProjMatrix = viewProjMatrix;
+                viewContext.prevViewProjMatrix = unjitteredViewProjMatrix;
                 viewContext.prevCameraPosition = request.view.localToWorld.c3.xyz;
+                viewContext.prevJitterUV = currentJitterUV;
             }
 
-            var viewBuffer = RenderPipelineUtility.CreateViewDataBuffer(ctx, request, renderView, viewMatrix, projMatrix, viewProjMatrix, frustum,
-                ref viewContext.prevViewProjMatrix, ref viewContext.prevCameraPosition);
+            var viewBuffer = RenderPipelineUtility.CreateViewDataBuffer(ctx, request, renderView, viewMatrix, projMatrix, viewProjMatrix, unjitteredViewProjMatrix, frustum,
+                ref viewContext.prevViewProjMatrix, ref viewContext.prevCameraPosition, currentJitterUV, ref viewContext.prevJitterUV, (uint)frameNumber);
 
             var renderGraph = viewContext.RenderGraph;
 
@@ -503,7 +545,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
 
             AddSkyPass(renderGraph, in skyContext, litColor, depthTexture, request.viewId);
             AddVolumetricFogCompositePass(renderGraph, litColor, depthTexture, viewPort.Size);
-            AddOitPasses(renderGraph, request.viewId, ghostPayload, in skyContext, persistentViewStateBuffer, litColor, depthTexture, viewPort.Size);
+            var postProcessDepth = AddOitPasses(renderGraph, request.viewId, ghostPayload, in skyContext, persistentViewStateBuffer, litColor, depthTexture, gbuffer.MotionVectors, viewPort.Size);
 
             // Auto Exposure & Post-Processing
             if (exposureMode == ExposureMode.AutomaticHistogram)
@@ -513,19 +555,20 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
 
             viewContext.isExposureInitialized = true;
 
-            var post = AddPostProcessPass(renderGraph, ghostPayload, viewPort.Size, request.viewId, litColor, depthTexture, persistentViewStateBuffer);
-
-            // Presentation
             var needsDither = request.swapChainIndex >= 0
                 || renderView.ColorFormat is TextureFormat.B8G8R8A8_UNorm or TextureFormat.R8G8B8A8_UNorm or TextureFormat.R8G8B8A8_SRGB;
+
+            var post = AddPostProcessPass(renderGraph, viewContext, in request, ghostPayload, viewPort.Size, request.viewId, litColor, postProcessDepth, gbuffer.MotionVectors, persistentViewStateBuffer, frameNumber, needsDither);
+
+            // Presentation
             var blitDitherScale = needsDither ? 1.0f / 255.0f : 0.0f;
-            renderGraph.AddBlitPass(post, colorTarget, _meshPipelineResource.blitShader, false, blitDitherScale);
+            renderGraph.AddBlitPass(post, colorTarget, _meshPipelineResource.blitShader, false, blitDitherScale, (uint)frameNumber);
 
 #if GHOST_EDITOR
             AddSelectionOutlinePasses(renderGraph, ctx, ghostPayload, colorTarget, depthTexture, viewPort.Size);
             if (ghostPayload.EnableGizmos)
             {
-                AddEditorGizmosPasses(renderGraph, ctx, ghostPayload, colorTarget, depthTexture, viewPort.Size, in viewProjMatrix);
+                AddEditorGizmosPasses(renderGraph, ctx, ghostPayload, colorTarget, depthTexture, viewPort.Size, in unjitteredViewProjMatrix);
             }
 #endif
 

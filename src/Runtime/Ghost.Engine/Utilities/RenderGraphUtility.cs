@@ -51,6 +51,7 @@ public static class RenderGraphUtility
         public Handle<Shader> blitShader;
         public bool gammaCorrection;
         public float ditherScale;
+        public uint frameIndex;
     }
 
     /// <summary>
@@ -144,7 +145,7 @@ public static class RenderGraphUtility
     /// <param name="blitShader">The blit shader to use.</param>
     /// <param name="gammaCorrection">Whether to apply gamma correction.</param>
     /// <param name="ditherScale">Scale of spatial dithering applied to color channels (for example <c>1f / 255f</c> for 8-bit targets).</param>
-    public static void AddBlitPass(this RenderGraph rg, Identifier<RGTexture> src, Identifier<RGTexture> dst, Handle<Shader> blitShader, bool gammaCorrection = false, float ditherScale = 0.0f)
+    public static void AddBlitPass(this RenderGraph rg, Identifier<RGTexture> src, Identifier<RGTexture> dst, Handle<Shader> blitShader, bool gammaCorrection = false, float ditherScale = 0.0f, uint frameIndex = 0u)
     {
         if (blitShader.IsInvalid)
         {
@@ -160,7 +161,8 @@ public static class RenderGraphUtility
             srcBuffer = src,
             blitShader = blitShader,
             gammaCorrection = gammaCorrection,
-            ditherScale = ditherScale
+            ditherScale = ditherScale,
+            frameIndex = frameIndex
         });
 
         builder.SetRenderFunc<BlitPassData>(static (ref readonly passData, renderCtx) =>
@@ -175,7 +177,8 @@ public static class RenderGraphUtility
                 mainTex = renderCtx.GetActualBindlessIndex(passData.srcBuffer),
                 sampler_mainTex = renderCtx.ResourceManager.StaticSampler.GetSampler(StaticSamplerType.LinearClamp),
                 linearToSRGB = passData.gammaCorrection ? 1u : 0u,
-                ditherScale = passData.ditherScale
+                ditherScale = passData.ditherScale,
+                frameIndex = passData.frameIndex
             };
 
             renderCtx.SetUserDataWithProperties(property, target: DataTarget.Graphics);

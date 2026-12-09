@@ -1,0 +1,78 @@
+compute "PostProcess/BloomDownsample"
+{
+    properties
+    {
+        Texture2D src;
+        Texture2D dst;
+
+        uint highQuality;
+        uint2 srcSize;
+        uint2 dstSize;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+    }
+
+    hlsl
+    {
+        #define GROUP_SIZE 8
+
+        float3 SampleSrc(float2 uv, float2 offsetPx, float2 invSrcSize)
+        {
+            return SampleTexture2DLevel<float3>(g_Properties.src, LINEAR_CLAMP_SAMPLER, clamp(uv + offsetPx * invSrcSize, 0.0f, 1.0f), 0.0f);
+        }
+
+        [numthreads(GROUP_SIZE, GROUP_SIZE, 1)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint2 px = dispatchThreadId.xy;
+            if (px.x >= g_Properties.dstSize.x || px.y >= g_Properties.dstSize.y)
+            {
+                return;
+            }
+
+            float2 invSrcSize = rcp(float2(g_Properties.srcSize));
+            float2 uv = (float2(px) + 0.5f) / float2(g_Properties.dstSize);
+
+            float3 output;
+            if (g_Properties.highQuality == 0u)
+            {
+                float3 a = SampleSrc(uv, float2(-0.5f, -0.5f), invSrcSize);
+                float3 b = SampleSrc(uv, float2( 0.5f, -0.5f), invSrcSize);
+                float3 c = SampleSrc(uv, float2(-0.5f,  0.5f), invSrcSize);
+                float3 d = SampleSrc(uv, float2( 0.5f,  0.5f), invSrcSize);
+                output = (a + b + c + d) * 0.25f;
+            }
+            else
+            {
+                float3 A = SampleSrc(uv, float2(-1.0f, -1.0f), invSrcSize);
+                float3 B = SampleSrc(uv, float2( 0.0f, -1.0f), invSrcSize);
+                float3 C = SampleSrc(uv, float2( 1.0f, -1.0f), invSrcSize);
+                float3 D = SampleSrc(uv, float2(-0.5f, -0.5f), invSrcSize);
+                float3 E = SampleSrc(uv, float2( 0.5f, -0.5f), invSrcSize);
+                float3 F = SampleSrc(uv, float2(-1.0f,  0.0f), invSrcSize);
+                float3 G = SampleSrc(uv, float2( 0.0f,  0.0f), invSrcSize);
+                float3 H = SampleSrc(uv, float2( 1.0f,  0.0f), invSrcSize);
+                float3 I = SampleSrc(uv, float2(-0.5f,  0.5f), invSrcSize);
+                float3 J = SampleSrc(uv, float2( 0.5f,  0.5f), invSrcSize);
+                float3 K = SampleSrc(uv, float2(-1.0f,  1.0f), invSrcSize);
+                float3 L = SampleSrc(uv, float2( 0.0f,  1.0f), invSrcSize);
+                float3 M = SampleSrc(uv, float2( 1.0f,  1.0f), invSrcSize);
+
+                output = 0.0f;
+                output += (D + E + I + J) * (0.5f * 0.25f);
+                output += (A + B + F + G) * (0.125f * 0.25f);
+                output += (B + C + G + H) * (0.125f * 0.25f);
+                output += (F + G + K + L) * (0.125f * 0.25f);
+                output += (G + H + L + M) * (0.125f * 0.25f);
+            }
+
+            RWTexture2D<float4> dst = GET_TEXTURE2D(g_Properties.dst);
+            dst[px] = float4(max(output, 0.0f), 1.0f);
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

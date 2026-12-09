@@ -7,5 +7,6 @@ public enum MaterialSurfaceType : byte
 {
     Opaque = 0,
     AlphaClip = 1,
-    Transparent = 2
+    Transparent = 2,
+    TransparentDepth = 3
 }

@@ -19,6 +19,7 @@ internal partial class GhostRenderPipeline
         public Identifier<RGBuffer> binOffsetsBuffer;
         public Identifier<RGBuffer> indirectArgsBuffer;
         public Identifier<RGBuffer> counterBuffer;
+        public uint depthPostpassBinOffset;
         public bool isValid;
     }
 

@@ -13,6 +13,7 @@ compute "Internal/PrepareMeshletIndirectArgs"
         uint occludedCountOffset;
         uint cullArgsOffset;
         uint swArgsOffset;
+        uint isTransparent;
     }
 
     includes
@@ -68,11 +69,35 @@ compute "Internal/PrepareMeshletIndirectArgs"
 
             if (v < g_Properties.maxVariants)
             {
-                binOffsets.Store(v * 4u, exclusiveOffset);
                 binCounters.Store(v * 4u, exclusiveOffset);
 
-                // D3D12_DISPATCH_MESH_ARGUMENTS: ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ
-                indirectArgsBuffer.Store3(g_Properties.visibleArgsOffset + v * 16u, uint3(count, 1, 1));
+                if (g_Properties.isTransparent == 0u)
+                {
+                    binOffsets.Store(v * 4u, exclusiveOffset);
+                    // D3D12_DISPATCH_MESH_ARGUMENTS: ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ
+                    indirectArgsBuffer.Store3(g_Properties.visibleArgsOffset + v * 16u, uint3(count, 1, 1));
+                }
+                else
+                {
+                    uint halfMax = g_Properties.maxVariants >> 1u;
+                    if (v < halfMax)
+                    {
+                        uint b0 = v * 2u;
+                        uint b1 = b0 + 1u;
+                        uint start0 = (b0 > 0u) ? s_scan[b0 - 1u] : 0u;
+                        uint start1 = s_scan[b0];
+                        uint end1 = s_scan[b1];
+
+                        uint combinedCount = min(end1 - start0, g_Properties.maxCount);
+                        uint depthCount = min(end1 - start1, g_Properties.maxCount);
+
+                        binOffsets.Store(v * 4u, start0);
+                        indirectArgsBuffer.Store3(g_Properties.visibleArgsOffset + v * 16u, uint3(combinedCount, 1, 1));
+
+                        binOffsets.Store((halfMax + v) * 4u, start1);
+                        indirectArgsBuffer.Store3(g_Properties.visibleArgsOffset + (halfMax + v) * 16u, uint3(depthCount, 1, 1));
+                    }
+                }
             }
 
             // Thread 0 also prepares the Pass 2 cull dispatch arguments if requested and SW rasterizer dispatch

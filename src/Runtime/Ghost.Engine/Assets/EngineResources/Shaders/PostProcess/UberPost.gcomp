@@ -3,12 +3,41 @@ compute "PostProcess/UberPost"
     properties
     {
         Texture2D src;
+        Texture2D bloomSrc;
+        Texture2D bloomDirtTex;
+        Texture2D lensFlareSrc;
+        Texture3D colorGradingLut;
+        Texture2D stbnTexture;
         Texture2D dst;
 
         uint persistentViewStateBufferSrv;
         uint viewId;
         uint tonemapMode;
         bool agxPunchy;
+
+        float3 bloomTint;
+        float bloomIntensity;
+
+        float bloomDirtIntensity;
+        float caIntensity;
+        uint caMaxSamples;
+        uint lutSize;
+
+        float3 vignetteColor;
+        float vignetteIntensity;
+
+        float2 vignetteCenter;
+        float vignetteSmoothness;
+        float vignetteRoundness;
+
+        uint vignetteRounded;
+        float filmGrainIntensity;
+        float filmGrainResponse;
+        float filmGrainSize;
+
+        uint frameIndex;
+        float ditherScale;
+        uint2 renderSize;
     }
 
     includes
@@ -21,33 +50,126 @@ compute "PostProcess/UberPost"
 
     hlsl
     {
-        #define TONEMAP_AGX 1
-
+        #define TONEMAP_AGX 1u
         #define GROUP_SIZE 8
 
-        float2 GetPositionNDC(float2 positionSS, float2 invScreenSize)
+        float3 SampleChromaticAberration(TEXTURE2D texId, float2 uv, float intensity, uint maxSamples)
         {
-            return (positionSS + float2(0.5f, 0.5f)) * invScreenSize;
+            float2 coords = 2.0f * uv - 1.0f;
+            float2 end = uv - coords * dot(coords, coords) * (intensity * 0.05f);
+            float2 diff = end - uv;
+
+            int samples = clamp(int(length(float2(g_Properties.renderSize) * diff * 0.5f)), 3, int(clamp(maxSamples, 3u, 12u)));
+            float2 delta = diff / float(samples);
+
+            float3 sum = 0.0f;
+            float3 weightSum = 0.0f;
+            float2 pos = uv;
+
+            for (int i = 0; i < samples; i++)
+            {
+                float t = (float(i) + 0.5f) / float(samples);
+                float3 s = SampleTexture2DLevel<float3>(texId, LINEAR_CLAMP_SAMPLER, saturate(pos), 0.0f);
+                // Smooth spectral weights across red -> green -> blue
+                float3 w = float3(
+                    saturate(1.0f - t * 2.0f),
+                    saturate(1.0f - abs(t - 0.5f) * 2.0f),
+                    saturate(t * 2.0f - 1.0f)
+                ) + 0.15f;
+                sum += s * w;
+                weightSum += w;
+                pos += delta;
+            }
+
+            return sum / max(weightSum, 1e-5f);
         }
 
         [numthreads(GROUP_SIZE, GROUP_SIZE, 1)]
         void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         {
-            float2 positionNDC = GetPositionNDC(dispatchThreadId.xy, g_ViewData.screenSize.zw);
-            float3 color = SampleTexture2DLevel<float3>(g_Properties.src, LINEAR_CLAMP_SAMPLER, positionNDC, 0);
+            uint2 px = dispatchThreadId.xy;
+            if (px.x >= g_Properties.renderSize.x || px.y >= g_Properties.renderSize.y)
+            {
+                return;
+            }
+
+            float2 uv = (float2(px) + 0.5f) * g_ViewData.screenSize.zw;
+            float3 color = (g_Properties.caIntensity > 0.0f)
+                ? SampleChromaticAberration(g_Properties.src, uv, g_Properties.caIntensity, g_Properties.caMaxSamples)
+                : SampleTexture2DLevel<float3>(g_Properties.src, LINEAR_CLAMP_SAMPLER, uv, 0.0f);
 
             float4 exposureState = LoadViewExposureState(g_Properties.persistentViewStateBufferSrv, g_Properties.viewId);
             float exposureRatio = exposureState.x / max(exposureState.y, 1e-6f);
-            color *= exposureRatio;
+            color = max(color * exposureRatio, 0.0f);
 
-            if (g_Properties.tonemapMode == TONEMAP_AGX)
+            if (g_Properties.bloomIntensity > 0.0f && IS_VALID_TEXTURE(g_Properties.bloomSrc))
+            {
+                float3 bloom = SampleTexture2DLevel<float3>(g_Properties.bloomSrc, LINEAR_CLAMP_SAMPLER, uv, 0.0f);
+                bloom *= g_Properties.bloomTint * (g_Properties.bloomIntensity * 0.12f);
+                if (g_Properties.bloomDirtIntensity > 0.0f && IS_VALID_TEXTURE(g_Properties.bloomDirtTex))
+                {
+                    float3 dirt = SampleTexture2DLevel<float3>(g_Properties.bloomDirtTex, LINEAR_CLAMP_SAMPLER, uv, 0.0f);
+                    bloom += bloom * dirt * g_Properties.bloomDirtIntensity;
+                }
+                color += bloom;
+            }
+
+            if (IS_VALID_TEXTURE(g_Properties.lensFlareSrc))
+            {
+                color += SampleTexture2DLevel<float3>(g_Properties.lensFlareSrc, LINEAR_CLAMP_SAMPLER, uv, 0.0f);
+            }
+
+            // Color grading + tonemap + sRGB OETF via cached 32^3 3D LUT (with analytical fallback)
+            if (IS_VALID_TEXTURE(g_Properties.colorGradingLut) && g_Properties.lutSize > 1u)
+            {
+                Texture3D<float4> lutTex = GET_TEXTURE3D(g_Properties.colorGradingLut);
+                SamplerState samp = GET_SAMPLER(LINEAR_CLAMP_SAMPLER);
+                float lutDim = float(g_Properties.lutSize);
+                float3 lutCoord = LinearToAgxLog(color) * ((lutDim - 1.0f) / lutDim) + (0.5f / lutDim);
+                color = lutTex.SampleLevel(samp, lutCoord, 0.0f).rgb;
+            }
+            else if (g_Properties.tonemapMode == TONEMAP_AGX)
             {
                 color = AgxToneMapping(color, g_Properties.agxPunchy);
             }
+            else
+            {
+                color = LinearToSRGB(saturate(color));
+            }
 
-            float dither = (InterleavedGradientNoise(float2(dispatchThreadId.xy) + 0.5f, 0) - 0.5f) / 1023.0f;
+            // Vignette in display space
+            if (g_Properties.vignetteIntensity > 0.0f)
+            {
+                float2 d = abs(uv - g_Properties.vignetteCenter) * (g_Properties.vignetteIntensity * 2.0f);
+                if (g_Properties.vignetteRounded != 0u)
+                {
+                    d.x *= float(g_Properties.renderSize.x) * g_ViewData.screenSize.w;
+                }
+                float roundnessFactor = (1.0f - saturate(g_Properties.vignetteRoundness)) * 6.0f + saturate(g_Properties.vignetteRoundness);
+                d = pow(saturate(d), roundnessFactor);
+                float vFactor = pow(saturate(1.0f - dot(d, d)), max(g_Properties.vignetteSmoothness, 0.01f) * 5.0f);
+                color = lerp(g_Properties.vignetteColor, color, vFactor);
+            }
+
+            // Animated Film Grain (luminance-weighted)
+            if (g_Properties.filmGrainIntensity > 0.0f)
+            {
+                uint2 grainPx = uint2(float2(px) / max(g_Properties.filmGrainSize, 0.25f));
+                float noise = SampleStbn1D(g_Properties.stbnTexture, grainPx, g_Properties.frameIndex) * 2.0f - 1.0f;
+                float luma = ColorLuminance(color);
+                float responseWeight = lerp(1.0f, 1.0f - smoothstep(0.25f, 1.0f, luma), saturate(g_Properties.filmGrainResponse));
+                color = saturate(color + noise * (g_Properties.filmGrainIntensity * 0.1f * responseWeight));
+            }
+
+            // Optional 10-bit quantization dither (disabled when AddBlitPass performs final 8-bit swapchain dither)
+            if (g_Properties.ditherScale > 0.0f)
+            {
+                float dither = (InterleavedGradientNoise(float2(px) + 0.5f, int(g_Properties.frameIndex & 63u)) - 0.5f) * g_Properties.ditherScale;
+                color = saturate(color + dither);
+            }
+
             RWTexture2D<float4> dst = GET_TEXTURE2D(g_Properties.dst);
-            dst[dispatchThreadId.xy] = float4(saturate(color + dither), 1.0f);
+            dst[px] = float4(saturate(color), 1.0f);
         }
     }
 

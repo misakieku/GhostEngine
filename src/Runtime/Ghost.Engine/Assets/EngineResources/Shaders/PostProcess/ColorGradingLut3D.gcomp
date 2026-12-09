@@ -1,0 +1,168 @@
+compute "PostProcess/ColorGradingLut3D"
+{
+    properties
+    {
+        Texture3D userLut;
+        Texture3D lutDst;
+
+        uint tonemapMode;
+        uint agxPunchy;
+        uint lutSize;
+        float postExposure;
+
+        float temperature;
+        float tint;
+        float contrast;
+        float hueShift;
+
+        float3 colorFilter;
+        float saturation;
+
+        float4 lift;
+        float4 gamma;
+        float4 gain;
+
+        float4 shadows;
+        float4 midtones;
+        float4 highlights;
+
+        float shadowsStart;
+        float shadowsEnd;
+        float highlightsStart;
+        float highlightsEnd;
+
+        float3 channelMixerRed;
+        float userLutContribution;
+        float3 channelMixerGreen;
+        float splitToningBalance;
+        float3 channelMixerBlue;
+        float _pad0;
+
+        float3 splitToningShadows;
+        float _pad1;
+        float3 splitToningHighlights;
+        float _pad2;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Utilities/Color.hlsl";
+    }
+
+    hlsl
+    {
+        #define TONEMAP_AGX 1u
+        #define GROUP_SIZE 4
+
+        [numthreads(GROUP_SIZE, GROUP_SIZE, GROUP_SIZE)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint size = g_Properties.lutSize;
+            if (any(dispatchThreadId >= size))
+            {
+                return;
+            }
+
+            float3 uvw = float3(dispatchThreadId) / float(max(size - 1u, 1u));
+            float3 color = AgxLogToLinear(uvw);
+
+            // Post-exposure
+            color *= exp2(g_Properties.postExposure);
+
+            // White balance
+            if (abs(g_Properties.temperature) > 1e-4f || abs(g_Properties.tint) > 1e-4f)
+            {
+                float3 balance = ComputeWhiteBalanceCoeffs(g_Properties.temperature, g_Properties.tint);
+                color = ApplyWhiteBalance(color, balance);
+            }
+
+            // Contrast around 0.18 mid-gray in log space
+            float contrastFactor = 1.0f + g_Properties.contrast * 0.01f;
+            if (abs(contrastFactor - 1.0f) > 1e-4f)
+            {
+                float3 logCol = LinearToAgxLog(color);
+                float midLog = LinearToAgxLog(float3(0.18f, 0.18f, 0.18f)).x;
+                logCol = (logCol - midLog) * contrastFactor + midLog;
+                color = AgxLogToLinear(max(logCol, 0.0f));
+            }
+
+            // Color filter & channel mixer
+            color = max(color * g_Properties.colorFilter, 0.0f);
+            color = max(float3(
+                dot(color, g_Properties.channelMixerRed),
+                dot(color, g_Properties.channelMixerGreen),
+                dot(color, g_Properties.channelMixerBlue)
+            ), 0.0f);
+
+            // Shadows / Midtones / Highlights
+            float lum = ColorLuminance(color);
+            float shadowsW = 1.0f - smoothstep(g_Properties.shadowsStart, g_Properties.shadowsEnd, lum);
+            float highlightsW = smoothstep(g_Properties.highlightsStart, g_Properties.highlightsEnd, lum);
+            float midtonesW = saturate(1.0f - shadowsW - highlightsW);
+
+            float3 shVal = max(g_Properties.shadows.rgb + g_Properties.shadows.w, 0.0f);
+            float3 mdVal = max(g_Properties.midtones.rgb + g_Properties.midtones.w, 0.0f);
+            float3 hiVal = max(g_Properties.highlights.rgb + g_Properties.highlights.w, 0.0f);
+            color = max(color * (shVal * shadowsW + mdVal * midtonesW + hiVal * highlightsW), 0.0f);
+
+            // Lift / Gamma / Gain
+            float3 liftCol = (g_Properties.lift.rgb - 1.0f) + g_Properties.lift.w;
+            float3 gammaCol = max(g_Properties.gamma.rgb + g_Properties.gamma.w, 1e-3f);
+            float3 gainCol = max(g_Properties.gain.rgb + g_Properties.gain.w, 0.0f);
+            color = max(color * gainCol + liftCol, 0.0f);
+            color = pow(color, rcp(gammaCol));
+
+            // Hue Shift & Saturation
+            if (abs(g_Properties.hueShift) > 1e-4f)
+            {
+                float3 hsv = RgbToHsv(color);
+                hsv.x = frac(hsv.x + g_Properties.hueShift / 360.0f);
+                color = HsvToRgb(hsv);
+            }
+
+            float satFactor = 1.0f + g_Properties.saturation * 0.01f;
+            float lumaAfter = ColorLuminance(color);
+            color = max(lerp(lumaAfter.xxx, color, satFactor), 0.0f);
+
+            // Split Toning (neutral (0.5, 0.5, 0.5) is identity; preserve HDR > 1.0 headroom before tonemapping)
+            if (any(abs(g_Properties.splitToningShadows - 0.5f) > 1e-4f) || any(abs(g_Properties.splitToningHighlights - 0.5f) > 1e-4f))
+            {
+                float3 hdrExcess = max(color - 1.0f, 0.0f);
+                float3 splitCol = pow(saturate(color), 1.0f / 2.2f);
+                float splitLum = saturate(ColorLuminance(splitCol) + g_Properties.splitToningBalance * 0.01f);
+                float3 tintColor = lerp(g_Properties.splitToningShadows, g_Properties.splitToningHighlights, splitLum);
+                splitCol = SoftLight(splitCol, tintColor);
+                color = pow(saturate(splitCol), 2.2f) + hdrExcess;
+            }
+
+            // Tonemapping / Display OETF (SDR sRGB output)
+            if (g_Properties.tonemapMode == TONEMAP_AGX)
+            {
+                color = AgxToneMapping(color, g_Properties.agxPunchy != 0u);
+            }
+            else
+            {
+                color = LinearToSRGB(saturate(color));
+            }
+
+            // Optional custom 3D LUT blend
+            if (g_Properties.userLutContribution > 0.0f && IS_VALID_TEXTURE(g_Properties.userLut))
+            {
+                Texture3D<float4> userLutTex = GET_TEXTURE3D(g_Properties.userLut);
+                SamplerState samp = GET_SAMPLER(LINEAR_CLAMP_SAMPLER);
+                uint uw, uh, ud;
+                userLutTex.GetDimensions(uw, uh, ud);
+                float3 uSize = float3(max(uw, 2u), max(uh, 2u), max(ud, 2u));
+                float3 userCoord = saturate(color) * ((uSize - 1.0f) / uSize) + (0.5f / uSize);
+                float3 lutCol = userLutTex.SampleLevel(samp, userCoord, 0.0f).rgb;
+                color = lerp(color, lutCol, saturate(g_Properties.userLutContribution));
+            }
+
+            RWTexture3D<float4> dst = GET_TEXTURE3D(g_Properties.lutDst);
+            dst[dispatchThreadId] = float4(saturate(color), 1.0f);
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

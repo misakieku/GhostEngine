@@ -131,6 +131,25 @@ internal sealed class UnlitTemplate : IShaderTemplate
         },
         new TemplatePassDef
         {
+            name = "TransparentDepthPostpass",
+            semantic = PassSemantic.TransparentDepthPostpass,
+            strategy = "TRANSPARENCY_STRATEGY",
+            pipeline = new PipelineSemantic
+            {
+                zTest = ZTest.GreaterEqual,
+                zWrite = ZWrite.On,
+                cull = Cull.Off,
+                blend = Blend.Opaque,
+                colorMask = ColorWriteMask.All
+            },
+            stages = new List<TemplateStage>
+            {
+                new() { templateFile = "Common/TransparentDepthPostpass.template.hlsl", entryPoint = "MSMain", stage = ShaderStage.MeshShader },
+                new() { templateFile = "Common/TransparentDepthPostpass.template.hlsl", entryPoint = "PSMain", stage = ShaderStage.PixelShader },
+            }
+        },
+        new TemplatePassDef
+        {
             name = "TransparentForward",
             semantic = PassSemantic.TransparentForward,
             strategies = new List<string> { "TRANSPARENCY_STRATEGY", "DEFERREDTEXTURING_STRATEGY" },

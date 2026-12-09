@@ -452,4 +452,33 @@ public class RenderVolumeTests
             payload.Dispose();
         }
     }
+
+    [TestMethod]
+    public void TestNewPostProcessVolumeComponents_BlendAndRegistry()
+    {
+        Assert.IsTrue(VolumeRegistry.TryGetBlenderByName(typeof(TaaSettings).FullName!, out _));
+        Assert.IsTrue(VolumeRegistry.TryGetBlenderByName(typeof(SharpenSettings).FullName!, out _));
+        Assert.IsTrue(VolumeRegistry.TryGetBlenderByName(typeof(DepthOfFieldSettings).FullName!, out _));
+        Assert.IsTrue(VolumeRegistry.TryGetBlenderByName(typeof(MotionBlurSettings).FullName!, out _));
+        Assert.IsTrue(VolumeRegistry.TryGetBlenderByName(typeof(BloomSettings).FullName!, out _));
+        Assert.IsTrue(VolumeRegistry.TryGetBlenderByName(typeof(ScreenSpaceLensFlareSettings).FullName!, out _));
+        Assert.IsTrue(VolumeRegistry.TryGetBlenderByName(typeof(ColorGradingSettings).FullName!, out _));
+        Assert.IsTrue(VolumeRegistry.TryGetBlenderByName(typeof(ChromaticAberrationSettings).FullName!, out _));
+        Assert.IsTrue(VolumeRegistry.TryGetBlenderByName(typeof(VignetteSettings).FullName!, out _));
+        Assert.IsTrue(VolumeRegistry.TryGetBlenderByName(typeof(FilmGrainSettings).FullName!, out _));
+
+        var dof = DepthOfFieldSettings.Default;
+        var dofOverride = new DepthOfFieldSettings { enabled = true, maxBokehRadius = 20.0f };
+        DepthOfFieldSettings.Blend(ref dof, in dofOverride, 0.5f);
+        Assert.IsTrue(dof.enabled!.Value);
+        Assert.AreEqual(16.0f, dof.maxBokehRadius!.Value, 1e-4f);
+
+        var grading = ColorGradingSettings.Default;
+        Assert.IsFalse(grading.enabled!.Value);
+        var gradingOverride = new ColorGradingSettings { enabled = true, contrast = 40.0f, colorFilter = new float3(0.0f, 1.0f, 1.0f) };
+        ColorGradingSettings.Blend(ref grading, in gradingOverride, 0.5f);
+        Assert.IsTrue(grading.enabled!.Value);
+        Assert.AreEqual(20.0f, grading.contrast!.Value, 1e-4f);
+        Assert.AreEqual(0.5f, grading.colorFilter!.Value.x, 1e-4f);
+    }
 }

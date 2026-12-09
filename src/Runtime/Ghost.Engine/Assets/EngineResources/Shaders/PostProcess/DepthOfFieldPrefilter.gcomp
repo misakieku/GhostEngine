@@ -1,0 +1,83 @@
+compute "PostProcess/DepthOfFieldPrefilter"
+{
+    properties
+    {
+        Texture2D colorSrc;
+        Texture2D cocSrc;
+        Texture2D prefilterDst;
+        Texture2D nearCocDst;
+
+        uint2 fullSize;
+        uint2 halfSize;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+    }
+
+    hlsl
+    {
+        #define GROUP_SIZE 8
+
+        [numthreads(GROUP_SIZE, GROUP_SIZE, 1)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint2 hpx = dispatchThreadId.xy;
+            if (hpx.x >= g_Properties.halfSize.x || hpx.y >= g_Properties.halfSize.y)
+            {
+                return;
+            }
+
+            Texture2D<float4> colorTex = GET_TEXTURE2D(g_Properties.colorSrc);
+            Texture2D<float> cocTex = GET_TEXTURE2D(g_Properties.cocSrc);
+            RWTexture2D<float4> prefilterDst = GET_TEXTURE2D(g_Properties.prefilterDst);
+            RWTexture2D<float> nearCocDst = GET_TEXTURE2D(g_Properties.nearCocDst);
+
+            int2 maxFull = int2(g_Properties.fullSize) - 1;
+            int2 basePx = int2(hpx * 2u);
+
+            int2 c00 = clamp(basePx + int2(0, 0), int2(0, 0), maxFull);
+            int2 c10 = clamp(basePx + int2(1, 0), int2(0, 0), maxFull);
+            int2 c01 = clamp(basePx + int2(0, 1), int2(0, 0), maxFull);
+            int2 c11 = clamp(basePx + int2(1, 1), int2(0, 0), maxFull);
+
+            float coc00 = cocTex[c00];
+            float coc10 = cocTex[c10];
+            float coc01 = cocTex[c01];
+            float coc11 = cocTex[c11];
+
+            float3 col00 = colorTex[c00].rgb;
+            float3 col10 = colorTex[c10].rgb;
+            float3 col01 = colorTex[c01].rgb;
+            float3 col11 = colorTex[c11].rgb;
+
+            float w00 = max(abs(coc00), 1e-3f);
+            float w10 = max(abs(coc10), 1e-3f);
+            float w01 = max(abs(coc01), 1e-3f);
+            float w11 = max(abs(coc11), 1e-3f);
+            float wSum = w00 + w10 + w01 + w11;
+
+            float3 avgColor = (col00 * w00 + col10 * w10 + col01 * w01 + col11 * w11) / wSum;
+            float avgCoc = (coc00 + coc10 + coc01 + coc11) * 0.25f;
+
+            // Dilate near CoC across a 3x3 half-res neighborhood (6x6 full-res) for smooth near silhouette bleed
+            float maxNear = 0.0f;
+            [unroll]
+            for (int dy = -2; dy <= 3; dy++)
+            {
+                [unroll]
+                for (int dx = -2; dx <= 3; dx++)
+                {
+                    int2 sc = clamp(basePx + int2(dx, dy), int2(0, 0), maxFull);
+                    maxNear = max(maxNear, max(-cocTex[sc], 0.0f));
+                }
+            }
+
+            prefilterDst[hpx] = float4(avgColor, avgCoc);
+            nearCocDst[hpx] = maxNear;
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

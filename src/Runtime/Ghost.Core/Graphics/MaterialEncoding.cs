@@ -84,7 +84,13 @@ public static class MaterialEncoding
     /// Extracts whether the packed material is transparent.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static bool GetIsTransparent(uint packedMaterial) => GetSurfaceType(packedMaterial) == MaterialSurfaceType.Transparent;
+    public static bool GetIsTransparent(uint packedMaterial) => GetSurfaceType(packedMaterial) >= MaterialSurfaceType.Transparent;
+
+    /// <summary>
+    /// Extracts whether the packed material is transparent with post-OIT depth write enabled.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool GetIsTransparentDepth(uint packedMaterial) => GetSurfaceType(packedMaterial) == MaterialSurfaceType.TransparentDepth;
 
     /// <summary>
     /// Extracts whether the packed material uses chromatic (RGB) transmittance in AVBOIT.

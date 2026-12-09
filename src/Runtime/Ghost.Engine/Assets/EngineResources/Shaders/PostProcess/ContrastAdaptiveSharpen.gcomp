@@ -1,0 +1,92 @@
+compute "PostProcess/ContrastAdaptiveSharpen"
+{
+    properties
+    {
+        Texture2D src;
+        Texture2D dst;
+
+        uint persistentViewStateBufferSrv;
+        uint viewId;
+        float sharpness;
+        uint2 renderSize;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/PostProcess/ExposureCommon.hlsl";
+    }
+
+    hlsl
+    {
+        #define GROUP_SIZE 8
+
+        float LuminanceRec709(float3 c)
+        {
+            return dot(c, float3(0.2126f, 0.7152f, 0.0722f));
+        }
+
+        float3 CompressHDR(float3 c, float exposureRatio)
+        {
+            float3 exposed = max(c * exposureRatio, 0.0f);
+            return exposed * rcp(1.0f + LuminanceRec709(exposed));
+        }
+
+        float3 ExpandHDR(float3 c, float exposureRatio)
+        {
+            float3 linearExposed = max(c, 0.0f) * rcp(max(1.0f - LuminanceRec709(max(c, 0.0f)), 1e-4f));
+            return linearExposed / max(exposureRatio, 1e-6f);
+        }
+
+        [numthreads(GROUP_SIZE, GROUP_SIZE, 1)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint2 px = dispatchThreadId.xy;
+            if (px.x >= g_Properties.renderSize.x || px.y >= g_Properties.renderSize.y)
+            {
+                return;
+            }
+
+            Texture2D<float4> srcTex = GET_TEXTURE2D(g_Properties.src);
+            RWTexture2D<float4> dst = GET_TEXTURE2D(g_Properties.dst);
+
+            float4 exposureState = LoadViewExposureState(g_Properties.persistentViewStateBufferSrv, g_Properties.viewId);
+            float exposureRatio = exposureState.x / max(exposureState.y, 1e-6f);
+
+            int2 maxCoord = int2(g_Properties.renderSize) - 1;
+            int2 p = int2(px);
+
+            float3 a = CompressHDR(srcTex[clamp(p + int2(-1, -1), int2(0, 0), maxCoord)].rgb, exposureRatio);
+            float3 b = CompressHDR(srcTex[clamp(p + int2( 0, -1), int2(0, 0), maxCoord)].rgb, exposureRatio);
+            float3 c = CompressHDR(srcTex[clamp(p + int2( 1, -1), int2(0, 0), maxCoord)].rgb, exposureRatio);
+            float3 d = CompressHDR(srcTex[clamp(p + int2(-1,  0), int2(0, 0), maxCoord)].rgb, exposureRatio);
+            float3 e = CompressHDR(srcTex[p].rgb, exposureRatio);
+            float3 f = CompressHDR(srcTex[clamp(p + int2( 1,  0), int2(0, 0), maxCoord)].rgb, exposureRatio);
+            float3 g = CompressHDR(srcTex[clamp(p + int2(-1,  1), int2(0, 0), maxCoord)].rgb, exposureRatio);
+            float3 h = CompressHDR(srcTex[clamp(p + int2( 0,  1), int2(0, 0), maxCoord)].rgb, exposureRatio);
+            float3 i = CompressHDR(srcTex[clamp(p + int2( 1,  1), int2(0, 0), maxCoord)].rgb, exposureRatio);
+
+            // Soft min and max (cross + box average) per AMD FidelityFX CAS
+            float3 minRGB = min(min(min(d, e), min(f, b)), h);
+            float3 minRGB2 = min(min(min(minRGB, a), min(c, g)), i);
+            minRGB += minRGB2;
+
+            float3 maxRGB = max(max(max(d, e), max(f, b)), h);
+            float3 maxRGB2 = max(max(max(maxRGB, a), max(c, g)), i);
+            maxRGB += maxRGB2;
+
+            float3 rcpMRGB = rcp(max(maxRGB, 1e-5f));
+            float3 ampRGB = saturate(min(minRGB, 2.0f - maxRGB) * rcpMRGB);
+            ampRGB = sqrt(ampRGB);
+
+            float peak = -rcp(lerp(8.0f, 5.0f, saturate(g_Properties.sharpness)));
+            float3 wRGB = ampRGB * peak;
+            float3 rcpWeightRGB = rcp(1.0f + 4.0f * wRGB);
+
+            float3 outCompressed = saturate(((b + d + f + h) * wRGB + e) * rcpWeightRGB);
+            dst[px] = float4(ExpandHDR(outCompressed, exposureRatio), 1.0f);
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}
