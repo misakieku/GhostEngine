@@ -140,7 +140,6 @@ internal unsafe partial class GhostRenderPipeline
         rg.AddClearBufferPass(clusterLightCounter, _meshPipelineResource.clearBufferShader, 4u, passName: "ClearClusterLightCounter");
 
         using var builder = rg.AddComputeRenderPass<ClusterLightCullingPassData>("ClusterLightCulling");
-        builder.EnableAsyncCompute(true);
         builder.UseBuffer(clusterLightGrid, AccessFlags.Write);
         builder.UseBuffer(clusterLightIndexList, AccessFlags.Write);
         builder.UseBuffer(clusterLightCounter, AccessFlags.ReadWrite);

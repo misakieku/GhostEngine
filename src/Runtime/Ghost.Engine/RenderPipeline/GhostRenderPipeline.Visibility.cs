@@ -77,7 +77,7 @@ internal partial class GhostRenderPipeline
 
         builder.SetRenderFunc<ClearVisibilityBufferPassData>(static (ref readonly passData, computeCtx) =>
         {
-            var visBufferUav = computeCtx.ResourceDatabase.GetBindlessIndex(computeCtx.GetActualTexture(passData.visBuffer).AsResource(), BindlessAccess.UnorderedAccess);
+            var visBufferUav = computeCtx.GetActualBindlessIndex(passData.visBuffer, BindlessAccess.UnorderedAccess);
             var props = new InternalClearVisibilityBufferShaderProperties
             {
                 visBufferIndex = visBufferUav,

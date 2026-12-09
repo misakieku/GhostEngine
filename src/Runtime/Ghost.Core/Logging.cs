@@ -137,7 +137,7 @@ public static class Logger
 
         public void Flush()
         {
-            if (!File.Exists(LogFilePath))
+            if (string.IsNullOrEmpty(LogFilePath))
             {
                 return;
             }

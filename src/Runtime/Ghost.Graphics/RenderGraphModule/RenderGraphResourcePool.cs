@@ -528,9 +528,12 @@ internal sealed class RenderGraphResourceRegistry : IDisposable
         return false;
     }
 
-    public Error AllocateBackingResources(ref AliasingPlan plan, RenderGraphCompilationCache cache, in RenderGraphResourceOrdering ordering = default)
+    public Error AllocateBackingResources(ref AliasingPlan plan, RenderGraphCompilationCache cache, out bool reusedResourceHeap, in RenderGraphResourceOrdering ordering = default)
     {
         var reallocateHeap = plan.totalHeapSize > _lastHeapSize;
+        reusedResourceHeap = !reallocateHeap && _resourceHeap.IsValid && plan.totalHeapSize > 0;
+        // FIXME: Why set reallocateHeap to true will cause a access destroyed resources bug if fps is very high?
+        // var reallocateHeap = true;
         if (_allocatedBackingResources.Count > 0 || _resourceHeap.IsValid)
         {
             for (var i = 0; i < _allocatedBackingResources.Count; i++)

@@ -4,6 +4,7 @@ using Ghost.Engine;
 using Ghost.Engine.Components;
 using Ghost.Engine.Input;
 using Ghost.Engine.RenderPipeline;
+using Ghost.Engine.ShaderProperties;
 using Ghost.Engine.Streaming;
 using Ghost.Engine.Systems;
 using Ghost.Engine.Utilities;
@@ -38,7 +39,7 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
     {
         EnableRayTracing = true,
         MaxVisibleMeshletsOnScreen = 2_097_152,
-        MeshletLodErrorThreshold = 2.0f,
+        MeshletLodErrorThreshold = 1.0f,
         InstanceCullingThreshold = 2.0f,
         DebugMode = RenderPipelineDebugMode.None,
     };
@@ -103,11 +104,11 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
     {
         const int entityCapacity = 10;
         const float size = 1.0f;
-        const float baseScale = 1.0f;
+        const float baseScale = 0.5f;
         const float lightSize = size * 1.0f;
-        const int lightCount = 10;
+        const int lightCount = 1;
 
-        //Logger.LogFilePath = "C:\\Users\\Misaki\\Downloads\\TestGame.log";
+        // Logger.LogFilePath = "C:\\Users\\Misaki\\Downloads\\TestGame.log";
 
         _world = World.Create(engine.JobScheduler, entityCapacity);
         _resourceManager = engine.RenderEngine.ResourceManager;
@@ -136,7 +137,7 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
             new InputReceiver(InputProfileDatabase.FIRST_PERSON_CAMERA_PROFILE_ID, true),
             default(ActionState));
 
-        _prefab = engine.AssetManager.ResolveAsset("Meshes/dragon");
+        _prefab = engine.AssetManager.ResolveAsset("Meshes/bunny");
         _floorPrefab = engine.AssetManager.ResolveAsset("Meshes/cube");
 
         PrefabUtility.Instantiate(_world, _floorPrefab, new float3(0.0f, -3.0f, 0.0f), quaternion.identity, new float3(20.0f, 0.25f, 20.0f));

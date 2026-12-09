@@ -10,6 +10,7 @@ namespace Ghost.Graphics.Services;
 public partial class ResourceManager
 {
     public const ulong DEFAULT_TRANSIENT_PAGE_SIZE = 16 * 1024 * 1024; // 16MB
+    public const ulong MAX_INPLACE_UPLOAD_BUFFER_SIZE = 512 * 1024; // 512KB
 
     [DebuggerDisplay("Heap: {heap}, Offset: {offset}, HeapType: {heapType}, HeapFlags: {heapFlags}")]
     private struct Page
@@ -36,26 +37,32 @@ public partial class ResourceManager
 
     private readonly Lock _transientWriteLock = new Lock();
 
-    private Handle<GPUBuffer> _uploadBuffer;
-    private ulong _uploadBufferOffset; // We use uint here because the offset is always less than 16MB, which is well within the range of uint.
-    private uint _uploadBufferSrvIndex;
+    private int _currentFrameSlot;
+    private UnsafeArray<Handle<GPUBuffer>> _uploadBuffers;
+    private UnsafeArray<ulong> _uploadBufferOffsets; // We use uint here because the offset is always less than 16MB, which is well within the range of uint.
+    private UnsafeArray<uint> _uploadBufferSrvIndices;
 
     private static bool IsHeapFlagsCompatible(HeapFlags pageHeapFlags, HeapFlags requiredHeapFlags)
     {
         return pageHeapFlags == requiredHeapFlags || pageHeapFlags == HeapFlags.AllowAllBufferAndTexture;
     }
 
-    private void InitializeTransientPool()
+    private void InitializeTransientPool(int frameBufferCount)
     {
-        _uploadBufferOffset = 0;
-        _uploadBuffer = _resourceAllocator.CreateBuffer(new BufferDesc
-        {
-            Size = DEFAULT_TRANSIENT_PAGE_SIZE,
-            Usage = BufferUsage.Upload | BufferUsage.ShaderResource | BufferUsage.Raw,
-            HeapType = HeapType.Upload,
-        }, "Transient Upload Buffer");
+        _uploadBuffers = new UnsafeArray<Handle<GPUBuffer>>(frameBufferCount, AllocationHandle.Persistent);
+        _uploadBufferOffsets = new UnsafeArray<ulong>(frameBufferCount, AllocationHandle.Persistent, AllocationOption.Clear);
+        _uploadBufferSrvIndices = new UnsafeArray<uint>(frameBufferCount, AllocationHandle.Persistent);
 
-        _uploadBufferSrvIndex = _resourceDatabase.GetBindlessIndex(_uploadBuffer.AsResource(), BindlessAccess.ShaderResource);
+        for (var i = 0; i < frameBufferCount; i++)
+        {
+            _uploadBuffers[i] = _resourceAllocator.CreateBuffer(new BufferDesc
+            {
+                Size = DEFAULT_TRANSIENT_PAGE_SIZE,
+                Usage = BufferUsage.Upload | BufferUsage.ShaderResource | BufferUsage.Raw,
+                HeapType = HeapType.Upload,
+            }, $"Transient Upload Buffer {i}");
+            _uploadBufferSrvIndices[i] = _resourceDatabase.GetBindlessIndex(_uploadBuffers[i].AsResource(), BindlessAccess.ShaderResource);
+        }
     }
 
     private bool TryRentReusablePage(HeapType heapType, HeapFlags heapFlags, out Page page)
@@ -272,25 +279,36 @@ public partial class ResourceManager
     {
         Logger.DebugAssert(desc.HeapType == HeapType.Upload, "Transient upload buffer must be of HeapType.Upload");
 
+        if (desc.Size > MAX_INPLACE_UPLOAD_BUFFER_SIZE)
+        {
+            offset = 0;
+            var handle = CreateTransientBuffer(desc, "TransientUploadBuffer");
+            srvIndex = _resourceDatabase.GetBindlessIndex(handle.AsResource());
+            return handle;
+        }
+
+        var slot = _currentFrameSlot;
+        var alignMask = Math.Max(alignment, 1u) - 1UL;
+
         while (true)
         {
-            var currentOffset = Volatile.Read(ref _uploadBufferOffset);
-            var alignedOffset = (currentOffset + (alignment - 1UL)) & ~(alignment - 1UL);
+            var currentOffset = Volatile.Read(ref _uploadBufferOffsets[slot]);
+            var alignedOffset = (currentOffset + alignMask) & ~alignMask;
             var newOffset = alignedOffset + desc.Size;
 
             if (newOffset > DEFAULT_TRANSIENT_PAGE_SIZE)
             {
-                var handle = CreateTransientBuffer(desc);
                 offset = 0;
+                var handle = CreateTransientBuffer(desc, "TransientUploadBuffer_Overflow");
                 srvIndex = _resourceDatabase.GetBindlessIndex(handle.AsResource());
                 return handle;
             }
 
-            if (Interlocked.CompareExchange(ref _uploadBufferOffset, newOffset, currentOffset) == currentOffset)
+            if (Interlocked.CompareExchange(ref _uploadBufferOffsets[slot], newOffset, currentOffset) == currentOffset)
             {
                 offset = alignedOffset;
-                srvIndex = _uploadBufferSrvIndex;
-                return _uploadBuffer;
+                srvIndex = _uploadBufferSrvIndices[slot];
+                return _uploadBuffers[slot];
             }
         }
     }
@@ -311,6 +329,11 @@ public partial class ResourceManager
     public Handle<GPUBuffer> CreateTransientUploadBuffer(BufferDesc desc, out ulong offset)
     {
         return CreateTransientUploadBuffer(desc, 4, out offset, out _);
+    }
+
+    private void BeginFramePool()
+    {
+        _currentFrameSlot = (int)(_submittedFrame % _frameBufferCount);
     }
 
     private void EndFramePool(ulong completedFrame)
@@ -350,7 +373,6 @@ public partial class ResourceManager
         }
 
         _frameTransientResources.Clear();
-        _uploadBufferOffset = 0;
     }
 
     private void DisposeTransientPool()
@@ -375,11 +397,17 @@ public partial class ResourceManager
             _resourceDatabase.ReleaseResourceImmediately(page.page.heap);
         }
 
-        _resourceDatabase.ReleaseResource(_uploadBuffer.AsResource());
+        foreach (var buffer in _uploadBuffers)
+        {
+            _resourceDatabase.ReleaseResourceImmediately(buffer.AsResource());
+        }
 
         _activePages.Dispose();
         _freePages.Dispose();
         _retiringPages.Dispose();
         _frameTransientResources.Dispose();
+        _uploadBuffers.Dispose();
+        _uploadBufferOffsets.Dispose();
+        _uploadBufferSrvIndices.Dispose();
     }
 }

@@ -24,6 +24,7 @@ internal struct CompiledGraph
     public required ReadOnlyView<int> resourceFirstUseScheduleIndices;
     public required ReadOnlyView<int> resourceLastUseScheduleIndices;
     public required bool cacheHit;
+    public required bool reusedResourceHeap;
 }
 
 /// <summary>
@@ -120,7 +121,8 @@ internal unsafe partial class RenderGraphCompiler : IDisposable
                     commandStream = cached.commandBytes,
                     resourceFirstUseScheduleIndices = cached.resourceFirstUseScheduleIndices,
                     resourceLastUseScheduleIndices = cached.resourceLastUseScheduleIndices,
-                    cacheHit = true
+                    cacheHit = true,
+                    reusedResourceHeap = false
                 };
             }
         }
@@ -172,7 +174,7 @@ internal unsafe partial class RenderGraphCompiler : IDisposable
             var aliasingPlan = RenderGraphAliasingBuilder.Build(_resourceRegistry, _resourceAllocator, resourceOrdering, flags.HasFlag(RGFlags.DisableAliasing), allocationHandle, effectiveQueues);
             try
             {
-                error = _resourceRegistry.AllocateBackingResources(ref aliasingPlan, _compilationCache, in resourceOrdering);
+                error = _resourceRegistry.AllocateBackingResources(ref aliasingPlan, _compilationCache, out var reusedResourceHeap, in resourceOrdering);
 
                 if (error != Error.None)
                 {
@@ -232,7 +234,8 @@ internal unsafe partial class RenderGraphCompiler : IDisposable
                         commandStream = cacheData.commandBytes,
                         resourceFirstUseScheduleIndices = cacheData.resourceFirstUseScheduleIndices,
                         resourceLastUseScheduleIndices = cacheData.resourceLastUseScheduleIndices,
-                        cacheHit = false
+                        cacheHit = false,
+                        reusedResourceHeap = reusedResourceHeap
                     };
                 }
                 finally
@@ -1221,7 +1224,11 @@ internal unsafe partial class RenderGraphCompiler : IDisposable
         EmitClosingBarriers(
             ref writer,
             activeQueue,
-            resourceStates.AsSpan());
+            effectiveQueues,
+            ref aliasingPlan,
+            resourceOrdering,
+            resourceStates.AsSpan(),
+            aliasingFlushed.AsSpan());
     }
 
     private static void WriteSyncBoundary(ref BufferWriter writer, scoped in SyncBoundary boundary)

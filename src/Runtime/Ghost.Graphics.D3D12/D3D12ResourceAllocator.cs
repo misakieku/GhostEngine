@@ -159,7 +159,7 @@ internal sealed unsafe partial class D3D12ResourceAllocator : IResourceAllocator
         // SizeInBytes must be aligned to 64KB for committed resources
         var allocInfo = new D3D12_RESOURCE_ALLOCATION_INFO
         {
-            SizeInBytes = desc.Size + 65535 & ~65535u,
+            SizeInBytes = desc.Size + 65535 & ~65535ul,
             Alignment = desc.Alignment
         };
 
