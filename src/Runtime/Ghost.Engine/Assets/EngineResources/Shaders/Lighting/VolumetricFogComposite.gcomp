@@ -5,6 +5,10 @@ compute "Lighting/VolumetricFogComposite"
         uint depthTextureSrv;
         uint integratedFogSrv;
         uint litColorUav;
+        uint persistentViewStateBufferSrv;
+        uint skyboxTextureSrv;
+        uint skyboxMipCount;
+        uint viewId;
         uint renderWidth;
         uint renderHeight;
         uint volumeDepth;
@@ -12,17 +16,28 @@ compute "Lighting/VolumetricFogComposite"
         float depthDistribution;
         float2 uvScale;
         float skyFogFactor;
-        uint _pad0;
+        float extinction;
+        float3 albedo;
+        float heightFalloff;
+        float baseHeight;
+        float2 skyboxRotationSinCos;
+        float _pad0;
+        float4 skyboxTintAndIntensity;
     }
 
     includes
     {
         "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Utilities/SpaceTransforms.hlsl";
+        "EngineResources/Shaders/Lighting/SphericalHarmonics.hlsl";
         "EngineResources/Shaders/Lighting/VolumetricFogCommon.hlsl";
+        "EngineResources/Shaders/PostProcess/ExposureCommon.hlsl";
     }
 
     hlsl
     {
+        #define ANALYTICAL_SKY_FOG_DISTANCE 5000.0f
+
         [numthreads(8, 8, 1)]
         void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         {
@@ -35,24 +50,54 @@ compute "Lighting/VolumetricFogComposite"
             Texture2D<float> depthTexture = GET_TEXTURE2D(g_Properties.depthTextureSrv);
             float depth = depthTexture[px];
             float2 screenUV = (float2(px) + 0.5f) / float2(float(g_Properties.renderWidth), float(g_Properties.renderHeight));
+            bool isSky = (depth <= 0.0f);
+            if (isSky && g_Properties.skyFogFactor <= 0.0f)
+            {
+                return;
+            }
+
+            float2 ndc = float2(screenUV.x * 2.0f - 1.0f, 1.0f - screenUV.y * 2.0f);
+            float3 dirVS = float3(ndc.x / g_ViewData.projectionMatrix[0][0], ndc.y / g_ViewData.projectionMatrix[1][1], 1.0f);
+            float3 dirWS = normalize(TransformViewToWorld(dirVS));
+            float cosForward = max(dot(dirWS, normalize(g_ViewData.cameraDirection)), 1e-4f);
+            float volFogEndDist = g_Properties.maxDistance / cosForward;
 
             float4 fog;
-            if (depth > 0.0f)
+            float tFrag;
+            if (!isSky)
             {
                 float n = g_ViewData.nearClip;
                 float f = g_ViewData.farClip;
                 float zView = (n * f) / max((f - n) * depth + n, 1e-6f);
+                tFrag = zView / cosForward;
                 fog = SampleVolumetricFog(g_Properties.integratedFogSrv, screenUV, zView, n, g_Properties.maxDistance, g_Properties.depthDistribution, g_Properties.uvScale, g_Properties.volumeDepth);
             }
             else
             {
-                if (g_Properties.skyFogFactor <= 0.0f)
-                {
-                    return;
-                }
+                tFrag = max(ANALYTICAL_SKY_FOG_DISTANCE, g_Properties.maxDistance);
+                fog = SampleVolumetricFogFar(g_Properties.integratedFogSrv, screenUV, g_Properties.uvScale);
+            }
 
-                float4 farFog = SampleVolumetricFogFar(g_Properties.integratedFogSrv, screenUV, g_Properties.uvScale);
-                fog = float4(farFog.rgb * g_Properties.skyFogFactor, lerp(1.0f, farFog.a, g_Properties.skyFogFactor));
+            fog = AppendAnalyticalHeightFogFallback(
+                fog,
+                g_ViewData.cameraPositionWS,
+                dirWS,
+                volFogEndDist,
+                tFrag,
+                g_Properties.extinction,
+                g_Properties.heightFalloff,
+                g_Properties.baseHeight,
+                g_Properties.albedo,
+                g_Properties.skyboxTextureSrv,
+                g_Properties.skyboxMipCount,
+                g_Properties.skyboxTintAndIntensity,
+                g_Properties.skyboxRotationSinCos,
+                g_Properties.persistentViewStateBufferSrv,
+                g_Properties.viewId);
+
+            if (isSky)
+            {
+                fog = float4(fog.rgb * g_Properties.skyFogFactor, lerp(1.0f, fog.a, g_Properties.skyFogFactor));
             }
 
             RWTexture2D<float4> litColor = GET_TEXTURE2D(g_Properties.litColorUav);

@@ -4,7 +4,6 @@ using Ghost.Engine;
 using Ghost.Engine.Components;
 using Ghost.Engine.Input;
 using Ghost.Engine.RenderPipeline;
-using Ghost.Engine.ShaderProperties;
 using Ghost.Engine.Streaming;
 using Ghost.Engine.Systems;
 using Ghost.Engine.Utilities;
@@ -277,7 +276,6 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
         volumeData.Set(new VolumetricFogSettings
         {
             enabled = true,
-            extinction = 0.05f,
         });
 
         _globalVolumeEntity = _world.EntityManager.CreateEntity(

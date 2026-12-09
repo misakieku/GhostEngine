@@ -78,5 +78,9 @@ internal partial class GhostRenderPipeline
         public float depthDistribution;
         public float2 uvScale;
         public float skyFogFactor;
+        public float3 albedo;
+        public float extinction;
+        public float heightFalloff;
+        public float baseHeight;
     }
 }

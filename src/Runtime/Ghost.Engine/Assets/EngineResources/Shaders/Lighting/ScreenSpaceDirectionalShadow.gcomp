@@ -39,6 +39,10 @@ compute "Lighting/ScreenSpaceDirectionalShadow"
     defines
     {
         _SHADOW_SHADOWMAP_LOW;
+    }
+
+    keywords
+    {
         COLORED_SHADOW;
     }
 
@@ -158,11 +162,16 @@ compute "Lighting/ScreenSpaceDirectionalShadow"
             float slope = sqrt(saturate(1.0f - NdotL * NdotL)) / max(NdotL, 0.1f);
             float clampedSlope = min(slope, 2.0f);
 
+#if defined(COLORED_SHADOW)
             float3 shadow = SampleDirectionalCascade(
                 positionRWS, normalWS, clampedSlope, cascadeIdx,
                 dirViewsBuf, shadowAtlasTex, samp,
                 g_Properties.directionalTransmittanceAtlasSrv, g_Properties.directionalTransmittanceDepthAtlasSrv,
                 g_Properties.coloredShadowCascadeCount, g_Properties.coloredShadowAtlasTexelSize);
+#else
+            float shadowScalar = SampleDirectionalCascade(positionRWS, normalWS, clampedSlope, cascadeIdx, dirViewsBuf, shadowAtlasTex, samp);
+            float3 shadow = float3(shadowScalar, shadowScalar, shadowScalar);
+#endif
 
             if (g_Properties.shadowFadeRange > 0.001f)
             {

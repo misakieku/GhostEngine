@@ -91,6 +91,7 @@ internal class ComputeShaderVisitor : GhostComputeShaderParserBaseVisitor<object
         if (context.groupName != null)
         {
             group.Name = context.groupName.Text;
+            group.HasExplicitGroupName = true;
         }
         else if (group.Keywords.Count > 0)
         {

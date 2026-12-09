@@ -77,6 +77,7 @@ public class KeywordsBlockSyntax
 public class KeywordGroupSyntax
 {
     public string Name { get; set; } = string.Empty;
+    public bool HasExplicitGroupName { get; set; }
     public List<string> Keywords { get; set; } = new();
 }
 

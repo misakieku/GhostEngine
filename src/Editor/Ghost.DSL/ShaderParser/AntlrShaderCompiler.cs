@@ -419,11 +419,22 @@ public class AntlrShaderCompiler
                 continue;
             }
 
-            dst.Add(new KeywordGroupDef
+            if (!group.HasExplicitGroupName && group.Keywords.Count == 1)
             {
-                Name = string.IsNullOrEmpty(group.Name) ? group.Keywords[0] : group.Name,
-                Keywords = group.Keywords.ToArray(),
-            });
+                dst.Add(new KeywordDef
+                {
+                    Name = group.Keywords[0],
+                    Keyword = group.Keywords[0],
+                });
+            }
+            else
+            {
+                dst.Add(new KeywordGroupDef
+                {
+                    Name = string.IsNullOrEmpty(group.Name) ? group.Keywords[0] : group.Name,
+                    Keywords = group.Keywords.ToArray(),
+                });
+            }
         }
     }
 

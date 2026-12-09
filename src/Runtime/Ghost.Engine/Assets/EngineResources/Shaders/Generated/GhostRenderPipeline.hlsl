@@ -174,9 +174,11 @@ struct TransparentForwardShaderProperties
     float volumetricFogMaxDistance;
     float volumetricFogDepthDistribution;
     uint volumetricFogSliceCount;
+    float volumetricFogExtinction;
+    float volumetricFogHeightFalloff;
+    float volumetricFogBaseHeight;
+    float3 volumetricFogAlbedo;
     uint _pad0;
-    uint _pad1;
-    uint _pad2;
 };
 
 struct TransparentShadowShaderProperties

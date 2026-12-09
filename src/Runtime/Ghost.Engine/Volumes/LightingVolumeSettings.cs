@@ -203,7 +203,7 @@ public partial struct VolumetricFogSettings : IVolumeComponent<VolumetricFogSett
         maxDistance = 150.0f,
         depthDistribution = 1.0f,
         albedo = new float3(0.85f, 0.88f, 0.92f),
-        extinction = 0.015f,
+        extinction = 0.005f,
         anisotropy = 0.5f,
         baseHeight = 0.0f,
         heightFalloff = 0.1f,
