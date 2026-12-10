@@ -13,6 +13,7 @@ compute "PostProcess/DepthOfFieldPrefilter"
 
     includes
     {
+        "EngineResources/Shaders/Common.hlsl";
         "EngineResources/Shaders/Properties.hlsl";
     }
 

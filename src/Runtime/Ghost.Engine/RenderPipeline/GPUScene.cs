@@ -1,12 +1,26 @@
 using Ghost.Core;
+using Ghost.Core.Graphics;
 using Ghost.Graphics.RHI;
 using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.LowLevel.Collections;
+using Misaki.HighPerformance.Mathematics;
+using System.Runtime.InteropServices;
 
 namespace Ghost.Engine.RenderPipeline;
 
 internal unsafe class GPUScene : IDisposable
 {
+    [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl")]
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct InstanceData
+    {
+        public float4x4 localToWorld;
+        public uint meshBuffer;
+        public uint materialPaletteIndex;  // index into PaletteOffsetBuffer (from MaterialPaletteStore)
+        public uint pickingEntityId;
+        public uint pad1;
+    }
+
     internal struct ActiveIndexPatch
     {
         public uint denseIndex;

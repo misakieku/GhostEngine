@@ -46,6 +46,7 @@ compute "PostProcess/ColorGradingLut3D"
 
     includes
     {
+        "EngineResources/Shaders/Common.hlsl";
         "EngineResources/Shaders/Properties.hlsl";
         "EngineResources/Shaders/Utilities/Color.hlsl";
     }

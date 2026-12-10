@@ -134,7 +134,7 @@ public readonly ref struct RenderViewData : IDisposable
     }
 }
 
-public static unsafe class RenderPipelineUtility
+public static class RenderPipelineUtility
 {
     public static void GetVPMatrices(scoped in RenderRequest request, uint2 screenSize, out float4x4 view, out float4x4 projection, bool reversedZ = false)
     {
@@ -228,91 +228,5 @@ public static unsafe class RenderPipelineUtility
             jitteredProjection.c2.x += 2.0f * jitterPixels.x / screenSize.x;
             jitteredProjection.c2.y -= 2.0f * jitterPixels.y / screenSize.y;
         }
-    }
-
-    public static Handle<GPUBuffer> CreateFrameBuffer(ResourceContext ctx, uint sceneBuffer, uint punctualLightsBuffer, uint punctualLightCount, uint directionalLightBuffer,
-        uint directionalLightCount = 0, int primaryDirectionalLightIndex = -1, uint pagePoolBuffer = uint.MaxValue, uint pageTableBuffer = uint.MaxValue, uint activeInstanceIndicesBuffer = 0)
-    {
-        var frameData = new FrameData
-        {
-            sceneBuffer = sceneBuffer,
-            paletteOffsetBuffer = ctx.ResourceManager.PaletteOffsetBufferBindlessIndex,
-            materialIndexBuffer = ctx.ResourceManager.MaterialIndexBufferBindlessIndex,
-            materialBuffer = ctx.ResourceManager.MaterialBufferBindlessIndex,
-            punctualLightsBuffer = punctualLightsBuffer,
-            punctualLightCount = punctualLightCount,
-            directionalLightBuffer = directionalLightBuffer,
-            directionalLightCount = directionalLightCount,
-            primaryDirectionalLightIndex = primaryDirectionalLightIndex,
-            activeInstanceIndicesBuffer = activeInstanceIndicesBuffer,
-            pagePoolBuffer = pagePoolBuffer,
-            pageTableBuffer = pageTableBuffer
-        };
-
-        var alignedSize = ((uint)sizeof(FrameData) + 255u) & ~255u;
-        var frameDesc = new BufferDesc
-        {
-            Size = alignedSize,
-            Stride = alignedSize,
-            Usage = BufferUsage.Constant | BufferUsage.ShaderResource,
-            HeapType = HeapType.Upload,
-        };
-
-        var frameGpuBuffer = ctx.ResourceManager.CreateTransientBuffer(in frameDesc, "FrameDataBuffer");
-        var pFrameData = (FrameData*)ctx.ResourceDatabase.MapResource(frameGpuBuffer.AsResource(), 0, null);
-        *pFrameData = frameData;
-        ctx.ResourceDatabase.UnmapResource(frameGpuBuffer.AsResource(), 0, null);
-        return frameGpuBuffer;
-    }
-
-    public static Handle<GPUBuffer> CreateViewDataBuffer(ResourceContext ctx, RenderRequest request, RenderViewData renderView, float4x4 viewMatrix, float4x4 projMatrix, float4x4 viewProjMatrix, float4x4 unjitteredViewProjMatrix, Frustum frustum, ref float4x4 prevVP, ref float3 prevCameraPos, float2 currentJitterUV, ref float2 prevJitterUV, uint frameIndex, float4 heightFogParams = default)
-    {
-        var camPos = request.view.localToWorld.c3.xyz;
-        var camDelta = camPos - prevCameraPos;
-
-        // Translation in camera-relative coordinates: column 3 is translation in column-major matrices
-        var translation = float4x4.identity;
-        translation.c3 = new float4(camDelta, 1.0f);
-
-        // Projects positions relative to current camera into previous clip space:
-        // preVP * [posRWS, 1] = prevVP * translation * [posRWS, 1] = prevVP * [posRWS + (C_curr - C_prev), 1]
-        var preVP = math.mul(prevVP, translation);
-
-        var viewData = new ViewData
-        {
-            viewMatrix = viewMatrix,
-            projectionMatrix = projMatrix,
-            viewProjectionMatrix = viewProjMatrix,
-            preVPMatrix = preVP,
-            invViewProjectionMatrix = math.inverse(unjitteredViewProjMatrix),
-            cameraPosition = camPos,
-            nearClip = request.view.nearClipPlane,
-            cameraDirection = request.view.localToWorld.c2.xyz,
-            farClip = request.view.farClipPlane,
-            screenSize = new float4(renderView.ScreenSize.x, renderView.ScreenSize.y, 1.0f / renderView.ScreenSize.x, 1.0f / renderView.ScreenSize.y),
-            jitterParams = new float4(currentJitterUV.x, currentJitterUV.y, prevJitterUV.x, prevJitterUV.y),
-            frameIndex = frameIndex,
-            heightFogParams = heightFogParams,
-            frustum = frustum
-        };
-
-        prevVP = unjitteredViewProjMatrix;
-        prevCameraPos = camPos;
-        prevJitterUV = currentJitterUV;
-
-        var alignedSize = ((uint)sizeof(ViewData) + 255u) & ~255u;
-        var viewDesc = new BufferDesc
-        {
-            Size = alignedSize,
-            Stride = alignedSize,
-            Usage = BufferUsage.Constant | BufferUsage.ShaderResource,
-            HeapType = HeapType.Upload,
-        };
-
-        var viewGpuBuffer = ctx.ResourceManager.CreateTransientBuffer(in viewDesc, "ViewDataBuffer");
-        var pViewData = (ViewData*)ctx.ResourceDatabase.MapResource(viewGpuBuffer.AsResource(), 0, null);
-        *pViewData = viewData;
-        ctx.ResourceDatabase.UnmapResource(viewGpuBuffer.AsResource(), 0, null);
-        return viewGpuBuffer;
     }
 }

@@ -25,6 +25,7 @@ compute "Internal/TileMaterialClassification"
         "EngineResources/Shaders/MaterialPipeline/MaterialEncoding.hlsl";
         "EngineResources/Shaders/MaterialPipeline/VisibilityBufferEncoding.hlsl";
         "EngineResources/Shaders/MaterialPipeline/ClassificationCommon.hlsl";
+        "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl";
     }
 
     hlsl

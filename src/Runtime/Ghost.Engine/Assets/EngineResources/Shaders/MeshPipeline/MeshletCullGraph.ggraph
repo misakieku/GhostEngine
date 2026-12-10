@@ -31,6 +31,7 @@ compute "Internal/MeshletCullGraph"
         "EngineResources/Shaders/Mesh.hlsl";
         "EngineResources/Shaders/Utilities/CullCommon.hlsl";
         "EngineResources/Shaders/MaterialPipeline/MaterialEncoding.hlsl";
+        "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl";
     }
 
     hlsl
@@ -190,7 +191,7 @@ compute "Internal/MeshletCullGraph"
             float3 worldCenter = mul(localToRWS, float4(node.bounds.xyz, 1.0f)).xyz;
             float worldRadius = node.bounds.w * maxScale;
 
-            if (!SphereIntersectFrustum(worldCenter, worldRadius, g_ViewData.frustum.planes))
+            if (!SphereIntersectFrustum(worldCenter, worldRadius, g_ViewData.frustum))
             {
                 return;
             }

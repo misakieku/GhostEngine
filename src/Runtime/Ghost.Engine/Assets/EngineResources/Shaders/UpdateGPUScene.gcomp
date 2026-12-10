@@ -12,6 +12,7 @@ compute "Internal/UpdateGPUScene"
 
     includes
     {
+        "EngineResources/Shaders/Common.hlsl";
         "EngineResources/Shaders/Properties.hlsl";
         "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl";
     }

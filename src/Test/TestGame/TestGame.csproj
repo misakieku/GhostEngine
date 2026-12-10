@@ -20,6 +20,10 @@
     <RuntimeHostConfigurationOption Include="DOTNET_DbgEnableMiniDump" Value="1" />
     <RuntimeHostConfigurationOption Include="DOTNET_DbgMiniDumpType" Value="3" />
   </ItemGroup>
+  
+  <ItemGroup>
+    <Folder Include="Assets\Shaders\" />
+  </ItemGroup>
 
   <Import Project="..\..\GhostEngine.targets" />
 </Project>

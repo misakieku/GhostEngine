@@ -10,6 +10,7 @@ compute "Internal/ExportVisibilityDepth"
 
     includes
     {
+        "EngineResources/Shaders/Common.hlsl";
         "EngineResources/Shaders/Properties.hlsl";
         "EngineResources/Shaders/MaterialPipeline/VisibilityBufferEncoding.hlsl";
     }

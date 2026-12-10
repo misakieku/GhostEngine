@@ -23,6 +23,7 @@ cbuffer PassProperties : register(b3, space0)
 
 #include "EngineResources/Shaders/Mesh.hlsl"
 #include "EngineResources/Shaders/Properties.hlsl"
+#include "EngineResources/Shaders/Utilities/MaterialUtility.hlsl"
 #include "EngineResources/Shaders/Utilities/CullCommon.hlsl"
 #include "EngineResources/Shaders/Utilities/SpaceTransforms.hlsl"
 #include "EngineResources/Shaders/MaterialPipeline/MaterialEncoding.hlsl"

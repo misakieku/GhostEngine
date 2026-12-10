@@ -18,6 +18,7 @@ compute "Internal/RasterizeSw"
         "EngineResources/Shaders/MaterialPipeline/MaterialEncoding.hlsl";
         "EngineResources/Shaders/MaterialPipeline/VisibilityBufferEncoding.hlsl";
         "EngineResources/Shaders/MeshPipeline/Rasterizer.hlsl";
+        "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl";
     }
 
     hlsl

@@ -255,6 +255,16 @@ struct ActiveIndexPatchData
 };
 
 
+struct InstanceData
+{
+    float4x4 localToWorld;
+    uint meshBuffer;
+    uint materialPaletteIndex;
+    uint pickingEntityId;
+    uint pad1;
+};
+
+
 struct GPUPersistentViewState
 {
     float4 skyIrradianceSH[7];

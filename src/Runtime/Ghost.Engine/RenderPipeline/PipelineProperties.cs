@@ -1,0 +1,48 @@
+using Ghost.Core.Graphics;
+using Misaki.HighPerformance.Mathematics;
+using Misaki.HighPerformance.Mathematics.Geometry;
+using System.Runtime.InteropServices;
+
+namespace Ghost.Engine.RenderPipeline;
+
+[GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.Properties.hlsl")]
+[StructLayout(LayoutKind.Sequential)]
+public struct FrameBuffer
+{
+    public uint frameIndex;
+    public uint sceneBuffer;
+    public uint paletteOffsetBuffer;          // bindless index into PaletteOffsetBuffer
+    public uint materialIndexBuffer;          // bindless index into MaterialIndexBuffer
+    public uint materialBuffer;               // bindless index into Global MaterialPoolBuffer
+    public uint punctualLightsBuffer;         // bindless index into GPUPunctualLight buffer
+    public uint punctualLightCount;           // number of punctual lights gathered this frame
+    public uint directionalLightBuffer;       // bindless index into GPUDirectionalLight buffer
+    public uint directionalLightCount;        // number of directional lights gathered this frame
+    public int primaryDirectionalLightIndex;  // index of primary shadow-casting directional light (-1 if none)
+    public uint activeInstanceIndicesBuffer;  // bindless index into dense active instance indices buffer
+    public uint pagePoolBuffer;               // bindless index into Global Page Pool (128KB slabs)
+    public uint pageTableBuffer;              // bindless index into Global Page Table (pageID -> physicalSlot)
+}
+
+[GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.Properties.hlsl")]
+[StructLayout(LayoutKind.Sequential, Pack = 4)]
+public struct ViewBuffer
+{
+    public float4x4 viewMatrix;
+    public float4x4 projectionMatrix;
+    public float4x4 viewProjectionMatrix;
+    public float4x4 preVPMatrix;
+    public float4x4 invViewProjectionMatrix;
+    public float3 cameraPositionWS;
+    public float nearClip;
+    public float3 cameraDirection;
+    public float farClip;
+    public float4 screenSize; // xy: size, zw: 1/size
+    public float4 scaleBias;  // For dynamic resolution and relative mode texture. xy: scale, zw: offset
+    public float4 jitterParams; // xy: current UV jitter, zw: previous UV jitter
+    public uint renderingLayerMask; // bitmask of enabled rendering layers
+    public uint3 _viewDataPad;
+    public float4 heightFogParams; // x: extinction, y: heightFalloff, z: baseHeight, w: maxDistance
+    [GenerateAsHLSLType("float4", 6)]
+    public Frustum frustum;
+};

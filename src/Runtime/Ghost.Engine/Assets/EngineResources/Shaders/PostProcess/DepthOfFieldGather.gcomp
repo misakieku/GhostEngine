@@ -16,6 +16,7 @@ compute "PostProcess/DepthOfFieldGather"
 
     includes
     {
+        "EngineResources/Shaders/Common.hlsl";
         "EngineResources/Shaders/Properties.hlsl";
         "EngineResources/Shaders/Utilities/Random.hlsl";
     }

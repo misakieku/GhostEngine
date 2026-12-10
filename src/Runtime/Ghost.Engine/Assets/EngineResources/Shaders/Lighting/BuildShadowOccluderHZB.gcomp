@@ -8,6 +8,7 @@ compute "Internal/BuildShadowOccluderHZB"
 
     includes
     {
+        "EngineResources/Shaders/Common.hlsl";
         "EngineResources/Shaders/Properties.hlsl";
     }
 

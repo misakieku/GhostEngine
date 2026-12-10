@@ -28,6 +28,8 @@ shader "Ghost/StandardLit" : "Lit"
 
     strategy "ALPHA_STRATEGY" "StandardLitAlpha"
     {
+        #include "EngineResources/Shaders/Utilities/MaterialUtility.hlsl"
+
         struct StandardLitAlpha
         {
             static StandardLitAlpha Create()
