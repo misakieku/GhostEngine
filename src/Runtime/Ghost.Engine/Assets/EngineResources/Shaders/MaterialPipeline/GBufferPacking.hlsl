@@ -61,8 +61,9 @@ struct GBufferOutputs
 {
     float4 gbuffer0; // BaseColor (rgb) + Metallic (a)
     float4 gbuffer1; // Octahedral Normal (rg) + Roughness (b) + unused (a)
-    float4 gbuffer2; // Occlusion (r) + ShadingModel (g) + RenderingLayerMask (b) + Tagent scaler (a)
+    float4 gbuffer2; // Occlusion (r) + ShadingModel (g) + unused (b) + Tangent scaler (a)
     float3 gbuffer3; // Emissive (rgb)
+    uint gbuffer4; // RenderingLayerMask (32-bit uint)
 
     float3 GetBaseColor()
     {
@@ -126,12 +127,12 @@ struct GBufferOutputs
     
     uint GetRenderingLayerMask()
     {
-        return (uint)round(gbuffer2.b * 255.0f) & 0xFFu;
+        return gbuffer4;
     }
     
     void SetRenderingLayerMask(uint renderingLayerMask)
     {
-        gbuffer2.b = (float)(renderingLayerMask & 0xFFu) / 255.0f;
+        gbuffer4 = renderingLayerMask;
     }
 
     float3 GetTangent(float3 N)
@@ -155,31 +156,35 @@ struct GBufferOutputs
     }
 };
 
-void WriteGBuffer(uint2 pixelCoord, GBufferOutputs outputs, TEXTURE2D gbuffer0Uav, TEXTURE2D gbuffer1Uav, TEXTURE2D gbuffer2Uav, TEXTURE2D gbuffer3Uav)
+void WriteGBuffer(uint2 pixelCoord, GBufferOutputs outputs, TEXTURE2D gbuffer0Uav, TEXTURE2D gbuffer1Uav, TEXTURE2D gbuffer2Uav, TEXTURE2D gbuffer3Uav, TEXTURE2D gbuffer4Uav)
 {
     RWTexture2D<float4> gb0 = GET_TEXTURE2D(gbuffer0Uav);
     RWTexture2D<float4> gb1 = GET_TEXTURE2D(gbuffer1Uav);
     RWTexture2D<float4> gb2 = GET_TEXTURE2D(gbuffer2Uav);
     RWTexture2D<float3> gb3 = GET_TEXTURE2D(gbuffer3Uav);
+    RWTexture2D<uint> gb4 = GET_TEXTURE2D(gbuffer4Uav);
 
     gb0[pixelCoord] = outputs.gbuffer0;
     gb1[pixelCoord] = outputs.gbuffer1;
     gb2[pixelCoord] = outputs.gbuffer2;
     gb3[pixelCoord] = outputs.gbuffer3;
+    gb4[pixelCoord] = outputs.gbuffer4;
 }
 
-GBufferOutputs ReadGBuffer(uint2 pixelCoord, TEXTURE2D gbuffer0Srv, TEXTURE2D gbuffer1Srv, TEXTURE2D gbuffer2Srv, TEXTURE2D gbuffer3Srv)
+GBufferOutputs ReadGBuffer(uint2 pixelCoord, TEXTURE2D gbuffer0Srv, TEXTURE2D gbuffer1Srv, TEXTURE2D gbuffer2Srv, TEXTURE2D gbuffer3Srv, TEXTURE2D gbuffer4Srv)
 {
     Texture2D<float4> gb0 = GET_TEXTURE2D(gbuffer0Srv);
     Texture2D<float4> gb1 = GET_TEXTURE2D(gbuffer1Srv);
     Texture2D<float4> gb2 = GET_TEXTURE2D(gbuffer2Srv);
     Texture2D<float3> gb3 = GET_TEXTURE2D(gbuffer3Srv);
+    Texture2D<uint> gb4 = GET_TEXTURE2D(gbuffer4Srv);
 
     GBufferOutputs outputs;
     outputs.gbuffer0 = gb0[pixelCoord];
     outputs.gbuffer1 = gb1[pixelCoord];
     outputs.gbuffer2 = gb2[pixelCoord];
     outputs.gbuffer3 = gb3[pixelCoord];
+    outputs.gbuffer4 = gb4[pixelCoord];
 
     return outputs;
 }

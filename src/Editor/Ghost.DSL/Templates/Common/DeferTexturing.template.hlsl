@@ -127,7 +127,7 @@ void CSMain(
 
     outputs.SetRenderingLayerMask(instanceData.renderingLayerMask);
     
-    WriteGBuffer(pixelCoord, outputs, g_Properties.gbuffer0Uav, g_Properties.gbuffer1Uav, g_Properties.gbuffer2Uav, g_Properties.gbuffer3Uav);
+    WriteGBuffer(pixelCoord, outputs, g_Properties.gbuffer0Uav, g_Properties.gbuffer1Uav, g_Properties.gbuffer2Uav, g_Properties.gbuffer3Uav, g_Properties.gbuffer4Uav);
 
     RWTexture2D<float2> motionVectorBuffer = GET_TEXTURE2D(g_Properties.motionVectorUav);
     motionVectorBuffer[pixelCoord] = attrs.motionVectors;

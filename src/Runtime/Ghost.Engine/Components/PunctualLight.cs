@@ -110,8 +110,16 @@ public struct PunctualLight : IComponentData
     public uint shadowResolution;
 
     /// <summary>
+    /// Whether to use a dedicated rendering layer mask for shadow casting.
+    /// </summary>
+    public bool useShadowLayerMask;
+
+    /// <summary>
     /// Bitmask of rendering layers that this light casts shadows on. Only objects with matching rendering layers will cast shadows from this light.
     /// </summary>
+    /// <remarks>
+    /// <see cref="DirectLightingMode.Stochastic"/> currently does not support shadow layer masks and will ignore this value.
+    /// </remarks>
     public RenderingLayerMask shadowLayerMask;
 
     /// <summary>
@@ -173,8 +181,8 @@ public struct PunctualLight : IComponentData
         shadowDimmer = 1.0f,
         shadowFadeDistance = 1000.0f,
         shadowLodErrorScale = 1.0f,
+        useShadowLayerMask = false,
         renderingLayerMask = RenderingLayerMask.All,
-        shadowLayerMask = RenderingLayerMask.All,
     };
 
     public static PunctualLight CreateSpot(float3 color, float intensity, float range, float innerAngleRad, float outerAngleRad, uint shadowSize = 0, PunctualLightUnit unit = PunctualLightUnit.Lumen) => new()
@@ -199,7 +207,7 @@ public struct PunctualLight : IComponentData
         shadowDimmer = 1.0f,
         shadowFadeDistance = 1000.0f,
         shadowLodErrorScale = 1.0f,
+        useShadowLayerMask = false,
         renderingLayerMask = RenderingLayerMask.All,
-        shadowLayerMask = RenderingLayerMask.All,
     };
 }

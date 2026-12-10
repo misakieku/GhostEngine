@@ -59,7 +59,7 @@ void CSMain(
     }
 
     // Read G-Buffer
-    GBufferOutputs gbuffer = ReadGBuffer(pixelCoord, g_Properties.gbuffer0Srv, g_Properties.gbuffer1Srv, g_Properties.gbuffer2Srv, g_Properties.gbuffer3Srv);
+    GBufferOutputs gbuffer = ReadGBuffer(pixelCoord, g_Properties.gbuffer0Srv, g_Properties.gbuffer1Srv, g_Properties.gbuffer2Srv, g_Properties.gbuffer3Srv, g_Properties.gbuffer4Srv);
 
     // Verify pixel belongs to this shading model
     uint pixelShadingModel = gbuffer.GetShadingModel();

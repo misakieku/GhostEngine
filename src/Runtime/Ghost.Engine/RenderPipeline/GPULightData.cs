@@ -107,7 +107,7 @@ public struct ShadowData
     public float lodErrorScale;
     public float normalBias;
     public float depthBias;
-    public uint reanderingLayerMask;
+    public uint renderingLayerMask;
 }
 
 public struct PunctualLightRequest

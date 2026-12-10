@@ -20,6 +20,7 @@ struct DeferredTexturingShaderProperties
     uint gbuffer1Uav;
     uint gbuffer2Uav;
     uint gbuffer3Uav;
+    uint gbuffer4Uav;
     uint motionVectorUav;
     uint variantIndex;
 };
@@ -75,6 +76,7 @@ struct DeferredLightingShaderProperties
     float coloredShadowAtlasTexelSize;
     uint directionalTransmittanceDepthAtlasSrv;
     uint screenSpaceDirectionalShadowSrv;
+    uint gbuffer4Srv;
 };
 
 struct RisResolveShadingShaderProperties
@@ -84,6 +86,7 @@ struct RisResolveShadingShaderProperties
     uint gbuffer1Srv;
     uint gbuffer2Srv;
     uint gbuffer3Srv;
+    uint gbuffer4Srv;
     uint risLightSamplesIndex;
     uint risShadowMaskIndex;
     uint tileShadingModelMaskBufferIndex;
@@ -98,7 +101,6 @@ struct RisResolveShadingShaderProperties
     uint viewId;
     uint skyboxTextureSrv;
     uint skyboxMipCount;
-    uint _pad0;
     float4 skyboxTintAndIntensity;
     float2 skyboxRotationSinCos;
     uint _pad1;

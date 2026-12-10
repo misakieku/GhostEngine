@@ -1,4 +1,5 @@
 using Ghost.Core;
+using Ghost.Engine.RenderPipeline;
 using Ghost.Entities;
 using Ghost.Graphics.Core;
 using Misaki.HighPerformance.Mathematics;
@@ -66,8 +67,16 @@ public struct DirectionalLight : IComponentData
     public uint shadowResolution;
 
     /// <summary>
+    /// Whether to use a dedicated rendering layer mask for shadow casting.
+    /// </summary>
+    public bool useShadowLayerMask;
+
+    /// <summary>
     /// Bitmask of rendering layers that this light casts shadows on. Only objects with matching rendering layers will cast shadows from this light.
     /// </summary>
+    /// <remarks>
+    /// <see cref="DirectLightingMode.Stochastic"/> currently does not support shadow layer masks and will ignore this value.
+    /// </remarks>
     public RenderingLayerMask shadowLayerMask;
 
     /// <summary>

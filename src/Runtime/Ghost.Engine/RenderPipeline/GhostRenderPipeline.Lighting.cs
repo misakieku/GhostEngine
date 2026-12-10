@@ -311,6 +311,7 @@ internal unsafe partial class GhostRenderPipeline
         public float coloredShadowAtlasTexelSize;
         public uint directionalTransmittanceDepthAtlasSrv;
         public uint screenSpaceDirectionalShadowSrv;
+        public uint gbuffer4Srv;
     }
 
     [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl")]
@@ -322,6 +323,7 @@ internal unsafe partial class GhostRenderPipeline
         public uint gbuffer1Srv;
         public uint gbuffer2Srv;
         public uint gbuffer3Srv;
+        public uint gbuffer4Srv;
         public uint risLightSamplesIndex;
         public uint risShadowMaskIndex;
         public uint tileShadingModelMaskBufferIndex;
@@ -336,7 +338,6 @@ internal unsafe partial class GhostRenderPipeline
         public uint viewId;
         public uint skyboxTextureSrv;
         public uint skyboxMipCount;
-        public uint _pad0;
         public float4 skyboxTintAndIntensity;
         public float2 skyboxRotationSinCos;
         public uint _pad1;
@@ -350,6 +351,7 @@ internal unsafe partial class GhostRenderPipeline
         public Identifier<RGTexture> gbuffer1;
         public Identifier<RGTexture> gbuffer2;
         public Identifier<RGTexture> gbuffer3;
+        public Identifier<RGTexture> gbuffer4;
         public Identifier<RGTexture> depthTexture;
         public Identifier<RGBuffer> tileLightList;
         public Identifier<RGTexture> litColorTarget;
@@ -588,6 +590,7 @@ internal unsafe partial class GhostRenderPipeline
         builder.UseTexture(gbuffer.GBuffer1, AccessFlags.Read);
         builder.UseTexture(gbuffer.GBuffer2, AccessFlags.Read);
         builder.UseTexture(gbuffer.GBuffer3, AccessFlags.Read);
+        builder.UseTexture(gbuffer.GBuffer4, AccessFlags.Read);
         builder.UseTexture(depthTexture, AccessFlags.Read);
         builder.UseBuffer(tileLightList, AccessFlags.Read);
         builder.UseBuffer(tileShadingModelMaskBuffer, AccessFlags.Read);
@@ -626,6 +629,7 @@ internal unsafe partial class GhostRenderPipeline
             gbuffer1 = gbuffer.GBuffer1,
             gbuffer2 = gbuffer.GBuffer2,
             gbuffer3 = gbuffer.GBuffer3,
+            gbuffer4 = gbuffer.GBuffer4,
             depthTexture = depthTexture,
             tileLightList = tileLightList,
             litColorTarget = litColorTarget,
@@ -674,6 +678,7 @@ internal unsafe partial class GhostRenderPipeline
             var gb1Srv = computeCtx.GetActualBindlessIndex(passData.gbuffer1, BindlessAccess.ShaderResource);
             var gb2Srv = computeCtx.GetActualBindlessIndex(passData.gbuffer2, BindlessAccess.ShaderResource);
             var gb3Srv = computeCtx.GetActualBindlessIndex(passData.gbuffer3, BindlessAccess.ShaderResource);
+            var gb4Srv = computeCtx.GetActualBindlessIndex(passData.gbuffer4, BindlessAccess.ShaderResource);
             var depthSrv = computeCtx.GetActualBindlessIndex(passData.depthTexture, BindlessAccess.ShaderResource);
             var tileLightListSrv = computeCtx.GetActualBindlessIndex(passData.tileLightList, BindlessAccess.ShaderResource);
             var litColorUav = computeCtx.GetActualBindlessIndex(passData.litColorTarget, BindlessAccess.UnorderedAccess);
@@ -759,7 +764,8 @@ internal unsafe partial class GhostRenderPipeline
                     tlasIndex = tlasSrv,
                     risResolvedDiffuseSrv = risDiffSrv,
                     risResolvedSpecularSrv = risSpecSrv,
-                    screenSpaceDirectionalShadowSrv = ssDirShadowSrv
+                    screenSpaceDirectionalShadowSrv = ssDirShadowSrv,
+                    gbuffer4Srv = gb4Srv
                 };
 
                 computeCtx.SetUserDataWithProperties(in props, target: DataTarget.Compute);
@@ -775,6 +781,7 @@ internal unsafe partial class GhostRenderPipeline
         public Identifier<RGTexture> depthTexture;
         public Identifier<RGTexture> gbuffer0;
         public Identifier<RGTexture> gbuffer1;
+        public Identifier<RGTexture> gbuffer4;
         public Identifier<RGBuffer> tileLightList;
         public Identifier<RGBuffer> visibleLightHashHistory;
         public Identifier<RGTexture> stbnTexture;
@@ -866,6 +873,7 @@ internal unsafe partial class GhostRenderPipeline
         public Identifier<RGTexture> gbuffer1;
         public Identifier<RGTexture> gbuffer2;
         public Identifier<RGTexture> gbuffer3;
+        public Identifier<RGTexture> gbuffer4;
         public Identifier<RGBuffer> tileShadingModelMaskBuffer;
         public Identifier<RGBuffer> persistentViewStateBuffer;
         public Identifier<RGTexture> risLightSamples;
@@ -953,6 +961,7 @@ internal unsafe partial class GhostRenderPipeline
             builder.UseTexture(depthTexture, AccessFlags.Read);
             builder.UseTexture(gbuffer.GBuffer0, AccessFlags.Read);
             builder.UseTexture(gbuffer.GBuffer1, AccessFlags.Read);
+            builder.UseTexture(gbuffer.GBuffer4, AccessFlags.Read);
             builder.UseBuffer(tileLightList, AccessFlags.Read);
             if (visibleLightHashHistory.IsValid)
             {
@@ -967,6 +976,7 @@ internal unsafe partial class GhostRenderPipeline
                 depthTexture = depthTexture,
                 gbuffer0 = gbuffer.GBuffer0,
                 gbuffer1 = gbuffer.GBuffer1,
+                gbuffer4 = gbuffer.GBuffer4,
                 tileLightList = tileLightList,
                 visibleLightHashHistory = visibleLightHashHistory,
                 stbnTexture = stbnTexture,
@@ -984,6 +994,7 @@ internal unsafe partial class GhostRenderPipeline
                 var depthSrv = computeCtx.GetActualBindlessIndex(passData.depthTexture, BindlessAccess.ShaderResource);
                 var gb0Srv = computeCtx.GetActualBindlessIndex(passData.gbuffer0, BindlessAccess.ShaderResource);
                 var gb1Srv = computeCtx.GetActualBindlessIndex(passData.gbuffer1, BindlessAccess.ShaderResource);
+                var gb4Srv = computeCtx.GetActualBindlessIndex(passData.gbuffer4, BindlessAccess.ShaderResource);
                 var tileLightListSrv = computeCtx.GetActualBindlessIndex(passData.tileLightList, BindlessAccess.ShaderResource);
                 var historyHashSrv = computeCtx.GetActualBindlessIndex(passData.visibleLightHashHistory, BindlessAccess.ShaderResource);
                 var stbnSrv = computeCtx.GetActualBindlessIndex(passData.stbnTexture, BindlessAccess.ShaderResource);
@@ -995,6 +1006,7 @@ internal unsafe partial class GhostRenderPipeline
                     depthTextureIndex = depthSrv,
                     gbuffer0Index = gb0Srv,
                     gbuffer1Index = gb1Srv,
+                    gbuffer4Index = gb4Srv,
                     tileLightListBufferIndex = tileLightListSrv,
                     visibleLightHashHistoryBufferIndex = historyHashSrv,
                     stbnTextureIndex = stbnSrv,
@@ -1338,6 +1350,7 @@ internal unsafe partial class GhostRenderPipeline
             builder.UseTexture(gbuffer.GBuffer1, AccessFlags.Read);
             builder.UseTexture(gbuffer.GBuffer2, AccessFlags.Read);
             builder.UseTexture(gbuffer.GBuffer3, AccessFlags.Read);
+            builder.UseTexture(gbuffer.GBuffer4, AccessFlags.Read);
             builder.UseBuffer(tileShadingModelMaskBuffer, AccessFlags.Read);
             builder.UseBuffer(persistentViewStateBuffer, AccessFlags.Read);
             builder.UseTexture(risLightSamples, AccessFlags.Read);
@@ -1352,6 +1365,7 @@ internal unsafe partial class GhostRenderPipeline
                 gbuffer1 = gbuffer.GBuffer1,
                 gbuffer2 = gbuffer.GBuffer2,
                 gbuffer3 = gbuffer.GBuffer3,
+                gbuffer4 = gbuffer.GBuffer4,
                 tileShadingModelMaskBuffer = tileShadingModelMaskBuffer,
                 persistentViewStateBuffer = persistentViewStateBuffer,
                 risLightSamples = risLightSamples,
@@ -1372,6 +1386,7 @@ internal unsafe partial class GhostRenderPipeline
                 var gb1Srv = computeCtx.GetActualBindlessIndex(passData.gbuffer1, BindlessAccess.ShaderResource);
                 var gb2Srv = computeCtx.GetActualBindlessIndex(passData.gbuffer2, BindlessAccess.ShaderResource);
                 var gb3Srv = computeCtx.GetActualBindlessIndex(passData.gbuffer3, BindlessAccess.ShaderResource);
+                var gb4Srv = computeCtx.GetActualBindlessIndex(passData.gbuffer4, BindlessAccess.ShaderResource);
                 var maskBufferSrv = computeCtx.GetActualBindlessIndex(passData.tileShadingModelMaskBuffer, BindlessAccess.ShaderResource);
                 var persistentViewStateSrv = computeCtx.GetActualBindlessIndex(passData.persistentViewStateBuffer, BindlessAccess.ShaderResource);
                 var samplesSrv = computeCtx.GetActualBindlessIndex(passData.risLightSamples, BindlessAccess.ShaderResource);
@@ -1401,6 +1416,7 @@ internal unsafe partial class GhostRenderPipeline
                         gbuffer1Srv = gb1Srv,
                         gbuffer2Srv = gb2Srv,
                         gbuffer3Srv = gb3Srv,
+                        gbuffer4Srv = gb4Srv,
                         risLightSamplesIndex = samplesSrv,
                         risShadowMaskIndex = shadowSrv,
                         tileShadingModelMaskBufferIndex = maskBufferSrv,
@@ -1415,7 +1431,6 @@ internal unsafe partial class GhostRenderPipeline
                         viewId = passData.viewId,
                         skyboxTextureSrv = RHIUtility.INVALID_BINDLESS_INDEX,
                         skyboxMipCount = 0,
-                        _pad0 = 0,
                         skyboxTintAndIntensity = default,
                         skyboxRotationSinCos = default,
                         _pad1 = 0,

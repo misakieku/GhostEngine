@@ -381,7 +381,7 @@ internal unsafe partial class GhostRenderPipeline
                         size = size,
                         lightPosRWSAndProj11 = new float4(lightPosRWS, projMat[1][1]),
                         lodErrorThreshold = lodErrorThreshold,
-                        renderingLayerMask = shadowData.reanderingLayerMask
+                        renderingLayerMask = shadowData.renderingLayerMask
                     },
                     samplingData = new GPUShadowSamplingData
                     {
@@ -467,7 +467,7 @@ internal unsafe partial class GhostRenderPipeline
                             size = size,
                             lightPosRWSAndProj11 = new float4(lightPosRWS, projMat[1][1]),
                             lodErrorThreshold = lodErrorThreshold,
-                            renderingLayerMask = shadowData.reanderingLayerMask
+                            renderingLayerMask = shadowData.renderingLayerMask
                         },
                         samplingData = new GPUShadowSamplingData
                         {
@@ -1070,7 +1070,7 @@ internal unsafe partial class GhostRenderPipeline
                     size = size,
                     lightPosRWSAndProj11 = new float4(lightPosRWS, projMat[1][1]),
                     lodErrorThreshold = _settings.MeshletLodErrorThreshold * (dirRequest.shadowData.lodErrorScale > 0 ? dirRequest.shadowData.lodErrorScale : 1.0f),
-                    renderingLayerMask = dirRequest.shadowData.reanderingLayerMask
+                    renderingLayerMask = dirRequest.shadowData.renderingLayerMask
                 },
                 samplingData = new GPUShadowSamplingData
                 {
