@@ -39,7 +39,8 @@ public struct GPUPunctualLight
     public float fadeDistance;      // Distance at which the light starts fading out
 
     public uint contactShadow;
-    public float3 padding;
+    public uint renderingLayerMask;  // bitmask of rendering layers this light belongs to
+    public float2 padding;
 }
 
 [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GPULightData.hlsl")]
@@ -58,7 +59,8 @@ public struct GPUDirectionalLight
     public float specularDimmer;
 
     public uint contactShadow;
-    public float3 padding;
+    public uint renderingLayerMask;  // bitmask of rendering layers this light belongs to
+    public float2 padding;
 }
 
 [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GPULightData.hlsl")]
@@ -70,7 +72,8 @@ public struct GPUShadowCullingData
     public float4 size;                     // x: shadow atlas size, y: atlas texel size, z: tile size, w: tile texel size
     public float4 lightPosRWSAndProj11;     // xyz: light position in RWS, w: proj11 (projectionMatrix[1][1])
     public float lodErrorThreshold;         // Coarse LOD error threshold for this shadow view
-    public float3 padding;
+    public uint renderingLayerMask;         // bitmask of rendering layers this light belongs to
+    public float2 padding;
 }
 
 [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GPULightData.hlsl")]
@@ -104,6 +107,7 @@ public struct ShadowData
     public float lodErrorScale;
     public float normalBias;
     public float depthBias;
+    public uint reanderingLayerMask;
 }
 
 public struct PunctualLightRequest

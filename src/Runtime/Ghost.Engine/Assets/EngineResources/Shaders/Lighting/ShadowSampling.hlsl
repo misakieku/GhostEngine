@@ -126,20 +126,14 @@ uint GetCubeFaceID(float3 L)
     return faceIdx;
 }
 
-struct GPUShadowMatrix
-{
-    float4x4 shadowViewProj;
-};
-
 ShadowType SamplePunctualShadowView(float3 positionRWS, float3 N, float4 distance, float clampedSlope, uint shadowIndex,
     ByteAddressBuffer shadowViewsBuf, Texture2D<float> shadowAtlasTex)
 {
     uint sampOffset = sizeof(GPUShadowViewData) * shadowIndex + sizeof(GPUShadowCullingData);
-    float4x4 shadowViewProj = shadowViewsBuf.Load<GPUShadowMatrix>(sampOffset).shadowViewProj;
-    float4 tailScalars = asfloat(shadowViewsBuf.Load4(sampOffset + 112u)); // x: worldTexelSize, y: normalBias, z: slopeBias, w: shadowFade
+    GPUShadowSamplingData shadowSampling = shadowViewsBuf.Load<GPUShadowSamplingData>(sampOffset);
 
-    float3 biasedPosRWS = positionRWS + N * (tailScalars.y * distance.x);
-    float4 clipPos = mul(shadowViewProj, float4(biasedPosRWS, 1.0f));
+    float3 biasedPosRWS = positionRWS + N * (shadowSampling.normalBias * distance.x);
+    float4 clipPos = mul(shadowSampling.shadowViewProj, float4(biasedPosRWS, 1.0f));
     if (clipPos.w <= 0.0001f)
     {
         return (ShadowType)1.0f;
@@ -152,17 +146,16 @@ ShadowType SamplePunctualShadowView(float3 positionRWS, float3 N, float4 distanc
         return (ShadowType)1.0f;
     }
 
-    float projW = asfloat(shadowViewsBuf.Load(sampOffset + 92u)); // shadowProjection.w
-    float4 tileOffsetScale = asfloat(shadowViewsBuf.Load4(sampOffset + 64u));
-    float2 atlasSize = asfloat(shadowViewsBuf.Load2(sampOffset + 96u)); // size.xy
+    float4 tileOffsetScale = shadowSampling.tileOffsetScale;
+    float2 atlasSize = shadowSampling.size.xy;
 
-    float ndcDepthScale = abs(projW) * distance.z * distance.z;
-    float receiverDepth = ndc.z + (1.0f / 65536.0f) + (tailScalars.z * clampedSlope * ndcDepthScale);
+    float ndcDepthScale = abs(shadowSampling.shadowProjection.w) * distance.z * distance.z;
+    float receiverDepth = ndc.z + (1.0f / 65536.0f) + (shadowSampling.slopeBias * clampedSlope * ndcDepthScale);
 
     uv = saturate(uv);
     float2 atlasUV = tileOffsetScale.xy + uv * tileOffsetScale.zw;
     float shadow = SampleShadow_PCF5x5(shadowAtlasTex, GET_SAMPLER(LINEAR_CLAMP_GE_SAMPLER), tileOffsetScale, atlasUV, receiverDepth, atlasSize.x, atlasSize.y);
-    return (ShadowType)lerp(1.0f, shadow, tailScalars.w);
+    return (ShadowType)lerp(1.0f, shadow, shadowSampling.shadowFade);
 }
 
 #if defined(COLORED_SHADOW)
@@ -175,20 +168,19 @@ ShadowType SampleDirectionalCascade(float3 positionRWS, float3 N, float clampedS
 #endif
 {
     uint sampOffset = sizeof(GPUShadowViewData) * cascadeIdx + sizeof(GPUShadowCullingData);
-    float4x4 shadowViewProj = directionalShadowViewsBuf.Load<GPUShadowMatrix>(sampOffset).shadowViewProj;
-    float2 biasPair = asfloat(directionalShadowViewsBuf.Load2(sampOffset + 116u)); // x: normalBias, y: slopeBias
+    GPUShadowSamplingData shadowSampling = directionalShadowViewsBuf.Load<GPUShadowSamplingData>(sampOffset);
 
-    float3 biasedPosRWS = positionRWS + N * biasPair.x;
-    float4 clipPos = mul(shadowViewProj, float4(biasedPosRWS, 1.0f));
+    float3 biasedPosRWS = positionRWS + N * shadowSampling.normalBias;
+    float4 clipPos = mul(shadowSampling.shadowViewProj, float4(biasedPosRWS, 1.0f));
     float2 uv = clipPos.xy * float2(0.5f, -0.5f) + 0.5f;
     if (any(uv < 0.0f) || any(uv > 1.0f))
     {
         return (ShadowType)1.0f;
     }
 
-    float4 tileOffsetScale = asfloat(directionalShadowViewsBuf.Load4(sampOffset + 64u));
-    float2 atlasSize = asfloat(directionalShadowViewsBuf.Load2(sampOffset + 96u));
-    float receiverDepth = clipPos.z + (1.0f / 65536.0f) + (biasPair.y * clampedSlope);
+    float4 tileOffsetScale = shadowSampling.tileOffsetScale;
+    float2 atlasSize = shadowSampling.size.xy;
+    float receiverDepth = clipPos.z + (1.0f / 65536.0f) + (shadowSampling.slopeBias * clampedSlope);
 
     float2 atlasUV = tileOffsetScale.xy + uv * tileOffsetScale.zw;
     float opaqueShadow = SampleShadow_PCF5x5(shadowAtlasTex, samp, tileOffsetScale, atlasUV, receiverDepth, atlasSize.x, atlasSize.y);
@@ -197,7 +189,7 @@ ShadowType SampleDirectionalCascade(float3 positionRWS, float3 N, float clampedS
     if (opaqueShadow > 0.0f && cascadeIdx < coloredShadowCascadeCount && IS_VALID_TEXTURE(transAtlasTexId) && IS_VALID_TEXTURE(transDepthAtlasTexId) && coloredShadowAtlasTexelSize > 0.0f)
     {
         // Depth-gate each half-res transmittance texel against unbiased receiver depth so transparent geometry behind or flush with an opaque edge cannot bleed forward.
-        float4 transClipPos = mul(shadowViewProj, float4(positionRWS, 1.0f));
+        float4 transClipPos = mul(shadowSampling.shadowViewProj, float4(positionRWS, 1.0f));
         float2 transUv = transClipPos.xy * float2(0.5f, -0.5f) + 0.5f;
         if (all(transUv >= 0.0f) && all(transUv <= 1.0f))
         {
@@ -212,7 +204,7 @@ ShadowType SampleDirectionalCascade(float3 positionRWS, float3 N, float clampedS
             Texture2D<float> transDepthTex = GET_TEXTURE2D(transDepthAtlasTexId);
             SamplerState pointSamp = GET_SAMPLER(POINT_CLAMP_SAMPLER);
 
-            float depthThreshold = saturate(transClipPos.z) + (1.0f / 65536.0f) + abs(biasPair.y);
+            float depthThreshold = saturate(transClipPos.z) + (1.0f / 65536.0f) + abs(shadowSampling.slopeBias);
             float4 gateMask = select(transDepthTex.GatherRed(pointSamp, clampedAtlasUV) > depthThreshold, float4(1.0f, 1.0f, 1.0f, 1.0f), float4(0.0f, 0.0f, 0.0f, 0.0f));
 
             float4 extR4 = max(transAtlasTex.GatherRed(pointSamp, clampedAtlasUV), 0.0f) * gateMask;

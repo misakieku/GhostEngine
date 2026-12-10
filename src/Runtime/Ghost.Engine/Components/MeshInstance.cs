@@ -13,5 +13,4 @@ public struct MeshInstance : IComponentData
     public Identifier<MaterialPalette> materialPalette;
     public RenderingLayerMask renderingLayerMask;
     public ShadowCastingMode shadowCastingMode;
-    public bool staticShadowCaster;
 }

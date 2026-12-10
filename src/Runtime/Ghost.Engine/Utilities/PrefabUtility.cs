@@ -176,13 +176,13 @@ public static unsafe class PrefabUtility
         var hierarchyID = ComponentTypeID<Hierarchy>.Value;
         var needHierarchy = templateEntityCount > 1 || parent.IsValid;
 
-        // 1. Pre-resolve fixups
+        // Pre-resolve fixups
         var fixupCount = data.MeshMaterialFixups.Length;
         Span<Handle<Mesh>> resolvedMeshes = stackalloc Handle<Mesh>[fixupCount];
         Span<Identifier<MaterialPalette>> resolvedPalettes = stackalloc Identifier<MaterialPalette>[fixupCount];
         ResolveFixups(prefabEntry, data, resolvedMeshes, resolvedPalettes);
 
-        // 2. Allocate and spawn all entities grouped by template entity
+        // Allocate and spawn all entities grouped by template entity
         using var scope = AllocationManager.CreateStackScope();
         using var spawned = new UnsafeArray<Entity>(templateEntityCount * count, scope.AllocationHandle);
 
@@ -236,7 +236,7 @@ public static unsafe class PrefabUtility
             }
         }
 
-        // 3. Apply mesh and material fixups in bulk
+        // Apply mesh and material fixups in bulk
         for (var f = 0; f < fixupCount; f++)
         {
             ref readonly var fixup = ref data.MeshMaterialFixups[f];
@@ -251,21 +251,23 @@ public static unsafe class PrefabUtility
                 var meshInstance = world.EntityManager.GetComponent<MeshInstance>(tSlice[0]);
                 meshInstance.mesh = resolvedMeshes[f];
                 meshInstance.materialPalette = resolvedPalettes[f];
+                meshInstance.renderingLayerMask = RenderingLayerMask.All;
+                meshInstance.shadowCastingMode = ShadowCastingMode.On;
                 world.EntityManager.SetComponentsSequential(tSlice, in meshInstance);
             }
         }
 
-        // 4. Wire hierarchy
+        // Wire hierarchy
         if (needHierarchy)
         {
             WireHierarchy(world, data, spawned.AsSpan(), count, templateEntityCount, parent);
         }
 
-        // 5. Apply transforms to root entities
+        // Apply transforms to root entities
         var roots = spawned.AsSpan().Slice(0, count);
         ApplyTransforms(world, roots, position, rotation, scale, parent, applyTransform);
 
-        // 6. Copy output roots or full entity slice directly to caller's span if requested
+        // Copy output roots or full entity slice directly to caller's span if requested
         if (!outRoots.IsEmpty)
         {
             var copyLen = Math.Min(outRoots.Length, count);

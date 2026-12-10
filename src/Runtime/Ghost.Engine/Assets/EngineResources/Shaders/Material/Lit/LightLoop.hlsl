@@ -89,27 +89,15 @@ struct ClusteredLightGridPolicy
 };
 
 template<typename T>
-DirectLighting ShadeSurface_Punctual(ShadingContext ctx, BSDFData bsdf, T strategy, PreLightData preLightData, float3 V, uint lightIndex, bool allowContactShadows)
+DirectLighting ShadeSurface_Punctual(ShadingContext ctx, BSDFData bsdf, T strategy, PreLightData preLightData, float3 V, GPUPunctualLight light, uint lightIndex, bool allowContactShadows)
 {
     DirectLighting lighting = (DirectLighting)0;
 
-    ByteAddressBuffer lightsBuf = GET_BUFFER(g_FrameData.punctualLightsBuffer);
-    uint byteBase = lightIndex * 112u;
-
-    // Load position, range, and direction first to reject out-of-range/backfacing fragments before fetching full light state.
-    float4 posAndRange = asfloat(lightsBuf.Load4(byteBase));
-    float4 tailProps = asfloat(lightsBuf.Load4(byteBase + 80u)); // x: lightDimmer, y: shadowDimmer, z: minRoughness, w: fadeDistance
-    float lightDimmer = tailProps.x;
-    if (lightDimmer <= 0.0f)
-    {
-        return lighting;
-    }
-
-    float3 lightPosRWS = TransformAbsoluteWorldToCameraRelative(posAndRange.xyz);
+    float3 lightPosRWS = TransformAbsoluteWorldToCameraRelative(light.positionWS.xyz);
     float3 lightToSurface = ctx.positionRWS - lightPosRWS;
     float3 unL = -lightToSurface;
     float distSq = dot(unL, unL);
-    if (distSq >= posAndRange.w * posAndRange.w)
+    if (distSq >= light.range * light.range)
     {
         return lighting;
     }
@@ -121,19 +109,15 @@ DirectLighting ShadeSurface_Punctual(ShadingContext ctx, BSDFData bsdf, T strate
         return lighting;
     }
 
-    uint4 rawColorAndType = lightsBuf.Load4(byteBase + 16u);
-    float3 lightRgb = asfloat(rawColorAndType.xyz);
-    uint lightType = rawColorAndType.w & 0xFu;
-    float4 dirAndScale = asfloat(lightsBuf.Load4(byteBase + 32u));
-    float4 dimmersAndRangeCoeffs = asfloat(lightsBuf.Load4(byteBase + 64u)); // x: diffuseDimmer, y: specularDimmer, z: spotAngleOffset, w: invRangeSq
+    uint lightType = light.lightTypeAndShadowSize & 0xFu;
 
-    float factor = distSq * dimmersAndRangeCoeffs.w;
+    float factor = distSq * light.invRangeSq;
     float smoothFactor = saturate(1.0f - factor * factor);
     float attenuation = (smoothFactor * smoothFactor) / max(distSq, 0.0001f);
     if (lightType == GPULIGHT_TYPE_SPOT)
     {
-        float cosAngle = dot(-L, dirAndScale.xyz);
-        float spotAtten = saturate(cosAngle * dirAndScale.w + dimmersAndRangeCoeffs.z);
+        float cosAngle = dot(-L, light.directionWS);
+        float spotAtten = saturate(cosAngle * light.spotAngleScale + light.spotAngleOffset);
         attenuation *= spotAtten * spotAtten;
     }
 
@@ -142,19 +126,17 @@ DirectLighting ShadeSurface_Punctual(ShadingContext ctx, BSDFData bsdf, T strate
         return lighting;
     }
 
-    float fogTransmittance = ComputeHeightFogSegmentTransmittance(TransformCameraRelativeToAbsoluteWorld(ctx.positionRWS), posAndRange.xyz);
-    float3 lightColor = lightRgb * (attenuation * lightDimmer * fogTransmittance);
-    float2 shadowAndMinRough = tailProps.yz; // x: shadowDimmer, y: minRoughness
-    float sizeX = asfloat(lightsBuf.Load(byteBase + 48u));
+    float fogTransmittance = ComputeHeightFogSegmentTransmittance(TransformCameraRelativeToAbsoluteWorld(ctx.positionRWS), light.positionWS);
+    float3 lightColor = light.color * (attenuation * light.lightDimmer * fogTransmittance);
 
-    float4 distance = float4(distSq * distRcp, distSq, distRcp, dot(lightToSurface, dirAndScale.xyz));
-    ModifyDistancesForFillLighting(distance, sizeX);
+    float4 distance = float4(distSq * distRcp, distSq, distRcp, dot(lightToSurface, light.directionWS));
+    ModifyDistancesForFillLighting(distance, light.size.x);
 
-    if (shadowAndMinRough.x > 0.0f)
+    if (light.shadowDimmer > 0.0f)
     {
         ShadowType shadow;
         float hitDist = 0.0f;
-        uint contactShadow = allowContactShadows ? lightsBuf.Load(byteBase + 96u) : 0u;
+        uint contactShadow = allowContactShadows ? light.contactShadow : 0u;
         if (allowContactShadows && g_Properties.enableContactShadows != 0u && contactShadow != 0u
             && TraceScreenContactShadow(ctx.positionRWS, ctx.normalWS, ctx.positionSS, g_Properties.depthTextureIndex, L,
             min(distance.x, g_Properties.contactShadowDistance), g_Properties.contactShadowSteps, g_Properties.contactShadowNearThickness,
@@ -168,16 +150,16 @@ DirectLighting ShadeSurface_Punctual(ShadingContext ctx, BSDFData bsdf, T strate
                 lightIndex, g_Properties.shadowIndicesBufferSrv, g_Properties.shadowViewsBufferSrv, g_Properties.shadowAtlasSrv);
         }
 
-        lightColor *= lerp((ShadowType)1.0f, shadow, shadowAndMinRough.x);
+        lightColor *= lerp((ShadowType)1.0f, shadow, light.shadowDimmer);
     }
 
-    strategy.ClampRoughness(bsdf, shadowAndMinRough.y);
+    strategy.ClampRoughness(bsdf, light.minRoughness);
 
     if (any(lightColor > 0.0f))
     {
         lighting = strategy.EvaluateDirectLighting(bsdf, preLightData, V, L, lightColor);
-        lighting.diffuse *= dimmersAndRangeCoeffs.x;
-        lighting.specular *= dimmersAndRangeCoeffs.y;
+        lighting.diffuse *= light.diffuseDimmer;
+        lighting.specular *= light.specularDimmer;
     }
 
     return lighting;
@@ -190,7 +172,8 @@ LightLoopOutput ExecuteLightLoop(ShadingContext ctx, BSDFData bsdf, T strategy, 
     PreLightData preLightData = strategy.GetPreLightData(ctx, V, bsdf);
     bool allowContactShadows = lightGrid.AllowContactShadows();
     bool useStochasticRIS = false;
-
+    
+    // TODO: Direct lighting template? This if fine for now.
 #if defined(_DIRECTLIGHTING_STOCHASTIC)
     if (lightGrid.AllowStochasticRIS())
     {
@@ -218,7 +201,7 @@ LightLoopOutput ExecuteLightLoop(ShadingContext ctx, BSDFData bsdf, T strategy, 
             {
                 GPUDirectionalLight dirLight = LoadData<GPUDirectionalLight>(g_FrameData.directionalLightBuffer, dirIdx);
                 float3 L = normalize(-dirLight.directionWS);
-                if (dirLight.lightDimmer > 0.0f && any(dirLight.color > 0.0f) && strategy.IsNonZeroBSDF(V, L, bsdf))
+                if (HAS_FLAG(dirLight.renderingLayerMask, ctx.renderingLayerMask) && dirLight.lightDimmer > 0.0f && any(dirLight.color > 0.0f) && strategy.IsNonZeroBSDF(V, L, bsdf))
                 {
                     float fogTransmittance = ComputeHeightFogDirectionalTransmittance(TransformCameraRelativeToAbsoluteWorld(ctx.positionRWS), L);
                     float3 lightColor = dirLight.color * (dirLight.lightDimmer * fogTransmittance);
@@ -293,8 +276,14 @@ LightLoopOutput ExecuteLightLoop(ShadingContext ctx, BSDFData bsdf, T strategy, 
                 {
                     continue;
                 }
+                
+                GPUPunctualLight light = LoadData<GPUPunctualLight>(g_FrameData.punctualLightsBuffer, lightIndex);
+                if (!HAS_FLAG(light.renderingLayerMask, ctx.renderingLayerMask) || light.lightDimmer <= 0.0f || !any(light.color > 0.0f))
+                {
+                    continue;
+                }
 
-                DirectLighting lighting = ShadeSurface_Punctual<T>(ctx, bsdf, strategy, preLightData, V, lightIndex, allowContactShadows);
+                DirectLighting lighting = ShadeSurface_Punctual<T>(ctx, bsdf, strategy, preLightData, V, light, lightIndex, allowContactShadows);
                 AccumulateDirectLighting(totalLighting, lighting);
             }
         }
@@ -330,12 +319,6 @@ LightLoopOutput ExecuteLightLoop(ShadingContext ctx, BSDFData bsdf, T strategy, 
     }
 
     return output;
-}
-
-template<typename T>
-LightLoopOutput ExecuteLightLoop(ShadingContext ctx, BSDFData bsdf, T strategy, float3 V, ByteAddressBuffer tileLightList, uint tilesPerRow)
-{
-    return ExecuteLightLoop<T, FPTLLightGridPolicy>(ctx, bsdf, strategy, FPTLLightGridPolicy::Create(tileLightList, tilesPerRow), V);
 }
 
 #endif // GHOST_LIGHT_LOOP_HLSL
