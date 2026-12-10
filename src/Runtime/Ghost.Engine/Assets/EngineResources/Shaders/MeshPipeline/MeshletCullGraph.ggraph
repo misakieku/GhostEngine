@@ -94,7 +94,9 @@ compute "Internal/MeshletCullGraph"
                 instanceIndex = LoadData<uint>(g_FrameData.activeInstanceIndicesBuffer, denseIndex);
                 InstanceData instance = LoadData<InstanceData>(g_FrameData.sceneBuffer, instanceIndex);
 
-                if (IS_VALID_BUFFER(instance.meshBuffer))
+                if (HAS_FLAG(g_ViewData.renderingLayerMask, instance.renderingLayerMask)
+                    && !HAS_FLAG(instance.shadowCastingMode, 2u) // 2 is shadow only
+                    && IS_VALID_BUFFER(instance.meshBuffer))
                 {
                     MeshData mesh = LoadData<MeshData>(instance.meshBuffer, 0);
 

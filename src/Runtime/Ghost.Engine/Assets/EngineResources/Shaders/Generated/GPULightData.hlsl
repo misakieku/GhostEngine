@@ -23,7 +23,8 @@ struct GPUPunctualLight
     float minRoughness;
     float fadeDistance;
     uint contactShadow;
-    float3 padding;
+    uint renderingLayerMask;
+    float2 padding;
 };
 
 struct GPUDirectionalLight
@@ -37,7 +38,8 @@ struct GPUDirectionalLight
     float diffuseDimmer;
     float specularDimmer;
     uint contactShadow;
-    float3 padding;
+    uint renderingLayerMask;
+    float2 padding;
 };
 
 struct GPUShadowCullingData
@@ -46,7 +48,8 @@ struct GPUShadowCullingData
     float4 size;
     float4 lightPosRWSAndProj11;
     float lodErrorThreshold;
-    float3 padding;
+    uint renderingLayerMask;
+    float2 padding;
 };
 
 struct GPUShadowSamplingData

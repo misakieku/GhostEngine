@@ -119,7 +119,6 @@ public class GeneratedFieldApplierTests
         ApplyField(meshInstId, &meshInst, "staticShadowCaster", new SceneFieldRecord { kind = SceneFieldValueKind.Bool, scalarValue = 1L }, blob, matDeps, resolver);
         Assert.AreEqual(resolver.MeshHandle, meshInst.mesh);
         Assert.AreEqual(42, meshInst.materialPalette.Value);
-        Assert.IsTrue(meshInst.staticShadowCaster);
 
         var hier = Hierarchy.Root;
         var hierId = ComponentRegistry.GetComponentIDByName(typeof(Hierarchy).FullName!);

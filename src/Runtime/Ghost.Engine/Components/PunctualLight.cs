@@ -1,5 +1,6 @@
 using Ghost.Core;
 using Ghost.Entities;
+using Ghost.Graphics.Core;
 using Misaki.HighPerformance.Mathematics;
 using System.Runtime.InteropServices;
 
@@ -94,6 +95,11 @@ public struct PunctualLight : IComponentData
     public float fadeDistance;
 
     /// <summary>
+    /// Bitmask of rendering layers that this light affects. Only objects with matching rendering layers will be lit by this light.
+    /// </summary>
+    public RenderingLayerMask renderingLayerMask;
+
+    /// <summary>
     /// Multiplier for volumetric fog scattering.
     /// </summary>
     public float volumetricScattering;
@@ -102,6 +108,11 @@ public struct PunctualLight : IComponentData
     /// Resolution of the shadow map tile in the shadow atlas (e.g. 256, 512). 0 means no shadow.
     /// </summary>
     public uint shadowResolution;
+
+    /// <summary>
+    /// Bitmask of rendering layers that this light casts shadows on. Only objects with matching rendering layers will cast shadows from this light.
+    /// </summary>
+    public RenderingLayerMask shadowLayerMask;
 
     /// <summary>
     /// Normal bias for shadow mapping.
@@ -162,6 +173,8 @@ public struct PunctualLight : IComponentData
         shadowDimmer = 1.0f,
         shadowFadeDistance = 1000.0f,
         shadowLodErrorScale = 1.0f,
+        renderingLayerMask = RenderingLayerMask.All,
+        shadowLayerMask = RenderingLayerMask.All,
     };
 
     public static PunctualLight CreateSpot(float3 color, float intensity, float range, float innerAngleRad, float outerAngleRad, uint shadowSize = 0, PunctualLightUnit unit = PunctualLightUnit.Lumen) => new()
@@ -186,5 +199,7 @@ public struct PunctualLight : IComponentData
         shadowDimmer = 1.0f,
         shadowFadeDistance = 1000.0f,
         shadowLodErrorScale = 1.0f,
+        renderingLayerMask = RenderingLayerMask.All,
+        shadowLayerMask = RenderingLayerMask.All,
     };
 }

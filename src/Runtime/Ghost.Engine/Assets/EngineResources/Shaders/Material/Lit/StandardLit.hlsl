@@ -7,7 +7,6 @@
 
 struct BSDFData
 {
-    uint shadingModel;
     float3 diffuseColor;
     float3 fresnel0;
     float ambientOcclusion;
@@ -41,7 +40,6 @@ struct StandardLitDeferredLighting
     BSDFData GetBSDFData(float3 positionRWS, float3 T, SurfaceData surface)
     {
         BSDFData bsdf = (BSDFData)0;
-        bsdf.shadingModel = surface.shadingModel;
         bsdf.diffuseColor = surface.albedo * (1.0f - surface.metallic);
         bsdf.fresnel0 = lerp(float3(0.04f, 0.04f, 0.04f), surface.albedo, surface.metallic);
         bsdf.ambientOcclusion = surface.occlusion;

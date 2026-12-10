@@ -383,7 +383,6 @@ public unsafe class MaterialAndPrefabStreamingTests
                 materialPalette = new Identifier<MaterialPalette>(-1),
                 renderingLayerMask = 0xCAFEBABEu,
                 shadowCastingMode = Ghost.Engine.ShadowCastingMode.On,
-                staticShadowCaster = true
             };
             ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref mi, 1)));
         }
@@ -435,10 +434,8 @@ public unsafe class MaterialAndPrefabStreamingTests
         Assert.AreEqual(mi0.materialPalette, mi1.materialPalette);
         Assert.AreEqual(0xCAFEBABEu, (uint)mi0.renderingLayerMask);
         Assert.AreEqual(Ghost.Engine.ShadowCastingMode.On, mi0.shadowCastingMode);
-        Assert.IsTrue(mi0.staticShadowCaster);
         Assert.AreEqual(0xCAFEBABEu, (uint)mi1.renderingLayerMask);
         Assert.AreEqual(Ghost.Engine.ShadowCastingMode.On, mi1.shadowCastingMode);
-        Assert.IsTrue(mi1.staticShadowCaster);
 
         prefabEntry.Release();
         meshEntry1.Release();

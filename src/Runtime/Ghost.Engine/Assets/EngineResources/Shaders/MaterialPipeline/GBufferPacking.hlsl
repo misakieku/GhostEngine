@@ -61,7 +61,7 @@ struct GBufferOutputs
 {
     float4 gbuffer0; // BaseColor (rgb) + Metallic (a)
     float4 gbuffer1; // Octahedral Normal (rg) + Roughness (b) + unused (a)
-    float4 gbuffer2; // Occlusion (r) + ShadingModel (g) + FeatureBitmask (b, currently unused) + Tagent scaler (a)
+    float4 gbuffer2; // Occlusion (r) + ShadingModel (g) + RenderingLayerMask (b) + Tagent scaler (a)
     float3 gbuffer3; // Emissive (rgb)
 
     float3 GetBaseColor()
@@ -122,6 +122,16 @@ struct GBufferOutputs
     void SetShadingModel(uint shadingModel)
     {
         gbuffer2.g = (float) (shadingModel & 0xFFu) / 255.0f;
+    }
+    
+    uint GetRenderingLayerMask()
+    {
+        return (uint)round(gbuffer2.b * 255.0f) & 0xFFu;
+    }
+    
+    void SetRenderingLayerMask(uint renderingLayerMask)
+    {
+        gbuffer2.b = (float)(renderingLayerMask & 0xFFu) / 255.0f;
     }
 
     float3 GetTangent(float3 N)

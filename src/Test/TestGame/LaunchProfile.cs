@@ -191,7 +191,6 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
                 color = new float3(1.0f, 0.95f, 0.85f),
                 sunDiskAngularDiameter = math.radians(0.53f),
                 intensity = 100_000.0f,
-                castShadows = true,
                 shadowResolution = 2048,
                 lightingDimmer = 1.0f,
                 shadowDimmer = 1.0f,
@@ -201,6 +200,8 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
                 depthBias = 0.5f,
                 shadowLodErrorScale = 1.0f,
                 contactShadow = true,
+                renderingLayerMask = RenderingLayerMask.All,
+                shadowLayerMask = RenderingLayerMask.All,
             },
             new LocalToWorld
             {
@@ -235,6 +236,8 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
                     diffuseDimmer = 1.0f,
                     specularDimmer = 1.0f,
                     shadowDimmer = 1.0f,
+                    renderingLayerMask = RenderingLayerMask.All,
+                    shadowLayerMask = RenderingLayerMask.All,
                 },
                 new LocalToWorld
                 {

@@ -5,7 +5,6 @@
 
 struct SurfaceData
 {
-    uint shadingModel;
     float3 albedo;
     float3 normalWS;
     float metallic;
@@ -16,6 +15,7 @@ struct SurfaceData
 
 struct ShadingContext
 {
+    uint renderingLayerMask;
     float3 positionRWS;
     float3 normalWS;
     float2 positionNDC;
@@ -67,7 +67,6 @@ SurfaceData ExtractSurfaceData(GBufferOutputs gbuffer)
 {
     SurfaceData surface = (SurfaceData)0;
     surface.albedo = gbuffer.GetBaseColor();
-    surface.shadingModel = gbuffer.GetShadingModel();
     surface.normalWS = gbuffer.GetNormal();
     surface.roughness = gbuffer.GetRoughness();
     surface.metallic = gbuffer.GetMetallic();

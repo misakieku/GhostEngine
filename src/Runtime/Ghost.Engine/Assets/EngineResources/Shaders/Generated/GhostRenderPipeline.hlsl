@@ -261,7 +261,9 @@ struct InstanceData
     uint meshBuffer;
     uint materialPaletteIndex;
     uint pickingEntityId;
-    uint pad1;
+    uint renderingLayerMask;
+    uint shadowCastingMode;
+    uint3 padding;
 };
 
 

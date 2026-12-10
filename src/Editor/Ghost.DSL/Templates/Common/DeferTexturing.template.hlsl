@@ -125,6 +125,8 @@ void CSMain(
     #error "Unsupported template type for deferred texturing"
 #endif
 
+    outputs.SetRenderingLayerMask(instanceData.renderingLayerMask);
+    
     WriteGBuffer(pixelCoord, outputs, g_Properties.gbuffer0Uav, g_Properties.gbuffer1Uav, g_Properties.gbuffer2Uav, g_Properties.gbuffer3Uav);
 
     RWTexture2D<float2> motionVectorBuffer = GET_TEXTURE2D(g_Properties.motionVectorUav);

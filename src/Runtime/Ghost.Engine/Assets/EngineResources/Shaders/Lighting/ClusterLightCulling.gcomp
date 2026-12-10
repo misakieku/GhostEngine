@@ -39,16 +39,11 @@ compute "Internal/ClusterLightCulling"
 
         void ComputePunctualBoundingSphereVS(uint lightIndex, out bool activeLight, out float4 sphereVS)
         {
-            ByteAddressBuffer buf = GET_BUFFER(g_FrameData.punctualLightsBuffer);
-            uint byteBase = lightIndex * 112u;
+            GPUPunctualLight light = LoadData<GPUPunctualLight>(g_FrameData.punctualLightsBuffer, lightIndex);
 
-            float4 posAndRange = asfloat(buf.Load4(byteBase));
-            float lightDimmer = asfloat(buf.Load(byteBase + 80u));
-            float fadeDistance = asfloat(buf.Load(byteBase + 92u));
-
-            float3 lightPosRWS = TransformAbsoluteWorldToCameraRelative(posAndRange.xyz);
-            float range = posAndRange.w;
-            if (lightDimmer <= 0.0f || range <= 0.0f || dot(lightPosRWS, lightPosRWS) >= fadeDistance * fadeDistance)
+            float3 lightPosRWS = TransformAbsoluteWorldToCameraRelative(light.positionWS);
+            float range = light.range;
+            if (light.lightDimmer <= 0.0f || range <= 0.0f || dot(lightPosRWS, lightPosRWS) >= light.fadeDistance * light.fadeDistance)
             {
                 activeLight = false;
                 sphereVS = float4(0.0f, 0.0f, 0.0f, 0.0f);
@@ -58,15 +53,13 @@ compute "Internal/ClusterLightCulling"
             float3 centerVS = TransformWorldToView(lightPosRWS);
             float radius = range;
 
-            uint lightType = buf.Load(byteBase + 28u) & 0xFu;
+            uint lightType = light.lightTypeAndShadowSize & 0xFu;
             if (lightType == GPULIGHT_TYPE_SPOT)
             {
-                float4 dirAndScale = asfloat(buf.Load4(byteBase + 32u));
-                float spotOffset = asfloat(buf.Load(byteBase + 72u));
-                float cosOuter = -spotOffset / max(dirAndScale.w, 1e-5f);
+                float cosOuter = -light.spotAngleOffset / max(light.spotAngleScale, 1e-5f);
                 if (cosOuter > 0.0f)
                 {
-                    float3 dirVS = TransformWorldToView(dirAndScale.xyz);
+                    float3 dirVS = TransformWorldToView(light.directionWS);
                     float c = 0.0f;
                     float r = range;
                     if (cosOuter > 0.70710678f)

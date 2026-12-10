@@ -1,5 +1,6 @@
 using Ghost.Core;
 using Ghost.Entities;
+using Ghost.Graphics.Core;
 using Misaki.HighPerformance.Mathematics;
 using System.Runtime.InteropServices;
 
@@ -45,6 +46,11 @@ public struct DirectionalLight : IComponentData
     public float specularDimmer;
 
     /// <summary>
+    /// Bitmask of rendering layers that this light affects. Only objects with matching rendering layers will be lit by this light.
+    /// </summary>
+    public RenderingLayerMask renderingLayerMask;
+
+    /// <summary>
     /// Multiplier for atmospheric / volumetric fog god-rays and in-scattering.
     /// </summary>
     public float volumetricScattering;
@@ -55,14 +61,14 @@ public struct DirectionalLight : IComponentData
     public bool affectAtmosphere;
 
     /// <summary>
-    /// True if this light casts cascaded shadows (if selected as the active primary sun).
-    /// </summary>
-    public bool castShadows;
-
-    /// <summary>
     /// Resolution of the shadow map tile in the shadow atlas (e.g. 256, 512). 0 means no shadow.
     /// </summary>
     public uint shadowResolution;
+
+    /// <summary>
+    /// Bitmask of rendering layers that this light casts shadows on. Only objects with matching rendering layers will cast shadows from this light.
+    /// </summary>
+    public RenderingLayerMask shadowLayerMask;
 
     /// <summary>
     /// Normal bias for shadow mapping.
@@ -97,10 +103,11 @@ public struct DirectionalLight : IComponentData
         lightingDimmer = 1.0f,
         diffuseDimmer = 1.0f,
         specularDimmer = 1.0f,
+        renderingLayerMask = RenderingLayerMask.All,
         volumetricScattering = 1.0f,
         affectAtmosphere = true,
-        castShadows = false,
         shadowResolution = 0,
+        shadowLayerMask = RenderingLayerMask.All,
         normalBias = 0.0f,
         depthBias = 0.0f,
         shadowDimmer = 1.0f,

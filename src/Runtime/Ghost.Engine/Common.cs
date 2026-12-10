@@ -11,8 +11,8 @@ public enum SceneLoadingType
 
 public enum ShadowCastingMode : uint
 {
-    Off,
     On,
+    Off,
     ShadowsOnly
 }
 

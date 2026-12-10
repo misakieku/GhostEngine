@@ -82,7 +82,6 @@ struct DefaultDeferredTexturingStrategy
     SurfaceData GetSurfaceData(MaterialContext ctx, MaterialProperties props)
     {
         SurfaceData surface = (SurfaceData) 0;
-        surface.shadingModel = SHADING_MODEL_ID;
         surface.albedo = float3(0.73f, 0.73f, 0.73f);
         surface.normalWS = ctx.normalWS;
         surface.metallic = 0.0f;

@@ -64,6 +64,12 @@
 #define IS_VALID_BUFFER(index) ((index) != INVALID_BUFFER_INDEX)
 #define IS_VALID_TEXTURE(index) ((index) != INVALID_BUFFER_INDEX)
 
+
+// Bitwise flag helpers
+
+#define HAS_FLAG(value, flag) (((value) & (flag)) != 0)
+
+
 template<typename T>
 T SampleTexture2D(TEXTURE2D texId, SAMPLER sampId, float2 uv)
 {

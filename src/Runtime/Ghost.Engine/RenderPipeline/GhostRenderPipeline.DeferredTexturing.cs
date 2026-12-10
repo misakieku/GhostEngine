@@ -117,9 +117,10 @@ internal partial class GhostRenderPipeline
 
         using var builder = rg.AddComputeRenderPass<DeferredTexturingPassData>("DeferredTexturing");
 
+        // NOTE: Gbuffer layouts are as follows:
         // GBuffer0; // R8G8B8A8_Typeless:  BaseColor (rgb) + Metallic (a)
         // GBuffer1; // R10G10B10A2_UNorm:  Normal (rg) + Roughness (b) + unused (a)
-        // GBuffer2; // R8G8B8A8_UNorm:     Occlusion (r) + ShadingModel (g) + Flags (b) + Tagent scaler (a)
+        // GBuffer2; // R8G8B8A8_UNorm:     Occlusion (r) + ShadingModel (g) + RenderingLayerMask (b) + Tagent scaler (a)
         // GBuffer3; // R11G11B10F:         Emissive (rgb)
         // 
         // Velocity; // R16G16_Float:       Screen-space Motion Vectors

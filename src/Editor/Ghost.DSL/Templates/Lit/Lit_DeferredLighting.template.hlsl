@@ -89,6 +89,7 @@ void CSMain(
     BSDFData bsdf = strategy.GetBSDFData(positionRWS, gbuffer.GetTangent(surface.normalWS), surface);
 
     ShadingContext shadingCtx = (ShadingContext)0;
+    shadingCtx.renderingLayerMask = gbuffer.GetRenderingLayerMask();
     shadingCtx.positionRWS = positionRWS;
     shadingCtx.normalWS = surface.normalWS;
     shadingCtx.positionNDC = ndc;
@@ -99,7 +100,8 @@ void CSMain(
 
     // Execute Light Loop
     ByteAddressBuffer tileLightList = GET_BUFFER(g_Properties.tileLightListBufferIndex);
-    LightLoopOutput light = ExecuteLightLoop<DEFERREDLIGHTING_STRATEGY>(shadingCtx, bsdf, strategy, V, tileLightList, g_Properties.tilesPerRow);
+    FPTLLightGridPolicy lightGrid = FPTLLightGridPolicy::Create(tileLightList, g_Properties.tilesPerRow);
+    LightLoopOutput light = ExecuteLightLoop<DEFERREDLIGHTING_STRATEGY, FPTLLightGridPolicy>(shadingCtx, bsdf, strategy, lightGrid, V);
 
     float3 finalColor = light.diffuse + light.specular;
 

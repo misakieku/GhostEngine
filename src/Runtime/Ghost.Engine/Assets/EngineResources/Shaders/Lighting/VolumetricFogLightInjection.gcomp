@@ -94,10 +94,9 @@ compute "Lighting/VolumetricFogLightInjection"
                 shadowIndex += (int)GetCubeFaceID(-L);
             }
 
-            ByteAddressBuffer shadowViewsBuf = GET_BUFFER(shadowViewsBuffer);
             uint sampOffset = sizeof(GPUShadowViewData) * (uint)shadowIndex + sizeof(GPUShadowCullingData);
-            float4x4 shadowViewProj = shadowViewsBuf.Load<GPUShadowMatrix>(sampOffset).shadowViewProj;
-            float4 clipPos = mul(shadowViewProj, float4(positionRWS, 1.0f));
+            GPUShadowSamplingData shadowSampling = LoadDataAtOffset<GPUShadowSamplingData>(shadowViewsBuffer, sampOffset);
+            float4 clipPos = mul(shadowSampling.shadowViewProj, float4(positionRWS, 1.0f));
             if (clipPos.w <= 0.0001f)
             {
                 return 1.0f;
@@ -110,10 +109,8 @@ compute "Lighting/VolumetricFogLightInjection"
                 return 1.0f;
             }
 
-            float4 tileOffsetScale = asfloat(shadowViewsBuf.Load4(sampOffset + 64u));
-            float2 atlasSize = asfloat(shadowViewsBuf.Load2(sampOffset + 96u));
-            float shadowFade = asfloat(shadowViewsBuf.Load(sampOffset + 124u));
-            float halfTexel = 0.5f * atlasSize.y;
+            float4 tileOffsetScale = shadowSampling.tileOffsetScale;
+            float halfTexel = 0.5f * shadowSampling.size.y;
             float2 minUV = tileOffsetScale.xy + halfTexel;
             float2 maxUV = max(minUV, tileOffsetScale.xy + tileOffsetScale.zw - halfTexel);
             float2 atlasUV = clamp(tileOffsetScale.xy + saturate(uv) * tileOffsetScale.zw, minUV, maxUV);
@@ -121,7 +118,7 @@ compute "Lighting/VolumetricFogLightInjection"
             Texture2D<float> shadowAtlasTex = GET_TEXTURE2D(shadowAtlas);
             SamplerComparisonState cmpSamp = GET_SAMPLER(LINEAR_CLAMP_GE_SAMPLER);
             float shadow = shadowAtlasTex.SampleCmpLevelZero(cmpSamp, atlasUV, ndc.z);
-            return lerp(1.0f, shadow, shadowFade);
+            return lerp(1.0f, shadow, shadowSampling.shadowFade);
         }
 
         float3 VolumetricSampleDirectionalCascadeCached(float3 positionRWS, uint cascadeIdx, GPUShadowSamplingData cascade, Texture2D<float> shadowAtlasTex, SamplerComparisonState samp)
@@ -412,52 +409,37 @@ compute "Lighting/VolumetricFogLightInjection"
 
                     ByteAddressBuffer clusterGrid = GET_BUFFER(g_Properties.clusterLightGridSrv);
                     ByteAddressBuffer clusterIndices = GET_BUFFER(g_Properties.clusterLightIndexListSrv);
-                    ByteAddressBuffer lightsBuf = GET_BUFFER(g_FrameData.punctualLightsBuffer);
 
                     float punctualShadowMaxDist = min(g_Properties.maxDistance, 60.0f);
                     ClusterLightGridEntry lightRange = GetClusterLightGridEntry(clusterGrid, clusterIdx);
                     for (uint lightOffset = 0u; lightOffset < lightRange.count; ++lightOffset)
                     {
                         uint lightIndex = FetchClusterLightIndex(clusterIndices, lightRange.offset, lightOffset);
-                        uint byteBase = lightIndex * 112u;
-
-                        float4 posAndRange = asfloat(lightsBuf.Load4(byteBase));
-                        if (posAndRange.w <= 0.0f)
+                        GPUPunctualLight light = LoadData<GPUPunctualLight>(g_FrameData.punctualLightsBuffer, lightIndex);
+                        if (light.range <= 0.0f || light.lightDimmer <= 0.0f)
                         {
                             continue;
                         }
 
-                        float3 lightPosRWS = TransformAbsoluteWorldToCameraRelative(posAndRange.xyz);
+                        float3 lightPosRWS = TransformAbsoluteWorldToCameraRelative(light.positionWS);
                         float3 unL = lightPosRWS - samplePosRWS;
                         float distSq = dot(unL, unL);
-                        if (distSq >= posAndRange.w * posAndRange.w)
-                        {
-                            continue;
-                        }
-
-                        float2 dimmerPair = asfloat(lightsBuf.Load2(byteBase + 80u));
-                        float lightDimmer = dimmerPair.x;
-                        if (lightDimmer <= 0.0f)
+                        if (distSq >= light.range * light.range)
                         {
                             continue;
                         }
 
                         float distRcp = rsqrt(max(distSq, 1e-8f));
                         float3 L = unL * distRcp;
+                        uint lightType = light.lightTypeAndShadowSize & 0xFu;
 
-                        uint4 rawColorAndType = lightsBuf.Load4(byteBase + 16u);
-                        float3 lightRgb = asfloat(rawColorAndType.xyz);
-                        uint lightType = rawColorAndType.w & 0xFu;
-                        float4 dirAndScale = asfloat(lightsBuf.Load4(byteBase + 32u));
-                        float4 dimmersAndRangeCoeffs = asfloat(lightsBuf.Load4(byteBase + 64u));
-
-                        float factor = distSq * dimmersAndRangeCoeffs.w;
+                        float factor = distSq * light.invRangeSq;
                         float smoothFactor = saturate(1.0f - factor * factor);
                         float attenuation = (smoothFactor * smoothFactor) / max(distSq, 0.0001f);
                         if (lightType == GPULIGHT_TYPE_SPOT)
                         {
-                            float cosAngle = dot(-L, dirAndScale.xyz);
-                            float spotAtten = saturate(cosAngle * dirAndScale.w + dimmersAndRangeCoeffs.z);
+                            float cosAngle = dot(-L, light.directionWS);
+                            float spotAtten = saturate(cosAngle * light.spotAngleScale + light.spotAngleOffset);
                             attenuation *= spotAtten * spotAtten;
                         }
 
@@ -466,14 +448,13 @@ compute "Lighting/VolumetricFogLightInjection"
                             continue;
                         }
 
-                        float punctualTransmittance = ComputeHeightFogSegmentTransmittance(samplePosWS, posAndRange.xyz);
-                        float3 lightColor = lightRgb * (attenuation * lightDimmer * dimmersAndRangeCoeffs.x * punctualTransmittance);
-                        float shadowDimmer = dimmerPair.y;
-                        if (shadowDimmer > 0.0f && sampleViewZ <= punctualShadowMaxDist && max(lightColor.r, max(lightColor.g, lightColor.b)) * maxSigmaS > 1e-4f)
+                        float punctualTransmittance = ComputeHeightFogSegmentTransmittance(samplePosWS, light.positionWS);
+                        float3 lightColor = light.color * (attenuation * light.lightDimmer * light.diffuseDimmer * punctualTransmittance);
+                        if (light.shadowDimmer > 0.0f && sampleViewZ <= punctualShadowMaxDist && max(lightColor.r, max(lightColor.g, lightColor.b)) * maxSigmaS > 1e-4f)
                         {
                             float shadow = VolumetricSamplePunctualShadow(samplePosRWS, L, lightType, lightIndex,
                                 g_Properties.shadowIndicesBufferSrv, g_Properties.shadowViewsBufferSrv, g_Properties.shadowAtlasSrv);
-                            lightColor *= lerp(1.0f, shadow, shadowDimmer);
+                            lightColor *= lerp(1.0f, shadow, light.shadowDimmer);
                         }
 
                         if (any(lightColor > 0.0f))

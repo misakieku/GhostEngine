@@ -99,6 +99,7 @@ internal class LightGatherSystem : ISystem
                     shadowDimmer = light.shadowResolution > 0 ? math.saturate(light.shadowDimmer) : 0.0f,
                     fadeDistance = light.fadeDistance,
                     contactShadow = light.contactShadow ? 1u : 0u,
+                    renderingLayerMask = light.renderingLayerMask,
                 };
 
                 var shadowData = new ShadowData
@@ -108,6 +109,7 @@ internal class LightGatherSystem : ISystem
                     lodErrorScale = light.shadowLodErrorScale,
                     normalBias = light.normalBias,
                     depthBias = light.depthBias,
+                    reanderingLayerMask = light.shadowLayerMask,
                 };
 
                 payload.AddPunctualLight(new PunctualLightRequest { entityKey = entityKey, light = gpuLight, shadowData = shadowData });
@@ -174,7 +176,7 @@ internal class LightGatherSystem : ISystem
                 var diffuseDimmer = math.saturate(light.diffuseDimmer);
                 var specularDimmer = math.saturate(light.specularDimmer);
                 var lightDimmer = diffuseDimmer * specularDimmer == 0 ? 0 : math.saturate(light.lightingDimmer);
-                var isCaster = light.castShadows && light.shadowResolution > 0;
+                var isCaster = light.shadowResolution > 0;
 
                 var gpuLight = new GPUDirectionalLight
                 {
@@ -187,6 +189,7 @@ internal class LightGatherSystem : ISystem
                     diffuseDimmer = diffuseDimmer,
                     specularDimmer = specularDimmer,
                     contactShadow = light.contactShadow ? 1u : 0u,
+                    renderingLayerMask = light.renderingLayerMask,
                 };
 
                 var shadowData = new ShadowData
@@ -196,6 +199,7 @@ internal class LightGatherSystem : ISystem
                     lodErrorScale = light.shadowLodErrorScale > 0.0f ? light.shadowLodErrorScale : 1.0f,
                     normalBias = light.normalBias,
                     depthBias = light.depthBias,
+                    reanderingLayerMask = light.shadowLayerMask,
                 };
 
                 var dirRequest = new DirectionalLightRequest

@@ -18,7 +18,9 @@ internal unsafe class GPUScene : IDisposable
         public uint meshBuffer;
         public uint materialPaletteIndex;  // index into PaletteOffsetBuffer (from MaterialPaletteStore)
         public uint pickingEntityId;
-        public uint pad1;
+        public uint renderingLayerMask;
+        public uint shadowCastingMode;
+        public uint3 padding;
     }
 
     internal struct ActiveIndexPatch

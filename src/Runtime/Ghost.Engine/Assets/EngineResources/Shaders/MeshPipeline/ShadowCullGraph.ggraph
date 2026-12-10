@@ -147,7 +147,9 @@ compute "Internal/ShadowCullGraph"
                 {
                     instanceIndex = LoadData<uint>(g_FrameData.activeInstanceIndicesBuffer, denseIndex);
                     InstanceData instance = LoadData<InstanceData>(g_FrameData.sceneBuffer, instanceIndex);
-                    if (IS_VALID_BUFFER(instance.meshBuffer))
+                    if (HAS_FLAG(shadowCull.renderingLayerMask, instance.renderingLayerMask)
+                        && !HAS_FLAG(instance.shadowCastingMode, 1u) // 1 is shadow off
+                        && IS_VALID_BUFFER(instance.meshBuffer))
                     {
                         MeshData mesh = LoadData<MeshData>(instance.meshBuffer, 0);
                         float4x4 localToRWS = ApplyCameraTranslationToMatrix(instance.localToWorld);

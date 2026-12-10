@@ -89,7 +89,6 @@ shader "Ghost/StandardLit" : "Lit"
             SurfaceData GetSurfaceData(MaterialContext ctx, MaterialProperties props)
             {
                 SurfaceData surface = (SurfaceData)0;
-                surface.shadingModel = SHADING_MODEL_ID;
                 
                 surface.albedo = props.baseColor;
                 if (IS_VALID_TEXTURE(props.baseColorMap))
