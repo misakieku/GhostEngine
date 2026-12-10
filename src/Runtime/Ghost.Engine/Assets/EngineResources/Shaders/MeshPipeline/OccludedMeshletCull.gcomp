@@ -21,6 +21,7 @@ compute "Internal/OccludedMeshletCull"
         "EngineResources/Shaders/Mesh.hlsl";
         "EngineResources/Shaders/Utilities/CullCommon.hlsl";
         "EngineResources/Shaders/MaterialPipeline/MaterialEncoding.hlsl";
+        "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl";
     }
 
     hlsl

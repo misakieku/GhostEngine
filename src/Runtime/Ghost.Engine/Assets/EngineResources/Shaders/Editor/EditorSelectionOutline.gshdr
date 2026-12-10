@@ -30,6 +30,7 @@ shader "Editor/SelectionOutline"
             "EngineResources/Shaders/Properties.hlsl";
             "EngineResources/Shaders/Utilities/CullCommon.hlsl";
             "EngineResources/Shaders/MaterialPipeline/VisibilityBufferEncoding.hlsl";
+            "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl";
         }
 
         hlsl

@@ -10,6 +10,7 @@
 #include "EngineResources/Shaders/MaterialPipeline/GBufferPacking.hlsl"
 #include "EngineResources/Shaders/MaterialContext.hlsl"
 #include "EngineResources/Shaders/Material/Lit/Lit.hlsl"
+#include "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl"
 
 #if defined(GHOST_PASS_TRANSPARENTPREPASS) || defined(GHOST_PASS_TRANSPARENTFORWARD) || defined(GHOST_PASS_TRANSPARENTSHADOW) || defined(GHOST_PASS_TRANSPARENTPICKING) || defined(GHOST_PASS_TRANSPARENTDEPTHPOSTPASS)
 struct TransparencyData

@@ -530,7 +530,7 @@ internal unsafe partial class GhostRenderPipeline
                 contactShadowMaxThickness = passData.contactShadowMaxThickness
             };
 
-            computeCtx.SetActiveCompute(passData.shader, passData.enableColoredShadow ? 1 : 0);
+            computeCtx.SetActiveCompute(passData.shader, 0);
             computeCtx.SetPassProperties(in props);
             computeCtx.DispatchCompute((passData.renderSize.x + 7u) / 8u, (passData.renderSize.y + 7u) / 8u, 1u);
         });

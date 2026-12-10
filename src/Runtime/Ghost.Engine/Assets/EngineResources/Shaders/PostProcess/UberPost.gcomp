@@ -42,6 +42,7 @@ compute "PostProcess/UberPost"
 
     includes
     {
+        "EngineResources/Shaders/Common.hlsl";
         "EngineResources/Shaders/Properties.hlsl";
         "EngineResources/Shaders/Utilities/Color.hlsl";
         "EngineResources/Shaders/Utilities/Random.hlsl";

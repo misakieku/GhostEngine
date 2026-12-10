@@ -36,14 +36,10 @@ compute "Lighting/ScreenSpaceDirectionalShadow"
         uint _pad4;
     }
 
-    defines
-    {
-        _SHADOW_SHADOWMAP_LOW;
-    }
-
     keywords
     {
         COLORED_SHADOW;
+        ShadowMode: _SHADOW_SHADOWMAP_LOW, _SHADOW_RAYTRACED;
     }
 
     includes
@@ -187,7 +183,7 @@ compute "Lighting/ScreenSpaceDirectionalShadow"
         }
 
         [numthreads(8, 8, 1)]
-        void CSMain_Opaque(uint3 dispatchThreadId : SV_DispatchThreadID)
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         {
             uint2 pixelCoord = dispatchThreadId.xy;
             if (pixelCoord.x >= g_Properties.renderWidth || pixelCoord.y >= g_Properties.renderHeight)
@@ -196,25 +192,15 @@ compute "Lighting/ScreenSpaceDirectionalShadow"
             }
 
             float3 shadow = EvaluatePrimaryDirectionalShadow(pixelCoord);
-            RWTexture2D<float> shadowMask = GET_TEXTURE2D(g_Properties.shadowMaskUav);
-            shadowMask[pixelCoord] = shadow.r;
-        }
-
-        [numthreads(8, 8, 1)]
-        void CSMain_Colored(uint3 dispatchThreadId : SV_DispatchThreadID)
-        {
-            uint2 pixelCoord = dispatchThreadId.xy;
-            if (pixelCoord.x >= g_Properties.renderWidth || pixelCoord.y >= g_Properties.renderHeight)
-            {
-                return;
-            }
-
-            float3 shadow = EvaluatePrimaryDirectionalShadow(pixelCoord);
+#if defined(COLORED_SHADOW)
             RWTexture2D<float4> shadowMask = GET_TEXTURE2D(g_Properties.shadowMaskUav);
             shadowMask[pixelCoord] = float4(shadow, 1.0f);
+#else
+            RWTexture2D<float> shadowMask = GET_TEXTURE2D(g_Properties.shadowMaskUav);
+            shadowMask[pixelCoord] = shadow.r;
+#endif
         }
     }
 
-    cs "hlsl_block" : "CSMain_Opaque";
-    cs "hlsl_block" : "CSMain_Colored";
+    cs "hlsl_block" : "CSMain";
 }

@@ -31,6 +31,38 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         public bool useRayTracing;
     }
 
+    private struct FrameBufferDesc
+    {
+        public uint frameIndex;
+        public uint sceneBuffer;
+        public uint punctualLightsBuffer;
+        public uint punctualLightCount;
+        public uint directionalLightBuffer;
+        public uint directionalLightCount;
+        public int primaryDirectionalLightIndex;
+        public uint pagePoolBuffer;
+        public uint pageTableBuffer;
+        public uint activeInstanceIndicesBuffer;
+    }
+
+    private ref struct ViewBufferDesc
+    {
+        public uint2 screenSize;
+
+        public float4x4 viewMatrix;
+        public float4x4 projMatrix;
+        public float4x4 viewProjMatrix;
+        public float4x4 unjitteredViewProjMatrix;
+        public Frustum frustum;
+        public float2 currentJitterUV;
+        public uint renderingLayerMask;
+        public float4 heightFogParams;
+
+        public ref float4x4 prevVP;
+        public ref float3 prevCameraPos;
+        public ref float2 prevJitterUV;
+    }
+
     private static readonly PipelineKeyword s_kwDirectLightingStandard = PipelineKeywordRegistry.GetOrRegister("_DIRECTLIGHTING_STANDARD");
     private static readonly PipelineKeyword s_kwDirectLightingStochastic = PipelineKeywordRegistry.GetOrRegister("_DIRECTLIGHTING_STOCHASTIC");
     private static readonly PipelineKeyword s_kwShadowShadowMapLow = PipelineKeywordRegistry.GetOrRegister("_SHADOW_SHADOWMAP_LOW");
@@ -187,66 +219,6 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             // Build any newly added mesh proxy BLASes
             _rayTracingManager.BuildPendingBlas(commandBuffer);
         }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void ModifyVolumeSettings(ref ShadowSettings shadowSettings)
-    {
-        if (!_hardwareFeatures.useRayTracing)
-        {
-            if (shadowSettings.shadowMode == ShadowMode.RayTraced)
-            {
-                shadowSettings.shadowMode = ShadowMode.ShadowMap;
-            }
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool IsColoredShadowActive(GhostRenderPayload ghostPayload, in ShadowSettings shadowSettings)
-    {
-        if (!shadowSettings.enableColoredShadows.GetValueOrDefault(true) || !_settings.EnableOit || shadowSettings.shadowMode != ShadowMode.ShadowMap ||
-            ghostPayload.InstanceCount == 0 || ghostPayload.PrimaryDirectionalLightIndex < 0 ||
-            _assetManager.ShaderVariants.GetVariants(PassSemantic.TransparentShadow).Length == 0)
-        {
-            return false;
-        }
-
-        ref readonly var dirRequest = ref ghostPayload.DirectionalLightRequests[ghostPayload.PrimaryDirectionalLightIndex];
-        return dirRequest.light.castShadows != 0 && dirRequest.light.shadowDimmer > 0.0f;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private KeywordMask128 BuildViewKeywords(in ShadowSettings shadowSettings, bool enableColoredShadow)
-    {
-        var viewKeywords = KeywordMask128.Empty;
-
-        switch (_settings.DirectLightingMode)
-        {
-            case DirectLightingMode.Standard:
-                viewKeywords = viewKeywords.Set(s_kwDirectLightingStandard.Id);
-                break;
-#pragma warning disable Ghsot501 // Type is for evaluation purposes only and is subject to change or removal in future updates. Suppress this diagnostic to proceed.
-            case DirectLightingMode.Stochastic:
-                viewKeywords = viewKeywords.Set(s_kwDirectLightingStochastic.Id);
-                break;
-#pragma warning restore Ghsot501 // Type is for evaluation purposes only and is subject to change or removal in future updates. Suppress this diagnostic to proceed.
-        }
-
-        switch (shadowSettings.shadowMode)
-        {
-            case ShadowMode.ShadowMap:
-                viewKeywords = viewKeywords.Set(s_kwShadowShadowMapLow.Id);
-                if (enableColoredShadow)
-                {
-                    viewKeywords = viewKeywords.Set(s_kwColoredShadow.Id);
-                }
-                break;
-            case ShadowMode.RayTraced:
-                viewKeywords = viewKeywords.Set(s_kwShadowRayTraced.Id);
-                break;
-        }
-
-        return viewKeywords;
     }
 
     private Identifier<RGBuffer> AddBuildTLASPass(RenderGraph rg, in RenderRequest request, in Frustum frustum, GhostRenderPayload ghostPayload)
@@ -414,14 +386,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             return Result.Success();
         }
 
-        using var lights = UploadLights(ctx, ghostPayload,
-            out var punctualLightsSrv, out var punctualLightCount,
-            out var directionalLightSrv, out var directionalLightCount, out var primaryDirectionalLightIndex);
-
-        var frameBuffer = RenderPipelineUtility.CreateFrameBuffer(ctx, _gpuScene.SceneBufferSrvIndex,
-            punctualLightsSrv, punctualLightCount, directionalLightSrv, directionalLightCount, primaryDirectionalLightIndex,
-            _assetManager.MeshletStreamingManager.PagePoolSrvIndex, _assetManager.MeshletStreamingManager.PageTableSrvIndex,
-            _gpuScene.ActiveIndicesBufferSrvIndex);
+        using var frameData = SetUpFrame(ctx, ghostPayload, (uint)frameIndex);
 
         _punctualShadowCache.BeginFrame(frameNumber);
 
@@ -430,8 +395,12 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             ref readonly var request = ref ghostPayload.RenderRequests[requestIndex];
             using var renderView = new RenderViewData(_renderEngine.SwapChainManager, ctx.ResourceDatabase, in request, new ResourceBarrierData(BarrierLayout.Common, BarrierAccess.Common, BarrierSync.AllShading));
 
+            // View setup
+
             // TODO: Dynamic resolution. For now, we just use the render view's screen size as the viewport size.
             var viewPort = new ViewportState(renderView.ScreenSize.x, renderView.ScreenSize.y, renderView.ScreenSize.x, renderView.ScreenSize.y);
+            var viewContext = _gpuViewManager.GetView(request.viewId);
+            viewContext.Initialize(viewPort.Size);
 
             // Upload ViewData (Reversed-Z: near=1.0, far=0.0)
             ref readonly var taaSettings = ref ghostPayload.GetViewVolumeData<TaaSettings>(request.viewId);
@@ -451,8 +420,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
 
             var enableColoredShadow = IsColoredShadowActive(ghostPayload, in shadowSettings);
             var viewKeywords = BuildViewKeywords(shadowSettings, enableColoredShadow);
-            var viewContext = _gpuViewManager.GetView(request.viewId);
-            viewContext.Initialize(viewPort.Size);
+
 #if GHOST_EDITOR
             PollCompletedPickingForView(viewContext, request.viewId, frameIndex);
 #endif
@@ -467,14 +435,29 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             ref readonly var fogSettings = ref ghostPayload.GetViewVolumeData<VolumetricFogSettings>(request.viewId);
             var heightFogParams = ResolveHeightFogParams(in fogSettings, request.view.nearClipPlane, request.view.farClipPlane);
 
-            var viewBuffer = RenderPipelineUtility.CreateViewDataBuffer(ctx, request, renderView, viewMatrix, projMatrix, viewProjMatrix, unjitteredViewProjMatrix, frustum,
-                ref viewContext.prevViewProjMatrix, ref viewContext.prevCameraPosition, currentJitterUV, ref viewContext.prevJitterUV, (uint)frameNumber, heightFogParams);
+            var viewBufferDesc = new ViewBufferDesc
+            {
+                screenSize = renderView.ScreenSize,
+                viewMatrix = viewMatrix,
+                projMatrix = projMatrix,
+                viewProjMatrix = viewProjMatrix,
+                unjitteredViewProjMatrix = unjitteredViewProjMatrix,
+                frustum = frustum,
+                currentJitterUV = currentJitterUV,
+                renderingLayerMask = request.view.renderingLayerMask,
+                heightFogParams = heightFogParams,
+                prevCameraPos = ref viewContext.prevCameraPosition,
+                prevVP = ref viewContext.prevViewProjMatrix,
+                prevJitterUV = ref viewContext.prevJitterUV
+            };
+
+            var viewBuffer = CreateViewDataBuffer(ctx, request, viewBufferDesc);
 
             var renderGraph = viewContext.RenderGraph;
 
             renderGraph.BeginRecord(viewKeywords);
-            renderGraph.SetFrameData(frameBuffer);
-            renderGraph.SetViewData(viewBuffer);
+            renderGraph.SetFrameBuffer(frameData.frameBuffer);
+            renderGraph.SetViewBuffer(viewBuffer);
 
             _meshPipelineResource.EnsureWorkGraphProgram(_renderEngine, _assetManager, viewKeywords);
 
@@ -485,6 +468,8 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             });
 
             var historyHzb = renderGraph.ImportTexture(hzbHistory.Texture, ResourceBarrierData.Common, ResourceBarrierData.Common);
+
+            // Render Graph Passes
 
             var tlasBuffer = Identifier<RGBuffer>.Invalid;
             if (IsRTEnabled(shadowSettings))
@@ -536,19 +521,22 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             }
             else // FPTL
             {
-                AddShadowPasses(renderGraph, ctx, in request, in frustum, in projMatrix, ghostPayload, lights, shadowSettings, depthTexture, viewPort.Size, enableColoredShadow);
-                screenSpaceDirectionalShadow = AddScreenSpaceDirectionalShadowPass(renderGraph, ghostPayload, depthTexture, historyHzb, hzbHistory.HzbMipCount, hzbHistory.HzbSize, request.viewId, viewPort.Size, enableColoredShadow);
+                AddShadowPasses(renderGraph, ctx, in request, in frustum, in projMatrix, ghostPayload, frameData.punctualLights, shadowSettings, depthTexture, viewPort.Size, enableColoredShadow);
+                screenSpaceDirectionalShadow = AddScreenSpaceDirectionalShadowPass(renderGraph, ghostPayload, depthTexture, historyHzb, hzbHistory.HzbMipCount,
+                    hzbHistory.HzbSize, request.viewId, viewPort.Size, enableColoredShadow);
             }
 
             // Sky & Lighting
             var skyContext = PrepareSky(renderGraph, viewContext, in request, ghostPayload, persistentViewStateBuffer);
-            AddVolumetricFogPasses(renderGraph, viewContext, in request, ghostPayload, persistentViewStateBuffer, historyHzb, hzbHistory.HzbMipCount, hzbHistory.HzbSize, (uint)frameNumber, viewPort.Size);
-            var litColor = AddDeferredLightingPass(renderGraph, ghostPayload, in skyContext, persistentViewStateBuffer, historyHzb, hzbHistory.HzbMipCount, hzbHistory.HzbSize,
-                    depthTexture, tlasBuffer, screenSpaceDirectionalShadow, request.viewId, viewPort.Size);
+            AddVolumetricFogPasses(renderGraph, viewContext, in request, ghostPayload, persistentViewStateBuffer, historyHzb, hzbHistory.HzbMipCount,
+                hzbHistory.HzbSize, (uint)frameNumber, viewPort.Size);
+            var litColor = AddDeferredLightingPass(renderGraph, ghostPayload, in skyContext, persistentViewStateBuffer, historyHzb, hzbHistory.HzbMipCount,
+                hzbHistory.HzbSize, depthTexture, tlasBuffer, screenSpaceDirectionalShadow, request.viewId, viewPort.Size);
 
             AddSkyPass(renderGraph, in skyContext, litColor, depthTexture, request.viewId);
             AddVolumetricFogCompositePass(renderGraph, in skyContext, persistentViewStateBuffer, request.viewId, litColor, depthTexture, viewPort.Size);
-            var postProcessDepth = AddOitPasses(renderGraph, request.viewId, ghostPayload, in skyContext, persistentViewStateBuffer, litColor, depthTexture, gbuffer.MotionVectors, viewPort.Size);
+            var postProcessDepth = AddOitPasses(renderGraph, request.viewId, ghostPayload, in skyContext, persistentViewStateBuffer, litColor, depthTexture,
+                gbuffer.MotionVectors, viewPort.Size);
 
             // Auto Exposure & Post-Processing
             if (exposureMode == ExposureMode.AutomaticHistogram)
@@ -561,7 +549,8 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             var needsDither = request.swapChainIndex >= 0
                 || renderView.ColorFormat is TextureFormat.B8G8R8A8_UNorm or TextureFormat.R8G8B8A8_UNorm or TextureFormat.R8G8B8A8_SRGB;
 
-            var post = AddPostProcessPass(renderGraph, viewContext, in request, ghostPayload, viewPort.Size, request.viewId, litColor, postProcessDepth, gbuffer.MotionVectors, persistentViewStateBuffer, frameNumber, needsDither);
+            var post = AddPostProcessPass(renderGraph, viewContext, in request, ghostPayload, viewPort.Size, request.viewId, litColor, postProcessDepth,
+                gbuffer.MotionVectors, persistentViewStateBuffer, frameNumber, needsDither);
 
             // Presentation
             var blitDitherScale = needsDither ? 1.0f / 255.0f : 0.0f;

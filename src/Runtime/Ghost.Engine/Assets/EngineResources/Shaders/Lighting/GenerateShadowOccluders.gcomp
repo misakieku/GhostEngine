@@ -16,6 +16,7 @@ compute "Internal/GenerateShadowOccluders"
 
     includes
     {
+        "EngineResources/Shaders/Common.hlsl";
         "EngineResources/Shaders/Properties.hlsl";
         "EngineResources/Shaders/Utilities/SpaceTransforms.hlsl";
         "EngineResources/Shaders/Generated/GPULightData.hlsl";

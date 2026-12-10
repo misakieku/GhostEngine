@@ -13,6 +13,7 @@ compute "PostProcess/BloomUpsample"
 
     includes
     {
+        "EngineResources/Shaders/Common.hlsl";
         "EngineResources/Shaders/Properties.hlsl";
     }
 

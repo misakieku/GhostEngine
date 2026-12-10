@@ -24,6 +24,7 @@ compute "PostProcess/LensFlareScreenSpace"
 
     includes
     {
+        "EngineResources/Shaders/Common.hlsl";
         "EngineResources/Shaders/Properties.hlsl";
     }
 

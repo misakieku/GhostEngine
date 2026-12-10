@@ -7,6 +7,7 @@
 
 #include "EngineResources/Shaders/Properties.hlsl"
 #include "EngineResources/Shaders/MaterialContext.hlsl"
+#include "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl"
 
 struct SurfaceData
 {

@@ -405,12 +405,12 @@ public sealed class RenderGraph : IDisposable
         };
     }
 
-    public void SetFrameData(Handle<GPUBuffer> frameBuffer)
+    public void SetFrameBuffer(Handle<GPUBuffer> frameBuffer)
     {
         _context.SetFrameData(frameBuffer);
     }
 
-    public void SetViewData(Handle<GPUBuffer> viewBuffer)
+    public void SetViewBuffer(Handle<GPUBuffer> viewBuffer)
     {
         _context.SetViewData(viewBuffer);
     }

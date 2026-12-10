@@ -104,7 +104,7 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
     {
         const int entityCapacity = 10;
         const float size = 1.0f;
-        const float baseScale = 0.5f;
+        const float baseScale = 1.0f;
         const float lightSize = size * 1.0f;
         const int lightCount = 1;
 
@@ -137,7 +137,7 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
             new InputReceiver(InputProfileDatabase.FIRST_PERSON_CAMERA_PROFILE_ID, true),
             default(ActionState));
 
-        _prefab = engine.AssetManager.ResolveAsset("Meshes/bunny");
+        _prefab = engine.AssetManager.ResolveAsset("Meshes/dragon");
         _floorPrefab = engine.AssetManager.ResolveAsset("Meshes/cube");
 
         PrefabUtility.Instantiate(_world, _floorPrefab, new float3(0.0f, -3.0f, 0.0f), quaternion.identity, new float3(20.0f, 0.25f, 20.0f));
@@ -146,7 +146,7 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
 
         //Task.Run(async () =>
         //{
-        //    while (!mat.IsLoadingComplete)
+        //    while (!mat.IsLoadingComplete())
         //    {
         //        await Task.Delay(10);
         //    }

@@ -24,4 +24,11 @@ float3 TransformTangentToWorldDoubleSided(float3 normalTS, MaterialContext ctx, 
     return normalize(normalTS.x * T + normalTS.y * B + normalTS.z * N);
 }
 
+template<typename T>
+T LoadMaterialData(uint byteOffset)
+{
+    ByteAddressBuffer buf = GET_BUFFER(g_FrameData.materialBuffer);
+    return buf.Load<T>(byteOffset);
+}
+
 #endif // GHOST_MATERIALUTILITY_HLSL

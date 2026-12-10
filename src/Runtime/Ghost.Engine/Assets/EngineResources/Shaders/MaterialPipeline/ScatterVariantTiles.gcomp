@@ -11,6 +11,7 @@ compute "Internal/ScatterVariantTiles"
 
     includes
     {
+        "EngineResources/Shaders/Common.hlsl";
         "EngineResources/Shaders/Properties.hlsl";
         "EngineResources/Shaders/MaterialPipeline/ClassificationCommon.hlsl";
     }

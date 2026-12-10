@@ -348,11 +348,11 @@ struct {structName}
 
             if (manifest.TryGetValue(virtualPath, out var existingCode))
             {
-                manifest[virtualPath] = existingCode + Environment.NewLine + sb.ToString();
+                manifest[virtualPath] = existingCode + Environment.NewLine + sb.ToString().ReplaceLineEndings();
             }
             else
             {
-                manifest[virtualPath] = sb.ToString();
+                manifest[virtualPath] = sb.ToString().ReplaceLineEndings();
             }
         }
     }

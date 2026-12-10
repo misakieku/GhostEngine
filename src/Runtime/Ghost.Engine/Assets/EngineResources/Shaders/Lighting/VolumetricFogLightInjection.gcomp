@@ -55,6 +55,7 @@ compute "Lighting/VolumetricFogLightInjection"
 
     includes
     {
+        "EngineResources/Shaders/Common.hlsl";
         "EngineResources/Shaders/Properties.hlsl";
         "EngineResources/Shaders/Utilities/SpaceTransforms.hlsl";
         "EngineResources/Shaders/Utilities/Random.hlsl";

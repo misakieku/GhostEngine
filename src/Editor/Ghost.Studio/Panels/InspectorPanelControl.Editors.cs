@@ -9,8 +9,6 @@ using Ghost.Editor.Core.Sync;
 using Ghost.Graphics.Core;
 using Ghost.Studio.Controls;
 using Misaki.HighPerformance.Mathematics;
-using System;
-using System.Collections.Generic;
 using System.Globalization;
 using System.Numerics;
 using System.Reflection;
@@ -32,6 +30,7 @@ public sealed partial class InspectorPanelControl
 
     private void InitializeCustomDrawers()
     {
+        // TODO: Use reflection/source generation based on [CustomPropertyDrawer(typeof(...))] attributes on static methods to register drawers automatically.
         _customDrawers[typeof(RenderingLayerMask)] = DrawRenderingLayerMask;
     }
 
@@ -628,7 +627,7 @@ public sealed partial class InspectorPanelControl
                 return boxed;
             }
 
-            Control subEditor = isReadOnly
+            var subEditor = isReadOnly
                 ? BuildReadOnlyValueControl(SubGetter)
                 : BuildTypedValueEditor(
                     subField.FieldType,

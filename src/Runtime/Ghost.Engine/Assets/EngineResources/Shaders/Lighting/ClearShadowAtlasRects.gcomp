@@ -9,6 +9,7 @@ compute "Internal/ClearShadowAtlasRects"
 
     includes
     {
+        "EngineResources/Shaders/Common.hlsl";
         "EngineResources/Shaders/Properties.hlsl";
     }
 

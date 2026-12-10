@@ -353,7 +353,6 @@ public interface IAssetEntry
     int RefCount { get; }
     int ContentVersion { get; }
     AssetState State { get; set; }
-    bool IsLoadingComplete => State is AssetState.Ready or AssetState.Failed;
 
     void AddRef();
     int Release();
@@ -382,4 +381,25 @@ internal interface IUploadableAssetEntry : IAssetEntry
 internal interface IShaderCommitableAssetEntry : IAssetEntry
 {
     Result CommitShaderBytecode(ShaderLibrary shaderLibrary);
+}
+
+public static class AssetEntryExtensions
+{
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsLoadingComplete(this IAssetEntry entry)
+    {
+        return entry.State is AssetState.Ready or AssetState.Failed;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Task WaitForLoadCompleteAsync(this IAssetEntry entry, CancellationToken cancellationToken = default)
+    {
+        return Task.Run(async () =>
+        {
+            while (!entry.IsLoadingComplete() && !cancellationToken.IsCancellationRequested)
+            {
+                await Task.Delay(10, cancellationToken);
+            }
+        }, cancellationToken);
+    }
 }
