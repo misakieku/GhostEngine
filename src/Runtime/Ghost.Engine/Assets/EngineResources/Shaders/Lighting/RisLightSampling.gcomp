@@ -5,6 +5,7 @@ compute "Internal/RisLightSampling"
         uint depthTextureIndex;
         uint gbuffer0Index;
         uint gbuffer1Index;
+        uint gbuffer4Index;
         uint tileLightListBufferIndex;
         uint visibleLightHashHistoryBufferIndex;
         uint stbnTextureIndex;
@@ -47,6 +48,7 @@ compute "Internal/RisLightSampling"
             float spotAngleOffset;
             float diffuseDimmer;
             float specularDimmer;
+            uint renderingLayerMask;
         };
 
         groupshared SharedCandidateLight s_lights[64];
@@ -115,6 +117,7 @@ compute "Internal/RisLightSampling"
                         entry.spotAngleOffset = src.spotAngleOffset;
                         entry.diffuseDimmer = src.diffuseDimmer;
                         entry.specularDimmer = src.specularDimmer;
+                        entry.renderingLayerMask = src.renderingLayerMask;
                     }
                 }
 
@@ -169,8 +172,10 @@ compute "Internal/RisLightSampling"
 
             Texture2D<float4> gb0Tex = GET_TEXTURE2D(g_Properties.gbuffer0Index);
             Texture2D<float4> gb1Tex = GET_TEXTURE2D(g_Properties.gbuffer1Index);
+            Texture2D<uint> gb4Tex = GET_TEXTURE2D(g_Properties.gbuffer4Index);
             float4 gb0 = gb0Tex[pixelCoord];
             float4 gb1 = gb1Tex[pixelCoord];
+            uint layerMask = gb4Tex[pixelCoord];
 
             float3 albedo = gb0.rgb;
             float metallic = gb0.a;
@@ -201,12 +206,12 @@ compute "Internal/RisLightSampling"
             LightSampler lightSampler = (LightSampler)0;
             lightSampler.winnerIndex = 0xFFFFFFFFu;
 
-            // 1. Sample Local Punctual Lights
+            // Sample Local Punctual Lights
             [loop]
             for (uint k = 0u; k < lightCount; ++k)
             {
                 SharedCandidateLight cand = s_lights[k];
-                if (cand.invRangeSq < 0.0f)
+                if (!HAS_FLAG(cand.renderingLayerMask, layerMask) || cand.invRangeSq < 0.0f)
                 {
                     continue;
                 }
@@ -294,13 +299,13 @@ compute "Internal/RisLightSampling"
 
             float localWeightSum = lightSampler.weightSum;
 
-            // 2. Sample Directional Lights (MegaLights Soft-Budget Clamped Stream)
+            // Sample Directional Lights (MegaLights Soft-Budget Clamped Stream)
             if (hasDirectional)
             {
                 for (uint dirIdx = 0u; dirIdx < g_FrameData.directionalLightCount; ++dirIdx)
                 {
                     GPUDirectionalLight dirLight = LoadData<GPUDirectionalLight>(g_FrameData.directionalLightBuffer, dirIdx);
-                    if (dirLight.lightDimmer <= 0.0f || !any(dirLight.color > 0.0f))
+                    if (!HAS_FLAG(dirLight.renderingLayerMask, layerMask) || dirLight.lightDimmer <= 0.0f || !any(dirLight.color > 0.0f))
                     {
                         continue;
                     }
@@ -379,7 +384,7 @@ compute "Internal/RisLightSampling"
                 }
             }
 
-            // 3. Finalize RIS Sample
+            // Finalize RIS Sample
             if (lightSampler.weightSum > 0.0f && lightSampler.winnerWeight > 0.0f)
             {
                 float W = lightSampler.weightSum / lightSampler.winnerWeight;

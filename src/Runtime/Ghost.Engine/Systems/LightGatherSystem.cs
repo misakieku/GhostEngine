@@ -109,7 +109,7 @@ internal class LightGatherSystem : ISystem
                     lodErrorScale = light.shadowLodErrorScale,
                     normalBias = light.normalBias,
                     depthBias = light.depthBias,
-                    reanderingLayerMask = light.shadowLayerMask,
+                    renderingLayerMask = light.useShadowLayerMask ? light.shadowLayerMask : light.renderingLayerMask,
                 };
 
                 payload.AddPunctualLight(new PunctualLightRequest { entityKey = entityKey, light = gpuLight, shadowData = shadowData });
@@ -199,7 +199,7 @@ internal class LightGatherSystem : ISystem
                     lodErrorScale = light.shadowLodErrorScale > 0.0f ? light.shadowLodErrorScale : 1.0f,
                     normalBias = light.normalBias,
                     depthBias = light.depthBias,
-                    reanderingLayerMask = light.shadowLayerMask,
+                    renderingLayerMask = light.useShadowLayerMask ? light.shadowLayerMask : light.renderingLayerMask,
                 };
 
                 var dirRequest = new DirectionalLightRequest

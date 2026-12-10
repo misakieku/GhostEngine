@@ -200,8 +200,7 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
                 depthBias = 0.5f,
                 shadowLodErrorScale = 1.0f,
                 contactShadow = true,
-                renderingLayerMask = RenderingLayerMask.All,
-                shadowLayerMask = RenderingLayerMask.All,
+                renderingLayerMask = RenderingLayerMask.Empty,
             },
             new LocalToWorld
             {
@@ -237,7 +236,6 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
                     specularDimmer = 1.0f,
                     shadowDimmer = 1.0f,
                     renderingLayerMask = RenderingLayerMask.All,
-                    shadowLayerMask = RenderingLayerMask.All,
                 },
                 new LocalToWorld
                 {

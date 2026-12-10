@@ -29,6 +29,7 @@ internal partial class GhostRenderPipeline
         public uint gbuffer1Uav;
         public uint gbuffer2Uav;
         public uint gbuffer3Uav;
+        public uint gbuffer4Uav;
         public uint motionVectorUav;
         public uint variantIndex;
     }
@@ -55,6 +56,11 @@ internal partial class GhostRenderPipeline
             get; init;
         }
 
+        public Identifier<RGTexture> GBuffer4
+        {
+            get; init;
+        }
+
         public Identifier<RGTexture> MotionVectors
         {
             get; init;
@@ -73,6 +79,7 @@ internal partial class GhostRenderPipeline
         public Identifier<RGTexture> gbuffer1;
         public Identifier<RGTexture> gbuffer2;
         public Identifier<RGTexture> gbuffer3;
+        public Identifier<RGTexture> gbuffer4;
         public Identifier<RGTexture> motionVectors;
         public ICommandSignature commandSignature;
         public ShaderVariantRegistry variantRegistry;
@@ -120,8 +127,9 @@ internal partial class GhostRenderPipeline
         // NOTE: Gbuffer layouts are as follows:
         // GBuffer0; // R8G8B8A8_Typeless:  BaseColor (rgb) + Metallic (a)
         // GBuffer1; // R10G10B10A2_UNorm:  Normal (rg) + Roughness (b) + unused (a)
-        // GBuffer2; // R8G8B8A8_UNorm:     Occlusion (r) + ShadingModel (g) + RenderingLayerMask (b) + Tagent scaler (a)
+        // GBuffer2; // R8G8B8A8_UNorm:     Occlusion (r) + ShadingModel (g) + unused (b) + Tangent scaler (a)
         // GBuffer3; // R11G11B10F:         Emissive (rgb)
+        // GBuffer4; // R32_UInt:           RenderingLayerMask (32-bit uint)
         // 
         // Velocity; // R16G16_Float:       Screen-space Motion Vectors
 
@@ -146,6 +154,11 @@ internal partial class GhostRenderPipeline
             TextureFormat.R11G11B10_Float,
             usage: TextureUsage.UnorderedAccess | TextureUsage.ShaderResource), "GBuffer3_Emissive");
 
+        var gbuffer4 = builder.CreateTexture(RGTextureDesc.Relative(
+            1.0f,
+            TextureFormat.R32_UInt,
+            usage: TextureUsage.UnorderedAccess | TextureUsage.ShaderResource), "GBuffer4_RenderingLayer");
+
         builder.UseTexture(visBuffer, AccessFlags.Read);
         builder.UseBuffer(visibleMeshlets0, AccessFlags.Read);
         builder.UseBuffer(visibleMeshlets1, AccessFlags.Read);
@@ -157,6 +170,7 @@ internal partial class GhostRenderPipeline
         builder.UseTexture(gbuffer1, AccessFlags.Write);
         builder.UseTexture(gbuffer2, AccessFlags.Write);
         builder.UseTexture(gbuffer3, AccessFlags.Write);
+        builder.UseTexture(gbuffer4, AccessFlags.Write);
         builder.UseTexture(motionVector, AccessFlags.ReadWrite);
 
         builder.SetPassData(new DeferredTexturingPassData
@@ -171,6 +185,7 @@ internal partial class GhostRenderPipeline
             gbuffer1 = gbuffer1,
             gbuffer2 = gbuffer2,
             gbuffer3 = gbuffer3,
+            gbuffer4 = gbuffer4,
             motionVectors = motionVector,
             commandSignature = _deferredTexturingCommandSignature,
             variantRegistry = _assetManager.ShaderVariants,
@@ -191,6 +206,7 @@ internal partial class GhostRenderPipeline
             var gb1Uav = computeCtx.GetActualBindlessIndex(passData.gbuffer1, BindlessAccess.UnorderedAccess);
             var gb2Uav = computeCtx.GetActualBindlessIndex(passData.gbuffer2, BindlessAccess.UnorderedAccess);
             var gb3Uav = computeCtx.GetActualBindlessIndex(passData.gbuffer3, BindlessAccess.UnorderedAccess);
+            var gb4Uav = computeCtx.GetActualBindlessIndex(passData.gbuffer4, BindlessAccess.UnorderedAccess);
             var motionVectorUav = computeCtx.GetActualBindlessIndex(passData.motionVectors, BindlessAccess.UnorderedAccess);
 
             var dispatchVariants = passData.variantRegistry.GetDispatchVariants(PassSemantic.DeferredTexturing);
@@ -218,6 +234,7 @@ internal partial class GhostRenderPipeline
                     gbuffer1Uav = gb1Uav,
                     gbuffer2Uav = gb2Uav,
                     gbuffer3Uav = gb3Uav,
+                    gbuffer4Uav = gb4Uav,
                     motionVectorUav = motionVectorUav,
                     variantIndex = v
                 };
@@ -233,6 +250,7 @@ internal partial class GhostRenderPipeline
             GBuffer1 = gbuffer1,
             GBuffer2 = gbuffer2,
             GBuffer3 = gbuffer3,
+            GBuffer4 = gbuffer4,
             MotionVectors = motionVector
         };
     }
