@@ -4,7 +4,6 @@ using Ghost.Graphics.RHI;
 using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.LowLevel.Collections;
 using Misaki.HighPerformance.Mathematics;
-using Misaki.HighPerformance.Mathematics.Geometry;
 using System.Numerics;
 
 namespace Ghost.Graphics.RenderGraphModule;
@@ -27,10 +26,14 @@ internal struct CompiledGraph
     public required bool reusedResourceHeap;
 }
 
-/// <summary>
-/// Handles compilation of the render graph including pass culling, heap allocation orchestration,
-/// barrier compilation, and cache management.
-/// </summary>
+public struct CompiledGraphToken
+{
+    internal CompiledGraph _compiledGraph;
+    internal ViewportState _viewport;
+
+    public readonly float4 ScaleBias => new float4(_compiledGraph.scale, 0.0f, 0.0f);
+}
+
 internal unsafe partial class RenderGraphCompiler : IDisposable
 {
     private struct PassDependencyNode : IDisposable

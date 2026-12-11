@@ -99,7 +99,6 @@ internal sealed unsafe partial class D3D12ResourceAllocator : IResourceAllocator
                 return E_NOTFOUND;
             }
 
-            // TODO: Expose this as a parameter.
             D3D12_CLEAR_VALUE* pClearValue = null;
             D3D12_CLEAR_VALUE clearValue;
 

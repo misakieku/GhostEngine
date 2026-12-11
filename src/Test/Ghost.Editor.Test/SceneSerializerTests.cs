@@ -118,7 +118,7 @@ public unsafe class SceneSerializerTests
             var childBEcs = em.CreateEntity(LocalTransform.FromPosition(new float3(20.0f, 0.0f, 0.0f)), new TestTargetRefComponent(), Hierarchy.Root);
             em.AddSharedComponent(childBEcs, new SceneID { value = 0 });
 
-            // Note: SetParent prepends to firstChild, so attach ChildB first then ChildA to produce sibling order [ChildA, ChildB]
+            // NOTE: SetParent prepends to firstChild, so attach ChildB first then ChildA to produce sibling order [ChildA, ChildB]
             HierarchyUtility.SetParent(world, childBEcs, parentEcs);
             HierarchyUtility.SetParent(world, childAEcs, parentEcs);
 

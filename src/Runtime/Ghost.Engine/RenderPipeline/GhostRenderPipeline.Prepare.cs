@@ -86,7 +86,8 @@ internal unsafe partial class GhostRenderPipeline
             jitterParams = new float4(desc.currentJitterUV.x, desc.currentJitterUV.y, desc.prevJitterUV.x, desc.prevJitterUV.y),
             renderingLayerMask = desc.renderingLayerMask,
             heightFogParams = desc.heightFogParams,
-            frustum = desc.frustum
+            frustum = desc.frustum,
+            scaleBias = desc.scaleBias
         };
 
         desc.prevVP = desc.unjitteredViewProjMatrix;
