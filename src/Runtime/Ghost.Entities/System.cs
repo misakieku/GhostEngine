@@ -7,10 +7,6 @@ using System.Runtime.InteropServices;
 
 namespace Ghost.Entities;
 
-[Obsolete("MainThreadAttribute does not work properly today. Should avoid this right now.")]
-[AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct, AllowMultiple = false)]
-public sealed class MainThreadAttribute : Attribute;
-
 public readonly ref struct SystemAPI
 {
     /// <summary>
@@ -248,14 +244,12 @@ internal static partial class SystemGroupRegistry
 }
 #endif
 
-[MainThread]
 public abstract class SystemGroup : ISystem
 {
     private struct SystemNode
     {
         public ISystem system;
         public string name;
-        public bool isMainThread;
         public int[] dependencyIndices;
     }
 
@@ -273,8 +267,6 @@ public abstract class SystemGroup : ISystem
         get; init;
     } = null!;
 
-    // TODO: Use Source Generators to generate group registrations and system sorting at compile time.
-    // TODO: Also analyze resource read/write dependencies to determine if systems can run in parallel or need barriers.
     private static List<ISystem> Sort(List<ISystem> systems, out Dictionary<Type, HashSet<Type>> outDependencies)
     {
         // Build the Graph
@@ -378,6 +370,8 @@ public abstract class SystemGroup : ISystem
         _version++;
     }
 
+    // TODO: Use Source Generators to generate group registrations and system sorting at compile time.
+    // TODO: Also analyze resource read/write dependencies to determine if systems can run in parallel or need barriers.
     public void SortSystems()
     {
         if (_sortedVersion == _version)
@@ -412,7 +406,6 @@ public abstract class SystemGroup : ISystem
         {
             var sys = _sortedSystems[i];
             var type = sys.GetType();
-            var isMainThread = type.IsDefined(typeof(MainThreadAttribute), true);
 
             int[] depIndices;
             if (dependencies.TryGetValue(type, out var deps) && deps.Count > 0)
@@ -442,7 +435,6 @@ public abstract class SystemGroup : ISystem
             {
                 system = sys,
                 name = type.Name,
-                isMainThread = isMainThread,
                 dependencyIndices = depIndices
             };
         }
@@ -533,35 +525,15 @@ public abstract class SystemGroup : ISystem
 
             var depHandles = depHandlesBuffer.AsSpan().Slice(0, validDepCount);
 
-            // FIX: This is wrong. Main thread system with should be a sync point in the dag, rather than executing them ahead of the jobs.
-            if (node.isMainThread)
+            var job = new DynamicSystemJob
             {
-                if (depHandles.Length > 0)
-                {
-                    using (EngineProfiler.Scope("SystemGroup.WaitDependencies"))
-                    {
-                        scheduler.WaitAll(depHandles);
-                    }
-                }
+                system = node.system,
+                time = systemAPI.Time,
+                world = systemAPI.World,
+                name = node.name,
+            };
 
-                using (EngineProfiler.Scope(node.name))
-                {
-                    node.system.Update(in systemAPI);
-                }
-                handles[i] = JobHandle.Invalid;
-            }
-            else
-            {
-                var job = new DynamicSystemJob
-                {
-                    system = node.system,
-                    time = systemAPI.Time,
-                    world = systemAPI.World,
-                    name = node.name,
-                };
-
-                handles[i] = scheduler.Schedule(in job, preferLocal: false, JobPriority.Normal, default, depHandles);
-            }
+            handles[i] = scheduler.Schedule(in job, preferLocal: false, JobPriority.Normal, default, depHandles);
         }
 
         if (_leafNodeIndices != null && _leafNodeIndices.Length > 0)

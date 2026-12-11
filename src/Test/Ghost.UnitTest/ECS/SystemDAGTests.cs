@@ -68,7 +68,6 @@ public class SystemDAGTests
         }
     }
 
-    [MainThread]
     [UpdateAfter<Step2System>]
     private class Step3MainThreadSystem : SystemBase
     {
@@ -193,7 +192,6 @@ public class SystemDAGTests
         }
     }
 
-    [MainThread]
     [UpdateAfter<ParentChunkSystem>]
     private class VerifyChunkSystem : SystemBase
     {

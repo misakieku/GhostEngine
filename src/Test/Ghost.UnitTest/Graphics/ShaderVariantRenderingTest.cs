@@ -53,7 +53,7 @@ public sealed class ShaderVariantRenderingTest
 
         public ResourceManager ResourceManager => null!;
         public IResourceDatabase ResourceDatabase => null!;
-        public float2 RelativeScale => default;
+        public float4 RelativeScale => default;
 
         public ComputeContext(Handle<Shader> rejectedShader)
         {

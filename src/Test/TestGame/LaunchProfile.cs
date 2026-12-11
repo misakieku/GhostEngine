@@ -200,7 +200,7 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
                 depthBias = 0.5f,
                 shadowLodErrorScale = 1.0f,
                 contactShadow = true,
-                renderingLayerMask = RenderingLayerMask.Empty,
+                renderingLayerMask = RenderingLayerMask.All,
             },
             new LocalToWorld
             {
