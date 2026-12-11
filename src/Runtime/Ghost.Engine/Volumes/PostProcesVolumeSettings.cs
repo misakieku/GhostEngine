@@ -37,6 +37,7 @@ public enum DepthOfFieldMode : uint
 [VolumeComponent]
 public partial struct TaaSettings
 {
+    // FIX: Currently when enable taa, contact shadow jitter too much, so disable it by default. We need to fix contact shadow jitter in the future.
     /// <summary>
     /// Enables or disables Temporal Anti-Aliasing and subpixel projection jitter.
     /// </summary>

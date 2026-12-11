@@ -5,7 +5,6 @@ using System.Text;
 
 namespace Ghost.Generator
 {
-    // TODO: this should be per assembly, not global
     [Generator]
     public class ComponentRegistrationGenerator : IIncrementalGenerator
     {

@@ -42,7 +42,7 @@ internal partial class GhostRenderPipeline
         // TODO: This should also include update requests like transform update, material update, etc.
         if (!ghostPayload.UpdateRequest.IsEmpty)
         {
-            var addDesc = new BufferDesc
+            var updateDesc = new BufferDesc
             {
                 Size = (nuint)ghostPayload.UpdateRequest.Count * MemoryUtility.SizeOf<UpdateInstanceData>(),
                 Stride = (uint)MemoryUtility.SizeOf<UpdateInstanceData>(),
@@ -50,7 +50,7 @@ internal partial class GhostRenderPipeline
                 HeapType = HeapType.Upload
             };
 
-            var addBuffer = resourceManager.CreateTransientBuffer(in addDesc, "Add Instance Buffer");
+            var addBuffer = resourceManager.CreateTransientBuffer(in updateDesc, "Add Instance Buffer");
             var pAddData = (UpdateInstanceData*)resourceDatabase.MapResource(addBuffer.AsResource(), 0, null);
 
             var i = 0;

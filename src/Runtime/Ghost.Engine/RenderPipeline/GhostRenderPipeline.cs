@@ -48,6 +48,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
     private ref struct ViewBufferDesc
     {
         public uint2 screenSize;
+        public float4 scaleBias;
 
         public float4x4 viewMatrix;
         public float4x4 projMatrix;
@@ -425,39 +426,9 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             PollCompletedPickingForView(viewContext, request.viewId, frameIndex);
 #endif
 
-            if (viewContext.prevViewProjMatrix.Equals(float4x4.zero))
-            {
-                viewContext.prevViewProjMatrix = unjitteredViewProjMatrix;
-                viewContext.prevCameraPosition = request.view.localToWorld.c3.xyz;
-                viewContext.prevJitterUV = currentJitterUV;
-            }
-
-            ref readonly var fogSettings = ref ghostPayload.GetViewVolumeData<VolumetricFogSettings>(request.viewId);
-            var heightFogParams = ResolveHeightFogParams(in fogSettings, request.view.nearClipPlane, request.view.farClipPlane);
-
-            var viewBufferDesc = new ViewBufferDesc
-            {
-                screenSize = renderView.ScreenSize,
-                viewMatrix = viewMatrix,
-                projMatrix = projMatrix,
-                viewProjMatrix = viewProjMatrix,
-                unjitteredViewProjMatrix = unjitteredViewProjMatrix,
-                frustum = frustum,
-                currentJitterUV = currentJitterUV,
-                renderingLayerMask = request.view.renderingLayerMask,
-                heightFogParams = heightFogParams,
-                prevCameraPos = ref viewContext.prevCameraPosition,
-                prevVP = ref viewContext.prevViewProjMatrix,
-                prevJitterUV = ref viewContext.prevJitterUV
-            };
-
-            var viewBuffer = CreateViewDataBuffer(ctx, request, viewBufferDesc);
-
             var renderGraph = viewContext.RenderGraph;
 
             renderGraph.BeginRecord(viewKeywords);
-            renderGraph.SetFrameBuffer(frameData.frameBuffer);
-            renderGraph.SetViewBuffer(viewBuffer);
 
             _meshPipelineResource.EnsureWorkGraphProgram(_renderEngine, _assetManager, viewKeywords);
 
@@ -564,10 +535,48 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             }
 #endif
 
-            var result = renderGraph.CompileAndExecute(executionContext, viewPort, RGFlags.Default);
-            if (result.IsFailure)
+            var compileResult = renderGraph.Compile(viewPort, RGFlags.Default);
+            if (compileResult.IsFailure)
             {
-                return Result.Failure($"Render graph execution failed: {result.Error}");
+                return Result.Failure($"Render graph compilation failed: {compileResult.Error}");
+            }
+
+            if (viewContext.prevViewProjMatrix.Equals(float4x4.zero))
+            {
+                viewContext.prevViewProjMatrix = unjitteredViewProjMatrix;
+                viewContext.prevCameraPosition = request.view.localToWorld.c3.xyz;
+                viewContext.prevJitterUV = currentJitterUV;
+            }
+
+            ref readonly var fogSettings = ref ghostPayload.GetViewVolumeData<VolumetricFogSettings>(request.viewId);
+            var heightFogParams = ResolveHeightFogParams(in fogSettings, request.view.nearClipPlane, request.view.farClipPlane);
+
+            var viewBufferDesc = new ViewBufferDesc
+            {
+                screenSize = renderView.ScreenSize,
+                scaleBias = compileResult.Value.ScaleBias,
+                viewMatrix = viewMatrix,
+                projMatrix = projMatrix,
+                viewProjMatrix = viewProjMatrix,
+                unjitteredViewProjMatrix = unjitteredViewProjMatrix,
+                frustum = frustum,
+                currentJitterUV = currentJitterUV,
+                renderingLayerMask = request.view.renderingLayerMask,
+                heightFogParams = heightFogParams,
+                prevCameraPos = ref viewContext.prevCameraPosition,
+                prevVP = ref viewContext.prevViewProjMatrix,
+                prevJitterUV = ref viewContext.prevJitterUV,
+            };
+
+            var viewBuffer = CreateViewDataBuffer(ctx, request, viewBufferDesc);
+
+            renderGraph.SetFrameBuffer(frameData.frameBuffer);
+            renderGraph.SetViewBuffer(viewBuffer);
+
+            var executeResult = renderGraph.Execute(executionContext, compileResult.Value, RGFlags.Default);
+            if (executeResult.IsFailure)
+            {
+                return Result.Failure($"Render graph execution failed: {executeResult.Error}");
             }
         }
 

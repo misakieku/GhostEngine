@@ -1,6 +1,5 @@
 using Ghost.Core;
 using Ghost.Core.Graphics;
-using Ghost.Core.Profiling;
 using Ghost.Graphics.FrameScheduling;
 using Ghost.Graphics.RHI;
 using Ghost.Graphics.Services;
@@ -307,9 +306,12 @@ public sealed class RenderGraph : IDisposable
     }
 
     /// <summary>
-    /// Compiles the render graph and executes all compiled passes.
+    /// Compiles the render graph for the specified viewport and render graph flags.
     /// </summary>
-    public Result<RGExecution, Error> CompileAndExecute(in RenderGraphExecutionContext executionContext, ViewportState viewport, RGFlags flags = RGFlags.Default)
+    /// <param name="viewport">The viewport state used to resolve resource dimensions and compile the graph.</param>
+    /// <param name="flags">The flags controlling render graph compilation.</param>
+    /// <returns>A result containing a compiled graph token on success, or an error on failure.</returns>
+    public Result<CompiledGraphToken, Error> Compile(in ViewportState viewport, RGFlags flags = RGFlags.Default)
     {
         _resourceRegistry.ResolveTextureSizes(in viewport);
 
@@ -325,8 +327,24 @@ public sealed class RenderGraph : IDisposable
             return result.Error;
         }
 
-        var graph = result.Value;
-        _context.RelativeScale = graph.scale;
+        return new CompiledGraphToken
+        {
+            _compiledGraph = result.Value,
+            _viewport = viewport,
+        };
+    }
+
+    /// <summary>
+    /// Executes the compiled render graph.
+    /// </summary>
+    /// <param name="executionContext">The render graph execution context.</param>
+    /// <param name="compiledGraphToken">The compiled graph to execute.</param>
+    /// <param name="flags">Flags that control execution behavior.</param>
+    /// <returns>A result containing the execution details and submissions, or an execution error.</returns>
+    public Result<RGExecution, Error> Execute(in RenderGraphExecutionContext executionContext, in CompiledGraphToken compiledGraphToken, RGFlags flags = RGFlags.Default)
+    {
+        ref readonly var graph = ref compiledGraphToken._compiledGraph;
+        _context.RelativeScale = new(graph.scale, 0.0f, 0.0f);
 
         Error error;
         SubmissionHandle graphicsSubmission;
@@ -389,7 +407,7 @@ public sealed class RenderGraph : IDisposable
 
         var profilerCapture = EngineProfiler.TryConsumeRenderGraphCapture(Id);
         var dump = flags.HasFlag(RGFlags.GenerateDump) || profilerCapture
-            ? RenderGraphDump.Create(_resourceRegistry, _passes, in graph, viewport)
+            ? RenderGraphDump.Create(_resourceRegistry, _passes, in graph, compiledGraphToken._viewport)
             : null;
 
         if (profilerCapture && dump != null)
@@ -403,6 +421,20 @@ public sealed class RenderGraph : IDisposable
             GraphicsSubmission = graphicsSubmission,
             ComputeSubmission = computeSubmission
         };
+    }
+
+    /// <summary>
+    /// Compiles the render graph and executes all compiled passes.
+    /// </summary>
+    public Result<RGExecution, Error> CompileAndExecute(in RenderGraphExecutionContext executionContext, ViewportState viewport, RGFlags flags = RGFlags.Default)
+    {
+        var compileResult = Compile(in viewport, flags);
+        if (compileResult.IsFailure)
+        {
+            return compileResult.Error;
+        }
+
+        return Execute(in executionContext, compileResult.Value, flags);
     }
 
     public void SetFrameBuffer(Handle<GPUBuffer> frameBuffer)

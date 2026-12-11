@@ -19,7 +19,7 @@ public interface IRenderGraphContext
     ResourceManager ResourceManager { get; }
     IResourceDatabase ResourceDatabase { get; }
 
-    float2 RelativeScale { get; }
+    float4 RelativeScale { get; }
     KeywordMask128 ActiveKeywords { get; }
 
     Handle<GPUResource> GetActualResource(Identifier<RGResource> resource);
@@ -109,8 +109,7 @@ internal sealed unsafe class RenderGraphContext : IUnsafeRenderContext, IDisposa
     private KeywordMask128 _activeKeywords;
     public KeywordMask128 ActiveKeywords => _activeKeywords;
 
-    // TODO: Upload relative scale to gpu.
-    public float2 RelativeScale
+    public float4 RelativeScale
     {
         get; set;
     }
