@@ -8,6 +8,7 @@ public abstract class RenderPipelineSystemAttribute : Attribute
     public abstract Type SettingsType { get; }
 }
 
+// TODO: Use Source Generators to generate group registrations for specific render pipelines at compile time.
 [AttributeUsage(AttributeTargets.Class)]
 public class RenderPipelineSystemAttribute<T> : RenderPipelineSystemAttribute
     where T : class, IRenderPipelineSettings
