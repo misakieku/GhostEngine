@@ -11,6 +11,7 @@ compute "Internal/MeshletCullGraph"
         uint visibleMeshletsUav;
         uint occludedMeshletsUav;
         uint counterBufferUav;
+        uint counterBufferDwordCount;
         uint maxVisibleMeshlets;
         float lodErrorThreshold;
         float cullingThreshold;
@@ -58,6 +59,11 @@ compute "Internal/MeshletCullGraph"
             uint3 dispatchGrid : SV_DispatchGrid;
         };
 
+        struct ClearAndCullRecord
+        {
+            uint3 instanceCullGrid;
+        };
+
         #define NUM_DEPTH_BUCKETS 32u
 
         uint DepthToBucket(float z, float minZ, float maxZ)
@@ -74,10 +80,37 @@ compute "Internal/MeshletCullGraph"
 
         // TODO: Possible to sort the instances or meshlets roughly by distance to camera so the manual early z in vbuffer can be more effective?
 
-        // Node 1: Entry point for instance-level culling in Pass 1
+        // Node 0: Clear counter buffer on GPU before instance culling
         [Shader("node")]
         [NodeLaunch("broadcasting")]
         [NodeIsProgramEntry]
+        [NodeDispatchGrid(1, 1, 1)]
+        [NumThreads(256, 1, 1)]
+        void ClearCountersNode(
+            DispatchNodeInputRecord<ClearAndCullRecord> inputRecord,
+            uint3 groupThreadId : SV_GroupThreadID,
+            [NodeId("InstanceCullNode")] [MaxRecords(1)] NodeOutput<WorkGraphDispatchGridRecord> instanceCullQueue)
+        {
+            globallycoherent RWByteAddressBuffer counterBuf = GET_BUFFER(g_Properties.counterBufferUav);
+            for (uint i = groupThreadId.x; i < g_Properties.counterBufferDwordCount; i += 256u)
+            {
+                counterBuf.Store(i * 4u, 0u);
+            }
+
+            Barrier(UAV_MEMORY, DEVICE_SCOPE | GROUP_SYNC);
+
+            GroupNodeOutputRecords<WorkGraphDispatchGridRecord> outRec =
+                instanceCullQueue.GetGroupNodeOutputRecords(groupThreadId.x == 0u ? 1u : 0u);
+            if (groupThreadId.x == 0u)
+            {
+                outRec.Get().dispatchGrid = inputRecord.Get().instanceCullGrid;
+            }
+            outRec.OutputComplete();
+        }
+
+        // Node 1: Instance-level culling in Pass 1
+        [Shader("node")]
+        [NodeLaunch("broadcasting")]
         [NodeMaxDispatchGrid(65535, 1, 1)]
         [NumThreads(64, 1, 1)]
         void InstanceCullNode(
@@ -522,7 +555,7 @@ compute "Internal/MeshletCullGraph"
             uint waveOccCount = WaveActiveCountBits(isOccludedCandidate);
             uint localOccOffset = WavePrefixCountBits(isOccludedCandidate);
 
-            RWByteAddressBuffer counterBuf = GET_BUFFER(g_Properties.counterBufferUav);
+            globallycoherent RWByteAddressBuffer counterBuf = GET_BUFFER(g_Properties.counterBufferUav);
             uint visibleCounterOffset = (g_Properties.cullPassIndex == 0) ? 0 : 8;
 
             uint waveVisibleBase = 0;

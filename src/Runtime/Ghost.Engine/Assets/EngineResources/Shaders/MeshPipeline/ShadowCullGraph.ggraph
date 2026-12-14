@@ -4,6 +4,7 @@ compute "Internal/ShadowCullGraph"
     {
         uint visibleMeshletsUav;
         uint counterBufferUav;
+        uint counterBufferDwordCount;
         uint maxVisibleMeshlets;
         uint instanceCount;
         uint shadowViewsBuffer;
@@ -53,6 +54,11 @@ compute "Internal/ShadowCullGraph"
         struct WorkGraphDispatchGridRecord
         {
             uint3 dispatchGrid : SV_DispatchGrid;
+        };
+
+        struct ClearAndCullRecord
+        {
+            uint3 instanceCullGrid;
         };
 
 #if defined(SHADOWCULL_DIRECTIONAL)
@@ -123,10 +129,48 @@ compute "Internal/ShadowCullGraph"
         }
 #endif
 
-        // Node 1: Entry point for instance-level culling across all shadow views
+        // Node 0: Clear shadow counter buffers on GPU before instance culling
         [Shader("node")]
         [NodeLaunch("broadcasting")]
         [NodeIsProgramEntry]
+        [NodeDispatchGrid(1, 1, 1)]
+        [NumThreads(256, 1, 1)]
+        void ClearCountersNode(
+            DispatchNodeInputRecord<ClearAndCullRecord> inputRecord,
+            uint3 groupThreadId : SV_GroupThreadID,
+            [NodeId("InstanceCullNode")] [MaxRecords(1)] NodeOutput<WorkGraphDispatchGridRecord> instanceCullQueue)
+        {
+            globallycoherent RWByteAddressBuffer counterBuf = GET_BUFFER(g_Properties.counterBufferUav);
+            for (uint i = groupThreadId.x; i < g_Properties.counterBufferDwordCount; i += 256u)
+            {
+                counterBuf.Store(i * 4u, 0u);
+            }
+
+#if defined(SHADOWCULL_DIRECTIONAL)
+            if (g_Properties.transparentShadowViewCount > 0u && IS_VALID_BUFFER(g_Properties.transparentCounterBufferUav))
+            {
+                globallycoherent RWByteAddressBuffer transCounterBuf = GET_BUFFER(g_Properties.transparentCounterBufferUav);
+                for (uint j = groupThreadId.x; j < g_Properties.counterBufferDwordCount; j += 256u)
+                {
+                    transCounterBuf.Store(j * 4u, 0u);
+                }
+            }
+#endif
+
+            Barrier(UAV_MEMORY, DEVICE_SCOPE | GROUP_SYNC);
+
+            GroupNodeOutputRecords<WorkGraphDispatchGridRecord> outRec =
+                instanceCullQueue.GetGroupNodeOutputRecords(groupThreadId.x == 0u ? 1u : 0u);
+            if (groupThreadId.x == 0u)
+            {
+                outRec.Get().dispatchGrid = inputRecord.Get().instanceCullGrid;
+            }
+            outRec.OutputComplete();
+        }
+
+        // Node 1: Instance-level culling across all shadow views
+        [Shader("node")]
+        [NodeLaunch("broadcasting")]
         [NodeMaxDispatchGrid(65535, 64, 1)]
         [NumThreads(64, 1, 1)]
         void InstanceCullNode(
@@ -508,7 +552,7 @@ compute "Internal/ShadowCullGraph"
             uint waveVisibleCount = WaveActiveCountBits(isVisible);
             uint localVisibleOffset = WavePrefixCountBits(isVisible);
 
-            RWByteAddressBuffer counterBuf = GET_BUFFER(g_Properties.counterBufferUav);
+            globallycoherent RWByteAddressBuffer counterBuf = GET_BUFFER(g_Properties.counterBufferUav);
             uint waveVisibleBase = 0;
             if (WaveIsFirstLane() && waveVisibleCount > 0)
             {
@@ -553,7 +597,7 @@ compute "Internal/ShadowCullGraph"
                 uint waveTransCount = WaveActiveCountBits(isTransparentVisible);
                 uint localTransOffset = WavePrefixCountBits(isTransparentVisible);
 
-                RWByteAddressBuffer transCounterBuf = GET_BUFFER(g_Properties.transparentCounterBufferUav);
+                globallycoherent RWByteAddressBuffer transCounterBuf = GET_BUFFER(g_Properties.transparentCounterBufferUav);
                 uint waveTransBase = 0u;
                 if (WaveIsFirstLane())
                 {

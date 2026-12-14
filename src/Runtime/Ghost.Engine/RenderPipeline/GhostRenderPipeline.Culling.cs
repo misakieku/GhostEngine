@@ -178,7 +178,7 @@ internal unsafe partial class GhostRenderPipeline
         Logger.DebugAssert(_meshPipelineResource.cullWorkGraphProgram != null, "Cull work graph program should be initialized.");
 
         var cullProgram = _meshPipelineResource.cullWorkGraphProgram;
-        var entrypointIndex = cullProgram.GetEntrypointIndex("InstanceCullNode");
+        var entrypointIndex = cullProgram.GetEntrypointIndex("ClearCountersNode");
         if (entrypointIndex == uint.MaxValue)
         {
             entrypointIndex = 0;
@@ -194,9 +194,6 @@ internal unsafe partial class GhostRenderPipeline
             Stride = 4,
             Usage = BufferUsage.Raw | BufferUsage.UnorderedAccess | BufferUsage.ShaderResource
         }, isTransparent ? "TransparentCounterBuffer" : "CounterBuffer");
-
-        rg.AddClearBufferPass(counterBuffer, _meshPipelineResource.clearBufferShader, counterBufferSize,
-            passName: isTransparent ? "ClearTransparentMeshletCullCounter" : "ClearMeshletCullCounter");
 
         using var builder = rg.AddComputeRenderPass<MeshletCullPass1Data>(passName);
 
@@ -228,7 +225,7 @@ internal unsafe partial class GhostRenderPipeline
 
         builder.UseBuffer(visibleMeshlets, AccessFlags.Write);
         builder.UseBuffer(occludedMeshlets, AccessFlags.Write);
-        builder.UseBuffer(counterBuffer, AccessFlags.ReadWrite);
+        builder.UseBuffer(counterBuffer, AccessFlags.Write);
         builder.UseBuffer(streamingRequests, AccessFlags.ReadWrite);
         builder.UseBuffer(streamingRequestsBitmask, AccessFlags.ReadWrite);
         builder.UseTexture(hzbTexture, AccessFlags.Read);
@@ -289,6 +286,7 @@ internal unsafe partial class GhostRenderPipeline
                 visibleMeshletsUav = visibleUav,
                 occludedMeshletsUav = occludedUav,
                 counterBufferUav = counterUav,
+                counterBufferDwordCount = passData.counterBufferSize >> 2,
                 maxVisibleMeshlets = passData.maxVisibleMeshlets,
                 lodErrorThreshold = passData.lodErrorThreshold,
                 cullingThreshold = passData.cullingThreshold,
