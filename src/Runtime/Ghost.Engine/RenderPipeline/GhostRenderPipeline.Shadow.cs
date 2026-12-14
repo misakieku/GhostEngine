@@ -613,7 +613,7 @@ internal unsafe partial class GhostRenderPipeline
 
         var hasDirtyWork = setup.dirtyShadowViewCount > 0u && instanceCount > 0u;
 
-        var entrypointIndex = shadowProgram.GetEntrypointIndex("InstanceCullNode");
+        var entrypointIndex = shadowProgram.GetEntrypointIndex("ClearCountersNode");
         if (entrypointIndex == uint.MaxValue)
         {
             entrypointIndex = 0;
@@ -633,8 +633,6 @@ internal unsafe partial class GhostRenderPipeline
             Usage = BufferUsage.Raw | BufferUsage.UnorderedAccess | BufferUsage.ShaderResource
         }, "ShadowCounterBuffer");
 
-        rg.AddClearBufferPass(counterBuffer, _meshPipelineResource.clearBufferShader, counterBufferSize, passName: "ClearShadowCounterBuffer", skip: !hasDirtyWork);
-
         using (var builder = rg.AddComputeRenderPass<ShadowCullPassData>("MeshletCull_Shadow"))
         {
             // Work Graph Shadow Culling (dirty views only)
@@ -647,7 +645,7 @@ internal unsafe partial class GhostRenderPipeline
 
             builder.AllowPassCulling(false);
             builder.UseBuffer(unbinnedMeshlets, AccessFlags.Write);
-            builder.UseBuffer(counterBuffer, AccessFlags.ReadWrite);
+            builder.UseBuffer(counterBuffer, AccessFlags.Write);
 
             builder.SetPassData(new ShadowCullPassData
             {
@@ -677,6 +675,7 @@ internal unsafe partial class GhostRenderPipeline
                 {
                     visibleMeshletsUav = visibleUav,
                     counterBufferUav = counterUav,
+                    counterBufferDwordCount = passData.counterBufferSize >> 2,
                     maxVisibleMeshlets = passData.maxVisibleMeshlets,
                     instanceCount = passData.instanceCount,
                     shadowViewsBuffer = passData.shadowViewsBufferSrv,
@@ -1377,7 +1376,7 @@ internal unsafe partial class GhostRenderPipeline
             return DirectionalShadowMapResult.Invalid;
         }
 
-        var entrypointIndex = shadowProgram.GetEntrypointIndex("InstanceCullNode");
+        var entrypointIndex = shadowProgram.GetEntrypointIndex("ClearCountersNode");
         if (entrypointIndex == uint.MaxValue)
         {
             entrypointIndex = 0;
@@ -1415,8 +1414,6 @@ internal unsafe partial class GhostRenderPipeline
             Usage = BufferUsage.Raw | BufferUsage.UnorderedAccess | BufferUsage.ShaderResource
         }, "DirectionalShadowCounterBuffer");
 
-        rg.AddClearBufferPass(counterBuffer, _meshPipelineResource.clearBufferShader, counterBufferSize, passName: "ClearDirectionalShadowCounterBuffer");
-
         if (coloredShadowCascadeCount > 0u)
         {
             transCounterBuffer = rg.CreateBuffer(new BufferDesc
@@ -1425,8 +1422,6 @@ internal unsafe partial class GhostRenderPipeline
                 Stride = 4,
                 Usage = BufferUsage.Raw | BufferUsage.UnorderedAccess | BufferUsage.ShaderResource
             }, "TransparentDirectionalShadowCounterBuffer");
-
-            rg.AddClearBufferPass(transCounterBuffer, _meshPipelineResource.clearBufferShader, counterBufferSize, passName: "ClearTransparentDirectionalShadowCounterBuffer");
         }
 
         using (var builder = rg.AddComputeRenderPass<DirectionalShadowCullPassData>("MeshletCull_DirectionalShadow"))
@@ -1440,7 +1435,7 @@ internal unsafe partial class GhostRenderPipeline
 
             builder.AllowPassCulling(false);
             builder.UseBuffer(unbinnedMeshlets, AccessFlags.Write);
-            builder.UseBuffer(counterBuffer, AccessFlags.ReadWrite);
+            builder.UseBuffer(counterBuffer, AccessFlags.Write);
             if (coloredShadowCascadeCount > 0u)
             {
                 transUnbinnedMeshlets = builder.CreateBuffer(new BufferDesc
@@ -1451,7 +1446,7 @@ internal unsafe partial class GhostRenderPipeline
                 }, "TransparentDirectionalShadowUnbinnedMeshlets");
 
                 builder.UseBuffer(transUnbinnedMeshlets, AccessFlags.Write);
-                builder.UseBuffer(transCounterBuffer, AccessFlags.ReadWrite);
+                builder.UseBuffer(transCounterBuffer, AccessFlags.Write);
             }
             if (occluderMap.IsValid)
             {
@@ -1496,6 +1491,7 @@ internal unsafe partial class GhostRenderPipeline
                 {
                     visibleMeshletsUav = visibleUav,
                     counterBufferUav = counterUav,
+                    counterBufferDwordCount = passData.counterBufferSize >> 2,
                     maxVisibleMeshlets = passData.maxVisibleMeshlets,
                     instanceCount = passData.instanceCount,
                     shadowViewsBuffer = passData.directionalShadowViewsBufferSrv,
