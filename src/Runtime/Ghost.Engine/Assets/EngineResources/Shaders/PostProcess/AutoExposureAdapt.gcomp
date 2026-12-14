@@ -28,59 +28,74 @@ compute "PostProcess/AutoExposureAdapt"
     {
         #define HISTOGRAM_BINS 128u
 
-        groupshared uint s_bins[HISTOGRAM_BINS];
+        groupshared uint s_scanA[HISTOGRAM_BINS];
+        groupshared uint s_scanB[HISTOGRAM_BINS];
+        groupshared float s_weightedSum[HISTOGRAM_BINS];
+        groupshared float s_weightTotal[HISTOGRAM_BINS];
 
         [numthreads(HISTOGRAM_BINS, 1, 1)]
         void CSMain(uint groupIndex : SV_GroupIndex)
         {
             ByteAddressBuffer histBuf = GET_BUFFER(g_Properties.histogramSrv);
-            s_bins[groupIndex] = histBuf.Load(groupIndex * 4u);
+            uint binCount = histBuf.Load(groupIndex * 4u);
+
+            s_scanA[groupIndex] = binCount;
             GroupMemoryBarrierWithGroupSync();
+
+            [unroll]
+            for (uint offset = 1u; offset < HISTOGRAM_BINS; offset <<= 1u)
+            {
+                uint val = s_scanA[groupIndex];
+                if (groupIndex >= offset)
+                {
+                    val += s_scanA[groupIndex - offset];
+                }
+                s_scanB[groupIndex] = val;
+                GroupMemoryBarrierWithGroupSync();
+
+                s_scanA[groupIndex] = s_scanB[groupIndex];
+                GroupMemoryBarrierWithGroupSync();
+            }
+
+            uint totalWeight = s_scanA[HISTOGRAM_BINS - 1u];
+            uint binEnd = s_scanA[groupIndex];
+            uint binStart = binEnd - binCount;
+
+            float overlap = 0.0f;
+            if (totalWeight > 0u)
+            {
+                float lowFrac = saturate(g_Properties.lowPercent);
+                float highFrac = saturate(max(g_Properties.highPercent, lowFrac + 0.01f));
+                float lowCount = float(totalWeight) * lowFrac;
+                float highCount = float(totalWeight) * highFrac;
+
+                float clampedStart = max(float(binStart), lowCount);
+                float clampedEnd = min(float(binEnd), highCount);
+                overlap = max(0.0f, clampedEnd - clampedStart);
+            }
+
+            float binSpan = (g_Properties.histogramMaxEV - g_Properties.histogramMinEV) / float(HISTOGRAM_BINS - 1u);
+            float binLogLum = g_Properties.histogramMinEV + float(groupIndex) * binSpan;
+            s_weightedSum[groupIndex] = binLogLum * overlap;
+            s_weightTotal[groupIndex] = overlap;
+            GroupMemoryBarrierWithGroupSync();
+
+            [unroll]
+            for (uint stride = HISTOGRAM_BINS >> 1u; stride > 0u; stride >>= 1u)
+            {
+                if (groupIndex < stride)
+                {
+                    s_weightedSum[groupIndex] += s_weightedSum[groupIndex + stride];
+                    s_weightTotal[groupIndex] += s_weightTotal[groupIndex + stride];
+                }
+                GroupMemoryBarrierWithGroupSync();
+            }
 
             if (groupIndex == 0u)
             {
-                uint totalWeight = 0u;
-                for (uint i = 0u; i < HISTOGRAM_BINS; ++i)
-                {
-                    totalWeight += s_bins[i];
-                }
-
-                float avgLogLum = g_Properties.histogramMinEV;
-                if (totalWeight > 0u)
-                {
-                    float lowFrac = saturate(g_Properties.lowPercent);
-                    float highFrac = saturate(max(g_Properties.highPercent, lowFrac + 0.01f));
-                    float lowCount = float(totalWeight) * lowFrac;
-                    float highCount = float(totalWeight) * highFrac;
-
-                    float accumCount = 0.0f;
-                    float weightedSum = 0.0f;
-                    float weightTotal = 0.0f;
-                    float binSpan = (g_Properties.histogramMaxEV - g_Properties.histogramMinEV) / float(HISTOGRAM_BINS - 1u);
-
-                    for (uint b = 0u; b < HISTOGRAM_BINS; ++b)
-                    {
-                        float binCount = float(s_bins[b]);
-                        float binStart = accumCount;
-                        float binEnd = accumCount + binCount;
-                        accumCount = binEnd;
-
-                        float clampedStart = max(binStart, lowCount);
-                        float clampedEnd = min(binEnd, highCount);
-                        float overlap = max(0.0f, clampedEnd - clampedStart);
-                        if (overlap > 0.0f)
-                        {
-                            float binLogLum = g_Properties.histogramMinEV + float(b) * binSpan;
-                            weightedSum += binLogLum * overlap;
-                            weightTotal += overlap;
-                        }
-                    }
-
-                    if (weightTotal > 0.0f)
-                    {
-                        avgLogLum = weightedSum / weightTotal;
-                    }
-                }
+                float avgLogLum = (totalWeight > 0u && s_weightTotal[0] > 0.0f)
+                    ? (s_weightedSum[0] / s_weightTotal[0])
+                    : g_Properties.histogramMinEV;
 
                 // Target EV100 from average luminance (K = 12.5 => log2(L * 8) = log2(L) + 3) minus user EV compensation
                 float targetEV100 = clamp(avgLogLum + 3.0f - g_Properties.compensation, g_Properties.minEV100, g_Properties.maxEV100);

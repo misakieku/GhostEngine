@@ -2,8 +2,8 @@ compute "Oit/BuildDepthWarpLut"
 {
     properties
     {
-        uint scalarOccupancySrv;
-        uint rgbOccupancySrv;
+        uint globalOccupancySrv;
+        uint counterBufferSrv;
         uint depthWarpLutUav;
         uint indirectArgsBufferUav;
         uint quadBufferUav;
@@ -21,6 +21,7 @@ compute "Oit/BuildDepthWarpLut"
     {
         "EngineResources/Shaders/Common.hlsl";
         "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Utilities/CullCommon.hlsl";
         "EngineResources/Shaders/Oit/OitCommon.hlsl";
     }
 
@@ -36,41 +37,33 @@ compute "Oit/BuildDepthWarpLut"
         void CSMain(uint groupThreadID : SV_GroupThreadID)
         {
             uint tid = groupThreadID;
-            uint maxVirt = min(g_Properties.maxVirtualSliceCount, 8192u);
-            uint wordsPerTile = (maxVirt + 31u) >> 5u;
-            uint totalTiles = g_Properties.occTilesX * g_Properties.occTilesY;
-
-            ByteAddressBuffer scalarOcc = GET_BUFFER(g_Properties.scalarOccupancySrv);
-            ByteAddressBuffer rgbOcc = GET_BUFFER(g_Properties.rgbOccupancySrv);
-            RWByteAddressBuffer depthWarpLut = GET_BUFFER(g_Properties.depthWarpLutUav);
-
-            s_Occupancy[tid] = 0u;
-            GroupMemoryBarrierWithGroupSync();
-
-            if (wordsPerTile > 0u)
+            ByteAddressBuffer counterBuf = GET_BUFFER(g_Properties.counterBufferSrv);
+            if (counterBuf.Load(OFFSET_PASS1_VISIBLE_COUNT) == 0u)
             {
-                // Split tile reduction across all 256 threads so contiguous waves coalesce loads across wordsPerTile.
-                uint stripesPerWord = max(1u, 256u / wordsPerTile);
-                uint activeThreads = wordsPerTile * stripesPerWord;
-                if (tid < activeThreads)
+                if (tid == 0u)
                 {
-                    uint wordIdx = tid % wordsPerTile;
-                    uint stripeIdx = tid / wordsPerTile;
-                    uint combinedWord = 0u;
+                    RWByteAddressBuffer depthWarpLut = GET_BUFFER(g_Properties.depthWarpLutUav);
+                    RWByteAddressBuffer indirectArgs = GET_BUFFER(g_Properties.indirectArgsBufferUav);
+                    RWByteAddressBuffer quadBuf = GET_BUFFER(g_Properties.quadBufferUav);
 
-                    for (uint t = stripeIdx; t < totalTiles; t += stripesPerWord)
-                    {
-                        uint byteOff = (t * wordsPerTile + wordIdx) * 4u;
-                        combinedWord |= scalarOcc.Load(byteOff) | rgbOcc.Load(byteOff);
-                    }
-
-                    if (combinedWord != 0u)
-                    {
-                        InterlockedOr(s_Occupancy[wordIdx], combinedWord);
-                    }
+                    depthWarpLut.Store4(0u, uint4(0u, asuint(1.0f), asuint(g_Properties.linearizationFactor), asuint(g_Properties.farPlane)));
+                    indirectArgs.Store3(OIT_INDIRECT_CLEAR_EXTINCTION, uint3(0u, 1u, 1u));
+                    indirectArgs.Store3(OIT_INDIRECT_INTEGRATE_EXTINCTION, uint3(0u, 1u, 1u));
+                    indirectArgs.Store3(OIT_INDIRECT_SPAWN_QUADS, uint3(0u, 1u, 1u));
+                    indirectArgs.Store3(OIT_INDIRECT_EARLY_DEPTH_PRIME, uint3(0u, 1u, 1u));
+                    indirectArgs.Store3(OIT_INDIRECT_RESOLVE, uint3(0u, 1u, 1u));
+                    quadBuf.Store4(0u, uint4(0u, 0u, 0u, 0u));
                 }
+                return;
             }
 
+            uint maxVirt = min(g_Properties.maxVirtualSliceCount, 8192u);
+            uint wordsPerTile = (maxVirt + 31u) >> 5u;
+
+            ByteAddressBuffer globalOcc = GET_BUFFER(g_Properties.globalOccupancySrv);
+            RWByteAddressBuffer depthWarpLut = GET_BUFFER(g_Properties.depthWarpLutUav);
+
+            s_Occupancy[tid] = (tid < wordsPerTile) ? globalOcc.Load(tid * 4u) : 0u;
             GroupMemoryBarrierWithGroupSync();
 
             uint targetPhys = max(g_Properties.targetPhysicalSliceCount, 1u);

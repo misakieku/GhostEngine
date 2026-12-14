@@ -48,8 +48,7 @@ internal partial class GhostRenderPipeline
 
     private struct OitFrameResources
     {
-        public Identifier<RGBuffer> scalarOccupancy;
-        public Identifier<RGBuffer> rgbOccupancy;
+        public Identifier<RGBuffer> globalOccupancy;
         public Identifier<RGBuffer> tileFlagsBuffer;
         public Identifier<RGBuffer> depthWarpLut;
         public Identifier<RGBuffer> oitIndirectArgs;
@@ -89,8 +88,7 @@ internal partial class GhostRenderPipeline
     {
         public Identifier<RGBuffer> visibleMeshlets;
         public Identifier<RGBuffer> counterBuffer;
-        public Identifier<RGBuffer> scalarOccupancy;
-        public Identifier<RGBuffer> rgbOccupancy;
+        public Identifier<RGBuffer> globalOccupancy;
         public Identifier<RGBuffer> tileFlagsBuffer;
         public Identifier<RGBuffer> indirectArgsBuffer;
         public ICommandSignature commandSignature;
@@ -100,8 +98,8 @@ internal partial class GhostRenderPipeline
 
     private struct OitBuildDepthWarpLutPassData
     {
-        public Identifier<RGBuffer> scalarOccupancy;
-        public Identifier<RGBuffer> rgbOccupancy;
+        public Identifier<RGBuffer> globalOccupancy;
+        public Identifier<RGBuffer> counterBuffer;
         public Identifier<RGBuffer> depthWarpLut;
         public Identifier<RGBuffer> indirectArgsBuffer;
         public Identifier<RGBuffer> quadBuffer;
@@ -272,15 +270,14 @@ internal partial class GhostRenderPipeline
         var config = BuildOitFrameConfig(viewId, renderSize);
         var resources = CreateOitFrameResources(rg, in config);
 
-        rg.AddClearBufferPass(resources.scalarOccupancy, _meshPipelineResource.clearBufferShader, (ulong)config.totalOccTiles * config.occupancyWordsPerTile * sizeof(uint), passName: "OitClearScalarOccupancy");
-        rg.AddClearBufferPass(resources.rgbOccupancy, _meshPipelineResource.clearBufferShader, (ulong)config.totalOccTiles * config.occupancyWordsPerTile * sizeof(uint), passName: "OitClearRgbOccupancy");
+        rg.AddClearBufferPass(resources.globalOccupancy, _meshPipelineResource.clearBufferShader, (ulong)config.occupancyWordsPerTile * sizeof(uint), passName: "OitClearGlobalOccupancy");
         rg.AddClearBufferPass(resources.tileFlagsBuffer, _meshPipelineResource.clearBufferShader, (ulong)config.totalOccTiles * OIT_TILE_DWORD_STRIDE * sizeof(uint), passName: "OitClearTileFlags");
 
         AddOitPrepareOccupancyArgsPass(rg, in transVis, in resources, in config);
         AddOitOccupancyPrepassPass(rg, in transVis, in resources, in config);
         AddOitCopySceneDepthPass(rg, sceneDepthTexture, resources.d32Depth, 0, in config, "OitCopySceneDepthFullRes");
         AddOitCopySceneDepthPass(rg, sceneDepthTexture, resources.oitDepth, 1, in config, "OitMinDownsampleSceneDepth");
-        AddOitBuildDepthWarpLutPass(rg, in resources, in config);
+        AddOitBuildDepthWarpLutPass(rg, in transVis, in resources, in config);
         AddOitClearExtinctionPass(rg, in resources, in config);
         AddOitTransparentPrepass(rg, in transVis, in resources, in config);
         rg.AddClearRenderTargetPass(resources.zeroTransDepth, default, passName: "OitClearZeroTransDepth");
@@ -341,8 +338,8 @@ internal partial class GhostRenderPipeline
 
     private OitFrameResources CreateOitFrameResources(RenderGraph rg, in OitFrameConfig config)
     {
-        var occBufferSize = (ulong)config.totalOccTiles * config.occupancyWordsPerTile * sizeof(uint);
-        var scalarOccDesc = new BufferDesc
+        var occBufferSize = (ulong)config.occupancyWordsPerTile * sizeof(uint);
+        var globalOccDesc = new BufferDesc
         {
             Size = occBufferSize,
             Stride = sizeof(uint),
@@ -391,8 +388,7 @@ internal partial class GhostRenderPipeline
 
         return new OitFrameResources
         {
-            scalarOccupancy = rg.CreateBuffer(in scalarOccDesc, "OitScalarOccupancy"),
-            rgbOccupancy = rg.CreateBuffer(in scalarOccDesc, "OitRgbOccupancy"),
+            globalOccupancy = rg.CreateBuffer(in globalOccDesc, "OitGlobalOccupancy"),
             tileFlagsBuffer = rg.CreateBuffer(in tileFlagsDesc, "OitTileFlags"),
             depthWarpLut = rg.CreateBuffer(in warpLutDesc, "OitDepthWarpLut"),
             oitIndirectArgs = rg.CreateBuffer(in indirectDesc, "OitIndirectArgs"),
@@ -447,16 +443,14 @@ internal partial class GhostRenderPipeline
         builder.UseBuffer(transVis.visibleMeshlets, AccessFlags.Read);
         builder.UseBuffer(transVis.counterBuffer, AccessFlags.Read);
         builder.UseBuffer(resources.occupancyDispatchArgs, AccessFlags.Read);
-        builder.UseBuffer(resources.scalarOccupancy, AccessFlags.ReadWrite);
-        builder.UseBuffer(resources.rgbOccupancy, AccessFlags.ReadWrite);
+        builder.UseBuffer(resources.globalOccupancy, AccessFlags.ReadWrite);
         builder.UseBuffer(resources.tileFlagsBuffer, AccessFlags.ReadWrite);
 
         builder.SetPassData(new OitOccupancyPrepassPassData
         {
             visibleMeshlets = transVis.visibleMeshlets,
             counterBuffer = transVis.counterBuffer,
-            scalarOccupancy = resources.scalarOccupancy,
-            rgbOccupancy = resources.rgbOccupancy,
+            globalOccupancy = resources.globalOccupancy,
             tileFlagsBuffer = resources.tileFlagsBuffer,
             indirectArgsBuffer = resources.occupancyDispatchArgs,
             commandSignature = _dispatchCommandSignature,
@@ -470,8 +464,7 @@ internal partial class GhostRenderPipeline
             {
                 visibleMeshletsBufferSrv = computeCtx.GetActualBindlessIndex(passData.visibleMeshlets, BindlessAccess.ShaderResource),
                 counterBufferSrv = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.ShaderResource),
-                scalarOccupancyUav = computeCtx.GetActualBindlessIndex(passData.scalarOccupancy, BindlessAccess.UnorderedAccess),
-                rgbOccupancyUav = computeCtx.GetActualBindlessIndex(passData.rgbOccupancy, BindlessAccess.UnorderedAccess),
+                globalOccupancyUav = computeCtx.GetActualBindlessIndex(passData.globalOccupancy, BindlessAccess.UnorderedAccess),
                 tileFlagsUav = computeCtx.GetActualBindlessIndex(passData.tileFlagsBuffer, BindlessAccess.UnorderedAccess),
                 oitWidth = passData.config.oitSize.x,
                 oitHeight = passData.config.oitSize.y,
@@ -527,19 +520,19 @@ internal partial class GhostRenderPipeline
         });
     }
 
-    private void AddOitBuildDepthWarpLutPass(RenderGraph rg, in OitFrameResources resources, in OitFrameConfig config)
+    private void AddOitBuildDepthWarpLutPass(RenderGraph rg, in TransparentVisibilityData transVis, in OitFrameResources resources, in OitFrameConfig config)
     {
         using var builder = rg.AddComputeRenderPass<OitBuildDepthWarpLutPassData>("OitBuildDepthWarpLut");
-        builder.UseBuffer(resources.scalarOccupancy, AccessFlags.Read);
-        builder.UseBuffer(resources.rgbOccupancy, AccessFlags.Read);
+        builder.UseBuffer(resources.globalOccupancy, AccessFlags.Read);
+        builder.UseBuffer(transVis.counterBuffer, AccessFlags.Read);
         builder.UseBuffer(resources.depthWarpLut, AccessFlags.Write);
         builder.UseBuffer(resources.oitIndirectArgs, AccessFlags.Write);
         builder.UseBuffer(resources.quadBuffer, AccessFlags.Write);
 
         builder.SetPassData(new OitBuildDepthWarpLutPassData
         {
-            scalarOccupancy = resources.scalarOccupancy,
-            rgbOccupancy = resources.rgbOccupancy,
+            globalOccupancy = resources.globalOccupancy,
+            counterBuffer = transVis.counterBuffer,
             depthWarpLut = resources.depthWarpLut,
             indirectArgsBuffer = resources.oitIndirectArgs,
             quadBuffer = resources.quadBuffer,
@@ -551,8 +544,8 @@ internal partial class GhostRenderPipeline
         {
             var props = new OitBuildDepthWarpLutShaderProperties
             {
-                scalarOccupancySrv = computeCtx.GetActualBindlessIndex(passData.scalarOccupancy, BindlessAccess.ShaderResource),
-                rgbOccupancySrv = computeCtx.GetActualBindlessIndex(passData.rgbOccupancy, BindlessAccess.ShaderResource),
+                globalOccupancySrv = computeCtx.GetActualBindlessIndex(passData.globalOccupancy, BindlessAccess.ShaderResource),
+                counterBufferSrv = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.ShaderResource),
                 depthWarpLutUav = computeCtx.GetActualBindlessIndex(passData.depthWarpLut, BindlessAccess.UnorderedAccess),
                 indirectArgsBufferUav = computeCtx.GetActualBindlessIndex(passData.indirectArgsBuffer, BindlessAccess.UnorderedAccess),
                 quadBufferUav = computeCtx.GetActualBindlessIndex(passData.quadBuffer, BindlessAccess.UnorderedAccess),
