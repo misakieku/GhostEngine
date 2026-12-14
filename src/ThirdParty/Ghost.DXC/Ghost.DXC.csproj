@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.Direct3D.DXC" Version="1.9.2609.5" GeneratePathProperty="true" />
+    <PackageReference Include="Microsoft.Direct3D.DXC" Version="1.10.2611.19" GeneratePathProperty="true" />
   </ItemGroup>
 
   <ItemGroup>
