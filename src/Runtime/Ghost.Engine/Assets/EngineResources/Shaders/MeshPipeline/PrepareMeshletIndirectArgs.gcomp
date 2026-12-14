@@ -13,6 +13,8 @@ compute "Internal/PrepareMeshletIndirectArgs"
         uint occludedCountOffset;
         uint cullArgsOffset;
         uint swArgsOffset;
+        uint totalVisibleOffset;
+        uint scatterArgsOffset;
         uint isTransparent;
     }
 
@@ -137,6 +139,25 @@ compute "Internal/PrepareMeshletIndirectArgs"
                     uint threadGroupCountX = (occludedCount + 63) / 64;
                     // D3D12_DISPATCH_ARGUMENTS: ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ
                     indirectArgsBuffer.Store3(g_Properties.cullArgsOffset, uint3(threadGroupCountX, 1, 1));
+                }
+
+                if (g_Properties.scatterArgsOffset != 0xFFFFFFFF)
+                {
+                    uint totalVisible = counterBuffer.Load(g_Properties.totalVisibleOffset);
+                    if (totalVisible > g_Properties.maxCount)
+                    {
+                        totalVisible = g_Properties.maxCount;
+                    }
+
+                    uint3 scatterArgs = uint3(0u, 1u, 1u);
+                    if (totalVisible > 0u)
+                    {
+                        uint threadGroups = (totalVisible + 63u) / 64u;
+                        uint threadGroupsX = min(threadGroups, 65535u);
+                        uint threadGroupsY = (threadGroups + 65534u) / 65535u;
+                        scatterArgs = uint3(threadGroupsX, threadGroupsY, 1u);
+                    }
+                    indirectArgsBuffer.Store3(g_Properties.scatterArgsOffset, scatterArgs);
                 }
             }
         }

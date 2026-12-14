@@ -103,10 +103,13 @@ internal unsafe partial class GhostRenderPipeline
         public Identifier<RGBuffer> binnedBuffer;
         public Identifier<RGBuffer> binScatterCounters;
         public Identifier<RGBuffer> counterBuffer;
+        public Identifier<RGBuffer> indirectArgsBuffer;
         public Handle<ComputeShader> shader;
         public uint totalVisibleOffset;
         public uint maxVisibleMeshlets;
         public uint isShadowPass;
+        public ulong scatterIndirectOffset;
+        public ICommandSignature commandSignature;
         public bool skipExecution;
     }
 
@@ -141,7 +144,8 @@ internal unsafe partial class GhostRenderPipeline
         public static uint GetPass2VariantsIndirectOffset(uint maxVariants) => maxVariants * 16u;
         public static uint GetPass2CullIndirectOffset(uint maxVariants) => maxVariants * 32u;
         public static uint GetPass1SwIndirectOffset(uint maxVariants) => maxVariants * 32u + 16u;
-        public static uint GetIndirectArgsBufferSize(uint maxVariants) => maxVariants * 32u + 32u;
+        public static uint GetScatterIndirectOffset(uint maxVariants) => maxVariants * 32u + 32u;
+        public static uint GetIndirectArgsBufferSize(uint maxVariants) => maxVariants * 32u + 48u;
         public static uint GetBinOffsetsBufferSize(uint maxVariants) => maxVariants * 4u;
     }
 
@@ -385,6 +389,8 @@ internal unsafe partial class GhostRenderPipeline
                 occludedCountOffset = occludedCountOffset,
                 cullArgsOffset = cullArgsOffset,
                 swArgsOffset = swArgsOffset,
+                totalVisibleOffset = isPass2Opaque ? CullCommon.OFFSET_PASS2_VISIBLE_COUNT : CullCommon.OFFSET_PASS1_VISIBLE_COUNT,
+                scatterArgsOffset = CullCommon.GetScatterIndirectOffset(passData.maxVariants),
                 isTransparent = passData.cullPassIndex == 2u ? 1u : 0u,
             };
 
@@ -394,7 +400,8 @@ internal unsafe partial class GhostRenderPipeline
         });
     }
 
-    private Identifier<RGBuffer> AddScatterMeshletsPass(RenderGraph rg, Identifier<RGBuffer> unbinnedBuffer, Identifier<RGBuffer> binScatterCounters, Identifier<RGBuffer> counterBuffer, uint cullPassIndex, bool isTransparent = false)
+    private Identifier<RGBuffer> AddScatterMeshletsPass(RenderGraph rg, Identifier<RGBuffer> unbinnedBuffer, Identifier<RGBuffer> binScatterCounters, Identifier<RGBuffer> counterBuffer,
+        Identifier<RGBuffer> indirectArgsBuffer, uint cullPassIndex, bool isTransparent = false)
     {
         var passLabel = isTransparent ? "ScatterTransparentMeshlets" : StringUtility.DebugFormat("ScatterMeshlets_Pass{0}", cullPassIndex + 1);
         using var builder = rg.AddComputeRenderPass<ScatterMeshletsPassData>(passLabel);
@@ -413,6 +420,7 @@ internal unsafe partial class GhostRenderPipeline
         builder.UseBuffer(binnedBuffer, AccessFlags.Write);
         builder.UseBuffer(binScatterCounters, AccessFlags.ReadWrite);
         builder.UseBuffer(counterBuffer, AccessFlags.Read);
+        builder.UseBuffer(indirectArgsBuffer, AccessFlags.Read);
 
         var totalVisibleOffset = cullPassIndex == 0 ? CullCommon.OFFSET_PASS1_VISIBLE_COUNT : CullCommon.OFFSET_PASS2_VISIBLE_COUNT;
 
@@ -422,40 +430,48 @@ internal unsafe partial class GhostRenderPipeline
             binnedBuffer = binnedBuffer,
             binScatterCounters = binScatterCounters,
             counterBuffer = counterBuffer,
+            indirectArgsBuffer = indirectArgsBuffer,
             shader = _meshPipelineResource.scatterMeshletsShader,
             totalVisibleOffset = totalVisibleOffset,
             maxVisibleMeshlets = _settings.MaxVisibleMeshletsOnScreen,
-            isShadowPass = 0
+            isShadowPass = 0,
+            scatterIndirectOffset = CullCommon.GetScatterIndirectOffset(GetMaxCullVariants()),
+            commandSignature = _dispatchCommandSignature
         });
 
-        builder.SetRenderFunc<ScatterMeshletsPassData>(static (ref readonly passData, computeCtx) =>
-        {
-            var unbinnedSrv = computeCtx.GetActualBindlessIndex(passData.unbinnedBuffer, BindlessAccess.ShaderResource);
-            var binnedUav = computeCtx.GetActualBindlessIndex(passData.binnedBuffer, BindlessAccess.UnorderedAccess);
-            var countersUav = computeCtx.GetActualBindlessIndex(passData.binScatterCounters, BindlessAccess.UnorderedAccess);
-            var counterBuf = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.ShaderResource);
-
-            var props = new InternalScatterMeshletsShaderProperties
-            {
-                unbinnedBuffer = unbinnedSrv,
-                binnedBuffer = binnedUav,
-                binScatterCounters = countersUav,
-                counterBuffer = counterBuf,
-                totalVisibleOffset = passData.totalVisibleOffset,
-                maxVisibleMeshlets = passData.maxVisibleMeshlets,
-                isShadowPass = passData.isShadowPass
-            };
-
-            computeCtx.SetActiveCompute(passData.shader, 0);
-            computeCtx.SetUserDataWithProperties(in props);
-
-            var threadGroups = Math.Max(1u, (passData.maxVisibleMeshlets + 63u) / 64u);
-            var threadGroupsX = Math.Min(threadGroups, 65535u);
-            var threadGroupsY = (threadGroups + 65534u) / 65535u;
-            computeCtx.DispatchCompute(threadGroupsX, threadGroupsY, 1);
-        });
+        builder.SetRenderFunc<ScatterMeshletsPassData>(static (ref readonly passData, computeCtx) => ExecuteScatterMeshletsPass(in passData, computeCtx));
 
         return binnedBuffer;
+    }
+
+    private static void ExecuteScatterMeshletsPass(ref readonly ScatterMeshletsPassData passData, IComputeRenderContext computeCtx)
+    {
+        if (passData.skipExecution)
+        {
+            return;
+        }
+
+        var unbinnedSrv = computeCtx.GetActualBindlessIndex(passData.unbinnedBuffer, BindlessAccess.ShaderResource);
+        var binnedUav = computeCtx.GetActualBindlessIndex(passData.binnedBuffer, BindlessAccess.UnorderedAccess);
+        var countersUav = computeCtx.GetActualBindlessIndex(passData.binScatterCounters, BindlessAccess.UnorderedAccess);
+        var counterBuf = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.ShaderResource);
+
+        var props = new InternalScatterMeshletsShaderProperties
+        {
+            unbinnedBuffer = unbinnedSrv,
+            binnedBuffer = binnedUav,
+            binScatterCounters = countersUav,
+            counterBuffer = counterBuf,
+            totalVisibleOffset = passData.totalVisibleOffset,
+            maxVisibleMeshlets = passData.maxVisibleMeshlets,
+            isShadowPass = passData.isShadowPass
+        };
+
+        computeCtx.SetActiveCompute(passData.shader, 0);
+        computeCtx.SetUserDataWithProperties(in props);
+
+        var actualIndirectBuf = computeCtx.GetActualBuffer(passData.indirectArgsBuffer);
+        computeCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, passData.scatterIndirectOffset);
     }
 
     private void AddSoftwareRasterizerPass(RenderGraph rg, Identifier<RGBuffer> visibleMeshlets, Identifier<RGBuffer> binOffsetsBuffer, Identifier<RGBuffer> indirectArgsBuffer, Identifier<RGTexture> visBuffer, uint2 renderSize)
@@ -710,7 +726,7 @@ internal unsafe partial class GhostRenderPipeline
             PassSemantic.TransparentForward, "TransparentMeshletCull", out var unbinnedTransparent, out _, out var counterBuffer);
 
         AddPrepareIndirectArgsPass(rg, counterBuffer, 0, out var indirectArgs, out var binOffsets, out var binScatterCounters, isTransparent: true);
-        var visibleTransparent = AddScatterMeshletsPass(rg, unbinnedTransparent, binScatterCounters, counterBuffer, 0, isTransparent: true);
+        var visibleTransparent = AddScatterMeshletsPass(rg, unbinnedTransparent, binScatterCounters, counterBuffer, indirectArgs, 0, isTransparent: true);
 
         var data = new TransparentVisibilityData
         {
