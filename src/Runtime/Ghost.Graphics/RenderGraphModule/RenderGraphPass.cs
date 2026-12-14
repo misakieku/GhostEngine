@@ -20,7 +20,7 @@ internal abstract class RenderGraphPass
     public int index;
     public RenderPassType type;
     public bool allowCulling = true;
-    public bool asyncCompute;
+    public AsyncComputeMode asyncCompute;
     public bool allowAsyncComputeOverlap;
 
     public TextureAccess depthAccess;
@@ -63,7 +63,7 @@ internal abstract class RenderGraphPass
         index = -1;
         type = RenderPassType.Raster;
         allowCulling = true;
-        asyncCompute = false;
+        asyncCompute = AsyncComputeMode.Off;
         allowAsyncComputeOverlap = false;
 
         depthAccess = default;

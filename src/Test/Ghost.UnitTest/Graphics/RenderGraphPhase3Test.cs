@@ -57,7 +57,7 @@ public partial class RenderGraphTest
         using (var builder = _renderGraph.AddComputeRenderPass<AsyncPlannerPassData>("HazardCompute"))
         {
             builder.AllowPassCulling(false);
-            builder.EnableAsyncCompute(true);
+            builder.EnableAsyncCompute(AsyncComputeMode.On);
             builder.UseBuffer(rawResource, AccessFlags.Read);
             builder.UseTexture(warResource, AccessFlags.Write);
             builder.UseBuffer(wawResource, AccessFlags.Write);
@@ -157,7 +157,7 @@ public partial class RenderGraphTest
         using (var builder = _renderGraph.AddComputeRenderPass<AsyncPlannerPassData>("AliasForkCompute"))
         {
             builder.AllowPassCulling(false);
-            builder.EnableAsyncCompute(true);
+            builder.EnableAsyncCompute(AsyncComputeMode.On);
             builder.UseBuffer(producer, AccessFlags.Read);
             computeTransient = builder.CreateBuffer(new BufferDesc { Size = 1024 }, "ComputeTransient");
             builder.UseBuffer(computeTransient, AccessFlags.ReadWrite);
@@ -212,7 +212,7 @@ public partial class RenderGraphTest
         using (var builder = _renderGraph.AddComputeRenderPass<AsyncPlannerPassData>("AliasOrderedCompute"))
         {
             builder.AllowPassCulling(false);
-            builder.EnableAsyncCompute(true);
+            builder.EnableAsyncCompute(AsyncComputeMode.On);
             builder.UseBuffer(dependencyResource, AccessFlags.Read);
             secondResource = builder.CreateBuffer(new BufferDesc { Size = 1024 }, "OrderedAfter");
             builder.UseBuffer(secondResource, AccessFlags.Write);
@@ -490,7 +490,7 @@ public partial class RenderGraphTest
         using (var builder = _renderGraph.AddComputeRenderPass<AsyncPlannerPassData>("AsyncComputeSmall"))
         {
             builder.AllowPassCulling(false);
-            builder.EnableAsyncCompute(true);
+            builder.EnableAsyncCompute(AsyncComputeMode.On);
             computeSmall = builder.CreateBuffer(new BufferDesc { Size = size32Mb }, "ComputeSmall32");
             computeSignal = builder.CreateBuffer(new BufferDesc { Size = 256 }, "ComputeSignal");
             builder.UseBuffer(computeSmall, AccessFlags.WriteAll);

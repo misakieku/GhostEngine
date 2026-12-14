@@ -803,7 +803,7 @@ internal unsafe partial class RenderGraphCompiler : IDisposable
         syncBoundaries.Clear();
 
         var passCount = compiledPasses.Length;
-        if (passCount < 3)
+        if (passCount == 0)
         {
             return;
         }
@@ -821,45 +821,49 @@ internal unsafe partial class RenderGraphCompiler : IDisposable
                 continue;
             }
 
+            var isForced = candidate.asyncCompute == AsyncComputeMode.Force;
             var joinIndex = FindFirstDependentOnQueue(candidateIndex, CommandQueueType.Graphics, effectiveQueues, in reachability);
-            if (joinIndex < 0)
+            if (joinIndex < 0 && !isForced)
             {
                 continue;
             }
 
-            var hasIndependentGraphicsWork = false;
-            var legalWindow = true;
-            for (var overlapIndex = candidateIndex + 1; overlapIndex < joinIndex; overlapIndex++)
+            if (!isForced)
             {
-                if (effectiveQueues[overlapIndex] != CommandQueueType.Graphics)
+                var hasIndependentGraphicsWork = false;
+                var legalWindow = true;
+                for (var overlapIndex = candidateIndex + 1; overlapIndex < joinIndex; overlapIndex++)
+                {
+                    if (effectiveQueues[overlapIndex] != CommandQueueType.Graphics)
+                    {
+                        continue;
+                    }
+
+                    var overlapPass = passes[compiledPasses[overlapIndex]];
+                    if (overlapPass.type == RenderPassType.Unsafe)
+                    {
+                        if (!overlapPass.allowAsyncComputeOverlap)
+                        {
+                            legalWindow = false;
+                            break;
+                        }
+
+                        hasIndependentGraphicsWork = true;
+                    }
+                    else if (overlapPass.type == RenderPassType.Raster)
+                    {
+                        hasIndependentGraphicsWork = true;
+                    }
+                }
+
+                if (!legalWindow || !hasIndependentGraphicsWork)
                 {
                     continue;
                 }
-
-                var overlapPass = passes[compiledPasses[overlapIndex]];
-                if (overlapPass.type == RenderPassType.Unsafe)
-                {
-                    if (!overlapPass.allowAsyncComputeOverlap)
-                    {
-                        legalWindow = false;
-                        break;
-                    }
-
-                    hasIndependentGraphicsWork = true;
-                }
-                else if (overlapPass.type == RenderPassType.Raster)
-                {
-                    hasIndependentGraphicsWork = true;
-                }
-            }
-
-            if (!legalWindow || !hasIndependentGraphicsWork)
-            {
-                continue;
             }
 
             effectiveQueues[candidateIndex] = CommandQueueType.Compute;
-            firstGraphicsJoin[candidateIndex] = joinIndex;
+            firstGraphicsJoin[candidateIndex] = joinIndex >= 0 ? joinIndex : int.MaxValue;
         }
 
         using var cbIdByScheduleIndex = new UnsafeArray<int>(passCount, scope.AllocationHandle);
@@ -1019,7 +1023,7 @@ internal unsafe partial class RenderGraphCompiler : IDisposable
     private static bool IsAsyncComputeCandidate(RenderGraphPass pass)
     {
         return pass.type == RenderPassType.Compute
-            && pass.asyncCompute
+            && pass.asyncCompute != AsyncComputeMode.Off
             && !pass.hasSideEffects
             && pass.maxColorIndex < 0
             && pass.depthAccess.id.IsInvalid

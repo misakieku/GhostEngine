@@ -147,7 +147,7 @@ public class RenderGraphBenchmark
 
         using (var builder = rg.AddComputeRenderPass<CullingPassData>("GPU_Culling_HiZ"))
         {
-            builder.EnableAsyncCompute(true);
+            builder.EnableAsyncCompute(AsyncComputeMode.On);
             hizPyramid = builder.CreateTexture(RGTextureDesc.Relative(0.5f, TextureFormat.R32_UInt), "HiZPyramid");
             visibleBuffer = builder.CreateBuffer(new BufferDesc { Size = 2 * 1024 * 1024 }, "VisibleBuffer");
             builder.UseBuffer(sceneBuffer, AccessFlags.Read);
@@ -159,7 +159,7 @@ public class RenderGraphBenchmark
 
         using (var builder = rg.AddComputeRenderPass<CullingPassData>("Light_Binning"))
         {
-            builder.EnableAsyncCompute(true);
+            builder.EnableAsyncCompute(AsyncComputeMode.On);
             builder.UseBuffer(sceneBuffer, AccessFlags.Read);
             builder.UseBuffer(visibleBuffer, AccessFlags.ReadWrite);
             builder.SetPassData(new CullingPassData());
@@ -230,7 +230,7 @@ public class RenderGraphBenchmark
         Identifier<RGTexture> gtaoRaw, gtaoDenoised;
         using (var builder = rg.AddComputeRenderPass<ComputePostPassData>("GTAO_Compute"))
         {
-            builder.EnableAsyncCompute(true);
+            builder.EnableAsyncCompute(AsyncComputeMode.On);
             gtaoRaw = builder.CreateTexture(RGTextureDesc.Relative(0.5f, TextureFormat.R8_UNorm), "GTAO_Raw");
             builder.UseTexture(mainDepth, AccessFlags.Read);
             builder.UseTexture(gNormal, AccessFlags.Read);
@@ -289,7 +289,7 @@ public class RenderGraphBenchmark
         // ---------------------------------------------------------------------------------------
         using (var builder = rg.AddComputeRenderPass<ComputePostPassData>("VolumetricFog_Inject"))
         {
-            builder.EnableAsyncCompute(true);
+            builder.EnableAsyncCompute(AsyncComputeMode.On);
             builder.UseTexture(hdrLighting, AccessFlags.ReadWrite);
             builder.SetPassData(new ComputePostPassData());
             builder.SetRenderFunc<ComputePostPassData>(static (ref readonly data, ctx) => { });

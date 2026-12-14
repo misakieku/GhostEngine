@@ -156,7 +156,7 @@ public partial class RenderGraphTest
             using (var computeBuilder = _renderGraph.AddComputeRenderPass<CrossFrameUploadPassData>("AsyncComputeWithUpload"))
             {
                 computeBuilder.AllowPassCulling(false);
-                computeBuilder.EnableAsyncCompute(true);
+                computeBuilder.EnableAsyncCompute(AsyncComputeMode.On);
 
                 var uploadBuffer = computeBuilder.CreateBuffer(new BufferDesc
                 {
