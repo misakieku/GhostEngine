@@ -4,8 +4,7 @@ compute "Oit/OccupancyPrepass"
     {
         uint visibleMeshletsBufferSrv;
         uint counterBufferSrv;
-        uint scalarOccupancyUav;
-        uint rgbOccupancyUav;
+        uint globalOccupancyUav;
         uint tileFlagsUav;
         uint oitWidth;
         uint oitHeight;
@@ -18,6 +17,7 @@ compute "Oit/OccupancyPrepass"
         uint _pad0;
         uint _pad1;
         uint _pad2;
+        uint _pad3;
     }
 
     includes
@@ -148,10 +148,8 @@ compute "Oit/OccupancyPrepass"
             uint2 tileSpan = (s_MaxTile - s_MinTile) + 1u;
             uint tileCount = tileSpan.x * tileSpan.y;
             uint wordsRange = (s_MaxWord - s_MinWord) + 1u;
-            uint totalWork = tileCount * wordsRange;
-            uint wordsPerTile = (g_Properties.virtualSliceCount + 31u) >> 5u;
 
-            RWByteAddressBuffer occBuf = (s_IsChromatic != 0u) ? GET_BUFFER(g_Properties.rgbOccupancyUav) : GET_BUFFER(g_Properties.scalarOccupancyUav);
+            RWByteAddressBuffer globalOccBuf = GET_BUFFER(g_Properties.globalOccupancyUav);
             RWByteAddressBuffer tileFlagsBuf = GET_BUFFER(g_Properties.tileFlagsUav);
             uint flagBit = (s_IsChromatic != 0u) ? 2u : 1u;
 
@@ -170,23 +168,16 @@ compute "Oit/OccupancyPrepass"
                 tileFlagsBuf.InterlockedMax(baseByte + minOffset, 0xFFFFFFFFu - s_MinSlice);
             }
 
-            for (uint wi = groupThreadID; wi < totalWork; wi += 64u)
+            // Record global virtual-slice occupancy directly (O(wordsRange) instead of O(tileCount * wordsRange)).
+            for (uint localW = groupThreadID; localW < wordsRange; localW += 64u)
             {
-                uint tIdx = wi / wordsRange;
-                uint localW = wi - tIdx * wordsRange;
                 uint w = s_MinWord + localW;
-
-                uint localTy = tIdx / tileSpan.x;
-                uint localTx = tIdx - localTy * tileSpan.x;
-                uint tileIndex = (s_MinTile.y + localTy) * g_Properties.occTilesX + (s_MinTile.x + localTx);
-
                 uint lowBit = (w == s_MinWord) ? (s_MinSlice & 31u) : 0u;
                 uint highBit = (w == s_MaxWord) ? (s_MaxSlice & 31u) : 31u;
                 uint bitCount = highBit - lowBit + 1u;
                 uint mask = (bitCount >= 32u) ? 0xFFFFFFFFu : (((1u << bitCount) - 1u) << lowBit);
 
-                uint wordAddress = (tileIndex * wordsPerTile + w) * 4u;
-                occBuf.InterlockedOr(wordAddress, mask);
+                globalOccBuf.InterlockedOr(w * 4u, mask);
             }
         }
     }
