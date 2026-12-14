@@ -857,6 +857,8 @@ internal unsafe partial class GhostRenderPipeline
             builder.UseBuffer(binOffsets, AccessFlags.Read);
             builder.UseBuffer(indirectArgs, AccessFlags.Read);
 
+            builder.AllowAsyncComputeOverlap(true);
+
             builder.SetPassData(new PunctualShadowRasterPassData
             {
                 shadowAtlas = shadowAtlas,
@@ -1642,6 +1644,8 @@ internal unsafe partial class GhostRenderPipeline
             builder.UseBuffer(binnedMeshlets, AccessFlags.Read);
             builder.UseBuffer(binOffsets, AccessFlags.Read);
             builder.UseBuffer(indirectArgs, AccessFlags.Read);
+
+            builder.AllowAsyncComputeOverlap(true);
 
             builder.SetPassData(new PunctualShadowRasterPassData
             {

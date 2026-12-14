@@ -439,7 +439,7 @@ public sealed class RenderGraphDump
                     var isKnownPass = passIdx >= 0 && passIdx < passes.Count;
                     var passName = isKnownPass ? passes[passIdx].name : $"Pass#{passIdx}";
                     var passType = isKnownPass ? passes[passIdx].type.ToString() : "Unknown";
-                    var asyncRequested = isKnownPass && passes[passIdx].asyncCompute;
+                    var asyncRequested = isKnownPass && passes[passIdx].asyncCompute != AsyncComputeMode.Off;
                     if (isKnownPass)
                     {
                         effectiveQueues[passIdx] = effectiveQueue;
@@ -529,7 +529,7 @@ public sealed class RenderGraphDump
             return RGQueueDecision.IneligiblePassType;
         }
 
-        if (!pass.asyncCompute)
+        if (pass.asyncCompute == AsyncComputeMode.Off)
         {
             return RGQueueDecision.AsyncNotRequested;
         }
@@ -663,8 +663,8 @@ public sealed class RenderGraphDump
                 Name = pass.name,
                 Type = pass.type,
                 IsCulled = pass.culled,
-                AsyncCompute = pass.asyncCompute,
-                AsyncRequested = pass.asyncCompute,
+                AsyncCompute = pass.asyncCompute != AsyncComputeMode.Off,
+                AsyncRequested = pass.asyncCompute != AsyncComputeMode.Off,
                 AllowAsyncComputeOverlap = pass.allowAsyncComputeOverlap,
                 EffectiveQueue = effectiveQueue,
                 QueueDecision = GetQueueDecision(pass, effectiveQueue),

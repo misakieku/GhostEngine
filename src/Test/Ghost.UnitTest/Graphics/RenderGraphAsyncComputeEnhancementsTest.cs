@@ -162,7 +162,7 @@ public partial class RenderGraphTest
         using (var builder = _renderGraph.AddComputeRenderPass<AsyncPlannerPassData>("Pass0Compute"))
         {
             builder.AllowPassCulling(false);
-            builder.EnableAsyncCompute(true);
+            builder.EnableAsyncCompute(AsyncComputeMode.On);
             computeOutput = builder.CreateBuffer(new BufferDesc { Size = 1024 }, "Pass0Compute_Output");
             builder.UseBuffer(computeOutput, AccessFlags.Write);
             builder.SetPassData(new AsyncPlannerPassData { secondBuffer = computeOutput });
@@ -425,5 +425,54 @@ public partial class RenderGraphTest
         Assert.IsTrue(exec2K.Dump.IsCacheHit, "Downsizing viewport must be a cache hit.");
         var res2K = exec2K.Dump.Resources.Single(r => r.Name == "RelativeTarget");
         Assert.AreEqual(backing4K, res2K.BackingResource, "Downsizing must reuse the 4K backing resource without reallocating.");
+    }
+
+    [TestMethod]
+    public void TestAsyncPlanner_ForceRunsOnComputeOverlappingComputeOnlyPasses()
+    {
+        void SetupGraph(AsyncComputeMode mode)
+        {
+            Identifier<RGBuffer> computeOutput;
+            using (var builder = _renderGraph.AddComputeRenderPass<AsyncPlannerPassData>("ForcedCompute"))
+            {
+                builder.AllowPassCulling(false);
+                builder.EnableAsyncCompute(mode);
+                computeOutput = builder.CreateBuffer(new BufferDesc { Size = 1024 }, "ForcedCompute_Output");
+                builder.UseBuffer(computeOutput, AccessFlags.Write);
+                builder.SetPassData(new AsyncPlannerPassData { secondBuffer = computeOutput });
+                builder.SetRenderFunc<AsyncPlannerPassData>(static (ref readonly data, ctx) => ctx.DispatchCompute(1, 1, 1));
+            }
+
+            // Direct-queue compute work (not Raster) between ForcedCompute and its consumer.
+            using (var builder = _renderGraph.AddComputeRenderPass<AsyncPlannerPassData>("DirectWorkGraph"))
+            {
+                builder.AllowPassCulling(false);
+                var dummy = builder.CreateBuffer(new BufferDesc { Size = 1024 }, "DirectWorkGraph_Output");
+                builder.UseBuffer(dummy, AccessFlags.Write);
+                builder.SetPassData(new AsyncPlannerPassData { secondBuffer = dummy });
+                builder.SetRenderFunc<AsyncPlannerPassData>(static (ref readonly data, ctx) => ctx.DispatchCompute(1, 1, 1));
+            }
+
+            AddPlannerRasterPass("JoinConsumer", computeOutput);
+        }
+
+        SetupGraph(AsyncComputeMode.On);
+        var onDump = CompilePlannerDump();
+        var onPass = onDump.Passes.Single(p => p.Name == "ForcedCompute");
+        Assert.AreEqual(CommandQueueType.Graphics, onPass.EffectiveQueue);
+        Assert.AreEqual(RGQueueDecision.NoLegalOverlapWindow, onPass.QueueDecision);
+
+        _renderGraph.BeginRecord();
+
+        SetupGraph(AsyncComputeMode.Force);
+        var forceDump = CompilePlannerDump();
+        var forcePass = forceDump.Passes.Single(p => p.Name == "ForcedCompute");
+        var directCompute = forceDump.Passes.Single(p => p.Name == "DirectWorkGraph");
+        var join = forceDump.Passes.Single(p => p.Name == "JoinConsumer");
+
+        Assert.AreEqual(CommandQueueType.Compute, forcePass.EffectiveQueue);
+        Assert.AreEqual(RGQueueDecision.AsyncComputeSelected, forcePass.QueueDecision);
+        Assert.AreEqual(CommandQueueType.Graphics, directCompute.EffectiveQueue);
+        Assert.AreEqual(CommandQueueType.Graphics, join.EffectiveQueue);
     }
 }

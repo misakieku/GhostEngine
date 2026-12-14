@@ -242,7 +242,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         var alignedScratchSize = RayTracingManager.Align256(prebuildInfo.scratchDataSizeInBytes);
 
         using var builder = rg.AddComputeRenderPass<BuildTLASPassData>("Build TLAS");
-        builder.EnableAsyncCompute(true);
+        builder.EnableAsyncCompute(AsyncComputeMode.Force);
 
         var instanceDescBuffer = builder.CreateBuffer(new BufferDesc
         {

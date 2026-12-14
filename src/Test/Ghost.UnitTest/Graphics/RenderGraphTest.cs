@@ -142,7 +142,7 @@ public partial class RenderGraphTest
 
         using (var builder = _renderGraph.AddComputeRenderPass<CullingPassData>("Culling"))
         {
-            builder.EnableAsyncCompute(false);
+            builder.EnableAsyncCompute(AsyncComputeMode.Off);
 
             var cullingData = new CullingPassData
             {
@@ -233,7 +233,7 @@ public partial class RenderGraphTest
     {
         using var builder = _renderGraph.AddComputeRenderPass<AsyncPlannerPassData>(name);
         builder.AllowPassCulling(false);
-        builder.EnableAsyncCompute(true);
+        builder.EnableAsyncCompute(AsyncComputeMode.On);
 
         if (reverseDeclarations && secondInput.HasValue)
         {
@@ -299,7 +299,7 @@ public partial class RenderGraphTest
         {
             using var builder = _renderGraph.AddComputeRenderPass<AsyncPlannerPassData>("Phase4Compute");
             builder.AllowPassCulling(false);
-            builder.EnableAsyncCompute(true);
+            builder.EnableAsyncCompute(AsyncComputeMode.On);
             builder.UseBuffer(producer, AccessFlags.Read);
             computeOutput = builder.CreateBuffer(new BufferDesc { Size = 1024 }, "Phase4Compute_Output");
             builder.UseBuffer(computeOutput, AccessFlags.Write);
@@ -1194,7 +1194,7 @@ public partial class RenderGraphTest
         using (var builder = _renderGraph.AddComputeRenderPass<CullingPassData>("AsyncComputeCulling"))
         {
             builder.AllowPassCulling(false);
-            builder.EnableAsyncCompute(true);
+            builder.EnableAsyncCompute(AsyncComputeMode.On);
 
             computeOutputBuffer = builder.CreateBuffer(new BufferDesc { Size = 1024 }, "CullingBuffer");
             builder.UseBuffer(computeOutputBuffer, AccessFlags.Write);
@@ -1246,7 +1246,7 @@ public partial class RenderGraphTest
             using (var builder = _renderGraph.AddComputeRenderPass<CullingPassData>("HashComputePass"))
             {
                 builder.AllowPassCulling(false);
-                builder.EnableAsyncCompute(asyncRequested);
+                builder.EnableAsyncCompute(asyncRequested ? AsyncComputeMode.On : AsyncComputeMode.Off);
                 output = builder.CreateBuffer(new BufferDesc { Size = 1024 }, "HashOutput");
                 builder.UseBuffer(output, AccessFlags.Write);
                 builder.SetPassData(new CullingPassData());
@@ -1405,7 +1405,7 @@ public partial class RenderGraphTest
         using (var builder = _renderGraph.AddComputeRenderPass<AsyncPlannerPassData>("SideEffectCompute"))
         {
             builder.AllowPassCulling(false);
-            builder.EnableAsyncCompute(true);
+            builder.EnableAsyncCompute(AsyncComputeMode.On);
             builder.UseBuffer(producerOutput, AccessFlags.Read);
             builder.UseBuffer(importedOutput, AccessFlags.Write);
             builder.SetPassData(new AsyncPlannerPassData { firstBuffer = producerOutput, secondBuffer = importedOutput });

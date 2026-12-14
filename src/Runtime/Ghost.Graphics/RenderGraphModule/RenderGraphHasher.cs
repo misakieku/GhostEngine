@@ -135,7 +135,7 @@ internal static unsafe class RenderGraphHasher
 
             writer.Write(pass.type);
             writer.Write(pass.allowCulling);
-            writer.Write(pass.asyncCompute);
+            writer.Write((byte)pass.asyncCompute);
             writer.Write(pass.allowAsyncComputeOverlap);
             writer.Write(WritesExternalResource(pass, resources));
 

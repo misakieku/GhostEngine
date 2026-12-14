@@ -189,8 +189,8 @@ public interface IComputeRenderGraphBuilder : IRenderGraphBuilder
     /// attachments. Inspect <see cref="PassDumpInfo.QueueDecision"/> to see which decision was taken.
     /// </para>
     /// </remarks>
-    /// <param name="value"><see langword="true"/> to request asynchronous compute eligibility; otherwise, <see langword="false"/>.</param>
-    void EnableAsyncCompute(bool value);
+    /// <param name="mode">The asynchronous compute scheduling mode for this pass.</param>
+    void EnableAsyncCompute(AsyncComputeMode mode = AsyncComputeMode.On);
 
     /// <summary>
     /// Sets the render function to be invoked during the compute rendering process.
@@ -333,9 +333,9 @@ internal class RenderGraphBuilder : IRasterRenderGraphBuilder, IComputeRenderGra
         _pass.allowCulling = value;
     }
 
-    public void EnableAsyncCompute(bool value)
+    public void EnableAsyncCompute(AsyncComputeMode mode = AsyncComputeMode.On)
     {
-        _pass.asyncCompute = value;
+        _pass.asyncCompute = mode;
     }
 
     public void AllowAsyncComputeOverlap(bool value = true)

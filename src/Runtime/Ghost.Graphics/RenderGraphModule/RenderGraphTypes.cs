@@ -387,6 +387,21 @@ public enum RGFlags
 }
 
 /// <summary>
+/// Controls how an eligible compute pass is scheduled onto the asynchronous Compute queue.
+/// </summary>
+public enum AsyncComputeMode : byte
+{
+    /// <summary>Always execute on the default Graphics queue.</summary>
+    Off,
+
+    /// <summary>Promote to the Compute queue when the planner finds a legal Graphics overlap window.</summary>
+    On,
+
+    /// <summary>Force onto the Compute queue whenever hardware-eligible, bypassing overlap-window heuristics.</summary>
+    Force,
+}
+
+/// <summary>
 /// Describes why a render-graph pass was assigned to its effective command-buffer type.
 /// </summary>
 public enum RGQueueDecision : byte
