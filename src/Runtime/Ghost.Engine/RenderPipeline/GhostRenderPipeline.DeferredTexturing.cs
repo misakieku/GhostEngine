@@ -195,7 +195,7 @@ internal partial class GhostRenderPipeline
 
         builder.SetRenderFunc<DeferredTexturingPassData>(static (ref readonly passData, computeCtx) =>
         {
-            var visSrv = computeCtx.ResourceDatabase.GetBindlessIndex(computeCtx.GetActualTexture(passData.visBuffer).AsResource(), BindlessAccess.ShaderResource);
+            var visSrv = computeCtx.GetActualBindlessIndex(passData.visBuffer, BindlessAccess.ShaderResource);
             var meshlets0Srv = computeCtx.GetActualBindlessIndex(passData.visibleMeshletsPass1, BindlessAccess.ShaderResource);
             var meshlets1Srv = computeCtx.GetActualBindlessIndex(passData.visibleMeshletsPass2, BindlessAccess.ShaderResource);
             var tileListSrv = computeCtx.GetActualBindlessIndex(passData.variantTileList, BindlessAccess.ShaderResource);

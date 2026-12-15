@@ -179,8 +179,8 @@ internal partial class GhostRenderPipeline
 
         var sceneBufferBindless = updateCount > 0 ? ctx.ResourceDatabase.GetBindlessIndex(_gpuScene.SceneBuffer.AsResource(), BindlessAccess.UnorderedAccess) : 0u;
         var activeIndicesBindless = patchCount > 0 ? ctx.ResourceDatabase.GetBindlessIndex(_gpuScene.ActiveIndicesBuffer.AsResource(), BindlessAccess.UnorderedAccess) : 0u;
-        var updateBufferBindless = updateBuffer.IsValid ? ctx.ResourceDatabase.GetBindlessIndex(updateBuffer.AsResource()) : 0u;
-        var patchBufferBindless = patchBuffer.IsValid ? ctx.ResourceDatabase.GetBindlessIndex(patchBuffer.AsResource()) : 0u;
+        var updateBufferBindless = ctx.ResourceDatabase.GetBindlessIndex(updateBuffer.AsResource());
+        var patchBufferBindless = ctx.ResourceDatabase.GetBindlessIndex(patchBuffer.AsResource());
 
         var properties = new InternalUpdateGPUSceneShaderProperties
         {

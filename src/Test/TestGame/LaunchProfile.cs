@@ -216,7 +216,7 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
             _world.EntityManager.CreateEntity(
                 new PunctualLight
                 {
-                    type = PunctualLightType.Rectangle, // isSpot ? PunctualLightType.Spot : PunctualLightType.Point,
+                    type = isSpot ? PunctualLightType.Spot : PunctualLightType.Point,
                     unit = PunctualLightUnit.Lumen,
                     color = color,
                     shadowResolution = 256,

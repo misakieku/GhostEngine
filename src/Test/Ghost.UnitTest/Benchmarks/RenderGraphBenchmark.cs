@@ -301,7 +301,7 @@ public class RenderGraphBenchmark
         }
 
         // Bloom Downsample Chain (5 Passes)
-        var bloomChain = new Identifier<RGTexture>[5];
+        var bloomChain = (Span<Identifier<RGTexture>>)stackalloc Identifier<RGTexture>[5];
         var prevTex = taaOutput;
         for (var i = 0; i < 5; i++)
         {

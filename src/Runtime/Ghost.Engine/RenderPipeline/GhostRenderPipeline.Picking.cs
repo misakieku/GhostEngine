@@ -115,11 +115,7 @@ internal unsafe partial class GhostRenderPipeline
             return;
         }
 
-        ref readonly var visData = ref rg.Blackboard.TryGet<GeometryVisibilityData>(out var hasVisData);
-        if (!hasVisData)
-        {
-            return;
-        }
+        ref readonly var visData = ref rg.Blackboard.Get<GeometryVisibilityData>();
 
         var pickingViewResource = viewContext.GetOrCreateResource<PickingViewResource, PickingViewResource.Desc>(new PickingViewResource.Desc
         {
@@ -140,8 +136,8 @@ internal unsafe partial class GhostRenderPipeline
         rg.AddClearRenderTargetPass(pickingIdTex, default, passName: "ClearPickingId");
         AddPickingSeedPass(rg, in visData, pickingIdTex, pixelCoord, renderSize);
 
-        ref readonly var transVis = ref rg.Blackboard.TryGet<TransparentVisibilityData>(out var hasTransVis);
-        var hasTransparentPicking = pickReq.includeTransparent && hasTransVis && transVis.isValid && _assetManager.ShaderVariants.GetVariants(PassSemantic.TransparentPicking).Length > 0 && _oitPipelineResource.copySceneDepthShader.IsValid;
+        ref readonly var transVis = ref rg.Blackboard.Get<TransparentVisibilityData>();
+        var hasTransparentPicking = pickReq.includeTransparent && transVis.isValid && _assetManager.ShaderVariants.GetVariants(PassSemantic.TransparentPicking).Length > 0 && _oitPipelineResource.copySceneDepthShader.IsValid;
         if (hasTransparentPicking)
         {
             var pickingDepthDesc = RGTextureDesc.AbsoluteDepth(renderSize.x, renderSize.y, TextureFormat.D32_Float, clearDepth: 0.0f, clearAtFirstUse: true, discardAtLastUse: true, usage: TextureUsage.DepthStencil);

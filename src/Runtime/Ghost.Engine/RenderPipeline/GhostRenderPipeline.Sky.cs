@@ -18,7 +18,6 @@ internal readonly struct SkyContext
     public readonly uint skyboxMipCount;
     public readonly float4 skyTintAndIntensity;
     public readonly float2 skyRotationSinCos;
-    public readonly bool hasSky;
 
     public SkyContext(
         SkyType skyType,
@@ -27,8 +26,7 @@ internal readonly struct SkyContext
         Identifier<RGBuffer> persistentViewStateBuffer,
         uint skyboxMipCount,
         float4 skyTintAndIntensity,
-        float2 skyRotationSinCos,
-        bool hasSky)
+        float2 skyRotationSinCos)
     {
         this.skyType = skyType;
         this.skyboxTexture = skyboxTexture;
@@ -37,7 +35,6 @@ internal readonly struct SkyContext
         this.skyboxMipCount = skyboxMipCount;
         this.skyTintAndIntensity = skyTintAndIntensity;
         this.skyRotationSinCos = skyRotationSinCos;
-        this.hasSky = hasSky;
     }
 
     public static SkyContext None => new(
@@ -47,8 +44,7 @@ internal readonly struct SkyContext
         Identifier<RGBuffer>.Invalid,
         0,
         float4.zero,
-        new float2(0.0f, 1.0f),
-        false);
+        new float2(0.0f, 1.0f));
 }
 
 internal unsafe partial class GhostRenderPipeline
@@ -124,8 +120,7 @@ internal unsafe partial class GhostRenderPipeline
                 persistentViewStateBuffer,
                 0,
                 skyTintAndIntensity,
-                skyRotationSinCos,
-                false);
+                skyRotationSinCos);
         }
 
         ref readonly var skyDesc = ref renderGraph.GetTextureDesc(skyboxTexture);
@@ -165,15 +160,14 @@ internal unsafe partial class GhostRenderPipeline
             persistentViewStateBuffer,
             skyboxMipCount,
             skyTintAndIntensity,
-            skyRotationSinCos,
-            true);
+            skyRotationSinCos);
     }
 
     private void AddSkyPass(RenderGraph renderGraph, in SkyContext skyContext, Identifier<RGTexture> litColorTarget, Identifier<RGTexture> depthTexture, uint viewId)
     {
         switch (skyContext.skyType)
         {
-            case SkyType.HDRI when skyContext.hasSky && skyContext.skyboxTexture.IsValid:
+            case SkyType.HDRI when skyContext.skyboxTexture.IsValid:
                 AddHDRISkyPass(renderGraph, litColorTarget, depthTexture, skyContext.skyboxTexture, skyContext.persistentViewStateBuffer, viewId, skyContext.skyTintAndIntensity, skyContext.skyRotationSinCos);
                 break;
             case SkyType.None:
@@ -239,10 +233,7 @@ internal unsafe partial class GhostRenderPipeline
         builder.SetColorAttachment(litColorTarget, 0, AccessFlags.Write);
         builder.UseTexture(depthTexture, AccessFlags.Read);
         builder.UseTexture(skyboxTexture, AccessFlags.Read);
-        if (persistentViewStateBuffer.IsValid)
-        {
-            builder.UseBuffer(persistentViewStateBuffer, AccessFlags.Read);
-        }
+        builder.UseBuffer(persistentViewStateBuffer, AccessFlags.Read);
 
         builder.SetPassData(new HDRISkyPassData
         {
@@ -263,9 +254,7 @@ internal unsafe partial class GhostRenderPipeline
                 return;
             }
 
-            var persistentViewStateSrv = passData.persistentViewStateBuffer.IsValid
-                ? rasterCtx.GetActualBindlessIndex(passData.persistentViewStateBuffer, BindlessAccess.ShaderResource)
-                : RHIUtility.INVALID_BINDLESS_INDEX;
+            var persistentViewStateSrv = rasterCtx.GetActualBindlessIndex(passData.persistentViewStateBuffer, BindlessAccess.ShaderResource);
 
             var props = new HiddenHDRISkyShaderProperties
             {
