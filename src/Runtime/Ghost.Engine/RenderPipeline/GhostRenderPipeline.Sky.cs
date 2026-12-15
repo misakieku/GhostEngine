@@ -221,7 +221,7 @@ internal unsafe partial class GhostRenderPipeline
             };
 
             computeCtx.SetActiveCompute(passData.convolveSkyIrradianceShader, 0);
-            computeCtx.SetUserDataWithProperties(in props);
+            computeCtx.SetPassProperties(in props);
             computeCtx.DispatchCompute(1, 1, 1);
         });
     }
@@ -268,7 +268,7 @@ internal unsafe partial class GhostRenderPipeline
                 viewId = passData.viewId
             };
 
-            rasterCtx.SetUserDataWithProperties(in props, target: DataTarget.Graphics);
+            rasterCtx.SetPassProperties(in props);
             rasterCtx.DispatchMesh(1, 1, 1);
         });
     }

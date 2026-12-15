@@ -430,7 +430,7 @@ internal partial class GhostRenderPipeline
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);
-            computeCtx.SetUserDataWithProperties(in props);
+            computeCtx.SetPassProperties(in props);
             computeCtx.DispatchCompute(1u, 1u, 1u);
         });
     }
@@ -475,7 +475,7 @@ internal partial class GhostRenderPipeline
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);
-            computeCtx.SetUserDataWithProperties(in props);
+            computeCtx.SetPassProperties(in props);
 
             var actualIndirectBuf = computeCtx.GetActualBuffer(passData.indirectArgsBuffer);
             computeCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, 0);
@@ -513,7 +513,7 @@ internal partial class GhostRenderPipeline
                 oitHeight = passData.oitSize.y
             };
 
-            rasterCtx.SetUserDataWithProperties(in props, target: DataTarget.Graphics);
+            rasterCtx.SetPassProperties(in props);
             rasterCtx.DispatchMesh(1u, 1u, 1u);
         });
     }
@@ -558,7 +558,7 @@ internal partial class GhostRenderPipeline
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);
-            computeCtx.SetUserDataWithProperties(in props);
+            computeCtx.SetPassProperties(in props);
             computeCtx.DispatchCompute(1u, 1u, 1u);
         });
     }
@@ -604,7 +604,7 @@ internal partial class GhostRenderPipeline
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);
-            computeCtx.SetUserDataWithProperties(in props);
+            computeCtx.SetPassProperties(in props);
 
             var actualIndirectBuf = computeCtx.GetActualBuffer(passData.indirectArgsBuffer);
             computeCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, OIT_INDIRECT_CLEAR_EXTINCTION);
@@ -680,7 +680,7 @@ internal partial class GhostRenderPipeline
                     oitFarPlane = passData.config.farPlane
                 };
 
-                rasterCtx.SetUserDataWithProperties(in props, target: DataTarget.Graphics);
+                rasterCtx.SetPassProperties(in props);
                 rasterCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, (ulong)bin * INDIRECT_ARGS_STRIDE);
             }
         });
@@ -736,7 +736,7 @@ internal partial class GhostRenderPipeline
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);
-            computeCtx.SetUserDataWithProperties(in props);
+            computeCtx.SetPassProperties(in props);
 
             var actualIndirectBuf = computeCtx.GetActualBuffer(passData.indirectArgsBuffer);
             computeCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, OIT_INDIRECT_INTEGRATE_EXTINCTION);
@@ -777,7 +777,7 @@ internal partial class GhostRenderPipeline
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);
-            computeCtx.SetUserDataWithProperties(in props);
+            computeCtx.SetPassProperties(in props);
 
             var actualIndirectBuf = computeCtx.GetActualBuffer(passData.indirectArgsBuffer);
             computeCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, OIT_INDIRECT_SPAWN_QUADS);
@@ -815,7 +815,7 @@ internal partial class GhostRenderPipeline
                 maxQuadCount = passData.config.maxQuadCount
             };
 
-            rasterCtx.SetUserDataWithProperties(in props, target: DataTarget.Graphics);
+            rasterCtx.SetPassProperties(in props);
 
             var actualIndirectBuf = rasterCtx.GetActualBuffer(passData.indirectArgsBuffer);
             rasterCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, OIT_INDIRECT_EARLY_DEPTH_PRIME);
@@ -999,7 +999,7 @@ internal partial class GhostRenderPipeline
                     evsmShadowAtlasSrv = evsmShadowAtlasSrv
                 };
 
-                rasterCtx.SetUserDataWithProperties(in props, target: DataTarget.Graphics);
+                rasterCtx.SetPassProperties(in props);
                 rasterCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, (ulong)bin * INDIRECT_ARGS_STRIDE);
             }
         });
@@ -1045,7 +1045,7 @@ internal partial class GhostRenderPipeline
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);
-            computeCtx.SetUserDataWithProperties(in props);
+            computeCtx.SetPassProperties(in props);
 
             var actualIndirectBuf = computeCtx.GetActualBuffer(passData.indirectArgsBuffer);
             computeCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, OIT_INDIRECT_RESOLVE);
@@ -1096,7 +1096,7 @@ internal partial class GhostRenderPipeline
                     binIndex = bin
                 };
 
-                rasterCtx.SetUserDataWithProperties(in props, target: DataTarget.Graphics);
+                rasterCtx.SetPassProperties(in props);
                 rasterCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, (ulong)bin * INDIRECT_ARGS_STRIDE);
             }
         });

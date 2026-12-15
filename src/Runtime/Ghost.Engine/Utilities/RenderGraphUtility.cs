@@ -181,7 +181,7 @@ public static class RenderGraphUtility
                 frameIndex = passData.frameIndex
             };
 
-            renderCtx.SetUserDataWithProperties(property, target: DataTarget.Graphics);
+            renderCtx.SetPassProperties(in property);
             renderCtx.DispatchMesh(1, 1, 1);
         });
     }

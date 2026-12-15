@@ -836,7 +836,7 @@ internal unsafe partial class GhostRenderPipeline
                 };
 
                 computeCtx.SetWorkGraph(passData.cullWorkGraphProgram);
-                computeCtx.SetUserDataWithProperties(in props);
+                computeCtx.SetPassProperties(in props);
 
                 var threadGroupsX = Math.Max(1u, (passData.instanceCount + 63) / 64);
                 var record = new WorkGraphDispatchGridRecord(threadGroupsX, passData.shadowViewCount, 1);
@@ -920,7 +920,7 @@ internal unsafe partial class GhostRenderPipeline
                 };
 
                 computeCtx.SetActiveCompute(passData.shader, 0);
-                computeCtx.SetUserDataWithProperties(in props);
+                computeCtx.SetPassProperties(in props);
                 computeCtx.DispatchCompute(1, 1, 1);
             });
         }
@@ -990,7 +990,7 @@ internal unsafe partial class GhostRenderPipeline
                 };
 
                 computeCtx.SetActiveCompute(passData.shader, 0);
-                computeCtx.SetUserDataWithProperties(in props);
+                computeCtx.SetPassProperties(in props);
                 var threadGroups = Math.Max(1u, (passData.maxTileSize + 15u) / 16u);
                 computeCtx.DispatchCompute(threadGroups, threadGroups, passData.rectCount);
             });
@@ -1095,7 +1095,7 @@ internal unsafe partial class GhostRenderPipeline
                 };
 
                 computeCtx.SetActiveCompute(passData.shader, 0);
-                computeCtx.SetUserDataWithProperties(in props);
+                computeCtx.SetPassProperties(in props);
 
                 var actualIndirectBuf = computeCtx.GetActualBuffer(passData.indirectArgs);
                 computeCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, passData.swIndirectOffset);
@@ -1228,7 +1228,7 @@ internal unsafe partial class GhostRenderPipeline
                 evsmExponent = req.evsmExponent,
             };
 
-            computeCtx.SetUserDataWithProperties(in props);
+            computeCtx.SetPassProperties(in props);
             computeCtx.DispatchCompute(Math.Max(1u, (halfSize.x + 7u) / 8u), Math.Max(1u, (halfSize.y + 7u) / 8u), 1u);
         }
     }
@@ -1399,7 +1399,7 @@ internal unsafe partial class GhostRenderPipeline
                     occluderUav3 = uavs[3]
                 };
                 computeCtx.SetActiveCompute(passData.clearShader, 0);
-                computeCtx.SetUserDataWithProperties(in clearProps);
+                computeCtx.SetPassProperties(in clearProps);
                 computeCtx.DispatchCompute(8, 8, 1);
             });
         }
@@ -1447,7 +1447,7 @@ internal unsafe partial class GhostRenderPipeline
                 };
 
                 computeCtx.SetActiveCompute(passData.generateShader, 0);
-                computeCtx.SetUserDataWithProperties(in genProps);
+                computeCtx.SetPassProperties(in genProps);
                 var groupsX = Math.Max(1u, (passData.renderSize.x + 15u) / 16u);
                 var groupsY = Math.Max(1u, (passData.renderSize.y + 15u) / 16u);
                 computeCtx.DispatchCompute(groupsX, groupsY, 1);
@@ -1489,7 +1489,7 @@ internal unsafe partial class GhostRenderPipeline
                 };
 
                 computeCtx.SetActiveCompute(passData.shader, 0);
-                computeCtx.SetUserDataWithProperties(in props);
+                computeCtx.SetPassProperties(in props);
                 computeCtx.DispatchCompute(1u, 1u, 1u);
             });
         }
@@ -1539,7 +1539,7 @@ internal unsafe partial class GhostRenderPipeline
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);
-            computeCtx.SetUserDataWithProperties(in props);
+            computeCtx.SetPassProperties(in props);
 
             var actualArgs = computeCtx.GetActualBuffer(passData.indirectArgsBuffer);
             computeCtx.ExecuteIndirect(passData.commandSignature, 1, actualArgs, 0);
@@ -1569,7 +1569,7 @@ internal unsafe partial class GhostRenderPipeline
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);
-            computeCtx.SetUserDataWithProperties(in props);
+            computeCtx.SetPassProperties(in props);
             computeCtx.DispatchCompute(1, 1, passData.cascadeCount);
         });
     }
@@ -1741,7 +1741,7 @@ internal unsafe partial class GhostRenderPipeline
                 };
 
                 computeCtx.SetWorkGraph(passData.cullWorkGraphProgram);
-                computeCtx.SetUserDataWithProperties(in props);
+                computeCtx.SetPassProperties(in props);
 
                 var threadGroupsX = Math.Max(1u, (passData.instanceCount + 63) / 64);
                 var record = new WorkGraphDispatchGridRecord(threadGroupsX, passData.cascadeCount, 1);
@@ -1818,7 +1818,7 @@ internal unsafe partial class GhostRenderPipeline
                 };
 
                 computeCtx.SetActiveCompute(passData.shader, 0);
-                computeCtx.SetUserDataWithProperties(in props);
+                computeCtx.SetPassProperties(in props);
                 computeCtx.DispatchCompute(1, 1, 1);
             });
         }
@@ -1888,7 +1888,7 @@ internal unsafe partial class GhostRenderPipeline
                 };
 
                 computeCtx.SetActiveCompute(passData.shader, 0);
-                computeCtx.SetUserDataWithProperties(in props);
+                computeCtx.SetPassProperties(in props);
                 var threadGroups = Math.Max(1u, (passData.atlasResolution + 15u) / 16u);
                 computeCtx.DispatchCompute(threadGroups, threadGroups, 1);
             });
@@ -1979,7 +1979,7 @@ internal unsafe partial class GhostRenderPipeline
                 };
 
                 computeCtx.SetActiveCompute(passData.shader, 0);
-                computeCtx.SetUserDataWithProperties(in props);
+                computeCtx.SetPassProperties(in props);
 
                 var actualIndirectBuf = computeCtx.GetActualBuffer(passData.indirectArgs);
                 computeCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, passData.swIndirectOffset);
@@ -2081,7 +2081,7 @@ internal unsafe partial class GhostRenderPipeline
                 };
 
                 computeCtx.SetActiveCompute(passData.shader, 0);
-                computeCtx.SetUserDataWithProperties(in props);
+                computeCtx.SetPassProperties(in props);
                 computeCtx.DispatchCompute(1, 1, 1);
             });
         }
@@ -2160,7 +2160,7 @@ internal unsafe partial class GhostRenderPipeline
                     atlasResolution = passData.atlasResolution
                 };
                 computeCtx.SetActiveCompute(passData.shader, 0);
-                computeCtx.SetUserDataWithProperties(in props);
+                computeCtx.SetPassProperties(in props);
                 var groups = Math.Max(1u, (passData.atlasResolution + 15u) / 16u);
                 computeCtx.DispatchCompute(groups, groups, 1);
             });
@@ -2222,7 +2222,7 @@ internal unsafe partial class GhostRenderPipeline
                         directionalTransmittanceDepthUav = transDepthUav,
                     };
 
-                    rasterCtx.SetUserDataWithProperties(in props, target: DataTarget.Graphics);
+                    rasterCtx.SetPassProperties(in props);
                     rasterCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, (ulong)bin * INDIRECT_ARGS_STRIDE);
                 }
             });

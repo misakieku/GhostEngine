@@ -239,7 +239,7 @@ internal partial class GhostRenderPipeline
                     variantIndex = v
                 };
 
-                computeCtx.SetUserDataWithProperties(in props, target: DataTarget.Compute);
+                computeCtx.SetPassProperties(in props);
                 computeCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectArgs, (ulong)v * INDIRECT_ARGS_STRIDE);
             }
         });
