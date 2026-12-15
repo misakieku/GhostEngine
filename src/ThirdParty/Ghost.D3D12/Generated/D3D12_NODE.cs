@@ -8,7 +8,7 @@ public partial struct D3D12_NODE
 {
     public D3D12_NODE_TYPE NodeType;
 
-    [NativeTypeName("__AnonymousRecord_d3d12_L15627_C5")]
+    [NativeTypeName("__AnonymousRecord_d3d12_L15653_C5")]
     public _Anonymous_e__Union Anonymous;
 
     [UnscopedRef]

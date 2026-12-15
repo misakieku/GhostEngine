@@ -373,13 +373,13 @@ internal unsafe class D3D12CommandBuffer : D3D12Object<ID3D12GraphicsCommandList
                     }
 
                     var syncBefore = FilterSyncForQueue(_type, beforeSync);
-                    var accessBefore = syncBefore == D3D12_BARRIER_SYNC.D3D12_BARRIER_SYNC_NONE
-                        ? D3D12_BARRIER_ACCESS.D3D12_BARRIER_ACCESS_NO_ACCESS
+                    var accessBefore = syncBefore == D3D12_BARRIER_SYNC_NONE
+                        ? D3D12_BARRIER_ACCESS_NO_ACCESS
                         : (D3D12_BARRIER_ACCESS)beforeAccess;
 
                     var syncAfter = FilterSyncForQueue(_type, desc.SyncAfter);
-                    var accessAfter = syncAfter == D3D12_BARRIER_SYNC.D3D12_BARRIER_SYNC_NONE
-                        ? D3D12_BARRIER_ACCESS.D3D12_BARRIER_ACCESS_NO_ACCESS
+                    var accessAfter = syncAfter == D3D12_BARRIER_SYNC_NONE
+                        ? D3D12_BARRIER_ACCESS_NO_ACCESS
                         : (D3D12_BARRIER_ACCESS)desc.AccessAfter;
 
                     var resource = record.ResourcePtr;
@@ -433,20 +433,20 @@ internal unsafe class D3D12CommandBuffer : D3D12Object<ID3D12GraphicsCommandList
                     }
 
                     var syncBefore = FilterSyncForQueue(_type, beforeSync);
-                    var accessBefore = syncBefore == D3D12_BARRIER_SYNC.D3D12_BARRIER_SYNC_NONE
-                        ? D3D12_BARRIER_ACCESS.D3D12_BARRIER_ACCESS_NO_ACCESS
+                    var accessBefore = syncBefore == D3D12_BARRIER_SYNC_NONE
+                        ? D3D12_BARRIER_ACCESS_NO_ACCESS
                         : (D3D12_BARRIER_ACCESS)beforeAccess;
 
                     var syncAfter = FilterSyncForQueue(_type, desc.SyncAfter);
-                    var accessAfter = syncAfter == D3D12_BARRIER_SYNC.D3D12_BARRIER_SYNC_NONE
-                        ? D3D12_BARRIER_ACCESS.D3D12_BARRIER_ACCESS_NO_ACCESS
+                    var accessAfter = syncAfter == D3D12_BARRIER_SYNC_NONE
+                        ? D3D12_BARRIER_ACCESS_NO_ACCESS
                         : (D3D12_BARRIER_ACCESS)desc.AccessAfter;
 
                     var discard = _type != CommandBufferType.Copy && (desc.Discard || beforeLayout == BarrierLayout.Undefined);
-                    var flags = D3D12_TEXTURE_BARRIER_FLAGS.D3D12_TEXTURE_BARRIER_FLAG_NONE;
+                    var flags = D3D12_TEXTURE_BARRIER_FLAG_NONE;
                     if (discard)
                     {
-                        flags |= D3D12_TEXTURE_BARRIER_FLAGS.D3D12_TEXTURE_BARRIER_FLAG_DISCARD;
+                        flags |= D3D12_TEXTURE_BARRIER_FLAG_DISCARD;
                     }
 
                     var subres = desc.SubresourceRange;
@@ -469,7 +469,7 @@ internal unsafe class D3D12CommandBuffer : D3D12Object<ID3D12GraphicsCommandList
                         SyncAfter = syncAfter,
                         AccessBefore = accessBefore,
                         AccessAfter = accessAfter,
-                        LayoutBefore = discard ? D3D12_BARRIER_LAYOUT.D3D12_BARRIER_LAYOUT_UNDEFINED : (D3D12_BARRIER_LAYOUT)beforeLayout,
+                        LayoutBefore = discard ? D3D12_BARRIER_LAYOUT_UNDEFINED : (D3D12_BARRIER_LAYOUT)beforeLayout,
                         LayoutAfter = (D3D12_BARRIER_LAYOUT)desc.LayoutAfter,
                         pResource = resource,
                         Subresources = subresourceRange,

@@ -12,7 +12,7 @@ public partial struct D3D12_MLIR_PROGRAM_BINDING
 
     public D3D12_MLIR_PROGRAM_BINDING_TYPE Type;
 
-    [NativeTypeName("__AnonymousRecord_d3d12_L22743_C5")]
+    [NativeTypeName("__AnonymousRecord_d3d12_L22772_C5")]
     public _Anonymous_e__Union Anonymous;
 
     [UnscopedRef]

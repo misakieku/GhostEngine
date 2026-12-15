@@ -1,3 +1,4 @@
+using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -6,7 +7,7 @@ namespace Ghost.D3D12;
 
 public partial struct D3D12_CLEAR_DATA
 {
-    [NativeTypeName("__AnonymousRecord_d3d12_L42815_C5")]
+    [NativeTypeName("__AnonymousRecord_d3d12_L44453_C5")]
     public _Anonymous_e__Union Anonymous;
 
     [UnscopedRef]

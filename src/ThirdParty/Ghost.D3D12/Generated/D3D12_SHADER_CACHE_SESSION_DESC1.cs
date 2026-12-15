@@ -8,7 +8,7 @@ public partial struct D3D12_SHADER_CACHE_SESSION_DESC1
 {
     public D3D12_SHADER_CACHE_MODE Mode;
 
-    [NativeTypeName("__AnonymousRecord_d3d12_L31570_C36")]
+    [NativeTypeName("__AnonymousRecord_d3d12_L31600_C36")]
     public _Anonymous_e__Union Anonymous;
 
     [UnscopedRef]

@@ -120,7 +120,7 @@ internal partial class GhostRenderPipeline
             clearAtFirstUse: false,
             usage: TextureUsage.UnorderedAccess | TextureUsage.ShaderResource | TextureUsage.RenderTarget);
         var motionVector = rg.CreateTexture(in motionVectorDesc, "MotionVectors");
-        rg.AddClearRenderTargetPass(motionVector, default, "ClearMotionVectors");
+        rg.AddDiscardRenderTargetPass(motionVector, "ClearMotionVectors");
 
         using var builder = rg.AddComputeRenderPass<DeferredTexturingPassData>("DeferredTexturing");
 

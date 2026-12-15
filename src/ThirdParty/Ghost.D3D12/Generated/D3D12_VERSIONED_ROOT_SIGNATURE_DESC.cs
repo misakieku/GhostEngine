@@ -8,7 +8,7 @@ public partial struct D3D12_VERSIONED_ROOT_SIGNATURE_DESC
 {
     public D3D_ROOT_SIGNATURE_VERSION Version;
 
-    [NativeTypeName("__AnonymousRecord_d3d12_L4671_C5")]
+    [NativeTypeName("__AnonymousRecord_d3d12_L4695_C5")]
     public _Anonymous_e__Union Anonymous;
 
     [UnscopedRef]

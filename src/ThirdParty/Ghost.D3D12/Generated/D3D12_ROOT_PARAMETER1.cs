@@ -8,7 +8,7 @@ public partial struct D3D12_ROOT_PARAMETER1
 {
     public D3D12_ROOT_PARAMETER_TYPE ParameterType;
 
-    [NativeTypeName("__AnonymousRecord_d3d12_L4641_C5")]
+    [NativeTypeName("__AnonymousRecord_d3d12_L4665_C5")]
     public _Anonymous_e__Union Anonymous;
 
     public D3D12_SHADER_VISIBILITY ShaderVisibility;

@@ -1,3 +1,4 @@
+using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -20,7 +21,7 @@ public partial struct D3D12_SAMPLER_DESC2
 
     public D3D12_COMPARISON_FUNC ComparisonFunc;
 
-    [NativeTypeName("__AnonymousRecord_d3d12_L4136_C5")]
+    [NativeTypeName("__AnonymousRecord_d3d12_L4160_C5")]
     public _Anonymous_e__Union Anonymous;
 
     public float MinLOD;

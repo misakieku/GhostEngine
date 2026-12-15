@@ -1,3 +1,4 @@
+using System;
 using System.Runtime.InteropServices;
 
 namespace Ghost.D3D12;
@@ -198,6 +199,9 @@ public static unsafe partial class D3D12
 
     [NativeTypeName("#define D3D_SHADER_FEATURE_EXTENDED_COMMAND_INFO 0x100000000ull")]
     public const ulong D3D_SHADER_FEATURE_EXTENDED_COMMAND_INFO = 0x100000000UL;
+
+    [NativeTypeName("#define D3D_SHADER_FEATURE_LINEAR_ALGEBRA 0x200000000ull")]
+    public const ulong D3D_SHADER_FEATURE_LINEAR_ALGEBRA = 0x200000000UL;
 
     [NativeTypeName("#define D3D_OPT_SHADER_FEATURE_USES_DERIVATIVES 0x0000010000000000ull")]
     public const ulong D3D_OPT_SHADER_FEATURE_USES_DERIVATIVES = 0x0000010000000000UL;
@@ -970,6 +974,9 @@ public static unsafe partial class D3D12
     [NativeTypeName("#define D3D12_KEEP_UNORDERED_ACCESS_VIEWS ( 0xffffffff )")]
     public const uint D3D12_KEEP_UNORDERED_ACCESS_VIEWS = (0xffffffff);
 
+    [NativeTypeName("#define D3D12_LAST_SDK_VERSION_BEFORE_CLAMPING ( 619 )")]
+    public const int D3D12_LAST_SDK_VERSION_BEFORE_CLAMPING = (619);
+
     [NativeTypeName("#define D3D12_LINEAR_GAMMA ( 1.0f )")]
     public const float D3D12_LINEAR_GAMMA = (1.0f);
 
@@ -1060,8 +1067,8 @@ public static unsafe partial class D3D12
     [NativeTypeName("#define D3D12_PIXEL_ADDRESS_RANGE_BIT_COUNT ( 15 )")]
     public const int D3D12_PIXEL_ADDRESS_RANGE_BIT_COUNT = (15);
 
-    [NativeTypeName("#define D3D12_PREVIEW_SDK_VERSION ( 722 )")]
-    public const int D3D12_PREVIEW_SDK_VERSION = (722);
+    [NativeTypeName("#define D3D12_PREVIEW_SDK_VERSION ( 723 )")]
+    public const int D3D12_PREVIEW_SDK_VERSION = (723);
 
     [NativeTypeName("#define D3D12_PRE_SCISSOR_PIXEL_ADDRESS_RANGE_BIT_COUNT ( 16 )")]
     public const int D3D12_PRE_SCISSOR_PIXEL_ADDRESS_RANGE_BIT_COUNT = (16);
@@ -1276,8 +1283,8 @@ public static unsafe partial class D3D12
     [NativeTypeName("#define D3D12_RS_SET_SHADING_RATE_COMBINER_COUNT ( 2 )")]
     public const int D3D12_RS_SET_SHADING_RATE_COMBINER_COUNT = (2);
 
-    [NativeTypeName("#define D3D12_SDK_VERSION ( 620 )")]
-    public const int D3D12_SDK_VERSION = (620);
+    [NativeTypeName("#define D3D12_SDK_VERSION ( 621 )")]
+    public const int D3D12_SDK_VERSION = (621);
 
     [NativeTypeName("#define D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES ( 32 )")]
     public const int D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES = (32);
@@ -2024,10 +2031,16 @@ public static unsafe partial class D3D12
     public static readonly Guid IID_ID3D12GraphicsCommandList11 = new Guid(0x823aee5b, 0xc932, 0x4b15, 0xb4, 0xc4, 0x4a, 0x28, 0xe7, 0xc3, 0x4d, 0xea);
 
     [NativeTypeName("const GUID")]
+    public static readonly Guid IID_ID3D12Device17 = new Guid(0x42f64b44, 0x6264, 0x4a04, 0xb6, 0x44, 0x34, 0xff, 0x8d, 0x28, 0x0c, 0x1a);
+
+    [NativeTypeName("const GUID")]
     public static readonly Guid IID_ID3D12DeviceDumpFile = new Guid(0xdb82bfed, 0x784d, 0x40ea, 0xae, 0xbf, 0x08, 0xbc, 0xd7, 0xf0, 0xa9, 0xe4);
 
     [NativeTypeName("const GUID")]
     public static readonly Guid IID_ID3D12GraphicsCommandList12 = new Guid(0x9524ea5e, 0xc1b0, 0x4fe5, 0xa2, 0x03, 0xa7, 0x5a, 0xbc, 0x5d, 0x8e, 0x3a);
+
+    [NativeTypeName("const GUID")]
+    public static readonly Guid IID_ID3D12GraphicsCommandList13 = new Guid(0x6d12206e, 0xd404, 0x44f7, 0x9d, 0x86, 0x54, 0x95, 0xf8, 0x7c, 0x6f, 0x3f);
 
     [NativeTypeName("const GUID")]
     public static readonly Guid IID_ID3D12DSRDeviceFactory = new Guid(0xf343d1a0, 0xafe3, 0x439f, 0xb1, 0x3d, 0xcd, 0x87, 0xa4, 0x3b, 0x70, 0xca);

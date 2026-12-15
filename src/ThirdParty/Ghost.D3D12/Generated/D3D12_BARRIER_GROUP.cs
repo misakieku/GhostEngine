@@ -11,7 +11,7 @@ public unsafe partial struct D3D12_BARRIER_GROUP
     [NativeTypeName("UINT32")]
     public uint NumBarriers;
 
-    [NativeTypeName("__AnonymousRecord_d3d12_L23828_C5")]
+    [NativeTypeName("__AnonymousRecord_d3d12_L23858_C5")]
     public _Anonymous_e__Union Anonymous;
 
     [UnscopedRef]

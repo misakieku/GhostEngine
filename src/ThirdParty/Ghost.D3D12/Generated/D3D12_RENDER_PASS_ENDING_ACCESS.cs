@@ -8,7 +8,7 @@ public partial struct D3D12_RENDER_PASS_ENDING_ACCESS
 {
     public D3D12_RENDER_PASS_ENDING_ACCESS_TYPE Type;
 
-    [NativeTypeName("__AnonymousRecord_d3d12_L22424_C5")]
+    [NativeTypeName("__AnonymousRecord_d3d12_L22452_C5")]
     public _Anonymous_e__Union Anonymous;
 
     [UnscopedRef]

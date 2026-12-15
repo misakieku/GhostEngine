@@ -14,7 +14,7 @@ public partial struct D3D12_SERIALIZED_RAYTRACING_ACCELERATION_STRUCTURE_HEADER1
     [NativeTypeName("UINT64")]
     public ulong DeserializedSizeInBytes;
 
-    [NativeTypeName("__AnonymousRecord_d3d12_L15912_C5")]
+    [NativeTypeName("__AnonymousRecord_d3d12_L15938_C5")]
     public _Anonymous_e__Union Anonymous;
 
     public D3D12_SERIALIZED_RAYTRACING_ACCELERATION_STRUCTURE_HEADER_POSTAMBLE_TYPE HeaderPostambleType;

@@ -10,7 +10,7 @@ public partial struct D3D12_RAYTRACING_GEOMETRY_DESC
 
     public D3D12_RAYTRACING_GEOMETRY_FLAGS Flags;
 
-    [NativeTypeName("__AnonymousRecord_d3d12_L15951_C5")]
+    [NativeTypeName("__AnonymousRecord_d3d12_L15977_C5")]
     public _Anonymous_e__Union Anonymous;
 
     [UnscopedRef]

@@ -10,7 +10,7 @@ public unsafe partial struct D3D12_TEXTURE_COPY_LOCATION
 
     public D3D12_TEXTURE_COPY_TYPE Type;
 
-    [NativeTypeName("__AnonymousRecord_d3d12_L3772_C5")]
+    [NativeTypeName("__AnonymousRecord_d3d12_L3796_C5")]
     public _Anonymous_e__Union Anonymous;
 
     [UnscopedRef]

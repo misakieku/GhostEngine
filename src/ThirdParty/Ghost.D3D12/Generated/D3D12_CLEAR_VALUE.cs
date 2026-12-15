@@ -1,3 +1,4 @@
+using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -8,7 +9,7 @@ public partial struct D3D12_CLEAR_VALUE
 {
     public DXGI_FORMAT Format;
 
-    [NativeTypeName("__AnonymousRecord_d3d12_L3560_C5")]
+    [NativeTypeName("__AnonymousRecord_d3d12_L3584_C5")]
     public _Anonymous_e__Union Anonymous;
 
     [UnscopedRef]

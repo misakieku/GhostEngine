@@ -250,7 +250,8 @@ internal partial class GhostRenderPipeline
     {
     }
 
-    private Identifier<RGTexture> AddOitPasses(RenderGraph rg, uint viewId, GhostRenderPayload ghostPayload, in SkyContext skyContext, Identifier<RGBuffer> persistentViewStateBuffer, Identifier<RGTexture> litColor, Identifier<RGTexture> sceneDepthTexture, Identifier<RGTexture> motionVectors, uint2 renderSize)
+    private Identifier<RGTexture> AddOitPasses(RenderGraph rg, uint viewId, GhostRenderPayload ghostPayload, in SkyContext skyContext, Identifier<RGBuffer> persistentViewStateBuffer,
+        Identifier<RGTexture> litColor, Identifier<RGTexture> sceneDepthTexture, Identifier<RGTexture> motionVectors, uint2 renderSize)
     {
         if (!_settings.EnableOit || renderSize.x == 0u || renderSize.y == 0u)
         {
@@ -278,7 +279,6 @@ internal partial class GhostRenderPipeline
         AddOitBuildDepthWarpLutPass(rg, in transVis, in resources, in config);
         AddOitClearExtinctionPass(rg, in resources, in config);
         AddOitTransparentPrepass(rg, in transVis, in resources, in config);
-        rg.AddClearRenderTargetPass(resources.zeroTransDepth, default, passName: "OitClearZeroTransDepth");
         AddOitIntegrateExtinctionPass(rg, in resources, in config);
         AddOitSpawnZeroTransQuadsPass(rg, in resources, in config);
         AddOitEarlyDepthPrimePass(rg, in resources, in config);
@@ -381,7 +381,7 @@ internal partial class GhostRenderPipeline
         var scalarOverflowDesc = RGTextureDesc.Absolute(config.oitSize.x, config.oitSize.y, TextureFormat.R32_UInt, clearAtFirstUse: false, discardAtLastUse: true, usage: TextureUsage.UnorderedAccess | TextureUsage.ShaderResource);
         var rgbOverflowDesc = RGTextureDesc.Absolute(config.oitSize.x, config.oitSize.y, TextureFormat.R32_UInt, clearAtFirstUse: false, discardAtLastUse: true, dimension: TextureDimension.Texture3D, mipLevels: 1, slice: 3, usage: TextureUsage.UnorderedAccess | TextureUsage.ShaderResource);
         var integralLutDesc = RGTextureDesc.Absolute(config.oitSize.x, config.oitSize.y, TextureFormat.R8G8B8A8_UNorm, clearAtFirstUse: false, discardAtLastUse: true, dimension: TextureDimension.Texture3D, mipLevels: 1, slice: (ushort)config.physicalSliceCount, usage: TextureUsage.UnorderedAccess | TextureUsage.ShaderResource);
-        var zeroTransDesc = RGTextureDesc.Absolute(config.oitSize.x, config.oitSize.y, TextureFormat.R32_Float, clearAtFirstUse: false, discardAtLastUse: true, usage: TextureUsage.RenderTarget | TextureUsage.UnorderedAccess | TextureUsage.ShaderResource);
+        var zeroTransDesc = RGTextureDesc.Absolute(config.oitSize.x, config.oitSize.y, TextureFormat.R32_Float, clearAtFirstUse: false, discardAtLastUse: true, usage: TextureUsage.UnorderedAccess | TextureUsage.ShaderResource);
         var mrtDesc = RGTextureDesc.Absolute(config.renderSize.x, config.renderSize.y, TextureFormat.R11G11B10_Float, clearAtFirstUse: true, discardAtLastUse: true, usage: TextureUsage.RenderTarget | TextureUsage.ShaderResource);
 
         return new OitFrameResources
