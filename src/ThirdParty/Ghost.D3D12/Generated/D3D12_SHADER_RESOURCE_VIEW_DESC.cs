@@ -12,7 +12,7 @@ public partial struct D3D12_SHADER_RESOURCE_VIEW_DESC
 
     public uint Shader4ComponentMapping;
 
-    [NativeTypeName("__AnonymousRecord_d3d12_L3958_C5")]
+    [NativeTypeName("__AnonymousRecord_d3d12_L3982_C5")]
     public _Anonymous_e__Union Anonymous;
 
     [UnscopedRef]

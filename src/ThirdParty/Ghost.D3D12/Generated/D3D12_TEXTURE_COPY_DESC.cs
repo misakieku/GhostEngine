@@ -13,7 +13,7 @@ public unsafe partial struct D3D12_TEXTURE_COPY_DESC
     [NativeTypeName("const D3D12_TEXTURE_COPY_REGION *")]
     public D3D12_TEXTURE_COPY_REGION* pCopyRegions;
 
-    [NativeTypeName("__AnonymousRecord_d3d12_L42861_C5")]
+    [NativeTypeName("__AnonymousRecord_d3d12_L44499_C5")]
     public _Anonymous_e__Union Anonymous;
 
     [UnscopedRef]

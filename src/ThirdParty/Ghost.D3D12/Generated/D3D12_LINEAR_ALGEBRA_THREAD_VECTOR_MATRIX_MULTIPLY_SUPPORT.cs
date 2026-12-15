@@ -1,0 +1,14 @@
+namespace Ghost.D3D12;
+
+public partial struct D3D12_LINEAR_ALGEBRA_THREAD_VECTOR_MATRIX_MULTIPLY_SUPPORT
+{
+    public D3D12_LINEAR_ALGEBRA_DATATYPE VectorInputType;
+
+    public D3D12_LINEAR_ALGEBRA_DATATYPE MatrixInputType;
+
+    public D3D12_LINEAR_ALGEBRA_DATATYPE BiasInputType;
+
+    public D3D12_LINEAR_ALGEBRA_DATATYPE VectorResultType;
+
+    public D3D12_LINEAR_ALGEBRA_MULTIPLICATION_SUPPORT_FLAGS SupportFlags;
+}

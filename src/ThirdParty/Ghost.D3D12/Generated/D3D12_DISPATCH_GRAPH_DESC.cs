@@ -8,7 +8,7 @@ public partial struct D3D12_DISPATCH_GRAPH_DESC
 {
     public D3D12_DISPATCH_MODE Mode;
 
-    [NativeTypeName("__AnonymousRecord_d3d12_L22760_C5")]
+    [NativeTypeName("__AnonymousRecord_d3d12_L22789_C5")]
     public _Anonymous_e__Union Anonymous;
 
     [UnscopedRef]

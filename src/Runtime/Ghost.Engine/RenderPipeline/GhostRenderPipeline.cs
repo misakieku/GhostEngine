@@ -588,7 +588,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             renderGraph.SetFrameBuffer(frameData.frameBuffer);
             renderGraph.SetViewBuffer(viewBuffer);
 
-            var executeResult = renderGraph.Execute(executionContext, compileResult.Value, RGFlags.Default);
+            var executeResult = renderGraph.Execute(executionContext, compileResult.Value, RGFlags.GenerateDump);
             if (executeResult.IsFailure)
             {
                 return Result.Failure($"Render graph execution failed: {executeResult.Error}");

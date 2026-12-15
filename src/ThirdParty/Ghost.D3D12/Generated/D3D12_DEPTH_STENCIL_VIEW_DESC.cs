@@ -12,7 +12,7 @@ public partial struct D3D12_DEPTH_STENCIL_VIEW_DESC
 
     public D3D12_DSV_FLAGS Flags;
 
-    [NativeTypeName("__AnonymousRecord_d3d12_L4391_C5")]
+    [NativeTypeName("__AnonymousRecord_d3d12_L4415_C5")]
     public _Anonymous_e__Union Anonymous;
 
     [UnscopedRef]

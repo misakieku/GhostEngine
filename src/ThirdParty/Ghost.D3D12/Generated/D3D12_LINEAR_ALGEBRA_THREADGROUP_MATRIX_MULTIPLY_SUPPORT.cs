@@ -1,0 +1,12 @@
+namespace Ghost.D3D12;
+
+public partial struct D3D12_LINEAR_ALGEBRA_THREADGROUP_MATRIX_MULTIPLY_SUPPORT
+{
+    public D3D12_LINEAR_ALGEBRA_WAVE_MATRIX_MULTIPLY_INPUTS WaveInputs;
+
+    public D3D12_LINEAR_ALGEBRA_MATRIX_SHAPE Shape;
+
+    public uint ThreadGroupSize;
+
+    public D3D12_LINEAR_ALGEBRA_MULTIPLICATION_SUPPORT_FLAGS SupportFlags;
+}

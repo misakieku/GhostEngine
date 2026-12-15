@@ -10,7 +10,7 @@ public partial struct D3D12_RENDER_TARGET_VIEW_DESC
 
     public D3D12_RTV_DIMENSION ViewDimension;
 
-    [NativeTypeName("__AnonymousRecord_d3d12_L4317_C5")]
+    [NativeTypeName("__AnonymousRecord_d3d12_L4341_C5")]
     public _Anonymous_e__Union Anonymous;
 
     [UnscopedRef]

@@ -14,7 +14,7 @@ public unsafe partial struct D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUT
 
     public D3D12_ELEMENTS_LAYOUT DescsLayout;
 
-    [NativeTypeName("__AnonymousRecord_d3d12_L15980_C5")]
+    [NativeTypeName("__AnonymousRecord_d3d12_L16006_C5")]
     public _Anonymous_e__Union Anonymous;
 
     [UnscopedRef]

@@ -8,7 +8,7 @@ public partial struct D3D12_VERSIONED_DEVICE_REMOVED_EXTENDED_DATA
 {
     public D3D12_DRED_VERSION Version;
 
-    [NativeTypeName("__AnonymousRecord_d3d12_L17224_C5")]
+    [NativeTypeName("__AnonymousRecord_d3d12_L17252_C5")]
     public _Anonymous_e__Union Anonymous;
 
     [UnscopedRef]

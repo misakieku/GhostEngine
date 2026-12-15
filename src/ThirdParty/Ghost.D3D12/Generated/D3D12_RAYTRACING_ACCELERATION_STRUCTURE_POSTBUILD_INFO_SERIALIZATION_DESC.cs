@@ -9,7 +9,7 @@ public partial struct D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_SER
     [NativeTypeName("UINT64")]
     public ulong SerializedSizeInBytes;
 
-    [NativeTypeName("__AnonymousRecord_d3d12_L15861_C5")]
+    [NativeTypeName("__AnonymousRecord_d3d12_L15887_C5")]
     public _Anonymous_e__Union Anonymous;
 
     [UnscopedRef]

@@ -8,7 +8,7 @@ public partial struct D3D12_SET_PROGRAM_DESC
 {
     public D3D12_PROGRAM_TYPE Type;
 
-    [NativeTypeName("__AnonymousRecord_d3d12_L22669_C5")]
+    [NativeTypeName("__AnonymousRecord_d3d12_L22698_C5")]
     public _Anonymous_e__Union Anonymous;
 
     [UnscopedRef]

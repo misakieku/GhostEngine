@@ -11,7 +11,7 @@ public unsafe partial struct D3D12_SHADER_NODE
 
     public D3D12_NODE_OVERRIDES_TYPE OverridesType;
 
-    [NativeTypeName("__AnonymousRecord_d3d12_L15609_C5")]
+    [NativeTypeName("__AnonymousRecord_d3d12_L15635_C5")]
     public _Anonymous_e__Union Anonymous;
 
     [UnscopedRef]
