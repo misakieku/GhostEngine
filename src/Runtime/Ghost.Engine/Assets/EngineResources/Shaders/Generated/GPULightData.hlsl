@@ -4,6 +4,8 @@
 
 #define GPULIGHT_TYPE_POINT 0
 #define GPULIGHT_TYPE_SPOT 1
+#define GPULIGHT_TYPE_RECTANGLE 2
+#define GPULIGHT_TYPE_TUBE 3
 
 struct GPUPunctualLight
 {
@@ -13,6 +15,10 @@ struct GPUPunctualLight
     uint lightTypeAndShadowSize;
     float3 directionWS;
     float spotAngleScale;
+    float3 rightWS;
+    uint contactShadow;
+    float3 upWS;
+    uint renderingLayerMask;
     float4 size;
     float diffuseDimmer;
     float specularDimmer;
@@ -22,9 +28,6 @@ struct GPUPunctualLight
     float shadowDimmer;
     float minRoughness;
     float fadeDistance;
-    uint contactShadow;
-    uint renderingLayerMask;
-    float2 padding;
 };
 
 struct GPUDirectionalLight
@@ -62,6 +65,7 @@ struct GPUShadowSamplingData
     float normalBias;
     float slopeBias;
     float shadowFade;
+    float4 evsmParams;
 };
 
 struct GPUShadowViewData

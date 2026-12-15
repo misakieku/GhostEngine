@@ -11,6 +11,8 @@ public enum GPULightType
 {
     Point,
     Spot,
+    Rectangle,
+    Tube,
 }
 
 [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GPULightData.hlsl")]
@@ -26,6 +28,12 @@ public struct GPUPunctualLight
     public float3 directionWS;
     public float spotAngleScale;    // 1.0 / max(0.001, cosInner - cosOuter)
 
+    public float3 rightWS;          // Area/Tube local X axis
+    public uint contactShadow;
+
+    public float3 upWS;             // Area local Y axis
+    public uint renderingLayerMask;  // bitmask of rendering layers this light belongs to
+
     public float4 size;             // Used by area (X = length or width, Y = height, Z = CosBarnDoorAngle, W = BarnDoorLength) and punctual lights (X = radius)
 
     public float diffuseDimmer;
@@ -37,10 +45,6 @@ public struct GPUPunctualLight
     public float shadowDimmer;      // Shadow intensity scale;
     public float minRoughness;      // This is use to give a small "area" to punctual light, as if we have a light with a radius.
     public float fadeDistance;      // Distance at which the light starts fading out
-
-    public uint contactShadow;
-    public uint renderingLayerMask;  // bitmask of rendering layers this light belongs to
-    public float2 padding;
 }
 
 [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GPULightData.hlsl")]
@@ -90,6 +94,8 @@ public struct GPUShadowSamplingData
     public float normalBias;                // Normal bias for this shadow view
     public float slopeBias;                 // Slope based depth bias for this shadow view
     public float shadowFade;                // Distance fade attenuation [0..1]
+
+    public float4 evsmParams;               // x: exponent * log2(e), y: lightLeakBias, z: varianceBias, w: blurPasses
 }
 
 [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GPULightData.hlsl")]
@@ -108,6 +114,13 @@ public struct ShadowData
     public float normalBias;
     public float depthBias;
     public uint renderingLayerMask;
+    public float2 areaSize;
+    public float3 upWS;
+    public float shadowConeAngle;
+    public float evsmExponent;
+    public float evsmLightLeakBias;
+    public float evsmVarianceBias;
+    public uint evsmBlurPasses;
 }
 
 public struct PunctualLightRequest

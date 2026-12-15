@@ -265,6 +265,83 @@ ShadowType GetPunctualShadowAttenuation(float3 positionRWS, float3 N, float3 L, 
     return GetPunctualShadowAttenuation(positionRWS, N, L, distance, light.lightTypeAndShadowSize & 0xFu, lightIndex, shadowIndicesBuffer, shadowViewsBuffer, shadowAtlas);
 }
 
+float ShadowMoments_WarpDepth_PosOnlyBaseTwo(float depth, float exponent)
+{
+    depth = 2.0f * depth - 1.0f;
+    return exp2(exponent * depth);
+}
+
+float ShadowMoments_ChebyshevsInequality(float2 moments, float depth, float minVariance, float lightLeakBias)
+{
+    float variance = max(moments.y - (moments.x * moments.x), minVariance);
+    float mD = depth - moments.x;
+    float p = variance / (variance + mD * mD);
+
+    p = saturate((p - lightLeakBias) / max(1.0f - lightLeakBias, 1e-5f));
+    return max(p, depth <= moments.x ? 1.0f : 0.0f);
+}
+
+float SampleShadow_EVSM_1tap(Texture2D<float2> evsmAtlasTex, SamplerState samp, float4 tileOffsetScale, float2 atlasUV, float receiverDepth, float evsmAtlasTexelSize, float4 evsmParams)
+{
+    // Reversed-Z: convert device depth to [0, 1] linear-order depth where 0 = near, 1 = far
+    float depth = 1.0f - receiverDepth;
+
+    float2 minUV = tileOffsetScale.xy + 0.5f * evsmAtlasTexelSize;
+    float2 maxUV = max(minUV, tileOffsetScale.xy + tileOffsetScale.zw - 0.5f * evsmAtlasTexelSize);
+    float2 clampedUV = clamp(atlasUV, minUV, maxUV);
+
+    float2 moments = evsmAtlasTex.SampleLevel(samp, clampedUV, 0.0f);
+    float warpedDepth = ShadowMoments_WarpDepth_PosOnlyBaseTwo(depth, evsmParams.x);
+
+    float depthScale = evsmParams.x * warpedDepth;
+    float minVariance = depthScale * depthScale * evsmParams.z;
+
+    return ShadowMoments_ChebyshevsInequality(moments, warpedDepth, minVariance, evsmParams.y);
+}
+
+ShadowType GetAreaShadowAttenuation(float3 positionRWS, uint lightIndex, BYTE_ADDRESS_BUFFER shadowIndicesBuffer, BYTE_ADDRESS_BUFFER shadowViewsBuffer, TEXTURE2D evsmShadowAtlas)
+{
+    ShadowType shadow = (ShadowType)1.0f;
+#if defined(_SHADOW_SHADOWMAP_LOW)
+    int shadowIndex = -1;
+    if (IS_VALID_BUFFER(shadowIndicesBuffer))
+    {
+        shadowIndex = LoadData<int>(shadowIndicesBuffer, lightIndex);
+    }
+
+    if (shadowIndex >= 0 && IS_VALID_TEXTURE(evsmShadowAtlas) && IS_VALID_BUFFER(shadowViewsBuffer))
+    {
+        uint sampOffset = sizeof(GPUShadowViewData) * (uint)shadowIndex + sizeof(GPUShadowCullingData);
+        ByteAddressBuffer shadowViewsBuf = GET_BUFFER(shadowViewsBuffer);
+        GPUShadowSamplingData shadowSampling = shadowViewsBuf.Load<GPUShadowSamplingData>(sampOffset);
+
+        float4 clipPos = mul(shadowSampling.shadowViewProj, float4(positionRWS, 1.0f));
+        if (clipPos.w <= 0.0001f)
+        {
+            return shadow;
+        }
+
+        float3 ndc = clipPos.xyz / clipPos.w;
+        float2 uv = ndc.xy * float2(0.5f, -0.5f) + 0.5f;
+        if (any(uv < 0.0f) || any(uv > 1.0f))
+        {
+            return shadow;
+        }
+
+        float4 tileOffsetScale = shadowSampling.tileOffsetScale;
+        float2 atlasUV = tileOffsetScale.xy + saturate(uv) * tileOffsetScale.zw;
+        float evsmAtlasTexelSize = shadowSampling.size.y * 2.0f;
+
+        Texture2D<float2> evsmAtlasTex = GET_TEXTURE2D(evsmShadowAtlas);
+        float evsmShadow = SampleShadow_EVSM_1tap(evsmAtlasTex, GET_SAMPLER(LINEAR_CLAMP_SAMPLER), tileOffsetScale, atlasUV, ndc.z, evsmAtlasTexelSize, shadowSampling.evsmParams);
+        shadow = (ShadowType)lerp(1.0f, evsmShadow, shadowSampling.shadowFade);
+    }
+#elif defined(_SHADOW_RAYTRACED)
+#endif
+
+    return shadow;
+}
+
 #if defined(COLORED_SHADOW)
 ShadowType GetDirectionalShadowAttenuation(float3 positionRWS, float3 N, float3 L,
     BYTE_ADDRESS_BUFFER directionalShadowViewsBuffer, TEXTURE2D directionalShadowAtlas,

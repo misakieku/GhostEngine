@@ -22,6 +22,9 @@ struct BSDFData
 struct PreLightData
 {
     float NdotV;
+    float3 specularFGD;
+    float3x3 orthoBasisViewNormal;
+    float3x3 ltcTransformSpecular;
 };
 
 struct SimpleLitDeferredLighting
@@ -51,7 +54,21 @@ struct SimpleLitDeferredLighting
     PreLightData GetPreLightData(ShadingContext ctx, float3 V, inout BSDFData bsdf)
     {
         PreLightData data = (PreLightData)0;
-        data.NdotV = max(0.0f, dot(bsdf.normalWS, V));
+        float rawNdotV = dot(bsdf.normalWS, V);
+        data.NdotV = max(0.0f, rawNdotV);
+        float clampedNdotV = max(data.NdotV, 0.0001f);
+        float2 envBRDF = float2(0.0f, 0.0f);
+        if (IS_VALID_TEXTURE(g_Properties.iblLutTextureSrv))
+        {
+            envBRDF = SampleTexture2DLevel<float4>(g_Properties.iblLutTextureSrv, LINEAR_CLAMP_SAMPLER, float2(data.NdotV, bsdf.perceptualRoughness), 0.0f).rg;
+        }
+        data.specularFGD = bsdf.fresnel0 * envBRDF.x + envBRDF.y;
+        data.orthoBasisViewNormal = GetOrthoBasisViewNormal(V, bsdf.normalWS, rawNdotV);
+#if defined(GHOST_PASS_DEFERREDLIGHTING) || defined(GHOST_PASS_TRANSPARENTFORWARD)
+        data.ltcTransformSpecular = SampleLtcMatrix(bsdf.perceptualRoughness, clampedNdotV, LTC_MODEL_GGX, g_Properties.ltcLutTextureSrv);
+#else
+        data.ltcTransformSpecular = GetLtcIdentityMatrix();
+#endif
         return data;
     }
 
@@ -80,6 +97,12 @@ struct SimpleLitDeferredLighting
         direct.diffuse = bsdf.diffuseColor * NdotL * lightColor;
         direct.specular = float3(0.04f, 0.04f, 0.04f) * spec * NdotL * lightColor;
         return direct;
+    }
+
+    DirectLighting EvaluateAreaLighting(BSDFData bsdf, PreLightData preLightData, GPUPunctualLight light, float3 unL, float3 lightColor, bool isRectLight, float halfLength, float halfHeight)
+    {
+        return EvaluateAreaLTCBSDF(preLightData.orthoBasisViewNormal, GetLtcIdentityMatrix(), preLightData.ltcTransformSpecular,
+            bsdf.diffuseColor, preLightData.specularFGD, light, unL, lightColor, isRectLight, halfLength, halfHeight);
     }
 
     IndirectLighting EvaluateIndirectLighting(ShadingContext ctx, BSDFData bsdf, PreLightData preLightData, float3 V)

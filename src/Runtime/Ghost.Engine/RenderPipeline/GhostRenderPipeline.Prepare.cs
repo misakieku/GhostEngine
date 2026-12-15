@@ -34,6 +34,7 @@ internal unsafe partial class GhostRenderPipeline
             materialBuffer = ctx.ResourceManager.MaterialBufferBindlessIndex,
             punctualLightsBuffer = desc.punctualLightsBuffer,
             punctualLightCount = desc.punctualLightCount,
+            areaLightCount = desc.areaLightCount,
             directionalLightBuffer = desc.directionalLightBuffer,
             directionalLightCount = desc.directionalLightCount,
             primaryDirectionalLightIndex = desc.primaryDirectionalLightIndex,
@@ -173,7 +174,7 @@ internal unsafe partial class GhostRenderPipeline
     private FrameData SetUpFrame(scoped in ResourceContext ctx, GhostRenderPayload payload, uint frameIndex)
     {
         var lights = UploadLights(ctx, payload,
-            out var punctualLightsSrv, out var punctualLightCount,
+            out var punctualLightsSrv, out var punctualLightCount, out var areaLightCount,
             out var directionalLightSrv, out var directionalLightCount, out var primaryDirectionalLightIndex);
 
         var frameBufferDesc = new FrameBufferDesc
@@ -182,6 +183,7 @@ internal unsafe partial class GhostRenderPipeline
             sceneBuffer = _gpuScene.SceneBufferSrvIndex,
             punctualLightsBuffer = punctualLightsSrv,
             punctualLightCount = punctualLightCount,
+            areaLightCount = areaLightCount,
             directionalLightBuffer = directionalLightSrv,
             directionalLightCount = directionalLightCount,
             primaryDirectionalLightIndex = primaryDirectionalLightIndex,

@@ -82,7 +82,9 @@ internal partial class GhostRenderPipeline
         public float volumetricFogHeightFalloff;
         public float volumetricFogBaseHeight;
         public float3 volumetricFogAlbedo;
-        public uint _pad0;
+        public uint ltcLutTextureSrv;
+        public uint evsmShadowAtlasSrv;
+        public uint3 _padArea0;
     }
 
     [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl")]

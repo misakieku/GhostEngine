@@ -12,7 +12,9 @@ namespace Ghost.Engine.Components;
 public enum PunctualLightType : byte
 {
     Point = 0,
-    Spot = 1
+    Spot = 1,
+    Rectangle = 2,
+    Tube = 3
 }
 
 /// <summary>
@@ -22,7 +24,8 @@ public enum PunctualLightUnit : byte
 {
     Lumen = 0,
     Candela = 1,
-    Ev100 = 2
+    Ev100 = 2,
+    Nits = 3
 }
 
 /// <summary>
@@ -157,6 +160,47 @@ public struct PunctualLight : IComponentData
     /// </summary>
     public bool contactShadow;
 
+    /// <summary>
+    /// Emitter dimensions in meters (Rectangle: width X, height Y; Tube: length X).
+    /// </summary>
+    public float2 areaSize;
+
+    /// <summary>
+    /// Barn door flap angle in radians (Rectangle only, 0 to PI/2).
+    /// </summary>
+    public float barnDoorAngle;
+
+    /// <summary>
+    /// Barn door flap length in meters (Rectangle only).
+    /// </summary>
+    [Min(0.0)]
+    public float barnDoorLength;
+
+    /// <summary>
+    /// Virtual shadow frustum cone angle in radians (Rectangle only, 10 deg to 179 deg).
+    /// </summary>
+    public float areaLightShadowCone;
+
+    /// <summary>
+    /// Exponent used for EVSM area light shadows.
+    /// </summary>
+    public float evsmExponent;
+
+    /// <summary>
+    /// Light leak bias used for EVSM area light shadows.
+    /// </summary>
+    public float evsmLightLeakBias;
+
+    /// <summary>
+    /// Variance bias used for EVSM area light shadows.
+    /// </summary>
+    public float evsmVarianceBias;
+
+    /// <summary>
+    /// Number of 9-tap separable Gaussian blur passes for EVSM area light shadows.
+    /// </summary>
+    public uint evsmBlurPasses;
+
     public static PunctualLight Default => CreatePoint(new float3(1.0f, 1.0f, 1.0f), 800.0f, 10.0f);
 
     public static PunctualLight CreatePoint(float3 color, float intensity, float range, uint shadowSize = 0, PunctualLightUnit unit = PunctualLightUnit.Lumen) => new()
@@ -183,6 +227,14 @@ public struct PunctualLight : IComponentData
         shadowLodErrorScale = 1.0f,
         useShadowLayerMask = false,
         renderingLayerMask = RenderingLayerMask.All,
+        areaSize = new float2(1.0f, 1.0f),
+        barnDoorAngle = math.PI * 0.5f,
+        barnDoorLength = 0.05f,
+        areaLightShadowCone = math.radians(120.0f),
+        evsmExponent = 15.0f,
+        evsmLightLeakBias = 0.0f,
+        evsmVarianceBias = 1e-5f,
+        evsmBlurPasses = 0u,
     };
 
     public static PunctualLight CreateSpot(float3 color, float intensity, float range, float innerAngleRad, float outerAngleRad, uint shadowSize = 0, PunctualLightUnit unit = PunctualLightUnit.Lumen) => new()
@@ -209,5 +261,81 @@ public struct PunctualLight : IComponentData
         shadowLodErrorScale = 1.0f,
         useShadowLayerMask = false,
         renderingLayerMask = RenderingLayerMask.All,
+        areaSize = new float2(1.0f, 1.0f),
+        barnDoorAngle = math.PI * 0.5f,
+        barnDoorLength = 0.05f,
+        areaLightShadowCone = math.radians(120.0f),
+        evsmExponent = 15.0f,
+        evsmLightLeakBias = 0.0f,
+        evsmVarianceBias = 1e-5f,
+        evsmBlurPasses = 0u,
+    };
+
+    public static PunctualLight CreateRectangle(float3 color, float intensity, float range, float width, float height, uint shadowSize = 0, PunctualLightUnit unit = PunctualLightUnit.Lumen) => new()
+    {
+        type = PunctualLightType.Rectangle,
+        unit = unit,
+        color = color,
+        intensity = intensity,
+        range = range,
+        innerSpotAngle = 0.0f,
+        outerSpotAngle = 0.0f,
+        sourceRadius = 0.0f,
+        nearPlane = 0.05f,
+        fadeDistance = 1000.0f,
+        volumetricScattering = 1.0f,
+        shadowResolution = shadowSize,
+        normalBias = 0.75f,
+        depthBias = 0.5f,
+        lightingDimmer = 1.0f,
+        diffuseDimmer = 1.0f,
+        specularDimmer = 1.0f,
+        shadowDimmer = 1.0f,
+        shadowFadeDistance = 1000.0f,
+        shadowLodErrorScale = 1.0f,
+        useShadowLayerMask = false,
+        renderingLayerMask = RenderingLayerMask.All,
+        areaSize = new float2(math.max(width, 0.001f), math.max(height, 0.001f)),
+        barnDoorAngle = math.PI * 0.5f,
+        barnDoorLength = 0.05f,
+        areaLightShadowCone = math.radians(120.0f),
+        evsmExponent = 15.0f,
+        evsmLightLeakBias = 0.0f,
+        evsmVarianceBias = 1e-5f,
+        evsmBlurPasses = 2u,
+    };
+
+    public static PunctualLight CreateTube(float3 color, float intensity, float range, float length, PunctualLightUnit unit = PunctualLightUnit.Lumen) => new()
+    {
+        type = PunctualLightType.Tube,
+        unit = unit,
+        color = color,
+        intensity = intensity,
+        range = range,
+        innerSpotAngle = 0.0f,
+        outerSpotAngle = 0.0f,
+        sourceRadius = 0.0f,
+        nearPlane = 0.05f,
+        fadeDistance = 1000.0f,
+        volumetricScattering = 1.0f,
+        shadowResolution = 0u,
+        normalBias = 0.75f,
+        depthBias = 0.5f,
+        lightingDimmer = 1.0f,
+        diffuseDimmer = 1.0f,
+        specularDimmer = 1.0f,
+        shadowDimmer = 0.0f,
+        shadowFadeDistance = 1000.0f,
+        shadowLodErrorScale = 1.0f,
+        useShadowLayerMask = false,
+        renderingLayerMask = RenderingLayerMask.All,
+        areaSize = new float2(math.max(length, 0.001f), 0.0f),
+        barnDoorAngle = math.PI * 0.5f,
+        barnDoorLength = 0.05f,
+        areaLightShadowCone = math.radians(120.0f),
+        evsmExponent = 15.0f,
+        evsmLightLeakBias = 0.0f,
+        evsmVarianceBias = 1e-5f,
+        evsmBlurPasses = 0u,
     };
 }

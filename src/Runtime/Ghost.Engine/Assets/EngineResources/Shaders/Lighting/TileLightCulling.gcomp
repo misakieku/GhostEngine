@@ -203,6 +203,21 @@ compute "Internal/TileLightCulling"
                 {
                     float3 centerVS = TransformWorldToView(lightPosRWS);
                     float radius = light.range;
+                    uint lightType = light.lightTypeAndShadowSize & 0xFu;
+
+                    if (lightType == GPULIGHT_TYPE_RECTANGLE)
+                    {
+                        float3 forwardVS = TransformWorldToView(light.directionWS);
+                        float halfW = 0.5f * light.size.x;
+                        float halfH = 0.5f * light.size.y;
+                        centerVS += (0.5f * light.range) * forwardVS;
+                        float d = light.range + length(float2(halfW, halfH));
+                        radius = sqrt(d * d + 0.25f * light.range * light.range);
+                    }
+                    else if (lightType == GPULIGHT_TYPE_TUBE)
+                    {
+                        radius = 0.5f * light.size.x + light.range;
+                    }
 
                     if (centerVS.z + radius >= s_MinViewZ && centerVS.z - radius <= s_MaxViewZ)
                     {
@@ -221,7 +236,7 @@ compute "Internal/TileLightCulling"
 
             GroupMemoryBarrierWithGroupSync();
 
-            // Fine pruning (per-pixel 3D Euclidean distance test against tile surface geometry)
+            // Fine pruning (per-pixel affected-region distance test against tile surface geometry)
             uint coarseCount = min(s_CoarseLightCount, MAX_COARSE_LIGHTS);
             uint uLightsFlags[2] = { 0u, 0u };
 
@@ -232,11 +247,39 @@ compute "Internal/TileLightCulling"
                     uint lightIndex = s_CoarseLightIndices[l];
                     GPUPunctualLight light = LoadData<GPUPunctualLight>(g_FrameData.punctualLightsBuffer, lightIndex);
                     float3 lightPosRWS = TransformAbsoluteWorldToCameraRelative(light.positionWS);
-                    float3 centerVS = TransformWorldToView(lightPosRWS);
+                    float3 lightPosVS = TransformWorldToView(lightPosRWS);
                     float radiusSq = light.range * light.range;
+                    uint lightType = light.lightTypeAndShadowSize & 0xFu;
 
-                    float3 toLight = centerVS - pixelPosVS;
-                    if (dot(toLight, toLight) <= radiusSq)
+                    float3 delta = pixelPosVS - lightPosVS;
+                    bool intersects = false;
+                    if (lightType == GPULIGHT_TYPE_RECTANGLE)
+                    {
+                        float3 forwardVS = TransformWorldToView(light.directionWS);
+                        float z = dot(delta, forwardVS);
+                        if (z > 0.0f)
+                        {
+                            float3 rightVS = TransformWorldToView(light.rightWS);
+                            float3 upVS = TransformWorldToView(light.upWS);
+                            float dx = max(0.0f, abs(dot(delta, rightVS)) - 0.5f * light.size.x);
+                            float dy = max(0.0f, abs(dot(delta, upVS)) - 0.5f * light.size.y);
+                            intersects = (z * z + dx * dx + dy * dy) <= radiusSq;
+                        }
+                    }
+                    else if (lightType == GPULIGHT_TYPE_TUBE)
+                    {
+                        float3 rightVS = TransformWorldToView(light.rightWS);
+                        float x = dot(delta, rightVS);
+                        float dx = max(0.0f, abs(x) - 0.5f * light.size.x);
+                        float d2 = max(0.0f, dot(delta, delta) - x * x) + dx * dx;
+                        intersects = d2 <= radiusSq;
+                    }
+                    else
+                    {
+                        intersects = dot(delta, delta) <= radiusSq;
+                    }
+
+                    if (intersects)
                     {
                         uLightsFlags[l >> 5u] |= (1u << (l & 31u));
                     }
@@ -256,15 +299,25 @@ compute "Internal/TileLightCulling"
 
             if (groupIndex == 0u)
             {
+                // Partition punctual indices before area/tube indices so LightLoop stays wave-coherent.
+                uint punctualOnlyCount = g_FrameData.punctualLightCount - g_FrameData.areaLightCount;
                 uint count = 0u;
-                for (uint w = 0u; w < 2u; ++w)
+                for (uint pass = 0u; pass < 2u; ++pass)
                 {
-                    uint mask = s_DoesLightIntersect[w];
-                    while (mask != 0u && count < MAX_LIGHTS_PER_TILE)
+                    for (uint w = 0u; w < 2u; ++w)
                     {
-                        uint bit = firstbitlow(mask);
-                        mask &= ~(1u << bit);
-                        s_TileLightIndices[count++] = s_CoarseLightIndices[w * 32u + bit];
+                        uint mask = s_DoesLightIntersect[w];
+                        while (mask != 0u && count < MAX_LIGHTS_PER_TILE)
+                        {
+                            uint bit = firstbitlow(mask);
+                            mask &= ~(1u << bit);
+                            uint lightIndex = s_CoarseLightIndices[w * 32u + bit];
+                            bool isArea = (lightIndex >= punctualOnlyCount);
+                            if ((pass == 0u && !isArea) || (pass == 1u && isArea))
+                            {
+                                s_TileLightIndices[count++] = lightIndex;
+                            }
+                        }
                     }
                 }
                 s_TileLightCount = count;

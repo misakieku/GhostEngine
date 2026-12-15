@@ -188,4 +188,62 @@ public class ShadowAtlasTests
         Assert.AreEqual((uint)Ghost.Engine.Components.PunctualLightType.Point, unshadowedFlags & 0xFu);
         Assert.AreEqual(0u, (unshadowedFlags >> 4) & 0xFFFFu);
     }
+
+    [TestMethod]
+    public void AreaAndTubeLight_ShadowSize_PacksAndUnpacksCorrectly()
+    {
+        var rect = Ghost.Engine.Components.PunctualLight.CreateRectangle(new float3(1, 1, 1), 500.0f, 10.0f, 2.0f, 1.0f, shadowSize: 256);
+        Assert.AreEqual(256u, rect.shadowResolution);
+
+        var rectFlags = ((uint)rect.type & 0xFu) | ((rect.shadowResolution & 0xFFFFu) << 4);
+        Assert.AreEqual((uint)Ghost.Engine.Components.PunctualLightType.Rectangle, rectFlags & 0xFu);
+        Assert.AreEqual(256u, (rectFlags >> 4) & 0xFFFFu);
+
+        var tube = Ghost.Engine.Components.PunctualLight.CreateTube(new float3(1, 1, 1), 500.0f, 10.0f, 2.0f);
+        Assert.AreEqual(0u, tube.shadowResolution);
+
+        var tubeFlags = ((uint)tube.type & 0xFu) | ((tube.shadowResolution & 0xFFFFu) << 4);
+        Assert.AreEqual((uint)Ghost.Engine.Components.PunctualLightType.Tube, tubeFlags & 0xFu);
+        Assert.AreEqual(0u, (tubeFlags >> 4) & 0xFFFFu);
+    }
+
+    [TestMethod]
+    public void PunctualShadowCache_AreaLight_InvalidatesOnUpOrAspectChange()
+    {
+        using var cache = new PunctualShadowCache(1024);
+        var query = new ShadowViewCacheQuery
+        {
+            entityKey = 42ul,
+            faceIndex = 0u,
+            positionWS = new float3(0, 3, 0),
+            directionWS = new float3(0, -1, 0),
+            upWS = new float3(0, 0, 1),
+            range = 10.0f,
+            fovOrAngle = math.radians(120.0f),
+            nearPlane = 0.5f,
+            shadowSize = 256u,
+            lodErrorScale = 1.0f,
+            aspectRatio = 2.0f,
+            worldFrustum = default
+        };
+
+        Assert.IsTrue(cache.TryAcquireView(in query, out _, out var dirty1));
+        Assert.IsTrue(dirty1);
+        cache.MarkRendered(42ul, 0u);
+
+        // Same state -> cached
+        Assert.IsTrue(cache.TryAcquireView(in query, out _, out var dirty2));
+        Assert.IsFalse(dirty2);
+
+        // Rotate around forward (upWS changed) -> dirty
+        query.upWS = new float3(1, 0, 0);
+        Assert.IsTrue(cache.TryAcquireView(in query, out _, out var dirty3));
+        Assert.IsTrue(dirty3);
+        cache.MarkRendered(42ul, 0u);
+
+        // Resize area light (aspectRatio changed) -> dirty
+        query.aspectRatio = 1.0f;
+        Assert.IsTrue(cache.TryAcquireView(in query, out _, out var dirty4));
+        Assert.IsTrue(dirty4);
+    }
 }

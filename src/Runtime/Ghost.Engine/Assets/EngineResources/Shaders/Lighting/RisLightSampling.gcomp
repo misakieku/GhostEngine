@@ -105,9 +105,10 @@ compute "Internal/RisLightSampling"
                 if (fetch.valid)
                 {
                     GPUPunctualLight src = LoadData<GPUPunctualLight>(g_FrameData.punctualLightsBuffer, fetch.lightIndex);
-                    if (src.lightDimmer > 0.0f && any(src.color > 0.0f))
+                    uint lightType = src.lightTypeAndShadowSize & 0xFu;
+                    if (lightType < GPULIGHT_TYPE_RECTANGLE && src.lightDimmer > 0.0f && any(src.color > 0.0f))
                     {
-                        uint isSpot = ((src.lightTypeAndShadowSize & 0xFu) == GPULIGHT_TYPE_SPOT) ? 0x10000u : 0u;
+                        uint isSpot = (lightType == GPULIGHT_TYPE_SPOT) ? 0x10000u : 0u;
                         entry.positionRWS = TransformAbsoluteWorldToCameraRelative(src.positionWS);
                         entry.invRangeSq = src.invRangeSq;
                         entry.radianceLum = Luminance(src.color * src.lightDimmer);

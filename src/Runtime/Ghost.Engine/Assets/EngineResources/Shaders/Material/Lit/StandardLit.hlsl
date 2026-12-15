@@ -26,6 +26,11 @@ struct PreLightData
     float partLambdaV;
     float energyCompensation;
     float2 envBRDF;
+    float3 specularFGD;
+    float diffuseFGD;
+    float3x3 orthoBasisViewNormal;
+    float3x3 ltcTransformDiffuse;
+    float3x3 ltcTransformSpecular;
 };
 
 struct StandardLitDeferredLighting
@@ -74,6 +79,16 @@ struct StandardLitDeferredLighting
         data.envBRDF = envBRDF;
         float reflectivity = envBRDF.x + envBRDF.y;
         data.energyCompensation = (1.0f / max(reflectivity, 0.001f)) - 1.0f;
+        data.specularFGD = bsdf.fresnel0 * envBRDF.x + envBRDF.y;
+        data.diffuseFGD = 1.0f;
+        data.orthoBasisViewNormal = GetOrthoBasisViewNormal(V, bsdf.normalWS, data.NdotV);
+#if defined(GHOST_PASS_DEFERREDLIGHTING) || defined(GHOST_PASS_TRANSPARENTFORWARD)
+        data.ltcTransformDiffuse = SampleLtcMatrix(bsdf.perceptualRoughness, data.clampedNdotV, LTC_MODEL_DISNEY_DIFFUSE, g_Properties.ltcLutTextureSrv);
+        data.ltcTransformSpecular = SampleLtcMatrix(bsdf.perceptualRoughness, data.clampedNdotV, LTC_MODEL_GGX, g_Properties.ltcLutTextureSrv);
+#else
+        data.ltcTransformDiffuse = GetLtcIdentityMatrix();
+        data.ltcTransformSpecular = GetLtcIdentityMatrix();
+#endif
 
         return data;
     }
@@ -118,6 +133,12 @@ struct StandardLitDeferredLighting
         direct.specular = specTerm * clampedNdotL * lightColor;
 
         return direct;
+    }
+
+    DirectLighting EvaluateAreaLighting(BSDFData bsdf, PreLightData preLightData, GPUPunctualLight light, float3 unL, float3 lightColor, bool isRectLight, float halfLength, float halfHeight)
+    {
+        return EvaluateAreaLTCBSDF(preLightData.orthoBasisViewNormal, preLightData.ltcTransformDiffuse, preLightData.ltcTransformSpecular,
+            bsdf.diffuseColor * preLightData.diffuseFGD, preLightData.specularFGD, light, unL, lightColor, isRectLight, halfLength, halfHeight);
     }
 
     IndirectLighting EvaluateIndirectLighting(ShadingContext ctx, BSDFData bsdf, PreLightData preLightData, float3 V)

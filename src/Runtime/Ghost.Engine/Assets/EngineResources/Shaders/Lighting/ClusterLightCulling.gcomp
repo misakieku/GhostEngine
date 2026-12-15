@@ -76,6 +76,19 @@ compute "Internal/ClusterLightCulling"
                     radius = r;
                 }
             }
+            else if (lightType == GPULIGHT_TYPE_RECTANGLE)
+            {
+                float3 dirVS = TransformWorldToView(light.directionWS);
+                float halfW = 0.5f * light.size.x;
+                float halfH = 0.5f * light.size.y;
+                centerVS += (0.5f * range) * dirVS;
+                float d = range + length(float2(halfW, halfH));
+                radius = sqrt(d * d + 0.25f * range * range);
+            }
+            else if (lightType == GPULIGHT_TYPE_TUBE)
+            {
+                radius = 0.5f * light.size.x + range;
+            }
 
             activeLight = true;
             sphereVS = float4(centerVS, radius);
@@ -189,11 +202,32 @@ compute "Internal/ClusterLightCulling"
                 float3 boxMin = float3(min(minAtNear, minAtFar), zNear);
                 float3 boxMax = float3(max(maxAtNear, maxAtFar), zFar);
 
+                float3 boxCenter = 0.5f * (boxMin + boxMax);
+                float3 boxExtents = 0.5f * (boxMax - boxMin);
+                uint punctualOnlyCount = g_FrameData.punctualLightCount - g_FrameData.areaLightCount;
+
                 for (uint cIdx = 0u; cIdx < coarseCount; cIdx++)
                 {
                     float4 s = s_CoarseSpheresVS[cIdx];
                     if (SphereIntersectsAABB(s.xyz, s.w, boxMin, boxMax))
                     {
+                        uint lightIdx = s_CoarseLightIndices[cIdx];
+                        if (lightIdx >= punctualOnlyCount)
+                        {
+                            GPUPunctualLight areaLight = LoadData<GPUPunctualLight>(g_FrameData.punctualLightsBuffer, lightIdx);
+                            uint areaType = areaLight.lightTypeAndShadowSize & 0xFu;
+                            if (areaType == GPULIGHT_TYPE_RECTANGLE)
+                            {
+                                float3 lightPosVS = TransformWorldToView(TransformAbsoluteWorldToCameraRelative(areaLight.positionWS));
+                                float3 forwardVS = TransformWorldToView(areaLight.directionWS);
+                                float maxSignedDist = dot(boxCenter - lightPosVS, forwardVS) + dot(boxExtents, abs(forwardVS));
+                                if (maxSignedDist <= 0.0f)
+                                {
+                                    continue;
+                                }
+                            }
+                        }
+
                         uint wordIdx = cIdx >> 5u;
                         uint bitMask = 1u << (cIdx & 31u);
                         if (wordIdx == 0u) matchMask.x |= bitMask;

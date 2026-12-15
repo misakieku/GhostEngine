@@ -9,6 +9,7 @@ compute "Lighting/VolumetricFogLightInjection"
         uint clusterLightGridSrv;
         uint clusterLightIndexListSrv;
         uint shadowAtlasSrv;
+        uint evsmShadowAtlasSrv;
         uint shadowViewsBufferSrv;
         uint shadowIndicesBufferSrv;
         uint directionalShadowAtlasSrv;
@@ -76,15 +77,50 @@ compute "Lighting/VolumetricFogLightInjection"
         groupshared GPUDirectionalLight s_DirLights[MAX_FOG_DIR_LIGHTS];
         groupshared float s_MaxTileViewZ[16];
 
-        float VolumetricSamplePunctualShadow(float3 positionRWS, float3 L, uint lightType, uint lightIndex, BYTE_ADDRESS_BUFFER shadowIndicesBuffer, BYTE_ADDRESS_BUFFER shadowViewsBuffer, TEXTURE2D shadowAtlas)
+        float VolumetricSamplePunctualShadow(float3 positionRWS, float3 L, uint lightType, uint lightIndex, BYTE_ADDRESS_BUFFER shadowIndicesBuffer, BYTE_ADDRESS_BUFFER shadowViewsBuffer, TEXTURE2D shadowAtlas, TEXTURE2D evsmShadowAtlas)
         {
-            if (!IS_VALID_BUFFER(shadowIndicesBuffer) || !IS_VALID_BUFFER(shadowViewsBuffer) || !IS_VALID_TEXTURE(shadowAtlas))
+            if (!IS_VALID_BUFFER(shadowIndicesBuffer) || !IS_VALID_BUFFER(shadowViewsBuffer))
             {
                 return 1.0f;
             }
 
             int shadowIndex = LoadData<int>(shadowIndicesBuffer, lightIndex);
             if (shadowIndex < 0)
+            {
+                return 1.0f;
+            }
+
+            if (lightType == GPULIGHT_TYPE_RECTANGLE)
+            {
+                if (!IS_VALID_TEXTURE(evsmShadowAtlas))
+                {
+                    return 1.0f;
+                }
+
+                uint sampOffsetArea = sizeof(GPUShadowViewData) * (uint)shadowIndex + sizeof(GPUShadowCullingData);
+                ByteAddressBuffer shadowViewsBufArea = GET_BUFFER(shadowViewsBuffer);
+                GPUShadowSamplingData shadowSamplingArea = LoadDataAtOffset<GPUShadowSamplingData>(shadowViewsBuffer, sampOffsetArea);
+                float4 clipPosArea = mul(shadowSamplingArea.shadowViewProj, float4(positionRWS, 1.0f));
+                if (clipPosArea.w <= 0.0001f)
+                {
+                    return 1.0f;
+                }
+
+                float3 ndcArea = clipPosArea.xyz / clipPosArea.w;
+                float2 uvArea = ndcArea.xy * float2(0.5f, -0.5f) + 0.5f;
+                if (any(uvArea < 0.0f) || any(uvArea > 1.0f))
+                {
+                    return 1.0f;
+                }
+
+                float4 tileOffsetScaleArea = shadowSamplingArea.tileOffsetScale;
+                float2 atlasUVArea = tileOffsetScaleArea.xy + saturate(uvArea) * tileOffsetScaleArea.zw;
+                Texture2D<float2> evsmAtlasTex = GET_TEXTURE2D(evsmShadowAtlas);
+                float areaShadow = SampleShadow_EVSM_1tap(evsmAtlasTex, GET_SAMPLER(LINEAR_CLAMP_SAMPLER), tileOffsetScaleArea, atlasUVArea, ndcArea.z, shadowSamplingArea.size.y * 2.0f, shadowSamplingArea.evsmParams);
+                return lerp(1.0f, areaShadow, shadowSamplingArea.shadowFade);
+            }
+
+            if (!IS_VALID_TEXTURE(shadowAtlas))
             {
                 return 1.0f;
             }
@@ -422,25 +458,79 @@ compute "Lighting/VolumetricFogLightInjection"
                         }
 
                         float3 lightPosRWS = TransformAbsoluteWorldToCameraRelative(light.positionWS);
-                        float3 unL = lightPosRWS - samplePosRWS;
-                        float distSq = dot(unL, unL);
-                        if (distSq >= light.range * light.range)
-                        {
-                            continue;
-                        }
-
-                        float distRcp = rsqrt(max(distSq, 1e-8f));
-                        float3 L = unL * distRcp;
                         uint lightType = light.lightTypeAndShadowSize & 0xFu;
+                        float3 unL = lightPosRWS - samplePosRWS;
+                        float3 L = float3(0.0f, 1.0f, 0.0f);
+                        float distSq = 0.0f;
+                        float attenuation = 0.0f;
 
-                        float factor = distSq * light.invRangeSq;
-                        float smoothFactor = saturate(1.0f - factor * factor);
-                        float attenuation = (smoothFactor * smoothFactor) / max(distSq, 0.0001f);
-                        if (lightType == GPULIGHT_TYPE_SPOT)
+                        if (lightType == GPULIGHT_TYPE_RECTANGLE)
                         {
-                            float cosAngle = dot(-L, light.directionWS);
-                            float spotAtten = saturate(cosAngle * light.spotAngleScale + light.spotAngleOffset);
-                            attenuation *= spotAtten * spotAtten;
+                            float3 delta = samplePosRWS - lightPosRWS;
+                            float z = dot(delta, light.directionWS);
+                            if (z <= 0.0f)
+                            {
+                                continue;
+                            }
+
+                            float halfW = 0.5f * light.size.x;
+                            float halfH = 0.5f * light.size.y;
+                            float x = clamp(dot(delta, light.rightWS), -halfW, halfW);
+                            float y = clamp(dot(delta, light.upWS), -halfH, halfH);
+                            float3 closestPosRWS = lightPosRWS + x * light.rightWS + y * light.upWS;
+                            unL = closestPosRWS - samplePosRWS;
+                            distSq = dot(unL, unL);
+                            if (distSq >= light.range * light.range)
+                            {
+                                continue;
+                            }
+
+                            float distRcp = rsqrt(max(distSq, 1e-8f));
+                            L = unL * distRcp;
+                            float factor = distSq * light.invRangeSq;
+                            float smoothFactor = saturate(1.0f - factor * factor);
+                            float area = max(light.size.x * light.size.y, 1e-4f);
+                            attenuation = (smoothFactor * smoothFactor) * area / max(distSq, 0.01f);
+                        }
+                        else if (lightType == GPULIGHT_TYPE_TUBE)
+                        {
+                            float3 delta = samplePosRWS - lightPosRWS;
+                            float halfLen = 0.5f * light.size.x;
+                            float t = clamp(dot(delta, light.rightWS), -halfLen, halfLen);
+                            float3 closestPosRWS = lightPosRWS + t * light.rightWS;
+                            unL = closestPosRWS - samplePosRWS;
+                            distSq = dot(unL, unL);
+                            if (distSq >= light.range * light.range)
+                            {
+                                continue;
+                            }
+
+                            float distRcp = rsqrt(max(distSq, 1e-8f));
+                            L = unL * distRcp;
+                            float factor = distSq * light.invRangeSq;
+                            float smoothFactor = saturate(1.0f - factor * factor);
+                            attenuation = (smoothFactor * smoothFactor) * max(light.size.x, 0.01f) / max(distSq, 0.01f);
+                        }
+                        else
+                        {
+                            distSq = dot(unL, unL);
+                            if (distSq >= light.range * light.range)
+                            {
+                                continue;
+                            }
+
+                            float distRcp = rsqrt(max(distSq, 1e-8f));
+                            L = unL * distRcp;
+
+                            float factor = distSq * light.invRangeSq;
+                            float smoothFactor = saturate(1.0f - factor * factor);
+                            attenuation = (smoothFactor * smoothFactor) / max(distSq, 0.0001f);
+                            if (lightType == GPULIGHT_TYPE_SPOT)
+                            {
+                                float cosAngle = dot(-L, light.directionWS);
+                                float spotAtten = saturate(cosAngle * light.spotAngleScale + light.spotAngleOffset);
+                                attenuation *= spotAtten * spotAtten;
+                            }
                         }
 
                         if (attenuation <= 0.0f)
@@ -450,10 +540,10 @@ compute "Lighting/VolumetricFogLightInjection"
 
                         float punctualTransmittance = ComputeHeightFogSegmentTransmittance(samplePosWS, light.positionWS);
                         float3 lightColor = light.color * (attenuation * light.lightDimmer * light.diffuseDimmer * punctualTransmittance);
-                        if (light.shadowDimmer > 0.0f && sampleViewZ <= punctualShadowMaxDist && max(lightColor.r, max(lightColor.g, lightColor.b)) * maxSigmaS > 1e-4f)
+                        if (lightType != GPULIGHT_TYPE_TUBE && light.shadowDimmer > 0.0f && sampleViewZ <= punctualShadowMaxDist && max(lightColor.r, max(lightColor.g, lightColor.b)) * maxSigmaS > 1e-4f)
                         {
                             float shadow = VolumetricSamplePunctualShadow(samplePosRWS, L, lightType, lightIndex,
-                                g_Properties.shadowIndicesBufferSrv, g_Properties.shadowViewsBufferSrv, g_Properties.shadowAtlasSrv);
+                                g_Properties.shadowIndicesBufferSrv, g_Properties.shadowViewsBufferSrv, g_Properties.shadowAtlasSrv, g_Properties.evsmShadowAtlasSrv);
                             lightColor *= lerp(1.0f, shadow, light.shadowDimmer);
                         }
 

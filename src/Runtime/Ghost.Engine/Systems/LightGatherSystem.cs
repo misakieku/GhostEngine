@@ -16,11 +16,40 @@ internal class LightGatherSystem : ISystem
     {
         public GhostRenderPayload payload;
 
-        private static float ConvertPunctualIntensityToCandela(in PunctualLight light)
+        private static float ConvertPunctualIntensityToShaderUnits(in PunctualLight light, float width, float height)
         {
+            if (light.type == PunctualLightType.Rectangle)
+            {
+                switch (light.unit)
+                {
+                    case PunctualLightUnit.Nits:
+                        return light.intensity;
+                    case PunctualLightUnit.Ev100:
+                        return 2.5f * math.exp2(light.intensity);
+                    case PunctualLightUnit.Lumen:
+                    default:
+                        return light.intensity / math.max(width * height * math.PI, 1e-4f);
+                }
+            }
+
+            if (light.type == PunctualLightType.Tube)
+            {
+                switch (light.unit)
+                {
+                    case PunctualLightUnit.Nits:
+                        return light.intensity;
+                    case PunctualLightUnit.Ev100:
+                        return 2.5f * math.exp2(light.intensity);
+                    case PunctualLightUnit.Lumen:
+                    default:
+                        return light.intensity / math.max(width * 4.0f * math.PI, 1e-4f);
+                }
+            }
+
             switch (light.unit)
             {
                 case PunctualLightUnit.Candela:
+                case PunctualLightUnit.Nits:
                     return light.intensity;
                 case PunctualLightUnit.Ev100:
                     return 2.5f * math.exp2(light.intensity);
@@ -56,8 +85,12 @@ internal class LightGatherSystem : ISystem
                 }
 
                 var posWS = transform.matrix.c3.xyz;
+                var rightRaw = transform.matrix.c0.xyz;
+                var upRaw = transform.matrix.c1.xyz;
                 var forward = transform.matrix.c2.xyz;
                 var dirWS = math.lengthsq(forward) > 1e-6f ? math.normalize(forward) : new float3(0.0f, 0.0f, 1.0f);
+                var rightWS = math.lengthsq(rightRaw) > 1e-6f ? math.normalize(rightRaw) : new float3(1.0f, 0.0f, 0.0f);
+                var upWS = math.lengthsq(upRaw) > 1e-6f ? math.normalize(upRaw) : new float3(0.0f, 1.0f, 0.0f);
                 var invRangeSq = 1.0f / (light.range * light.range);
 
                 var spotAngleScale = 0.0f;
@@ -72,36 +105,47 @@ internal class LightGatherSystem : ISystem
                     spotAngleOffset = -cosOuter * spotAngleScale;
                 }
 
-                var flags = ((uint)light.type & 0xFu) | ((light.shadowResolution & 0xFFFFu) << 4);
+                var isArea = light.type == PunctualLightType.Rectangle || light.type == PunctualLightType.Tube;
+                var areaWidth = math.max(light.areaSize.x, 0.001f);
+                var areaHeight = light.type == PunctualLightType.Tube ? 0.0f : math.max(light.areaSize.y, 0.001f);
+                var effectiveShadowRes = light.type == PunctualLightType.Tube ? 0u : light.shadowResolution;
+
+                var flags = ((uint)light.type & 0xFu) | ((effectiveShadowRes & 0xFFFFu) << 4);
                 var t = light.sourceRadius * (light.sourceRadius + 0.2f);
-                var minRoughness = math.saturate(1.15f * t / (t + 1.02f));
+                var minRoughness = isArea ? 0.0f : math.saturate(1.15f * t / (t + 1.02f));
                 var diffuseDimmer = math.saturate(light.diffuseDimmer);
                 var specularDimmer = math.saturate(light.specularDimmer);
                 var lightDimmer = diffuseDimmer * specularDimmer == 0 ? 0 : math.saturate(light.lightingDimmer);
 
-                var candela = ConvertPunctualIntensityToCandela(in light);
+                var radianceOrCandela = ConvertPunctualIntensityToShaderUnits(in light, areaWidth, areaHeight);
+                var sizeVec = isArea
+                    ? new float4(areaWidth, areaHeight, math.cos(math.clamp(light.barnDoorAngle, 0.0f, math.PI * 0.5f)), math.max(light.barnDoorLength, 0.0f))
+                    : new float4(light.sourceRadius, 0.0f, 0.0f, 0.0f);
 
                 var gpuLight = new GPUPunctualLight
                 {
                     positionWS = posWS,
                     range = light.range,
-                    color = light.color * candela,
+                    color = light.color * radianceOrCandela,
                     lightTypeAndShadowSize = flags,
                     directionWS = dirWS,
                     spotAngleScale = spotAngleScale,
+                    rightWS = rightWS,
+                    contactShadow = light.contactShadow ? 1u : 0u,
+                    upWS = upWS,
+                    renderingLayerMask = light.renderingLayerMask,
+                    size = sizeVec,
                     spotAngleOffset = spotAngleOffset,
-                    size = new float4(light.sourceRadius, 0.0f, 0.0f, 0.0f),
                     invRangeSq = invRangeSq,
                     minRoughness = minRoughness * minRoughness,
                     lightDimmer = lightDimmer,
                     diffuseDimmer = diffuseDimmer,
                     specularDimmer = specularDimmer,
-                    shadowDimmer = light.shadowResolution > 0 ? math.saturate(light.shadowDimmer) : 0.0f,
+                    shadowDimmer = effectiveShadowRes > 0 ? math.saturate(light.shadowDimmer) : 0.0f,
                     fadeDistance = light.fadeDistance,
-                    contactShadow = light.contactShadow ? 1u : 0u,
-                    renderingLayerMask = light.renderingLayerMask,
                 };
 
+                var coneAngle = light.areaLightShadowCone > 0.0f ? math.clamp(light.areaLightShadowCone, math.radians(10.0f), math.radians(179.0f)) : math.radians(120.0f);
                 var shadowData = new ShadowData
                 {
                     nearPlane = light.nearPlane,
@@ -110,6 +154,13 @@ internal class LightGatherSystem : ISystem
                     normalBias = light.normalBias,
                     depthBias = light.depthBias,
                     renderingLayerMask = light.useShadowLayerMask ? light.shadowLayerMask : light.renderingLayerMask,
+                    areaSize = new float2(areaWidth, areaHeight),
+                    upWS = upWS,
+                    shadowConeAngle = coneAngle,
+                    evsmExponent = light.evsmExponent > 0.0f ? math.clamp(light.evsmExponent, 1.0f, 40.0f) : 15.0f,
+                    evsmLightLeakBias = math.saturate(light.evsmLightLeakBias),
+                    evsmVarianceBias = math.max(light.evsmVarianceBias, 1e-7f),
+                    evsmBlurPasses = Math.Min(light.evsmBlurPasses, 4u),
                 };
 
                 payload.AddPunctualLight(new PunctualLightRequest { entityKey = entityKey, light = gpuLight, shadowData = shadowData });

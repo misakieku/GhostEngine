@@ -11,6 +11,7 @@ using ArcButton = TKCode.Arc.Button;
 
 namespace Ghost.Studio.Drawer;
 
+[CustomPropertyDrawer(typeof(RenderingLayerMask))]
 public class RenderingLayerMaskDrawer : PropertyDrawer
 {
     private static RenderingLayerMask ReadLayerMask(object? raw)

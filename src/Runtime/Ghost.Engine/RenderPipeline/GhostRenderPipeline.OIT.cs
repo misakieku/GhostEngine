@@ -184,6 +184,7 @@ internal partial class GhostRenderPipeline
         public Identifier<RGTexture> integralLut;
         public Identifier<RGBuffer> depthWarpLut;
         public Identifier<RGTexture> shadowAtlas;
+        public Identifier<RGTexture> evsmShadowAtlas;
         public uint shadowViewsBufferSrv;
         public uint shadowIndicesBufferSrv;
         public Identifier<RGTexture> directionalShadowAtlas;
@@ -194,6 +195,7 @@ internal partial class GhostRenderPipeline
         public float4 cascadeSplits;
         public float4 cascadeBlends;
         public SkyContext skyContext;
+        public Identifier<RGTexture> ltcLutTexture;
         public Identifier<RGBuffer> persistentViewStateBuffer;
         public uint enableContactShadows;
         public uint contactShadowSteps;
@@ -862,11 +864,17 @@ internal partial class GhostRenderPipeline
         }
 
         var shadowAtlas = hasShadowMap ? shadowMap.shadowAtlas : Identifier<RGTexture>.Invalid;
+        var evsmShadowAtlas = hasShadowMap ? shadowMap.evsmShadowAtlas : Identifier<RGTexture>.Invalid;
         var directionalShadowAtlas = hasShadowMap ? shadowMap.directionalShadowAtlas : Identifier<RGTexture>.Invalid;
 
         if (shadowAtlas.IsValid)
         {
             builder.UseTexture(shadowAtlas, AccessFlags.Read);
+        }
+
+        if (evsmShadowAtlas.IsValid)
+        {
+            builder.UseTexture(evsmShadowAtlas, AccessFlags.Read);
         }
 
         if (directionalShadowAtlas.IsValid)
@@ -878,6 +886,14 @@ internal partial class GhostRenderPipeline
         if (volumetricFogIntegrated.IsValid)
         {
             builder.UseTexture(volumetricFogIntegrated, AccessFlags.Read);
+        }
+
+        var ltcLutTexture = _lightingPipelineResource.ltcLutTexture.IsValid
+            ? rg.ImportTexture(_lightingPipelineResource.ltcLutTexture, ResourceBarrierData.ShaderResource, ResourceBarrierData.ShaderResource)
+            : Identifier<RGTexture>.Invalid;
+        if (ltcLutTexture.IsValid)
+        {
+            builder.UseTexture(ltcLutTexture, AccessFlags.Read);
         }
 
         builder.SetPassData(new OitTransparentForwardPassData
@@ -893,6 +909,7 @@ internal partial class GhostRenderPipeline
             integralLut = resources.integralLut,
             depthWarpLut = resources.depthWarpLut,
             shadowAtlas = shadowAtlas,
+            evsmShadowAtlas = evsmShadowAtlas,
             shadowViewsBufferSrv = hasShadowMap ? shadowMap.shadowViewsBufferSrv : RHIUtility.INVALID_BINDLESS_INDEX,
             shadowIndicesBufferSrv = hasShadowMap ? shadowMap.shadowIndicesBufferSrv : RHIUtility.INVALID_BINDLESS_INDEX,
             directionalShadowAtlas = directionalShadowAtlas,
@@ -903,6 +920,7 @@ internal partial class GhostRenderPipeline
             cascadeSplits = hasShadowMap ? shadowMap.cascadeSplits : default,
             cascadeBlends = hasShadowMap ? shadowMap.cascadeBlends : default,
             skyContext = skyContext,
+            ltcLutTexture = ltcLutTexture,
             persistentViewStateBuffer = persistentViewStateBuffer,
             enableContactShadows = contactShadowSettings.enabled.GetValueOrDefault() ? 1u : 0u,
             contactShadowSteps = (uint)math.max(contactShadowSettings.steps.GetValueOrDefault(), 0),
@@ -939,6 +957,9 @@ internal partial class GhostRenderPipeline
             var shadowAtlasSrv = passData.shadowAtlas.IsValid
                 ? rasterCtx.GetActualBindlessIndex(passData.shadowAtlas, BindlessAccess.ShaderResource)
                 : RHIUtility.INVALID_BINDLESS_INDEX;
+            var evsmShadowAtlasSrv = passData.evsmShadowAtlas.IsValid
+                ? rasterCtx.GetActualBindlessIndex(passData.evsmShadowAtlas, BindlessAccess.ShaderResource)
+                : RHIUtility.INVALID_BINDLESS_INDEX;
             var dirShadowAtlasSrv = passData.directionalShadowAtlas.IsValid
                 ? rasterCtx.GetActualBindlessIndex(passData.directionalShadowAtlas, BindlessAccess.ShaderResource)
                 : RHIUtility.INVALID_BINDLESS_INDEX;
@@ -953,6 +974,9 @@ internal partial class GhostRenderPipeline
                 : RHIUtility.INVALID_BINDLESS_INDEX;
             var volumetricFogSrv = passData.volumetricFogIntegrated.IsValid
                 ? rasterCtx.GetActualBindlessIndex(passData.volumetricFogIntegrated, BindlessAccess.ShaderResource)
+                : RHIUtility.INVALID_BINDLESS_INDEX;
+            var ltcLutSrv = passData.ltcLutTexture.IsValid
+                ? rasterCtx.GetActualBindlessIndex(passData.ltcLutTexture, BindlessAccess.ShaderResource)
                 : RHIUtility.INVALID_BINDLESS_INDEX;
 
             var variants = passData.variantRegistry.GetVariants(PassSemantic.TransparentForward);
@@ -1018,7 +1042,9 @@ internal partial class GhostRenderPipeline
                     volumetricFogExtinction = passData.volumetricFogExtinction,
                     volumetricFogHeightFalloff = passData.volumetricFogHeightFalloff,
                     volumetricFogBaseHeight = passData.volumetricFogBaseHeight,
-                    volumetricFogAlbedo = passData.volumetricFogAlbedo
+                    volumetricFogAlbedo = passData.volumetricFogAlbedo,
+                    ltcLutTextureSrv = ltcLutSrv,
+                    evsmShadowAtlasSrv = evsmShadowAtlasSrv
                 };
 
                 rasterCtx.SetUserDataWithProperties(in props, target: DataTarget.Graphics);

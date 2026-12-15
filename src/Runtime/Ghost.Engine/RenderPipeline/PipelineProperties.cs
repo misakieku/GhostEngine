@@ -15,7 +15,8 @@ public struct FrameBuffer
     public uint materialIndexBuffer;          // bindless index into MaterialIndexBuffer
     public uint materialBuffer;               // bindless index into Global MaterialPoolBuffer
     public uint punctualLightsBuffer;         // bindless index into GPUPunctualLight buffer
-    public uint punctualLightCount;           // number of punctual lights gathered this frame
+    public uint punctualLightCount;           // number of punctual + area lights gathered this frame
+    public uint areaLightCount;               // number of area/tube lights at the tail of punctualLightsBuffer
     public uint directionalLightBuffer;       // bindless index into GPUDirectionalLight buffer
     public uint directionalLightCount;        // number of directional lights gathered this frame
     public int primaryDirectionalLightIndex;  // index of primary shadow-casting directional light (-1 if none)

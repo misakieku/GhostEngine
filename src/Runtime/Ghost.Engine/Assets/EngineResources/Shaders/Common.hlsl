@@ -95,6 +95,14 @@ T SampleTextureArray(TEXTURE2D_ARRAY texId, SAMPLER sampId, float3 uvw)
 }
 
 template<typename T>
+T SampleTextureArrayLevel(TEXTURE2D_ARRAY texId, SAMPLER sampId, float3 uvw, float level)
+{
+    Texture2DArray<T> tex = GET_TEXTURE2D_ARRAY(texId);
+    SamplerState samp = GET_SAMPLER(sampId);
+    return tex.SampleLevel(samp, uvw, level);
+}
+
+template<typename T>
 T SampleTexture2DGrad(TEXTURE2D texId, SAMPLER sampId, float2 uv, float2 ddx, float2 ddy)
 {
     Texture2D<T> tex = GET_TEXTURE2D(texId);

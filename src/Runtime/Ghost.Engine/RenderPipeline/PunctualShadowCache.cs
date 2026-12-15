@@ -24,6 +24,8 @@ internal struct ShadowViewCacheQuery
     public uint shadowSize;
     public float lodErrorScale;
     public Frustum worldFrustum;
+    public float3 upWS;
+    public float aspectRatio;
 }
 
 internal sealed unsafe class PunctualShadowCache : IDisposable
@@ -52,6 +54,8 @@ internal sealed unsafe class PunctualShadowCache : IDisposable
         public float nearPlane;
         public uint shadowSize;
         public float lodErrorScale;
+        public float3 upWS;
+        public float aspectRatio;
     }
 
     private readonly IResourceAllocator _resourceAllocator;
@@ -63,11 +67,14 @@ internal sealed unsafe class PunctualShadowCache : IDisposable
     private UnsafeList<ShadowInstanceRecord> _instances;
 
     private Handle<GPUTexture> _atlasTexture;
+    private Handle<GPUTexture> _evsmAtlasTexture;
     private ulong _currentFrame = 1;
     private bool _disposed;
 
     public uint AtlasSize => _allocator.AtlasSize;
+    public uint EvsmAtlasSize => _allocator.AtlasSize >> 1;
     public Handle<GPUTexture> AtlasTexture => _atlasTexture;
+    public Handle<GPUTexture> EvsmAtlasTexture => _evsmAtlasTexture;
     public int CachedViewCount => _entries.Count;
 
     public PunctualShadowCache(IResourceAllocator resourceAllocator, IResourceDatabase resourceDatabase, uint atlasSize)
@@ -94,6 +101,19 @@ internal sealed unsafe class PunctualShadowCache : IDisposable
         };
 
         _atlasTexture = _resourceAllocator.CreateTexture(in texDesc, "PunctualShadowAtlas");
+
+        var evsmDesc = new TextureDesc
+        {
+            Width = EvsmAtlasSize,
+            Height = EvsmAtlasSize,
+            Slice = 1,
+            MipLevels = 1,
+            Dimension = TextureDimension.Texture2D,
+            Format = TextureFormat.R32G32_Float,
+            Usage = TextureUsage.ShaderResource | TextureUsage.UnorderedAccess
+        };
+
+        _evsmAtlasTexture = _resourceAllocator.CreateTexture(in evsmDesc, "EvsmShadowAtlas");
     }
 
     /// <summary>
@@ -106,6 +126,7 @@ internal sealed unsafe class PunctualShadowCache : IDisposable
         _allocator = new ShadowAtlasBuddyAllocator(atlasSize);
         _instances = new UnsafeList<ShadowInstanceRecord>(16, AllocationHandle.Persistent);
         _atlasTexture = Handle<GPUTexture>.Invalid;
+        _evsmAtlasTexture = Handle<GPUTexture>.Invalid;
     }
 
     public void OnInstanceUpdated(uint instanceId, in float4x4 localToWorld, Handle<Mesh> mesh, in AABB localBounds, ShadowCastingMode shadowCastingMode)
@@ -246,15 +267,17 @@ internal sealed unsafe class PunctualShadowCache : IDisposable
                 existing.lastUsedFrame = _currentFrame;
                 _allocator.Touch(existing.nodeIndex, _currentFrame);
 
-                if (!MatchesLightState(existing, query.positionWS, query.directionWS, query.range, query.fovOrAngle, query.nearPlane, query.lodErrorScale))
+                if (!MatchesLightState(existing, query.positionWS, query.directionWS, query.upWS, query.range, query.fovOrAngle, query.nearPlane, query.lodErrorScale, query.aspectRatio))
                 {
                     existing.isDirty = true;
                     existing.positionWS = query.positionWS;
                     existing.directionWS = query.directionWS;
+                    existing.upWS = query.upWS;
                     existing.range = query.range;
                     existing.fovOrAngle = query.fovOrAngle;
                     existing.nearPlane = query.nearPlane;
                     existing.lodErrorScale = query.lodErrorScale;
+                    existing.aspectRatio = query.aspectRatio;
                     existing.worldFrustum = query.worldFrustum;
                 }
 
@@ -289,6 +312,8 @@ internal sealed unsafe class PunctualShadowCache : IDisposable
             nearPlane = query.nearPlane,
             shadowSize = query.shadowSize,
             lodErrorScale = query.lodErrorScale,
+            upWS = query.upWS,
+            aspectRatio = query.aspectRatio,
         };
 
         _entries[key] = entry;
@@ -360,16 +385,18 @@ internal sealed unsafe class PunctualShadowCache : IDisposable
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool MatchesLightState(CachedShadowView entry, float3 positionWS, float3 directionWS, float range, float fovOrAngle, float nearPlane, float lodErrorScale)
+    private static bool MatchesLightState(CachedShadowView entry, float3 positionWS, float3 directionWS, float3 upWS, float range, float fovOrAngle, float nearPlane, float lodErrorScale, float aspectRatio)
     {
         const float epsSq = 1e-10f;
         const float eps = 1e-5f;
         return math.lengthsq(entry.positionWS - positionWS) <= epsSq
             && math.lengthsq(entry.directionWS - directionWS) <= epsSq
+            && math.lengthsq(entry.upWS - upWS) <= epsSq
             && MathF.Abs(entry.range - range) <= eps
             && MathF.Abs(entry.fovOrAngle - fovOrAngle) <= eps
             && MathF.Abs(entry.nearPlane - nearPlane) <= eps
-            && MathF.Abs(entry.lodErrorScale - lodErrorScale) <= eps;
+            && MathF.Abs(entry.lodErrorScale - lodErrorScale) <= eps
+            && MathF.Abs(entry.aspectRatio - aspectRatio) <= eps;
     }
 
     public void Dispose()
@@ -391,6 +418,12 @@ internal sealed unsafe class PunctualShadowCache : IDisposable
         {
             _resourceDatabase.ReleaseResource(_atlasTexture.AsResource());
             _atlasTexture = Handle<GPUTexture>.Invalid;
+        }
+
+        if (_evsmAtlasTexture.IsValid && _resourceDatabase != null)
+        {
+            _resourceDatabase.ReleaseResource(_evsmAtlasTexture.AsResource());
+            _evsmAtlasTexture = Handle<GPUTexture>.Invalid;
         }
     }
 }

@@ -37,6 +37,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         public uint sceneBuffer;
         public uint punctualLightsBuffer;
         public uint punctualLightCount;
+        public uint areaLightCount;
         public uint directionalLightBuffer;
         public uint directionalLightCount;
         public int primaryDirectionalLightIndex;

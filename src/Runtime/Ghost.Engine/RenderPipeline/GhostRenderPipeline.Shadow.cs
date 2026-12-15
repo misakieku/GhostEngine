@@ -129,6 +129,24 @@ internal unsafe partial class GhostRenderPipeline
         public uint maxTileSize;
     }
 
+    private struct DirtyAreaEvsmRequest
+    {
+        public uint4 srcRect;
+        public float evsmExponent;
+        public uint blurPasses;
+    }
+
+    private struct EvsmBlurPassData
+    {
+        public Identifier<RGTexture> depthAtlas;
+        public Identifier<RGTexture> srcMoments;
+        public Identifier<RGTexture> dstMoments;
+        public Handle<ComputeShader> shader;
+        public DirtyAreaEvsmRequest[] requests;
+        public int kernelIndex;
+        public uint blurPassIndex;
+    }
+
     private struct SoftwareShadowRasterPassData
     {
         public Identifier<RGTexture> shadowAtlas;
@@ -223,6 +241,22 @@ internal unsafe partial class GhostRenderPipeline
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static float4x4 CreatePerspectiveAreaReversedZ(float fovRadians, float aspect, float nearClip, float farClip)
+    {
+        var e = 1.0f / math.tan(fovRadians * 0.5f);
+        var m00 = aspect < 1.0f ? e : e / aspect;
+        var m11 = aspect < 1.0f ? e * aspect : e;
+        var m22 = nearClip / (nearClip - farClip);
+        var m23 = farClip * nearClip / (farClip - nearClip);
+
+        return new float4x4(
+            m00, 0.0f, 0.0f, 0.0f,
+            0.0f, m11, 0.0f, 0.0f,
+            0.0f, 0.0f, m22, m23,
+            0.0f, 0.0f, 1.0f, 0.0f);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static float GetNonDirectionalSoftness(float softnessScale, float viewHeight, float shapeRadius)
     {
         // This derivation has been fitted with quartic regression checking against raytracing reference and with a resolution of 512
@@ -254,7 +288,10 @@ internal unsafe partial class GhostRenderPipeline
         public uint dirtyShadowViewCount;
         public uint dirtyRectsBufferSrv;
         public uint maxDirtyTileSize;
+        public DirtyAreaEvsmRequest[]? dirtyAreaEvsmRequests;
     }
+
+    private readonly List<DirtyAreaEvsmRequest> _dirtyAreaEvsmScratch = new();
 
     private PunctualShadowSetupResult ExecutePerViewShadowSetup(ResourceContext ctx, in Frustum viewFrustum, float viewHeight, ReadOnlyView<PunctualLightRequest> lights, float3 cameraPosition, List<ShadowCacheKey> outDirtyKeys)
     {
@@ -266,6 +303,7 @@ internal unsafe partial class GhostRenderPipeline
             dirtyRectsBufferSrv = RHIUtility.INVALID_BINDLESS_INDEX,
         };
         outDirtyKeys.Clear();
+        _dirtyAreaEvsmScratch.Clear();
 
         var lightCount = lights.Length;
         if (lightCount == 0)
@@ -360,6 +398,8 @@ internal unsafe partial class GhostRenderPipeline
                     shadowSize = shadowSize,
                     lodErrorScale = lodErrorScale,
                     worldFrustum = worldFrustum,
+                    upWS = float3.zero,
+                    aspectRatio = 1.0f,
                 };
 
                 if (!_punctualShadowCache.TryAcquireView(in query, out var region, out var isDirty))
@@ -435,6 +475,8 @@ internal unsafe partial class GhostRenderPipeline
                         shadowSize = shadowSize,
                         lodErrorScale = lodErrorScale,
                         worldFrustum = worldFrustum,
+                        upWS = float3.zero,
+                        aspectRatio = 1.0f,
                     };
 
                     if (!_punctualShadowCache.TryAcquireView(in query, out faceRegions[f], out faceDirty[f]))
@@ -493,6 +535,107 @@ internal unsafe partial class GhostRenderPipeline
                     }
                 }
             }
+            else if (lightType == (uint)GPULightType.Rectangle)
+            {
+                var width = shadowData.areaSize.x > 0.001f ? shadowData.areaSize.x : math.max(light.size.x, 0.001f);
+                var height = shadowData.areaSize.y > 0.001f ? shadowData.areaSize.y : math.max(light.size.y, 0.001f);
+                var aspectRatio = width / height;
+                var coneAngle = shadowData.shadowConeAngle > 0.01f ? math.clamp(shadowData.shadowConeAngle, math.radians(10.0f), math.radians(179.0f)) : math.radians(120.0f);
+
+                var halfMinSize = 0.5f * math.min(width, height);
+                var forwardOffset = -halfMinSize / math.tan(coneAngle * 0.5f);
+                var shadowCamPosWS = light.positionWS + light.directionWS * forwardOffset;
+                var shadowCamPosRWS = shadowCamPosWS - cameraPosition;
+
+                var camNear = math.max(0.05f, nearPlane - forwardOffset);
+                var camFar = math.max(camNear + 0.1f, farPlane - forwardOffset);
+
+                var areaUp = math.lengthsq(math.cross(shadowData.upWS, light.directionWS)) > 1e-5f
+                    ? math.normalize(shadowData.upWS)
+                    : (math.abs(light.directionWS.y) > 0.99f ? new float3(0.0f, 0.0f, 1.0f) : new float3(0.0f, 1.0f, 0.0f));
+
+                var projMat = CreatePerspectiveAreaReversedZ(coneAngle, aspectRatio, camNear, camFar);
+                var worldViewMat = CreateLookAtMatrix(shadowCamPosWS, light.directionWS, areaUp);
+                var worldViewProj = math.mul(projMat, worldViewMat);
+                var worldFrustum = Frustum.Create(worldViewProj, shadowCamPosWS, light.directionWS, camNear, camFar);
+
+                var query = new ShadowViewCacheQuery
+                {
+                    entityKey = request.entityKey,
+                    faceIndex = 0u,
+                    positionWS = shadowCamPosWS,
+                    directionWS = light.directionWS,
+                    range = camFar,
+                    fovOrAngle = coneAngle,
+                    nearPlane = camNear,
+                    shadowSize = shadowSize,
+                    lodErrorScale = lodErrorScale,
+                    worldFrustum = worldFrustum,
+                    upWS = areaUp,
+                    aspectRatio = aspectRatio,
+                };
+
+                if (!_punctualShadowCache.TryAcquireView(in query, out var region, out var isDirty))
+                {
+                    continue;
+                }
+
+                var rwsViewMat = CreateLookAtMatrix(shadowCamPosRWS, light.directionWS, areaUp);
+                var shadowViewProj = math.mul(projMat, rwsViewMat);
+                var shadowFrustum = Frustum.Create(shadowViewProj, shadowCamPosRWS, light.directionWS, camNear, camFar);
+                var pro = new float4(projMat[0][0], projMat[1][1], projMat[2][2], projMat[3][2]);
+                var worldTexelSize = 2.0f / math.min(projMat[0][0], projMat[1][1]) / shadowSize * 1.4142135623731f;
+
+                const float LOG2E = 1.44269504089f;
+                var evsmExponentLog2 = (shadowData.evsmExponent > 0.0f ? shadowData.evsmExponent : 15.0f) * LOG2E;
+                var evsmParams = new float4(evsmExponentLog2, shadowData.evsmLightLeakBias, shadowData.evsmVarianceBias, shadowData.evsmBlurPasses);
+
+                var svData = new GPUShadowViewData
+                {
+                    cullingData = new GPUShadowCullingData
+                    {
+                        planes = shadowFrustum,
+                        size = size,
+                        lightPosRWSAndProj11 = new float4(shadowCamPosRWS, projMat[1][1]),
+                        lodErrorThreshold = lodErrorThreshold,
+                        renderingLayerMask = shadowData.renderingLayerMask
+                    },
+                    samplingData = new GPUShadowSamplingData
+                    {
+                        shadowViewProj = shadowViewProj,
+                        tileOffsetScale = region.tileOffsetScale,
+                        shadowProjection = pro,
+                        size = size,
+                        normalBias = 0.0f,
+                        slopeBias = 0.0f,
+                        worldTexelSize = worldTexelSize,
+                        shadowFade = shadowFade,
+                        evsmParams = evsmParams,
+                    }
+                };
+
+                shadowIndices[i] = allShadowViews.Count;
+                allShadowViews.Add(svData);
+
+                if (isDirty)
+                {
+                    dirtyShadowViews.Add(svData);
+                    dirtyRects.Add(new uint4(region.x, region.y, region.width, region.height));
+                    result.maxDirtyTileSize = Math.Max(result.maxDirtyTileSize, Math.Max(region.width, region.height));
+                    outDirtyKeys.Add(new ShadowCacheKey(request.entityKey, 0u));
+                    _dirtyAreaEvsmScratch.Add(new DirtyAreaEvsmRequest
+                    {
+                        srcRect = new uint4(region.x, region.y, region.width, region.height),
+                        evsmExponent = evsmExponentLog2,
+                        blurPasses = shadowData.evsmBlurPasses,
+                    });
+                }
+            }
+        }
+
+        if (_dirtyAreaEvsmScratch.Count > 0)
+        {
+            result.dirtyAreaEvsmRequests = _dirtyAreaEvsmScratch.ToArray();
         }
 
         result.shadowViewCount = (uint)allShadowViews.Count;
@@ -595,8 +738,12 @@ internal unsafe partial class GhostRenderPipeline
             0.0f, 0.0f, 0.0f, 1.0f);
     }
 
-    private Identifier<RGTexture> AddPunctualShadowAtlasPass(RenderGraph rg, uint instanceCount, in PunctualShadowSetupResult setup)
+    private Identifier<RGTexture> AddPunctualShadowAtlasPass(RenderGraph rg, uint instanceCount, in PunctualShadowSetupResult setup, out Identifier<RGTexture> evsmAtlas)
     {
+        evsmAtlas = _punctualShadowCache.EvsmAtlasTexture.IsValid
+            ? rg.ImportTexture(_punctualShadowCache.EvsmAtlasTexture, ResourceBarrierData.Common, ResourceBarrierData.Common)
+            : Identifier<RGTexture>.Invalid;
+
         if (!_punctualShadowCache.AtlasTexture.IsValid)
         {
             return Identifier<RGTexture>.Invalid;
@@ -955,7 +1102,135 @@ internal unsafe partial class GhostRenderPipeline
             });
         }
 
+        if (hasDirtyWork && evsmAtlas.IsValid && setup.dirtyAreaEvsmRequests is { Length: > 0 } evsmRequests && _lightingPipelineResource.evsmBlurShader.IsValid)
+        {
+            AddEvsmBlurPasses(rg, shadowAtlas, evsmAtlas, evsmRequests);
+        }
+
         return shadowAtlas;
+    }
+
+    private void AddEvsmBlurPasses(RenderGraph rg, Identifier<RGTexture> depthAtlas, Identifier<RGTexture> evsmAtlas, DirtyAreaEvsmRequest[] requests)
+    {
+        var maxBlurPasses = 0u;
+        var anyOddBlurPasses = false;
+        for (var i = 0; i < requests.Length; i++)
+        {
+            var bp = requests[i].blurPasses;
+            if (bp > maxBlurPasses)
+            {
+                maxBlurPasses = bp;
+            }
+            if ((bp & 1u) != 0u)
+            {
+                anyOddBlurPasses = true;
+            }
+        }
+
+        var scratchAtlas = Identifier<RGTexture>.Invalid;
+        if (maxBlurPasses > 0u)
+        {
+            var evsmSize = _punctualShadowCache.EvsmAtlasSize;
+            var scratchDesc = RGTextureDesc.Absolute(evsmSize, evsmSize, TextureFormat.R32G32_Float, clearAtFirstUse: false, discardAtLastUse: true, usage: TextureUsage.UnorderedAccess | TextureUsage.ShaderResource);
+            scratchAtlas = rg.CreateTexture(in scratchDesc, "EvsmScratchAtlas");
+        }
+
+        using (var builder = rg.AddComputeRenderPass<EvsmBlurPassData>("EvsmConvertAndBlur"))
+        {
+            builder.UseTexture(depthAtlas, AccessFlags.Read);
+            builder.UseTexture(evsmAtlas, AccessFlags.Write);
+            builder.SetPassData(new EvsmBlurPassData
+            {
+                depthAtlas = depthAtlas,
+                srcMoments = Identifier<RGTexture>.Invalid,
+                dstMoments = evsmAtlas,
+                shader = _lightingPipelineResource.evsmBlurShader,
+                requests = requests,
+                kernelIndex = 0,
+                blurPassIndex = 0u
+            });
+            builder.SetRenderFunc<EvsmBlurPassData>(static (ref readonly passData, computeCtx) => ExecuteEvsmBlurPass(in passData, computeCtx));
+        }
+
+        for (var passIdx = 0u; passIdx < maxBlurPasses; passIdx++)
+        {
+            var src = (passIdx & 1u) == 0u ? evsmAtlas : scratchAtlas;
+            var dst = (passIdx & 1u) == 0u ? scratchAtlas : evsmAtlas;
+
+            using var builder = rg.AddComputeRenderPass<EvsmBlurPassData>("EvsmBlurPass");
+            builder.UseTexture(src, AccessFlags.Read);
+            builder.UseTexture(dst, AccessFlags.Write);
+            builder.SetPassData(new EvsmBlurPassData
+            {
+                depthAtlas = Identifier<RGTexture>.Invalid,
+                srcMoments = src,
+                dstMoments = dst,
+                shader = _lightingPipelineResource.evsmBlurShader,
+                requests = requests,
+                kernelIndex = 1,
+                blurPassIndex = passIdx
+            });
+            builder.SetRenderFunc<EvsmBlurPassData>(static (ref readonly passData, computeCtx) => ExecuteEvsmBlurPass(in passData, computeCtx));
+        }
+
+        if (anyOddBlurPasses)
+        {
+            using var builder = rg.AddComputeRenderPass<EvsmBlurPassData>("EvsmCopyOddMoments");
+            builder.UseTexture(scratchAtlas, AccessFlags.Read);
+            builder.UseTexture(evsmAtlas, AccessFlags.Write);
+            builder.SetPassData(new EvsmBlurPassData
+            {
+                depthAtlas = Identifier<RGTexture>.Invalid,
+                srcMoments = scratchAtlas,
+                dstMoments = evsmAtlas,
+                shader = _lightingPipelineResource.evsmBlurShader,
+                requests = requests,
+                kernelIndex = 2,
+                blurPassIndex = 0u
+            });
+            builder.SetRenderFunc<EvsmBlurPassData>(static (ref readonly passData, computeCtx) => ExecuteEvsmBlurPass(in passData, computeCtx));
+        }
+    }
+
+    private static void ExecuteEvsmBlurPass(ref readonly EvsmBlurPassData passData, IComputeRenderContext computeCtx)
+    {
+        var depthSrv = passData.depthAtlas.IsValid ? computeCtx.GetActualBindlessIndex(passData.depthAtlas, BindlessAccess.ShaderResource) : RHIUtility.INVALID_BINDLESS_INDEX;
+        var srcSrv = passData.srcMoments.IsValid ? computeCtx.GetActualBindlessIndex(passData.srcMoments, BindlessAccess.ShaderResource) : RHIUtility.INVALID_BINDLESS_INDEX;
+        var dstUav = computeCtx.GetActualBindlessIndex(passData.dstMoments, BindlessAccess.UnorderedAccess);
+
+        computeCtx.SetActiveCompute(passData.shader, passData.kernelIndex);
+
+        for (var i = 0; i < passData.requests.Length; i++)
+        {
+            ref readonly var req = ref passData.requests[i];
+            if (passData.kernelIndex == 1 && req.blurPasses <= passData.blurPassIndex)
+            {
+                continue;
+            }
+
+            if (passData.kernelIndex == 2 && (req.blurPasses & 1u) == 0u)
+            {
+                continue;
+            }
+
+            var halfOffset = req.srcRect.xy >> 1;
+            var halfSize = req.srcRect.zw >> 1;
+            var srcOffset = passData.kernelIndex == 0 ? req.srcRect.xy : halfOffset;
+
+            var props = new InternalEVSMBlurShaderProperties
+            {
+                depthAtlasSrv = depthSrv,
+                inputMomentSrv = srcSrv,
+                outputMomentUav = dstUav,
+                srcOffset = srcOffset,
+                dstOffset = halfOffset,
+                dstSize = halfSize,
+                evsmExponent = req.evsmExponent,
+            };
+
+            computeCtx.SetUserDataWithProperties(in props);
+            computeCtx.DispatchCompute(Math.Max(1u, (halfSize.x + 7u) / 8u), Math.Max(1u, (halfSize.y + 7u) / 8u), 1u);
+        }
     }
 
     private DirectionalShadowSetupResult ComputeDirectionalCascadeViews(ResourceContext ctx, in DirectionalLightRequest dirRequest, in RenderRequest request, in float4x4 projMatrix, in ShadowSettings shadowSettings, float viewHeight)
@@ -1984,6 +2259,7 @@ internal unsafe partial class GhostRenderPipeline
     private void AddShadowPasses(RenderGraph renderGraph, scoped in ResourceContext ctx, in RenderRequest request, in Frustum frustum, in float4x4 projMatrix, GhostRenderPayload ghostPayload, ReadOnlyView<PunctualLightRequest> lights, in ShadowSettings shadowSettings, Identifier<RGTexture> depthTexture, uint2 renderSize, bool enableColoredShadow)
     {
         var shadowAtlas = Identifier<RGTexture>.Invalid;
+        var evsmShadowAtlas = Identifier<RGTexture>.Invalid;
         var shadowViewsBufferSrv = RHIUtility.INVALID_BINDLESS_INDEX;
         var shadowIndicesBufferSrv = RHIUtility.INVALID_BINDLESS_INDEX;
 
@@ -1993,7 +2269,7 @@ internal unsafe partial class GhostRenderPipeline
             shadowViewsBufferSrv = setup.shadowViewsBufferSrv;
             shadowIndicesBufferSrv = setup.shadowIndicesBufferSrv;
 
-            shadowAtlas = AddPunctualShadowAtlasPass(renderGraph, ghostPayload.InstanceCount, in setup);
+            shadowAtlas = AddPunctualShadowAtlasPass(renderGraph, ghostPayload.InstanceCount, in setup, out evsmShadowAtlas);
 
             if (setup.dirtyShadowViewCount > 0 && ghostPayload.InstanceCount > 0)
             {
@@ -2044,6 +2320,7 @@ internal unsafe partial class GhostRenderPipeline
         var shadowMapData = new ShadowMapPassData
         {
             shadowAtlas = shadowAtlas,
+            evsmShadowAtlas = evsmShadowAtlas,
             shadowViewsBufferSrv = shadowViewsBufferSrv,
             shadowIndicesBufferSrv = shadowIndicesBufferSrv,
             directionalShadowAtlas = directionalShadowAtlas,

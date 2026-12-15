@@ -20,6 +20,7 @@ internal partial class GhostRenderPipeline
         public Identifier<RGBuffer> clusterLightGrid;
         public Identifier<RGBuffer> clusterLightIndexList;
         public Identifier<RGTexture> shadowAtlas;
+        public Identifier<RGTexture> evsmShadowAtlas;
         public uint shadowViewsBufferSrv;
         public uint shadowIndicesBufferSrv;
         public Identifier<RGTexture> directionalShadowAtlas;
@@ -178,6 +179,7 @@ internal partial class GhostRenderPipeline
         var clusterLightGrid = hasClusterLight ? clusterLightData.clusterLightGrid : Identifier<RGBuffer>.Invalid;
         var clusterLightIndexList = hasClusterLight ? clusterLightData.clusterLightIndexList : Identifier<RGBuffer>.Invalid;
         var shadowAtlas = hasShadowMap ? shadowMap.shadowAtlas : Identifier<RGTexture>.Invalid;
+        var evsmShadowAtlas = hasShadowMap ? shadowMap.evsmShadowAtlas : Identifier<RGTexture>.Invalid;
         var directionalShadowAtlas = hasShadowMap ? shadowMap.directionalShadowAtlas : Identifier<RGTexture>.Invalid;
         var directionalTransmittanceAtlas = hasShadowMap ? shadowMap.directionalTransmittanceAtlas : Identifier<RGTexture>.Invalid;
         var directionalTransmittanceDepthAtlas = hasShadowMap ? shadowMap.directionalTransmittanceDepthAtlas : Identifier<RGTexture>.Invalid;
@@ -215,6 +217,11 @@ internal partial class GhostRenderPipeline
                 builder.UseTexture(shadowAtlas, AccessFlags.Read);
             }
 
+            if (evsmShadowAtlas.IsValid)
+            {
+                builder.UseTexture(evsmShadowAtlas, AccessFlags.Read);
+            }
+
             if (directionalShadowAtlas.IsValid)
             {
                 builder.UseTexture(directionalShadowAtlas, AccessFlags.Read);
@@ -245,6 +252,7 @@ internal partial class GhostRenderPipeline
                 clusterLightGrid = clusterLightGrid,
                 clusterLightIndexList = clusterLightIndexList,
                 shadowAtlas = shadowAtlas,
+                evsmShadowAtlas = evsmShadowAtlas,
                 shadowViewsBufferSrv = hasShadowMap ? shadowMap.shadowViewsBufferSrv : RHIUtility.INVALID_BINDLESS_INDEX,
                 shadowIndicesBufferSrv = hasShadowMap ? shadowMap.shadowIndicesBufferSrv : RHIUtility.INVALID_BINDLESS_INDEX,
                 directionalShadowAtlas = directionalShadowAtlas,
@@ -301,6 +309,9 @@ internal partial class GhostRenderPipeline
                 var shadowAtlasSrv = passData.shadowAtlas.IsValid
                     ? computeCtx.GetActualBindlessIndex(passData.shadowAtlas, BindlessAccess.ShaderResource)
                     : RHIUtility.INVALID_BINDLESS_INDEX;
+                var evsmShadowAtlasSrv = passData.evsmShadowAtlas.IsValid
+                    ? computeCtx.GetActualBindlessIndex(passData.evsmShadowAtlas, BindlessAccess.ShaderResource)
+                    : RHIUtility.INVALID_BINDLESS_INDEX;
                 var dirShadowAtlasSrv = passData.directionalShadowAtlas.IsValid
                     ? computeCtx.GetActualBindlessIndex(passData.directionalShadowAtlas, BindlessAccess.ShaderResource)
                     : RHIUtility.INVALID_BINDLESS_INDEX;
@@ -323,6 +334,7 @@ internal partial class GhostRenderPipeline
                     clusterLightGridSrv = clusterGridSrv,
                     clusterLightIndexListSrv = clusterIndicesSrv,
                     shadowAtlasSrv = shadowAtlasSrv,
+                    evsmShadowAtlasSrv = evsmShadowAtlasSrv,
                     shadowViewsBufferSrv = passData.shadowViewsBufferSrv,
                     shadowIndicesBufferSrv = passData.shadowIndicesBufferSrv,
                     directionalShadowAtlasSrv = dirShadowAtlasSrv,
