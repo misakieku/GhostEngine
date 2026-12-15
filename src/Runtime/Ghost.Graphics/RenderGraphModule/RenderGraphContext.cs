@@ -33,8 +33,6 @@ public interface IRenderGraphContext
     void SetUserData(uint userData0, uint userData1 = 0, uint userData2 = 0, uint userData3 = 0, DataTarget target = DataTarget.Graphics);
     void SetPassProperties<TProperty>(scoped in TProperty property)
         where TProperty : unmanaged;
-    void SetUserDataWithProperties<TProperty>(scoped in TProperty property, uint userData1 = 0, uint userData2 = 0, uint userData3 = 0, DataTarget target = DataTarget.Compute)
-        where TProperty : unmanaged;
 
     bool TrySetActiveShaderPass(Handle<Shader> shader, int passIndex, PipelineState? pipelineOverride = null);
     bool TrySetActiveShaderPass(Handle<Shader> shader, PassSemantic semantic, PipelineState? pipelineOverride = null);
@@ -285,13 +283,6 @@ internal sealed unsafe class RenderGraphContext : IUnsafeRenderContext, IDisposa
         {
             _commandBuffer.SetConstantBufferView(RootSignatureLayout.PASS_PROPERTIES_CBV_SLOT, buffer, offset);
         }
-    }
-
-    public void SetUserDataWithProperties<TProperty>(scoped in TProperty property, uint userData1 = 0, uint userData2 = 0, uint userData3 = 0, DataTarget target = DataTarget.Compute)
-        where TProperty : unmanaged
-    {
-        SetPassProperties(in property);
-        SetUserData(0, userData1, userData2, userData3, target);
     }
 
     public void* MapBuffer(Identifier<RGBuffer> buffer)

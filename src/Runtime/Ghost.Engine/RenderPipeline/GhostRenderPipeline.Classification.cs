@@ -128,7 +128,7 @@ internal partial class GhostRenderPipeline
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);
-            computeCtx.SetUserDataWithProperties(in props);
+            computeCtx.SetPassProperties(in props);
             computeCtx.DispatchCompute(1, 1, 1);
         });
 
@@ -212,7 +212,7 @@ internal partial class GhostRenderPipeline
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);
-            computeCtx.SetUserDataWithProperties(in props);
+            computeCtx.SetPassProperties(in props);
             computeCtx.DispatchCompute(passData.dispatchGroups.x, passData.dispatchGroups.y, 1);
         });
 
@@ -280,7 +280,7 @@ internal partial class GhostRenderPipeline
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);
-            computeCtx.SetUserDataWithProperties(in props);
+            computeCtx.SetPassProperties(in props);
             computeCtx.DispatchCompute(1, 1, 1);
         });
     }
@@ -329,7 +329,7 @@ internal partial class GhostRenderPipeline
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);
-            computeCtx.SetUserDataWithProperties(in props);
+            computeCtx.SetPassProperties(in props);
 
             var threadGroups = Math.Max(1u, (passData.maxTileEntries + 63u) / 64u);
             computeCtx.DispatchCompute(threadGroups, 1, 1);

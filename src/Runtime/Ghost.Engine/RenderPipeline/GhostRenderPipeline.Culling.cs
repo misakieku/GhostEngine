@@ -299,7 +299,7 @@ internal unsafe partial class GhostRenderPipeline
             };
 
             computeCtx.SetWorkGraph(passData.cullWorkGraphProgram);
-            computeCtx.SetUserDataWithProperties(in props);
+            computeCtx.SetPassProperties(in props);
 
             var record = new WorkGraphDispatchGridRecord(passData.threadGroupCount, 1, 1);
             var dispatchDesc = DispatchGraphDesc.ForCPUInput(passData.entrypointIndex, 1, &record, (ulong)sizeof(WorkGraphDispatchGridRecord));
@@ -387,7 +387,7 @@ internal unsafe partial class GhostRenderPipeline
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);
-            computeCtx.SetUserDataWithProperties(in props);
+            computeCtx.SetPassProperties(in props);
             computeCtx.DispatchCompute(1, 1, 1);
         });
     }
@@ -460,7 +460,7 @@ internal unsafe partial class GhostRenderPipeline
         };
 
         computeCtx.SetActiveCompute(passData.shader, 0);
-        computeCtx.SetUserDataWithProperties(in props);
+        computeCtx.SetPassProperties(in props);
 
         var actualIndirectBuf = computeCtx.GetActualBuffer(passData.indirectArgsBuffer);
         computeCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, passData.scatterIndirectOffset);
@@ -505,7 +505,7 @@ internal unsafe partial class GhostRenderPipeline
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);
-            computeCtx.SetUserDataWithProperties(in props);
+            computeCtx.SetPassProperties(in props);
 
             var actualIndirectBuf = computeCtx.GetActualBuffer(passData.indirectArgsBuffer);
             computeCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, passData.swIndirectOffset);
@@ -623,7 +623,7 @@ internal unsafe partial class GhostRenderPipeline
         };
 
         computeCtx.SetActiveCompute(passData.shader, 0);
-        computeCtx.SetUserDataWithProperties(in props);
+        computeCtx.SetPassProperties(in props);
 
         var threadGroupsX = Math.Max(1u, (passData.dispatchSize.x + 7) / 8);
         var threadGroupsY = Math.Max(1u, (passData.dispatchSize.y + 7) / 8);
@@ -690,7 +690,7 @@ internal unsafe partial class GhostRenderPipeline
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);
-            computeCtx.SetUserDataWithProperties(in props);
+            computeCtx.SetPassProperties(in props);
 
             var actualIndirectBuf = computeCtx.GetActualBuffer(passData.indirectArgsBuffer);
             computeCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, passData.cullIndirectOffset);
