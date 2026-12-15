@@ -56,12 +56,10 @@ public class RenderGraphBenchmark
     private MockingGraphicsEngine _graphicsEngine = null!;
     private ICommandAllocator _graphicsCommandAllocator = null!;
     private ICommandAllocator _computeCommandAllocator = null!;
-    private FrameScheduler _frameScheduler = null!;
     private ResourceManager _resourceManager = null!;
     private ShaderLibrary _shaderLibrary = null!;
 
     private RenderGraph _renderGraph = null!;
-    private RenderGraphExecutionContext _executionContext;
     private ViewportState _viewport;
 
     private Handle<GPUTexture> _importedBackBufferHandle;
@@ -79,17 +77,11 @@ public class RenderGraphBenchmark
         _graphicsEngine = new MockingGraphicsEngine(_renderDevice, _resourceDatabase, _resourceAllocator);
         _graphicsCommandAllocator = _graphicsEngine.CreateCommandAllocator(CommandBufferType.Graphics);
         _computeCommandAllocator = _graphicsEngine.CreateCommandAllocator(CommandBufferType.Compute);
-        _frameScheduler = new FrameScheduler(_graphicsEngine);
 
         _resourceManager = new ResourceManager(_renderDevice, _resourceAllocator, _resourceDatabase);
         _shaderLibrary = new ShaderLibrary(null, _pipelineLibrary, string.Empty);
 
         _renderGraph = new RenderGraph(_resourceDatabase, _resourceAllocator, _pipelineLibrary, _resourceManager, _shaderLibrary);
-        _executionContext = new RenderGraphExecutionContext(
-            _graphicsEngine,
-            _frameScheduler,
-            _graphicsCommandAllocator,
-            _computeCommandAllocator);
 
         _viewport = new ViewportState
         {
@@ -112,14 +104,12 @@ public class RenderGraphBenchmark
 
         // Pre-warm once so cache and execution scratch are initialized.
         BuildAAAPipeline(_renderGraph, _importedBackBufferHandle, _importedSceneBufferHandle);
-        _ = _renderGraph.CompileAndExecute(_executionContext, _viewport).GetValueOrThrow();
-        _frameScheduler.Flush();
+        _ = _renderGraph.Compile(_viewport).GetValueOrThrow();
     }
 
     [GlobalCleanup]
     public void Cleanup()
     {
-        _frameScheduler.Dispose();
         _renderGraph.Dispose();
         _shaderLibrary.Dispose();
         _resourceManager.Dispose();
@@ -395,16 +385,7 @@ public class RenderGraphBenchmark
         _renderGraph.InvalidateCache();
 
         BuildAAAPipeline(_renderGraph, _importedBackBufferHandle, _importedSceneBufferHandle);
-        var result = _renderGraph.CompileAndExecute(
-            _executionContext,
-            _viewport);
-
-        if (result.IsFailure)
-        {
-            throw new InvalidOperationException("Cold compile failed: " + result.Error);
-        }
-
-        _frameScheduler.Flush();
+        _ = _renderGraph.Compile(_viewport, RGFlags.Default);
         AllocationManager.ResetTempAllocator();
     }
 
@@ -418,16 +399,7 @@ public class RenderGraphBenchmark
         _renderGraph.BeginRecord();
 
         BuildAAAPipeline(_renderGraph, _importedBackBufferHandle, _importedSceneBufferHandle);
-        var result = _renderGraph.CompileAndExecute(
-            _executionContext,
-            _viewport);
-
-        if (result.IsFailure)
-        {
-            throw new InvalidOperationException("Warm compile failed: " + result.Error);
-        }
-
-        _frameScheduler.Flush();
+        _ = _renderGraph.Compile(_viewport, RGFlags.Default);
         AllocationManager.ResetTempAllocator();
     }
 }
