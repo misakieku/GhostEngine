@@ -257,17 +257,13 @@ internal partial class GhostRenderPipeline
             return sceneDepthTexture;
         }
 
-        ref readonly var transVis = ref rg.Blackboard.TryGet<TransparentVisibilityData>(out var hasTransVis);
-        if (!hasTransVis || !transVis.isValid)
+        ref readonly var transVis = ref rg.Blackboard.Get<TransparentVisibilityData>();
+        if (!transVis.isValid)
         {
             return sceneDepthTexture;
         }
 
-        ref readonly var clusterLightData = ref rg.Blackboard.TryGet<ClusterLightData>(out var hasClusterLight);
-        if (!hasClusterLight)
-        {
-            return sceneDepthTexture;
-        }
+        ref readonly var clusterLightData = ref rg.Blackboard.Get<ClusterLightData>();
 
         var config = BuildOitFrameConfig(viewId, renderSize);
         var resources = CreateOitFrameResources(rg, in config);
@@ -848,53 +844,25 @@ internal partial class GhostRenderPipeline
         builder.UseTexture(resources.integralLut, AccessFlags.Read);
         builder.UseTexture(sceneDepthTexture, AccessFlags.Read);
 
-        if (persistentViewStateBuffer.IsValid)
-        {
-            builder.UseBuffer(persistentViewStateBuffer, AccessFlags.Read);
-        }
-
-        if (skyContext.hasSky && skyContext.skyboxTexture.IsValid)
-        {
-            builder.UseTexture(skyContext.skyboxTexture, AccessFlags.Read);
-        }
-
-        if (skyContext.hasSky && skyContext.iblLutTexture.IsValid)
-        {
-            builder.UseTexture(skyContext.iblLutTexture, AccessFlags.Read);
-        }
+        builder.UseBuffer(persistentViewStateBuffer, AccessFlags.Read);
+        builder.UseTexture(skyContext.skyboxTexture, AccessFlags.Read);
+        builder.UseTexture(skyContext.iblLutTexture, AccessFlags.Read);
 
         var shadowAtlas = hasShadowMap ? shadowMap.shadowAtlas : Identifier<RGTexture>.Invalid;
         var evsmShadowAtlas = hasShadowMap ? shadowMap.evsmShadowAtlas : Identifier<RGTexture>.Invalid;
         var directionalShadowAtlas = hasShadowMap ? shadowMap.directionalShadowAtlas : Identifier<RGTexture>.Invalid;
 
-        if (shadowAtlas.IsValid)
-        {
-            builder.UseTexture(shadowAtlas, AccessFlags.Read);
-        }
-
-        if (evsmShadowAtlas.IsValid)
-        {
-            builder.UseTexture(evsmShadowAtlas, AccessFlags.Read);
-        }
-
-        if (directionalShadowAtlas.IsValid)
-        {
-            builder.UseTexture(directionalShadowAtlas, AccessFlags.Read);
-        }
+        builder.UseTexture(shadowAtlas, AccessFlags.Read);
+        builder.UseTexture(evsmShadowAtlas, AccessFlags.Read);
+        builder.UseTexture(directionalShadowAtlas, AccessFlags.Read);
 
         var volumetricFogIntegrated = hasVolumetricFog ? volumetricFog.integratedVolume : Identifier<RGTexture>.Invalid;
-        if (volumetricFogIntegrated.IsValid)
-        {
-            builder.UseTexture(volumetricFogIntegrated, AccessFlags.Read);
-        }
+        builder.UseTexture(volumetricFogIntegrated, AccessFlags.Read);
 
         var ltcLutTexture = _lightingPipelineResource.ltcLutTexture.IsValid
             ? rg.ImportTexture(_lightingPipelineResource.ltcLutTexture, ResourceBarrierData.ShaderResource, ResourceBarrierData.ShaderResource)
             : Identifier<RGTexture>.Invalid;
-        if (ltcLutTexture.IsValid)
-        {
-            builder.UseTexture(ltcLutTexture, AccessFlags.Read);
-        }
+        builder.UseTexture(ltcLutTexture, AccessFlags.Read);
 
         builder.SetPassData(new OitTransparentForwardPassData
         {
@@ -954,30 +922,14 @@ internal partial class GhostRenderPipeline
             var integralLutSrv = rasterCtx.GetActualBindlessIndex(passData.integralLut, BindlessAccess.ShaderResource);
             var depthWarpLutSrv = rasterCtx.GetActualBindlessIndex(passData.depthWarpLut, BindlessAccess.ShaderResource);
 
-            var shadowAtlasSrv = passData.shadowAtlas.IsValid
-                ? rasterCtx.GetActualBindlessIndex(passData.shadowAtlas, BindlessAccess.ShaderResource)
-                : RHIUtility.INVALID_BINDLESS_INDEX;
-            var evsmShadowAtlasSrv = passData.evsmShadowAtlas.IsValid
-                ? rasterCtx.GetActualBindlessIndex(passData.evsmShadowAtlas, BindlessAccess.ShaderResource)
-                : RHIUtility.INVALID_BINDLESS_INDEX;
-            var dirShadowAtlasSrv = passData.directionalShadowAtlas.IsValid
-                ? rasterCtx.GetActualBindlessIndex(passData.directionalShadowAtlas, BindlessAccess.ShaderResource)
-                : RHIUtility.INVALID_BINDLESS_INDEX;
-            var skyboxSrv = passData.skyContext.hasSky && passData.skyContext.skyboxTexture.IsValid
-                ? rasterCtx.GetActualBindlessIndex(passData.skyContext.skyboxTexture, BindlessAccess.ShaderResource)
-                : RHIUtility.INVALID_BINDLESS_INDEX;
-            var iblLutSrv = passData.skyContext.hasSky && passData.skyContext.iblLutTexture.IsValid
-                ? rasterCtx.GetActualBindlessIndex(passData.skyContext.iblLutTexture, BindlessAccess.ShaderResource)
-                : RHIUtility.INVALID_BINDLESS_INDEX;
-            var viewStateSrv = passData.persistentViewStateBuffer.IsValid
-                ? rasterCtx.GetActualBindlessIndex(passData.persistentViewStateBuffer, BindlessAccess.ShaderResource)
-                : RHIUtility.INVALID_BINDLESS_INDEX;
-            var volumetricFogSrv = passData.volumetricFogIntegrated.IsValid
-                ? rasterCtx.GetActualBindlessIndex(passData.volumetricFogIntegrated, BindlessAccess.ShaderResource)
-                : RHIUtility.INVALID_BINDLESS_INDEX;
-            var ltcLutSrv = passData.ltcLutTexture.IsValid
-                ? rasterCtx.GetActualBindlessIndex(passData.ltcLutTexture, BindlessAccess.ShaderResource)
-                : RHIUtility.INVALID_BINDLESS_INDEX;
+            var shadowAtlasSrv = rasterCtx.GetActualBindlessIndex(passData.shadowAtlas, BindlessAccess.ShaderResource);
+            var evsmShadowAtlasSrv = rasterCtx.GetActualBindlessIndex(passData.evsmShadowAtlas, BindlessAccess.ShaderResource);
+            var dirShadowAtlasSrv = rasterCtx.GetActualBindlessIndex(passData.directionalShadowAtlas, BindlessAccess.ShaderResource);
+            var skyboxSrv = rasterCtx.GetActualBindlessIndex(passData.skyContext.skyboxTexture, BindlessAccess.ShaderResource);
+            var iblLutSrv = rasterCtx.GetActualBindlessIndex(passData.skyContext.iblLutTexture, BindlessAccess.ShaderResource);
+            var viewStateSrv = rasterCtx.GetActualBindlessIndex(passData.persistentViewStateBuffer, BindlessAccess.ShaderResource);
+            var volumetricFogSrv = rasterCtx.GetActualBindlessIndex(passData.volumetricFogIntegrated, BindlessAccess.ShaderResource);
+            var ltcLutSrv = rasterCtx.GetActualBindlessIndex(passData.ltcLutTexture, BindlessAccess.ShaderResource);
 
             var variants = passData.variantRegistry.GetVariants(PassSemantic.TransparentForward);
             for (var i = 0; i < variants.Length; i++)

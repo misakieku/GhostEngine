@@ -38,10 +38,8 @@ internal unsafe partial class GhostRenderPipeline
         public Identifier<RGBuffer> counterBuffer;
         public Identifier<RGBuffer> streamingRequestsBuffer;
         public Identifier<RGBuffer> streamingRequestsBitmaskBuffer;
-        public Identifier<RGTexture> hzbTexture;
-        public uint hzbMipCount;
+        public HzbContext hzbContext;
         public uint2 renderSize;
-        public uint2 hzbBaseSize;
         public uint instanceCount;
         public uint maxVisibleMeshlets;
         public uint maxStreamingRequests;
@@ -61,11 +59,9 @@ internal unsafe partial class GhostRenderPipeline
         public Identifier<RGBuffer> occludedMeshlets;
         public Identifier<RGBuffer> counterBuffer;
         public Identifier<RGBuffer> indirectArgsBuffer;
-        public Identifier<RGTexture> hzbTexture;
+        public HzbContext hzbContext;
         public Handle<ComputeShader> shader;
-        public uint hzbMipCount;
         public uint2 renderSize;
-        public uint2 hzbBaseSize;
         public uint maxVisibleMeshlets;
         public ulong cullIndirectOffset;
 
@@ -169,15 +165,16 @@ internal unsafe partial class GhostRenderPipeline
         }, default);
     }
 
-    private void AddMeshletCullPass1(RenderGraph rg, Identifier<RGTexture> hzbTexture, uint hzbMipCount, uint2 screenSize, uint2 hzbBaseSize, uint instanceCount,
-        out Identifier<RGBuffer> visibleMeshlets, out Identifier<RGBuffer> occludedMeshlets, out Identifier<RGBuffer> counterBuffer)
+    private void AddMeshletCullPass1(RenderGraph rg, HzbContext hzbContext, uint2 screenSize, uint instanceCount, Identifier<RGBuffer> streamingRequests,
+        Identifier<RGBuffer> streamingRequestsBitmask, out Identifier<RGBuffer> visibleMeshlets, out Identifier<RGBuffer> occludedMeshlets, out Identifier<RGBuffer> counterBuffer)
     {
-        AddMeshletCullPassInternal(rg, hzbTexture, hzbMipCount, screenSize, hzbBaseSize, instanceCount, PassSemantic.Visibility, "MeshletCull_Pass1",
+        AddMeshletCullPassInternal(rg, hzbContext, screenSize, instanceCount, streamingRequests, streamingRequestsBitmask, PassSemantic.Visibility, "MeshletCull_Pass1",
             out visibleMeshlets, out occludedMeshlets, out counterBuffer);
     }
 
-    private void AddMeshletCullPassInternal(RenderGraph rg, Identifier<RGTexture> hzbTexture, uint hzbMipCount, uint2 screenSize, uint2 hzbBaseSize, uint instanceCount,
-        PassSemantic cullSemantic, string passName, out Identifier<RGBuffer> visibleMeshlets, out Identifier<RGBuffer> occludedMeshlets, out Identifier<RGBuffer> counterBuffer)
+    private void AddMeshletCullPassInternal(RenderGraph rg, HzbContext hzbContext, uint2 screenSize, uint instanceCount, Identifier<RGBuffer> streamingRequests,
+        Identifier<RGBuffer> streamingRequestsBitmask, PassSemantic cullSemantic, string passName, out Identifier<RGBuffer> visibleMeshlets, out Identifier<RGBuffer> occludedMeshlets,
+        out Identifier<RGBuffer> counterBuffer)
     {
         Logger.DebugAssert(_meshPipelineResource.cullWorkGraphProgram != null, "Cull work graph program should be initialized.");
 
@@ -224,15 +221,12 @@ internal unsafe partial class GhostRenderPipeline
             Usage = BufferUsage.Structured | BufferUsage.UnorderedAccess | BufferUsage.ShaderResource
         }, isTransparent ? "TransparentOccludedScratch" : "OccludedInstances");
 
-        var streamingRequests = rg.ImportBuffer(_assetManager.MeshletStreamingManager.StreamingRequestsGpuBuffer, ResourceBarrierData.UnorderedAccess, ResourceBarrierData.UnorderedAccess);
-        var streamingRequestsBitmask = rg.ImportBuffer(_assetManager.MeshletStreamingManager.StreamingRequestsBitmaskGpuBuffer, ResourceBarrierData.UnorderedAccess, ResourceBarrierData.UnorderedAccess);
-
         builder.UseBuffer(visibleMeshlets, AccessFlags.Write);
         builder.UseBuffer(occludedMeshlets, AccessFlags.Write);
         builder.UseBuffer(counterBuffer, AccessFlags.Write);
         builder.UseBuffer(streamingRequests, AccessFlags.ReadWrite);
         builder.UseBuffer(streamingRequestsBitmask, AccessFlags.ReadWrite);
-        builder.UseTexture(hzbTexture, AccessFlags.Read);
+        builder.UseTexture(hzbContext.texture, AccessFlags.Read);
 
         var cullPassSemantic = (uint)cullSemantic;
         var supportedVariants = _assetManager.ShaderVariants.GetVariants(cullSemantic);
@@ -254,10 +248,8 @@ internal unsafe partial class GhostRenderPipeline
             counterBuffer = counterBuffer,
             streamingRequestsBuffer = streamingRequests,
             streamingRequestsBitmaskBuffer = streamingRequestsBitmask,
-            hzbTexture = hzbTexture,
-            hzbMipCount = hzbMipCount,
+            hzbContext = hzbContext,
             renderSize = screenSize,
-            hzbBaseSize = hzbBaseSize,
             instanceCount = instanceCount,
             maxVisibleMeshlets = _settings.MaxVisibleMeshletsOnScreen,
             maxStreamingRequests = _assetManager.MeshletStreamingManager.MaxStreamingRequestsPerFrame,
@@ -279,11 +271,11 @@ internal unsafe partial class GhostRenderPipeline
             var counterUav = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.UnorderedAccess);
             var streamingRequestsUav = computeCtx.GetActualBindlessIndex(passData.streamingRequestsBuffer, BindlessAccess.UnorderedAccess);
             var streamingRequestsBitmaskUav = computeCtx.GetActualBindlessIndex(passData.streamingRequestsBitmaskBuffer, BindlessAccess.UnorderedAccess);
-            var hzbTextureIndex = computeCtx.GetActualBindlessIndex(passData.hzbTexture, BindlessAccess.ShaderResource);
+            var hzbTextureIndex = computeCtx.GetActualBindlessIndex(passData.hzbContext.texture, BindlessAccess.ShaderResource);
 
             var props = new InternalMeshletCullGraphShaderProperties
             {
-                hzbMipCount = passData.hzbMipCount,
+                hzbMipCount = passData.hzbContext.mipCount,
                 renderWidth = passData.renderSize.x,
                 renderHeight = passData.renderSize.y,
                 cullPassIndex = 0,
@@ -296,8 +288,8 @@ internal unsafe partial class GhostRenderPipeline
                 cullingThreshold = passData.cullingThreshold,
                 instanceCount = passData.instanceCount,
                 hzbTexture = hzbTextureIndex,
-                hzbBaseWidth = passData.hzbBaseSize.x,
-                hzbBaseHeight = passData.hzbBaseSize.y,
+                hzbBaseWidth = passData.hzbContext.size.x,
+                hzbBaseHeight = passData.hzbContext.size.y,
                 cullPassSemantic = passData.cullPassSemantic,
                 streamingRequestsUav = streamingRequestsUav,
                 maxStreamingRequests = passData.maxStreamingRequests,
@@ -520,17 +512,17 @@ internal unsafe partial class GhostRenderPipeline
         });
     }
 
-    private void AddBuildHZBPasses(RenderGraph rg, Identifier<RGTexture> visBuffer, Identifier<RGTexture> hzbTexture, uint hzbMipCount, uint2 hzbSize, uint2 renderSize)
+    private void AddBuildHZBPasses(RenderGraph rg, Identifier<RGTexture> visBuffer, HzbContext hzbContext, uint2 renderSize)
     {
-        if (hzbMipCount == 0)
+        if (hzbContext.mipCount == 0)
         {
             return;
         }
 
-        Span<uint2> mipSizes = stackalloc uint2[(int)hzbMipCount];
-        mipSizes[0] = hzbSize;
+        Span<uint2> mipSizes = stackalloc uint2[(int)hzbContext.mipCount];
+        mipSizes[0] = hzbContext.size;
 
-        for (var i = 1; i < (int)hzbMipCount; ++i)
+        for (var i = 1; i < (int)hzbContext.mipCount; ++i)
         {
             var prev = mipSizes[i - 1];
             mipSizes[i] = new uint2(Math.Max(1u, prev.x / 2), Math.Max(1u, prev.y / 2));
@@ -539,9 +531,9 @@ internal unsafe partial class GhostRenderPipeline
         var startMip = 0u;
         var batchIndex = 0u;
 
-        while (startMip < hzbMipCount)
+        while (startMip < hzbContext.mipCount)
         {
-            var mipsInThisBatch = Math.Min(hzbMipCount - startMip, 4u);
+            var mipsInThisBatch = Math.Min(hzbContext.mipCount - startMip, 4u);
             var isFirstBatch = (startMip == 0);
 
             var srcLimit = isFirstBatch
@@ -559,17 +551,17 @@ internal unsafe partial class GhostRenderPipeline
                 if (isFirstBatch)
                 {
                     builder.UseTexture(visBuffer, AccessFlags.Read);
-                    builder.UseTexture(hzbTexture, AccessFlags.Write);
+                    builder.UseTexture(hzbContext.texture, AccessFlags.Write);
                 }
                 else
                 {
-                    builder.UseTexture(hzbTexture, AccessFlags.ReadWrite);
+                    builder.UseTexture(hzbContext.texture, AccessFlags.ReadWrite);
                 }
 
                 builder.SetPassData(new BuildHZBMipPassData
                 {
                     srcBuffer = visBuffer,
-                    dstTex = hzbTexture,
+                    dstTex = hzbContext.texture,
                     shader = _meshPipelineResource.buildHZBShader,
                     startMip = startMip,
                     minDstCount = mipsInThisBatch,
@@ -593,20 +585,16 @@ internal unsafe partial class GhostRenderPipeline
 
     private static void ExecuteHZBDownsamplePass(scoped in BuildHZBMipPassData passData, IComputeRenderContext computeCtx)
     {
-        var dstActual = computeCtx.GetActualTexture(passData.dstTex);
-        var dstRes = dstActual.AsResource();
-
         uint srcBuffer = 0;
         uint srcUavMip = 0;
 
         if (passData.isFirstBatch != 0)
         {
-            var srcActual = computeCtx.GetActualTexture(passData.srcBuffer);
-            srcBuffer = computeCtx.ResourceDatabase.GetBindlessIndex(srcActual.AsResource(), BindlessAccess.ShaderResource);
+            srcBuffer = computeCtx.GetActualBindlessIndex(passData.srcBuffer, BindlessAccess.ShaderResource);
         }
         else
         {
-            srcUavMip = computeCtx.ResourceDatabase.GetBindlessIndex(dstRes, BindlessAccess.UnorderedAccess, passData.startMip - 1);
+            srcUavMip = computeCtx.GetActualBindlessIndex(passData.dstTex, BindlessAccess.UnorderedAccess, passData.startMip - 1);
         }
 
         Span<uint> requestedMips = stackalloc uint[4];
@@ -642,8 +630,8 @@ internal unsafe partial class GhostRenderPipeline
         computeCtx.DispatchCompute(threadGroupsX, threadGroupsY, 1);
     }
 
-    private Identifier<RGBuffer> AddMeshletCullPass2(RenderGraph rg, Identifier<RGBuffer> occludedMeshlets, Identifier<RGBuffer> counter, Identifier<RGBuffer> indirectArgument, Identifier<RGTexture> hzbTexture,
-        uint hzbMipCount, uint2 renderSize, uint2 hzbBaseSize)
+    private Identifier<RGBuffer> AddMeshletCullPass2(RenderGraph rg, Identifier<RGBuffer> occludedMeshlets, Identifier<RGBuffer> counter, Identifier<RGBuffer> indirectArgument, HzbContext hzbContext,
+        uint2 renderSize)
     {
         using var builder = rg.AddComputeRenderPass<MeshletCullPass2Data>("MeshletCull_Pass2");
 
@@ -661,7 +649,7 @@ internal unsafe partial class GhostRenderPipeline
         builder.UseBuffer(occludedMeshlets, AccessFlags.Read);
         builder.UseBuffer(counter, AccessFlags.ReadWrite);
         builder.UseBuffer(indirectArgument, AccessFlags.Read);
-        builder.UseTexture(hzbTexture, AccessFlags.Read);
+        builder.UseTexture(hzbContext.texture, AccessFlags.Read);
 
         var maxVariants = GetMaxCullVariants();
 
@@ -671,11 +659,9 @@ internal unsafe partial class GhostRenderPipeline
             occludedMeshlets = occludedMeshlets,
             counterBuffer = counter,
             indirectArgsBuffer = indirectArgument,
-            hzbTexture = hzbTexture,
+            hzbContext = hzbContext,
             shader = _meshPipelineResource.occludedMeshletCullShader,
-            hzbMipCount = hzbMipCount,
             renderSize = renderSize,
-            hzbBaseSize = hzbBaseSize,
             maxVisibleMeshlets = _settings.MaxVisibleMeshletsOnScreen,
             cullIndirectOffset = CullCommon.GetPass2CullIndirectOffset(maxVariants),
             commandSignature = _dispatchCommandSignature
@@ -687,11 +673,11 @@ internal unsafe partial class GhostRenderPipeline
             var visibleUav = computeCtx.GetActualBindlessIndex(passData.visibleMeshletsPass2, BindlessAccess.UnorderedAccess);
             var occludedSrv = computeCtx.GetActualBindlessIndex(passData.occludedMeshlets, BindlessAccess.ShaderResource);
             var counterUav = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.UnorderedAccess);
-            var hzbTextureIndex = computeCtx.GetActualBindlessIndex(passData.hzbTexture, BindlessAccess.ShaderResource);
+            var hzbTextureIndex = computeCtx.GetActualBindlessIndex(passData.hzbContext.texture, BindlessAccess.ShaderResource);
 
             var props = new InternalOccludedMeshletCullShaderProperties
             {
-                hzbMipCount = passData.hzbMipCount,
+                hzbMipCount = passData.hzbContext.mipCount,
                 renderWidth = passData.renderSize.x,
                 renderHeight = passData.renderSize.y,
                 visibleMeshletsUav = visibleUav,
@@ -699,8 +685,8 @@ internal unsafe partial class GhostRenderPipeline
                 counterBufferUav = counterUav,
                 maxVisibleMeshlets = passData.maxVisibleMeshlets,
                 hzbTexture = hzbTextureIndex,
-                hzbBaseWidth = passData.hzbBaseSize.x,
-                hzbBaseHeight = passData.hzbBaseSize.y,
+                hzbBaseWidth = passData.hzbContext.size.x,
+                hzbBaseHeight = passData.hzbContext.size.y,
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);
@@ -713,7 +699,8 @@ internal unsafe partial class GhostRenderPipeline
         return unbinnedMeshlets2;
     }
 
-    private TransparentVisibilityData AddTransparentCullingPasses(RenderGraph rg, HzbViewResource hzbHistory, uint2 renderSize, uint instanceCount, Identifier<RGTexture> hzbTexture)
+    private TransparentVisibilityData AddTransparentCullingPasses(RenderGraph rg, HzbContext hzbContext, uint2 renderSize, uint instanceCount,
+        Identifier<RGBuffer> streamingRequests, Identifier<RGBuffer> streamingRequestsBitmask)
     {
         if (instanceCount == 0 || _assetManager.ShaderVariants.GetVariants(PassSemantic.TransparentForward).Length == 0)
         {
@@ -722,7 +709,7 @@ internal unsafe partial class GhostRenderPipeline
             return emptyData;
         }
 
-        AddMeshletCullPassInternal(rg, hzbTexture, hzbHistory.HzbMipCount, renderSize, hzbHistory.HzbSize, instanceCount,
+        AddMeshletCullPassInternal(rg, hzbContext, renderSize, instanceCount, streamingRequests, streamingRequestsBitmask,
             PassSemantic.TransparentForward, "TransparentMeshletCull", out var unbinnedTransparent, out _, out var counterBuffer);
 
         AddPrepareIndirectArgsPass(rg, counterBuffer, 0, out var indirectArgs, out var binOffsets, out var binScatterCounters, isTransparent: true);

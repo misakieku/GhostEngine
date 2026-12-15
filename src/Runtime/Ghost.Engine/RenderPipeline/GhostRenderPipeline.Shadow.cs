@@ -981,7 +981,7 @@ internal unsafe partial class GhostRenderPipeline
                     return;
                 }
 
-                var shadowAtlasUav = computeCtx.ResourceDatabase.GetBindlessIndex(computeCtx.GetActualTexture(passData.shadowAtlas).AsResource(), BindlessAccess.UnorderedAccess);
+                var shadowAtlasUav = computeCtx.GetActualBindlessIndex(passData.shadowAtlas, BindlessAccess.UnorderedAccess);
                 var props = new InternalClearShadowAtlasRectsShaderProperties
                 {
                     shadowAtlasIndex = shadowAtlasUav,
@@ -1194,8 +1194,8 @@ internal unsafe partial class GhostRenderPipeline
 
     private static void ExecuteEvsmBlurPass(ref readonly EvsmBlurPassData passData, IComputeRenderContext computeCtx)
     {
-        var depthSrv = passData.depthAtlas.IsValid ? computeCtx.GetActualBindlessIndex(passData.depthAtlas, BindlessAccess.ShaderResource) : RHIUtility.INVALID_BINDLESS_INDEX;
-        var srcSrv = passData.srcMoments.IsValid ? computeCtx.GetActualBindlessIndex(passData.srcMoments, BindlessAccess.ShaderResource) : RHIUtility.INVALID_BINDLESS_INDEX;
+        var depthSrv = computeCtx.GetActualBindlessIndex(passData.depthAtlas, BindlessAccess.ShaderResource);
+        var srcSrv = computeCtx.GetActualBindlessIndex(passData.srcMoments, BindlessAccess.ShaderResource);
         var dstUav = computeCtx.GetActualBindlessIndex(passData.dstMoments, BindlessAccess.UnorderedAccess);
 
         computeCtx.SetActiveCompute(passData.shader, passData.kernelIndex);
@@ -1383,14 +1383,11 @@ internal unsafe partial class GhostRenderPipeline
 
             clearBuilder.SetRenderFunc<ClearShadowOccludersPassData>(static (ref readonly passData, computeCtx) =>
             {
-                var occluderActual = computeCtx.GetActualTexture(passData.occluderMap);
-                var occluderRes = occluderActual.AsResource();
-
                 Span<uint> uavs = stackalloc uint[4];
                 for (var c = 0u; c < 4u; c++)
                 {
                     uavs[(int)c] = c < passData.cascadeCount
-                        ? computeCtx.ResourceDatabase.GetBindlessIndex(occluderRes, BindlessAccess.UnorderedAccess, c * 7u)
+                        ? computeCtx.GetActualBindlessIndex(passData.occluderMap, BindlessAccess.UnorderedAccess, c * 7u)
                         : RHIUtility.INVALID_BINDLESS_INDEX;
                 }
 
@@ -1426,14 +1423,12 @@ internal unsafe partial class GhostRenderPipeline
             builder.SetRenderFunc<GenerateShadowOccludersPassData>(static (ref readonly passData, computeCtx) =>
             {
                 var depthSrv = computeCtx.GetActualBindlessIndex(passData.depthTexture, BindlessAccess.ShaderResource);
-                var occluderActual = computeCtx.GetActualTexture(passData.occluderMap);
-                var occluderRes = occluderActual.AsResource();
 
                 Span<uint> uavs = stackalloc uint[4];
                 for (var c = 0u; c < 4u; c++)
                 {
                     uavs[(int)c] = c < passData.cascadeCount
-                        ? computeCtx.ResourceDatabase.GetBindlessIndex(occluderRes, BindlessAccess.UnorderedAccess, c * 7u)
+                        ? computeCtx.GetActualBindlessIndex(passData.occluderMap, BindlessAccess.UnorderedAccess, c * 7u)
                         : RHIUtility.INVALID_BINDLESS_INDEX;
                 }
 
@@ -1521,14 +1516,11 @@ internal unsafe partial class GhostRenderPipeline
 
         builder.SetRenderFunc<GenerateTransparentShadowOccludersPassData>(static (ref readonly passData, computeCtx) =>
         {
-            var occluderActual = computeCtx.GetActualTexture(passData.occluderMap);
-            var occluderRes = occluderActual.AsResource();
-
             Span<uint> uavs = stackalloc uint[4];
             for (var c = 0u; c < 4u; c++)
             {
                 uavs[(int)c] = c < passData.cascadeCount
-                    ? computeCtx.ResourceDatabase.GetBindlessIndex(occluderRes, BindlessAccess.UnorderedAccess, c * 7u)
+                    ? computeCtx.GetActualBindlessIndex(passData.occluderMap, BindlessAccess.UnorderedAccess, c * 7u)
                     : RHIUtility.INVALID_BINDLESS_INDEX;
             }
 
@@ -1568,9 +1560,7 @@ internal unsafe partial class GhostRenderPipeline
 
         builder.SetRenderFunc<BuildShadowOccluderHZBPassData>(static (ref readonly passData, computeCtx) =>
         {
-            var occluderActual = computeCtx.GetActualTexture(passData.occluderMap);
-            var occluderRes = occluderActual.AsResource();
-            var baseOccluderUav = computeCtx.ResourceDatabase.GetBindlessIndex(occluderRes, BindlessAccess.UnorderedAccess, 0);
+            var baseOccluderUav = computeCtx.GetActualBindlessIndex(passData.occluderMap, BindlessAccess.UnorderedAccess, 0);
 
             var props = new InternalBuildShadowOccluderHZBShaderProperties
             {
@@ -1603,8 +1593,8 @@ internal unsafe partial class GhostRenderPipeline
         AddGenerateShadowOccludersPass(rg, depthTexture, occluderMap, directionalShadowViewsBufferSrv, renderSize, cascadeCount, cascadeSplits);
         if (_lightingPipelineResource.generateTransparentShadowOccludersShader.IsValid && _oitPipelineResource.prepareOccupancyArgsShader.IsValid)
         {
-            ref readonly var transVis = ref rg.Blackboard.TryGet<TransparentVisibilityData>(out var hasTransVis);
-            if (hasTransVis && transVis.isValid)
+            ref readonly var transVis = ref rg.Blackboard.Get<TransparentVisibilityData>();
+            if (transVis.isValid)
             {
                 AddGenerateTransparentShadowOccludersPass(rg, in transVis, occluderMap, directionalShadowViewsBufferSrv, cascadeCount, cascadeSplits);
             }
@@ -1701,10 +1691,7 @@ internal unsafe partial class GhostRenderPipeline
                 builder.UseBuffer(transUnbinnedMeshlets, AccessFlags.Write);
                 builder.UseBuffer(transCounterBuffer, AccessFlags.Write);
             }
-            if (occluderMap.IsValid)
-            {
-                builder.UseTexture(occluderMap, AccessFlags.Read);
-            }
+            builder.UseTexture(occluderMap, AccessFlags.Read);
 
             builder.SetPassData(new DirectionalShadowCullPassData
             {
@@ -1730,15 +1717,9 @@ internal unsafe partial class GhostRenderPipeline
             {
                 var visibleUav = computeCtx.GetActualBindlessIndex(passData.visibleMeshlets, BindlessAccess.UnorderedAccess);
                 var counterUav = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.UnorderedAccess);
-                var transVisibleUav = passData.transparentVisibleMeshlets.IsValid
-                    ? computeCtx.GetActualBindlessIndex(passData.transparentVisibleMeshlets, BindlessAccess.UnorderedAccess)
-                    : RHIUtility.INVALID_BINDLESS_INDEX;
-                var transCounterUav = passData.transparentCounterBuffer.IsValid
-                    ? computeCtx.GetActualBindlessIndex(passData.transparentCounterBuffer, BindlessAccess.UnorderedAccess)
-                    : RHIUtility.INVALID_BINDLESS_INDEX;
-                var occluderHzbSrv = passData.occluderMap.IsValid
-                    ? computeCtx.GetActualBindlessIndex(passData.occluderMap, BindlessAccess.ShaderResource)
-                    : RHIUtility.INVALID_BINDLESS_INDEX;
+                var transVisibleUav = computeCtx.GetActualBindlessIndex(passData.transparentVisibleMeshlets, BindlessAccess.UnorderedAccess);
+                var transCounterUav = computeCtx.GetActualBindlessIndex(passData.transparentCounterBuffer, BindlessAccess.UnorderedAccess);
+                var occluderHzbSrv = computeCtx.GetActualBindlessIndex(passData.occluderMap, BindlessAccess.ShaderResource);
 
                 var props = new InternalShadowCullGraphShaderProperties
                 {
@@ -1899,7 +1880,7 @@ internal unsafe partial class GhostRenderPipeline
 
             builder.SetRenderFunc<ClearShadowAtlasPassData>(static (ref readonly passData, computeCtx) =>
             {
-                var shadowAtlasUav = computeCtx.ResourceDatabase.GetBindlessIndex(computeCtx.GetActualTexture(passData.shadowAtlas).AsResource(), BindlessAccess.UnorderedAccess);
+                var shadowAtlasUav = computeCtx.GetActualBindlessIndex(passData.shadowAtlas, BindlessAccess.UnorderedAccess);
                 var props = new InternalClearShadowAtlasShaderProperties
                 {
                     shadowAtlasIndex = shadowAtlasUav,

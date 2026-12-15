@@ -85,11 +85,7 @@ internal unsafe partial class GhostRenderPipeline
             return;
         }
 
-        ref readonly var visData = ref rg.Blackboard.TryGet<GeometryVisibilityData>(out var hasVisData);
-        if (!hasVisData)
-        {
-            return;
-        }
+        ref readonly var visData = ref rg.Blackboard.Get<GeometryVisibilityData>();
 
         var selectedIdsSrv = UploadGizmoBuffer(in ctx, selectedIds, "SelectionOutlineIds", out var selectedIdCount);
         if (selectedIdCount == 0u || selectedIdsSrv == RHIUtility.INVALID_BINDLESS_INDEX)
@@ -100,8 +96,8 @@ internal unsafe partial class GhostRenderPipeline
         var transparentIdTex = Identifier<RGTexture>.Invalid;
         if (ghostPayload.HasTransparentSelection && _oitPipelineResource.copySceneDepthShader.IsValid && _assetManager.ShaderVariants.GetVariants(PassSemantic.TransparentPicking).Length > 0)
         {
-            ref readonly var transVis = ref rg.Blackboard.TryGet<TransparentVisibilityData>(out var hasTransVis);
-            if (hasTransVis && transVis.isValid)
+            ref readonly var transVis = ref rg.Blackboard.Get<TransparentVisibilityData>();
+            if (transVis.isValid)
             {
                 var idDesc = RGTextureDesc.Absolute(renderSize.x, renderSize.y, TextureFormat.R32_UInt, clearAtFirstUse: true, discardAtLastUse: true, usage: TextureUsage.RenderTarget | TextureUsage.ShaderResource);
                 transparentIdTex = rg.CreateTexture(in idDesc, "SelectionTransparentIdTex");
@@ -119,10 +115,7 @@ internal unsafe partial class GhostRenderPipeline
         builder.UseTexture(visData.visBuffer, AccessFlags.Read);
         builder.UseBuffer(visData.visibleMeshlets0, AccessFlags.Read);
         builder.UseBuffer(visData.visibleMeshlets1, AccessFlags.Read);
-        if (transparentIdTex.IsValid)
-        {
-            builder.UseTexture(transparentIdTex, AccessFlags.Read);
-        }
+        builder.UseTexture(transparentIdTex, AccessFlags.Read);
 
         builder.SetPassData(new SelectionOutlinePassData
         {
@@ -146,7 +139,7 @@ internal unsafe partial class GhostRenderPipeline
             var visSrv = rasterCtx.GetActualBindlessIndex(passData.visBuffer, BindlessAccess.ShaderResource);
             var vis0Srv = rasterCtx.GetActualBindlessIndex(passData.visibleMeshlets0, BindlessAccess.ShaderResource);
             var vis1Srv = rasterCtx.GetActualBindlessIndex(passData.visibleMeshlets1, BindlessAccess.ShaderResource);
-            var transSrv = passData.transparentIdTex.IsValid ? rasterCtx.GetActualBindlessIndex(passData.transparentIdTex, BindlessAccess.ShaderResource) : RHIUtility.INVALID_BINDLESS_INDEX;
+            var transSrv = rasterCtx.GetActualBindlessIndex(passData.transparentIdTex, BindlessAccess.ShaderResource);
 
             var props = new EditorSelectionOutlineShaderProperties
             {

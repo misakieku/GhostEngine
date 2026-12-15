@@ -27,9 +27,7 @@ internal partial class GhostRenderPipeline
         public Identifier<RGTexture> directionalTransmittanceAtlas;
         public Identifier<RGTexture> directionalTransmittanceDepthAtlas;
         public uint directionalShadowViewsBufferSrv;
-        public Identifier<RGTexture> hzbTexture;
-        public uint hzbMipCount;
-        public uint2 hzbSize;
+        public HzbContext hzbContext;
         public uint viewId;
         public uint frameIndex;
         public uint historyValid;
@@ -116,7 +114,7 @@ internal partial class GhostRenderPipeline
     }
 
     private void AddVolumetricFogPasses(RenderGraph renderGraph, GPUViewContext viewContext, in RenderRequest request, GhostRenderPayload payload, Identifier<RGBuffer> persistentViewStateBuffer,
-        Identifier<RGTexture> hzbTexture, uint hzbMipCount, uint2 hzbSize, uint frameIndex, uint2 renderSize)
+        HzbContext hzbContext, uint frameIndex, uint2 renderSize)
     {
         if (renderSize.x == 0u || renderSize.y == 0u)
         {
@@ -169,15 +167,15 @@ internal partial class GhostRenderPipeline
             dimension: TextureDimension.Texture3D, mipLevels: 1, slice: (ushort)volumeDepth, usage: TextureUsage.UnorderedAccess | TextureUsage.ShaderResource);
         var integratedVolume = renderGraph.CreateTexture(in integratedDesc, "VolumetricFogIntegrated");
 
-        ref readonly var clusterLightData = ref renderGraph.Blackboard.TryGet<ClusterLightData>(out var hasClusterLight);
+        ref readonly var clusterLightData = ref renderGraph.Blackboard.Get<ClusterLightData>();
         ref readonly var shadowMap = ref renderGraph.Blackboard.TryGet<ShadowMapPassData>(out var hasShadowMap);
 
         var stbnTexture = _lightingPipelineResource.stbnTexture.IsValid
             ? renderGraph.ImportTexture(_lightingPipelineResource.stbnTexture, ResourceBarrierData.ShaderResource, ResourceBarrierData.ShaderResource)
             : Identifier<RGTexture>.Invalid;
 
-        var clusterLightGrid = hasClusterLight ? clusterLightData.clusterLightGrid : Identifier<RGBuffer>.Invalid;
-        var clusterLightIndexList = hasClusterLight ? clusterLightData.clusterLightIndexList : Identifier<RGBuffer>.Invalid;
+        var clusterLightGrid = clusterLightData.clusterLightGrid;
+        var clusterLightIndexList = clusterLightData.clusterLightIndexList;
         var shadowAtlas = hasShadowMap ? shadowMap.shadowAtlas : Identifier<RGTexture>.Invalid;
         var evsmShadowAtlas = hasShadowMap ? shadowMap.evsmShadowAtlas : Identifier<RGTexture>.Invalid;
         var directionalShadowAtlas = hasShadowMap ? shadowMap.directionalShadowAtlas : Identifier<RGTexture>.Invalid;
@@ -187,60 +185,17 @@ internal partial class GhostRenderPipeline
         using (var builder = renderGraph.AddComputeRenderPass<VolumetricFogLightInjectionPassData>("VolumetricFogLightInjection"))
         {
             builder.UseTexture(writeHistory, AccessFlags.Write);
-            if (readHistory.IsValid)
-            {
-                builder.UseTexture(readHistory, AccessFlags.Read);
-            }
-
-            if (persistentViewStateBuffer.IsValid)
-            {
-                builder.UseBuffer(persistentViewStateBuffer, AccessFlags.Read);
-            }
-
-            if (stbnTexture.IsValid)
-            {
-                builder.UseTexture(stbnTexture, AccessFlags.Read);
-            }
-
-            if (clusterLightGrid.IsValid)
-            {
-                builder.UseBuffer(clusterLightGrid, AccessFlags.Read);
-            }
-
-            if (clusterLightIndexList.IsValid)
-            {
-                builder.UseBuffer(clusterLightIndexList, AccessFlags.Read);
-            }
-
-            if (shadowAtlas.IsValid)
-            {
-                builder.UseTexture(shadowAtlas, AccessFlags.Read);
-            }
-
-            if (evsmShadowAtlas.IsValid)
-            {
-                builder.UseTexture(evsmShadowAtlas, AccessFlags.Read);
-            }
-
-            if (directionalShadowAtlas.IsValid)
-            {
-                builder.UseTexture(directionalShadowAtlas, AccessFlags.Read);
-            }
-
-            if (directionalTransmittanceAtlas.IsValid)
-            {
-                builder.UseTexture(directionalTransmittanceAtlas, AccessFlags.Read);
-            }
-
-            if (directionalTransmittanceDepthAtlas.IsValid)
-            {
-                builder.UseTexture(directionalTransmittanceDepthAtlas, AccessFlags.Read);
-            }
-
-            if (hzbTexture.IsValid)
-            {
-                builder.UseTexture(hzbTexture, AccessFlags.Read);
-            }
+            builder.UseTexture(readHistory, AccessFlags.Read);
+            builder.UseBuffer(persistentViewStateBuffer, AccessFlags.Read);
+            builder.UseTexture(stbnTexture, AccessFlags.Read);
+            builder.UseBuffer(clusterLightGrid, AccessFlags.Read);
+            builder.UseBuffer(clusterLightIndexList, AccessFlags.Read);
+            builder.UseTexture(shadowAtlas, AccessFlags.Read);
+            builder.UseTexture(evsmShadowAtlas, AccessFlags.Read);
+            builder.UseTexture(directionalShadowAtlas, AccessFlags.Read);
+            builder.UseTexture(directionalTransmittanceAtlas, AccessFlags.Read);
+            builder.UseTexture(directionalTransmittanceDepthAtlas, AccessFlags.Read);
+            builder.UseTexture(hzbContext.texture, AccessFlags.Read);
 
             builder.SetPassData(new VolumetricFogLightInjectionPassData
             {
@@ -259,17 +214,15 @@ internal partial class GhostRenderPipeline
                 directionalTransmittanceAtlas = directionalTransmittanceAtlas,
                 directionalTransmittanceDepthAtlas = directionalTransmittanceDepthAtlas,
                 directionalShadowViewsBufferSrv = hasShadowMap ? shadowMap.directionalShadowViewsBufferSrv : RHIUtility.INVALID_BINDLESS_INDEX,
-                hzbTexture = hzbTexture,
-                hzbMipCount = hzbMipCount,
-                hzbSize = hzbSize,
+                hzbContext = hzbContext,
                 viewId = request.viewId,
                 frameIndex = frameIndex,
                 historyValid = historyValid ? 1u : 0u,
                 tileSize = tileSize,
                 volumeSize = volumeSize,
                 renderSize = renderSize,
-                clusterTilesX = hasClusterLight ? clusterLightData.tilesX : 0u,
-                clusterSliceCount = hasClusterLight ? clusterLightData.sliceCount : 0u,
+                clusterTilesX = clusterLightData.tilesX,
+                clusterSliceCount = clusterLightData.sliceCount,
                 cascadeCount = hasShadowMap ? shadowMap.cascadeCount : 0u,
                 coloredShadowCascadeCount = hasShadowMap ? shadowMap.coloredShadowCascadeCount : 0u,
                 coloredShadowAtlasTexelSize = hasShadowMap ? shadowMap.coloredShadowAtlasTexelSize : 0.0f,
@@ -291,39 +244,17 @@ internal partial class GhostRenderPipeline
 
             builder.SetRenderFunc<VolumetricFogLightInjectionPassData>(static (ref readonly passData, computeCtx) =>
             {
-                var historySrv = passData.historyVolume.IsValid
-                    ? computeCtx.GetActualBindlessIndex(passData.historyVolume, BindlessAccess.ShaderResource)
-                    : RHIUtility.INVALID_BINDLESS_INDEX;
-                var viewStateSrv = passData.persistentViewStateBuffer.IsValid
-                    ? computeCtx.GetActualBindlessIndex(passData.persistentViewStateBuffer, BindlessAccess.ShaderResource)
-                    : RHIUtility.INVALID_BINDLESS_INDEX;
-                var stbnSrv = passData.stbnTexture.IsValid
-                    ? computeCtx.GetActualBindlessIndex(passData.stbnTexture, BindlessAccess.ShaderResource)
-                    : RHIUtility.INVALID_BINDLESS_INDEX;
-                var clusterGridSrv = passData.clusterLightGrid.IsValid
-                    ? computeCtx.GetActualBindlessIndex(passData.clusterLightGrid, BindlessAccess.ShaderResource)
-                    : RHIUtility.INVALID_BINDLESS_INDEX;
-                var clusterIndicesSrv = passData.clusterLightIndexList.IsValid
-                    ? computeCtx.GetActualBindlessIndex(passData.clusterLightIndexList, BindlessAccess.ShaderResource)
-                    : RHIUtility.INVALID_BINDLESS_INDEX;
-                var shadowAtlasSrv = passData.shadowAtlas.IsValid
-                    ? computeCtx.GetActualBindlessIndex(passData.shadowAtlas, BindlessAccess.ShaderResource)
-                    : RHIUtility.INVALID_BINDLESS_INDEX;
-                var evsmShadowAtlasSrv = passData.evsmShadowAtlas.IsValid
-                    ? computeCtx.GetActualBindlessIndex(passData.evsmShadowAtlas, BindlessAccess.ShaderResource)
-                    : RHIUtility.INVALID_BINDLESS_INDEX;
-                var dirShadowAtlasSrv = passData.directionalShadowAtlas.IsValid
-                    ? computeCtx.GetActualBindlessIndex(passData.directionalShadowAtlas, BindlessAccess.ShaderResource)
-                    : RHIUtility.INVALID_BINDLESS_INDEX;
-                var dirTransAtlasSrv = passData.directionalTransmittanceAtlas.IsValid
-                    ? computeCtx.GetActualBindlessIndex(passData.directionalTransmittanceAtlas, BindlessAccess.ShaderResource)
-                    : RHIUtility.INVALID_BINDLESS_INDEX;
-                var dirTransDepthAtlasSrv = passData.directionalTransmittanceDepthAtlas.IsValid
-                    ? computeCtx.GetActualBindlessIndex(passData.directionalTransmittanceDepthAtlas, BindlessAccess.ShaderResource)
-                    : RHIUtility.INVALID_BINDLESS_INDEX;
-                var hzbSrv = passData.hzbTexture.IsValid
-                    ? computeCtx.GetActualBindlessIndex(passData.hzbTexture, BindlessAccess.ShaderResource)
-                    : RHIUtility.INVALID_BINDLESS_INDEX;
+                var historySrv = computeCtx.GetActualBindlessIndex(passData.historyVolume, BindlessAccess.ShaderResource);
+                var viewStateSrv = computeCtx.GetActualBindlessIndex(passData.persistentViewStateBuffer, BindlessAccess.ShaderResource);
+                var stbnSrv = computeCtx.GetActualBindlessIndex(passData.stbnTexture, BindlessAccess.ShaderResource);
+                var clusterGridSrv = computeCtx.GetActualBindlessIndex(passData.clusterLightGrid, BindlessAccess.ShaderResource);
+                var clusterIndicesSrv = computeCtx.GetActualBindlessIndex(passData.clusterLightIndexList, BindlessAccess.ShaderResource);
+                var shadowAtlasSrv = computeCtx.GetActualBindlessIndex(passData.shadowAtlas, BindlessAccess.ShaderResource);
+                var evsmShadowAtlasSrv = computeCtx.GetActualBindlessIndex(passData.evsmShadowAtlas, BindlessAccess.ShaderResource);
+                var dirShadowAtlasSrv = computeCtx.GetActualBindlessIndex(passData.directionalShadowAtlas, BindlessAccess.ShaderResource);
+                var dirTransAtlasSrv = computeCtx.GetActualBindlessIndex(passData.directionalTransmittanceAtlas, BindlessAccess.ShaderResource);
+                var dirTransDepthAtlasSrv = computeCtx.GetActualBindlessIndex(passData.directionalTransmittanceDepthAtlas, BindlessAccess.ShaderResource);
+                var hzbSrv = computeCtx.GetActualBindlessIndex(passData.hzbContext.texture, BindlessAccess.ShaderResource);
 
                 var props = new LightingVolumetricFogLightInjectionShaderProperties
                 {
@@ -342,8 +273,8 @@ internal partial class GhostRenderPipeline
                     directionalTransmittanceDepthAtlasSrv = dirTransDepthAtlasSrv,
                     directionalShadowViewsBufferSrv = passData.directionalShadowViewsBufferSrv,
                     hzbTextureSrv = hzbSrv,
-                    hzbMipCount = passData.hzbMipCount,
-                    hzbBaseSize = passData.hzbSize,
+                    hzbMipCount = passData.hzbContext.mipCount,
+                    hzbBaseSize = passData.hzbContext.size,
                     viewId = passData.viewId,
                     frameIndex = passData.frameIndex,
                     historyValid = passData.historyValid,
@@ -384,10 +315,7 @@ internal partial class GhostRenderPipeline
         {
             builder.UseTexture(writeHistory, AccessFlags.Read);
             builder.UseTexture(integratedVolume, AccessFlags.Write);
-            if (persistentViewStateBuffer.IsValid)
-            {
-                builder.UseBuffer(persistentViewStateBuffer, AccessFlags.Read);
-            }
+            builder.UseBuffer(persistentViewStateBuffer, AccessFlags.Read);
 
             builder.SetPassData(new VolumetricFogIntegratePassData
             {
@@ -403,9 +331,7 @@ internal partial class GhostRenderPipeline
 
             builder.SetRenderFunc<VolumetricFogIntegratePassData>(static (ref readonly passData, computeCtx) =>
             {
-                var viewStateSrv = passData.persistentViewStateBuffer.IsValid
-                    ? computeCtx.GetActualBindlessIndex(passData.persistentViewStateBuffer, BindlessAccess.ShaderResource)
-                    : RHIUtility.INVALID_BINDLESS_INDEX;
+                var viewStateSrv = computeCtx.GetActualBindlessIndex(passData.persistentViewStateBuffer, BindlessAccess.ShaderResource);
 
                 var props = new LightingVolumetricFogIntegrateShaderProperties
                 {
@@ -500,15 +426,9 @@ internal partial class GhostRenderPipeline
         using var builder = renderGraph.AddComputeRenderPass<VolumetricFogCompositePassData>("VolumetricFogComposite");
         builder.UseTexture(depthTexture, AccessFlags.Read);
         builder.UseTexture(fogData.integratedVolume, AccessFlags.Read);
-        if (skyContext.hasSky && skyContext.skyboxTexture.IsValid)
-        {
-            builder.UseTexture(skyContext.skyboxTexture, AccessFlags.Read);
-        }
-        if (persistentViewStateBuffer.IsValid)
-        {
-            builder.UseBuffer(persistentViewStateBuffer, AccessFlags.Read);
-        }
+        builder.UseBuffer(persistentViewStateBuffer, AccessFlags.Read);
         builder.UseTexture(litColor, AccessFlags.ReadWrite);
+        builder.UseTexture(skyContext.skyboxTexture, AccessFlags.Read);
 
         builder.SetPassData(new VolumetricFogCompositePassData
         {
@@ -533,12 +453,8 @@ internal partial class GhostRenderPipeline
 
         builder.SetRenderFunc<VolumetricFogCompositePassData>(static (ref readonly passData, computeCtx) =>
         {
-            var skyboxSrv = passData.skyContext.hasSky && passData.skyContext.skyboxTexture.IsValid
-                ? computeCtx.GetActualBindlessIndex(passData.skyContext.skyboxTexture, BindlessAccess.ShaderResource)
-                : RHIUtility.INVALID_BINDLESS_INDEX;
-            var viewStateSrv = passData.persistentViewStateBuffer.IsValid
-                ? computeCtx.GetActualBindlessIndex(passData.persistentViewStateBuffer, BindlessAccess.ShaderResource)
-                : RHIUtility.INVALID_BINDLESS_INDEX;
+            var skyboxSrv = computeCtx.GetActualBindlessIndex(passData.skyContext.skyboxTexture, BindlessAccess.ShaderResource);
+            var viewStateSrv = computeCtx.GetActualBindlessIndex(passData.persistentViewStateBuffer, BindlessAccess.ShaderResource);
 
             var props = new LightingVolumetricFogCompositeShaderProperties
             {
@@ -547,7 +463,7 @@ internal partial class GhostRenderPipeline
                 litColorUav = computeCtx.GetActualBindlessIndex(passData.litColor, BindlessAccess.UnorderedAccess),
                 persistentViewStateBufferSrv = viewStateSrv,
                 skyboxTextureSrv = skyboxSrv,
-                skyboxMipCount = passData.skyContext.hasSky ? passData.skyContext.skyboxMipCount : 0u,
+                skyboxMipCount = passData.skyContext.skyboxMipCount,
                 viewId = passData.viewId,
                 renderWidth = passData.renderSize.x,
                 renderHeight = passData.renderSize.y,

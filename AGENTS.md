@@ -226,6 +226,15 @@ Use public fields only for data-container structs. Prefer private field + public
 - Avoid LINQ in hot paths; use `for` loops or `foreach` over `Span<T>`
 - Prefer unsafe collection types over managed collection types if T is unmanaged.
 
+### RenderGraph &amp; RenderPipeline Conventions
+
+- **Never wrap `builder.UseTexture(...)`, `builder.UseBuffer(...)`, `ctx.GetActualBindlessIndex(...)`, or `ResourceDatabase.GetBindlessIndex(...)` in `.IsValid` checks** — they already handle invalid handles (`UseTexture`/`UseBuffer` no-op and return `Identifier<T>.Invalid`; `GetActualBindlessIndex`/`GetBindlessIndex` return `RHIUtility.INVALID_BINDLESS_INDEX`). Note: `renderGraph.ImportTexture` / `ImportBuffer` log an error on invalid handles, so keep `.IsValid` guards before importing optional external handles.
+- **Never call `ctx.ResourceDatabase.GetBindlessIndex(ctx.GetActualTexture(...).AsResource(), ...)` or `ctx.ResourceDatabase.GetBindlessIndex(ctx.GetActualBuffer(...).AsResource(), ...)`** — always use `ctx.GetActualBindlessIndex(...)` (or `ctx.GetActualBindlessIndices(...)`) directly.
+- **`RenderGraph.Blackboard` usage**:
+  - Use `Blackboard.Get<T>()` for entries that are always registered (e.g. `ClusterLightData`, `GeometryVisibilityData`, `TransparentVisibilityData`) instead of `TryGet` + `hasXxx`.
+  - Keep `Blackboard.TryGet<T>(out var hasXxx)` guards when the entry may be absent (e.g. `ShadowMapPassData` in RT Stochastic mode, `RisPassData` in FPTL mode, `VolumetricFogPassData` when disabled), because `TryGet` returns `Unsafe.NullRef<T>()` when missing. When an entry is present, optional resource handles inside it are already `Identifier<T>.Invalid`, so pass them directly to `UseTexture`/`UseBuffer`/`GetActualBindlessIndex`.
+- **Pass `HzbContext`** in `GhostRenderPipeline` instead of separate `hzbTexture`, `hzbSize`, and `hzbMipCount` parameters or pass-data fields.
+
 ### Source Generators &amp; Attributes
 
 - `Ghost.Generator` targets `netstandard2.0` (Roslyn source generator). Included as analyzer in `Ghost.Engine` and `TestGame` projects.

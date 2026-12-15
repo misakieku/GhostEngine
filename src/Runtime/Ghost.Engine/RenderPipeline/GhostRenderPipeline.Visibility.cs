@@ -223,8 +223,8 @@ internal partial class GhostRenderPipeline
 
         builder.SetRenderFunc<ExportVisibilityDepthPassData>(static (ref readonly passData, computeCtx) =>
         {
-            var visBufferIndex = computeCtx.ResourceDatabase.GetBindlessIndex(computeCtx.GetActualTexture(passData.visBuffer).AsResource(), BindlessAccess.ShaderResource);
-            var depthUavIndex = computeCtx.ResourceDatabase.GetBindlessIndex(computeCtx.GetActualTexture(passData.depthTexture).AsResource(), BindlessAccess.UnorderedAccess);
+            var visBufferIndex = computeCtx.GetActualBindlessIndex(passData.visBuffer, BindlessAccess.ShaderResource);
+            var depthUavIndex = computeCtx.GetActualBindlessIndex(passData.depthTexture, BindlessAccess.UnorderedAccess);
 
             var props = new InternalExportVisibilityDepthShaderProperties
             {

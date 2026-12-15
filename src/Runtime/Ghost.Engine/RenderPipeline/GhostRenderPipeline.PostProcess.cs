@@ -808,9 +808,7 @@ internal partial class GhostRenderPipeline
 
             builder.SetRenderFunc<DofGatherPassData>(static (ref readonly passData, ctx) =>
             {
-                var stbnSrv = passData.stbnTexture.IsValid
-                    ? ctx.ResourceDatabase.GetBindlessIndex(passData.stbnTexture.AsResource(), BindlessAccess.ShaderResource)
-                    : RHIUtility.INVALID_BINDLESS_INDEX;
+                var stbnSrv = ctx.ResourceDatabase.GetBindlessIndex(passData.stbnTexture.AsResource(), BindlessAccess.ShaderResource);
 
                 ctx.SetActiveCompute(passData.shader, 0);
                 ctx.SetPassProperties(new PostProcessDepthOfFieldGatherShaderProperties
@@ -985,9 +983,7 @@ internal partial class GhostRenderPipeline
 
             builder.SetRenderFunc<MotionBlurGatherPassData>(static (ref readonly passData, ctx) =>
             {
-                var stbnSrv = passData.stbnTexture.IsValid
-                    ? ctx.ResourceDatabase.GetBindlessIndex(passData.stbnTexture.AsResource(), BindlessAccess.ShaderResource)
-                    : RHIUtility.INVALID_BINDLESS_INDEX;
+                var stbnSrv = ctx.ResourceDatabase.GetBindlessIndex(passData.stbnTexture.AsResource(), BindlessAccess.ShaderResource);
 
                 ctx.SetActiveCompute(passData.shader, 0);
                 ctx.SetPassProperties(new PostProcessMotionBlurGatherShaderProperties
@@ -1236,10 +1232,7 @@ internal partial class GhostRenderPipeline
             {
                 lensFlareResult = builder.CreateTexture(RGTextureDesc.Absolute(flareDstSize.x, flareDstSize.y, TextureFormat.R11G11B10_Float, usage: TextureUsage.ShaderResource | TextureUsage.UnorderedAccess), "LensFlareOutput");
                 builder.UseTexture(flareSrcMip, AccessFlags.Read);
-                if (streakTex.IsValid)
-                {
-                    builder.UseTexture(streakTex, AccessFlags.Read);
-                }
+                builder.UseTexture(streakTex, AccessFlags.Read);
                 builder.UseTexture(lensFlareResult, AccessFlags.WriteAll);
 
                 builder.SetPassData(new LensFlarePassData
@@ -1266,9 +1259,7 @@ internal partial class GhostRenderPipeline
 
                 builder.SetRenderFunc<LensFlarePassData>(static (ref readonly passData, ctx) =>
                 {
-                    var streakSrv = passData.streakSrc.IsValid
-                        ? ctx.GetActualBindlessIndex(passData.streakSrc, BindlessAccess.ShaderResource)
-                        : RHIUtility.INVALID_BINDLESS_INDEX;
+                    var streakSrv = ctx.GetActualBindlessIndex(passData.streakSrc, BindlessAccess.ShaderResource);
 
                     ctx.SetActiveCompute(passData.shader, 1);
                     ctx.SetPassProperties(new PostProcessLensFlareScreenSpaceShaderProperties
@@ -1369,9 +1360,7 @@ internal partial class GhostRenderPipeline
             builder.SetRenderFunc<ColorGradingLutPassData>(static (ref readonly passData, ctx) =>
             {
                 var p = passData.lutParams;
-                var userLutSrv = p.userLut.IsValid
-                    ? ctx.ResourceDatabase.GetBindlessIndex(p.userLut.AsResource(), BindlessAccess.ShaderResource)
-                    : RHIUtility.INVALID_BINDLESS_INDEX;
+                var userLutSrv = ctx.ResourceDatabase.GetBindlessIndex(p.userLut.AsResource(), BindlessAccess.ShaderResource);
 
                 ctx.SetActiveCompute(passData.shader, 0);
                 ctx.SetPassProperties(new PostProcessColorGradingLut3DShaderProperties
@@ -1471,18 +1460,9 @@ internal partial class GhostRenderPipeline
             intermediate = builder.CreateTexture(RGTextureDesc.Relative(1.0f, TextureFormat.R10G10B10A2_UNorm, usage: TextureUsage.ShaderResource | TextureUsage.UnorderedAccess));
 
             builder.UseTexture(currentColor, AccessFlags.Read);
-            if (bloomTex.IsValid)
-            {
-                builder.UseTexture(bloomTex, AccessFlags.Read);
-            }
-            if (lensFlareTex.IsValid)
-            {
-                builder.UseTexture(lensFlareTex, AccessFlags.Read);
-            }
-            if (lutTex.IsValid)
-            {
-                builder.UseTexture(lutTex, AccessFlags.Read);
-            }
+            builder.UseTexture(bloomTex, AccessFlags.Read);
+            builder.UseTexture(lensFlareTex, AccessFlags.Read);
+            builder.UseTexture(lutTex, AccessFlags.Read);
             builder.UseBuffer(persistentViewStateBuffer, AccessFlags.Read);
             builder.UseTexture(intermediate, AccessFlags.WriteAll);
 
@@ -1522,21 +1502,11 @@ internal partial class GhostRenderPipeline
 
             builder.SetRenderFunc<UberPostPassData>(static (ref readonly passData, ctx) =>
             {
-                var bloomSrv = passData.bloomSrc.IsValid
-                    ? ctx.GetActualBindlessIndex(passData.bloomSrc, BindlessAccess.ShaderResource)
-                    : RHIUtility.INVALID_BINDLESS_INDEX;
-                var dirtSrv = passData.bloomDirtTex.IsValid
-                    ? ctx.ResourceDatabase.GetBindlessIndex(passData.bloomDirtTex.AsResource(), BindlessAccess.ShaderResource)
-                    : RHIUtility.INVALID_BINDLESS_INDEX;
-                var flareSrv = passData.lensFlareSrc.IsValid
-                    ? ctx.GetActualBindlessIndex(passData.lensFlareSrc, BindlessAccess.ShaderResource)
-                    : RHIUtility.INVALID_BINDLESS_INDEX;
-                var lutSrv = passData.colorGradingLut.IsValid
-                    ? ctx.GetActualBindlessIndex(passData.colorGradingLut, BindlessAccess.ShaderResource)
-                    : RHIUtility.INVALID_BINDLESS_INDEX;
-                var stbnSrv = passData.stbnTexture.IsValid
-                    ? ctx.ResourceDatabase.GetBindlessIndex(passData.stbnTexture.AsResource(), BindlessAccess.ShaderResource)
-                    : RHIUtility.INVALID_BINDLESS_INDEX;
+                var bloomSrv = ctx.GetActualBindlessIndex(passData.bloomSrc, BindlessAccess.ShaderResource);
+                var dirtSrv = ctx.ResourceDatabase.GetBindlessIndex(passData.bloomDirtTex.AsResource(), BindlessAccess.ShaderResource);
+                var flareSrv = ctx.GetActualBindlessIndex(passData.lensFlareSrc, BindlessAccess.ShaderResource);
+                var lutSrv = ctx.GetActualBindlessIndex(passData.colorGradingLut, BindlessAccess.ShaderResource);
+                var stbnSrv = ctx.ResourceDatabase.GetBindlessIndex(passData.stbnTexture.AsResource(), BindlessAccess.ShaderResource);
 
                 ctx.SetActiveCompute(passData.shader, 0);
                 ctx.SetPassProperties(new PostProcessUberPostShaderProperties

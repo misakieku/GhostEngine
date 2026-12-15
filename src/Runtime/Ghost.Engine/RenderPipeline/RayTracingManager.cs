@@ -294,6 +294,8 @@ public sealed unsafe class RayTracingManager : IDisposable
             var alignedResultSize = Align256(prebuildInfo.resultDataMaxSizeInBytes);
             var alignedScratchSize = Align256(prebuildInfo.scratchDataSizeInBytes);
 
+            // TODO: Use D3D12MA::VirtualAllocation to manage the BLAS buffer memory more efficiently, instead of allocating a separate buffer for each BLAS.
+
             var blasDesc = new BufferDesc
             {
                 Size = alignedResultSize,
