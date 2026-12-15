@@ -20,13 +20,14 @@ namespace Ghost.Engine.RenderPipeline;
 internal unsafe partial class GhostRenderPipeline
 {
     private UnsafeList<PunctualLightRequest> UploadLights(ResourceContext ctx, GhostRenderPayload payload,
-        out uint punctualLightsSrv, out uint punctualLightCount,
+        out uint punctualLightsSrv, out uint punctualLightCount, out uint areaLightCount,
         out uint directionalLightSrv, out uint directionalLightCount, out int primaryDirectionalLightIndex)
     {
         UploadDirectionalLights(ctx, payload, out directionalLightSrv, out directionalLightCount, out primaryDirectionalLightIndex);
 
         punctualLightsSrv = RHIUtility.INVALID_BINDLESS_INDEX;
         punctualLightCount = (uint)payload.PunctualLights.Count;
+        areaLightCount = 0u;
 
         if (punctualLightCount > 0)
         {
@@ -35,6 +36,23 @@ internal unsafe partial class GhostRenderPipeline
             {
                 lights.Add(item);
             }
+
+            // Partition punctual lights (Point/Spot) before area/tube lights so GPU light loops stay wave-coherent.
+            var writeIdx = 0;
+            for (var i = 0; i < lights.Count; i++)
+            {
+                var type = lights[i].light.lightTypeAndShadowSize & 0xFu;
+                if (type < (uint)GPULightType.Rectangle)
+                {
+                    if (i != writeIdx)
+                    {
+                        (lights[writeIdx], lights[i]) = (lights[i], lights[writeIdx]);
+                    }
+                    writeIdx++;
+                }
+            }
+
+            areaLightCount = (uint)(lights.Count - writeIdx);
 
             var bufferSize = punctualLightCount * (nuint)sizeof(GPUPunctualLight);
             var desc = new BufferDesc
@@ -312,6 +330,8 @@ internal unsafe partial class GhostRenderPipeline
         public uint directionalTransmittanceDepthAtlasSrv;
         public uint screenSpaceDirectionalShadowSrv;
         public uint gbuffer4Srv;
+        public uint ltcLutTextureSrv;
+        public uint evsmShadowAtlasSrv;
     }
 
     [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl")]
@@ -356,10 +376,12 @@ internal unsafe partial class GhostRenderPipeline
         public Identifier<RGBuffer> tileLightList;
         public Identifier<RGTexture> litColorTarget;
         public Identifier<RGTexture> shadowAtlas;
+        public Identifier<RGTexture> evsmShadowAtlas;
         public Identifier<RGBuffer> tileShadingModelMaskBuffer;
         public Identifier<RGTexture> hzbTexture;
         public Identifier<RGTexture> risResolvedDiffuse;
         public Identifier<RGTexture> risResolvedSpecular;
+        public Identifier<RGTexture> ltcLutTexture;
         public SkyContext skyContext;
         public Identifier<RGBuffer> persistentViewStateBuffer;
         public uint viewId;
@@ -552,6 +574,7 @@ internal unsafe partial class GhostRenderPipeline
         ref readonly var contactShadowSettings = ref payload.GetViewVolumeData<ContactShadowSettings>(viewId);
 
         var shadowAtlas = hasShadowMap ? shadowMap.shadowAtlas : Identifier<RGTexture>.Invalid;
+        var evsmShadowAtlas = hasShadowMap ? shadowMap.evsmShadowAtlas : Identifier<RGTexture>.Invalid;
         var shadowViewsBufferSrv = hasShadowMap ? shadowMap.shadowViewsBufferSrv : RHIUtility.INVALID_BINDLESS_INDEX;
         var shadowIndicesBufferSrv = hasShadowMap ? shadowMap.shadowIndicesBufferSrv : RHIUtility.INVALID_BINDLESS_INDEX;
         var directionalShadowAtlas = hasShadowMap ? shadowMap.directionalShadowAtlas : Identifier<RGTexture>.Invalid;
@@ -568,6 +591,9 @@ internal unsafe partial class GhostRenderPipeline
 
         var risResolvedDiffuse = hasRis ? ris.resolvedDiffuse : Identifier<RGTexture>.Invalid;
         var risResolvedSpecular = hasRis ? ris.resolvedSpecular : Identifier<RGTexture>.Invalid;
+        var ltcLutTexture = _lightingPipelineResource.ltcLutTexture.IsValid
+            ? renderGraph.ImportTexture(_lightingPipelineResource.ltcLutTexture, ResourceBarrierData.ShaderResource, ResourceBarrierData.ShaderResource)
+            : Identifier<RGTexture>.Invalid;
 
         ref readonly var gbuffer = ref gbufferData.gbuffer;
         var tileLightList = gbufferData.tileLightList;
@@ -597,6 +623,10 @@ internal unsafe partial class GhostRenderPipeline
         builder.UseTexture(hzbTexture, AccessFlags.Read);
         builder.UseBuffer(tlasBuffer, AccessFlags.Read);
         builder.UseTexture(shadowAtlas, AccessFlags.Read);
+        if (evsmShadowAtlas.IsValid)
+        {
+            builder.UseTexture(evsmShadowAtlas, AccessFlags.Read);
+        }
         if (screenSpaceDirectionalShadow.IsValid)
         {
             builder.UseTexture(screenSpaceDirectionalShadow, AccessFlags.Read);
@@ -620,6 +650,10 @@ internal unsafe partial class GhostRenderPipeline
         builder.UseTexture(risResolvedSpecular, AccessFlags.Read);
         builder.UseTexture(skyContext.skyboxTexture, AccessFlags.Read);
         builder.UseTexture(skyContext.iblLutTexture, AccessFlags.Read);
+        if (ltcLutTexture.IsValid)
+        {
+            builder.UseTexture(ltcLutTexture, AccessFlags.Read);
+        }
         builder.UseBuffer(persistentViewStateBuffer, AccessFlags.Read);
         builder.UseTexture(litColorTarget, AccessFlags.Write);
 
@@ -634,10 +668,12 @@ internal unsafe partial class GhostRenderPipeline
             tileLightList = tileLightList,
             litColorTarget = litColorTarget,
             shadowAtlas = shadowAtlas,
+            evsmShadowAtlas = evsmShadowAtlas,
             tileShadingModelMaskBuffer = tileShadingModelMaskBuffer,
             hzbTexture = hzbTexture,
             risResolvedDiffuse = risResolvedDiffuse,
             risResolvedSpecular = risResolvedSpecular,
+            ltcLutTexture = ltcLutTexture,
             skyContext = skyContext,
             persistentViewStateBuffer = persistentViewStateBuffer,
             viewId = viewId,
@@ -683,6 +719,9 @@ internal unsafe partial class GhostRenderPipeline
             var tileLightListSrv = computeCtx.GetActualBindlessIndex(passData.tileLightList, BindlessAccess.ShaderResource);
             var litColorUav = computeCtx.GetActualBindlessIndex(passData.litColorTarget, BindlessAccess.UnorderedAccess);
             var shadowAtlasSrv = computeCtx.GetActualBindlessIndex(passData.shadowAtlas, BindlessAccess.ShaderResource);
+            var evsmShadowAtlasSrv = passData.evsmShadowAtlas.IsValid
+                ? computeCtx.GetActualBindlessIndex(passData.evsmShadowAtlas, BindlessAccess.ShaderResource)
+                : RHIUtility.INVALID_BINDLESS_INDEX;
             var directionalShadowAtlasSrv = computeCtx.GetActualBindlessIndex(passData.directionalShadowAtlas, BindlessAccess.ShaderResource);
             var directionalTransmittanceAtlasSrv = computeCtx.GetActualBindlessIndex(passData.directionalTransmittanceAtlas, BindlessAccess.ShaderResource);
             var directionalTransmittanceDepthAtlasSrv = computeCtx.GetActualBindlessIndex(passData.directionalTransmittanceDepthAtlas, BindlessAccess.ShaderResource);
@@ -695,6 +734,9 @@ internal unsafe partial class GhostRenderPipeline
             var risSpecSrv = computeCtx.GetActualBindlessIndex(passData.risResolvedSpecular, BindlessAccess.ShaderResource);
             var tlasSrv = computeCtx.GetActualBindlessIndex(passData.tlas, BindlessAccess.ShaderResource);
             var ssDirShadowSrv = computeCtx.GetActualBindlessIndex(passData.screenSpaceDirectionalShadow, BindlessAccess.ShaderResource);
+            var ltcLutSrv = passData.ltcLutTexture.IsValid
+                ? computeCtx.GetActualBindlessIndex(passData.ltcLutTexture, BindlessAccess.ShaderResource)
+                : RHIUtility.INVALID_BINDLESS_INDEX;
 
             var hzbUvFactor = (passData.hzbSize.x > 0 && passData.hzbSize.y > 0)
                 ? new float2(passData.renderSize.x * 0.5f / passData.hzbSize.x, passData.renderSize.y * 0.5f / passData.hzbSize.y)
@@ -765,7 +807,9 @@ internal unsafe partial class GhostRenderPipeline
                     risResolvedDiffuseSrv = risDiffSrv,
                     risResolvedSpecularSrv = risSpecSrv,
                     screenSpaceDirectionalShadowSrv = ssDirShadowSrv,
-                    gbuffer4Srv = gb4Srv
+                    gbuffer4Srv = gb4Srv,
+                    ltcLutTextureSrv = ltcLutSrv,
+                    evsmShadowAtlasSrv = evsmShadowAtlasSrv
                 };
 
                 computeCtx.SetUserDataWithProperties(in props, target: DataTarget.Compute);

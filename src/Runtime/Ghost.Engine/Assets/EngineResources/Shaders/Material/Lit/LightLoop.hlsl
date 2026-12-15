@@ -165,6 +165,72 @@ DirectLighting ShadeSurface_Punctual(ShadingContext ctx, BSDFData bsdf, T strate
     return lighting;
 }
 
+template<typename T>
+DirectLighting ShadeSurface_Area(ShadingContext ctx, BSDFData bsdf, T strategy, PreLightData preLightData, GPUPunctualLight light, uint lightIndex, bool allowContactShadows)
+{
+    DirectLighting lighting = (DirectLighting)0;
+
+    float3 lightPosRWS = TransformAbsoluteWorldToCameraRelative(light.positionWS.xyz);
+    bool isRectLight = (light.lightTypeAndShadowSize & 0xFu) == GPULIGHT_TYPE_RECTANGLE;
+    if (isRectLight)
+    {
+        RectangularLightApplyBarnDoor(light, lightPosRWS, ctx.positionRWS);
+    }
+
+    float3 unL = lightPosRWS - ctx.positionRWS;
+    float halfLength = light.size.x * 0.5f;
+    float halfHeight = light.size.y * 0.5f;
+
+    float intensity = PillowWindowing(unL, light.rightWS, light.upWS, halfLength, halfHeight, light.invRangeSq);
+    if (isRectLight && dot(unL, light.directionWS) >= 0.0f)
+    {
+        intensity = 0.0f;
+    }
+
+    if (intensity <= 0.0f)
+    {
+        return lighting;
+    }
+
+    float fogTransmittance = ComputeHeightFogSegmentTransmittance(TransformCameraRelativeToAbsoluteWorld(ctx.positionRWS), light.positionWS);
+    float3 lightColor = light.color * (intensity * light.lightDimmer * fogTransmittance);
+
+    if (isRectLight && light.shadowDimmer > 0.0f)
+    {
+        ShadowType shadow;
+        float hitDist = 0.0f;
+        uint contactShadow = allowContactShadows ? light.contactShadow : 0u;
+        float x = clamp(dot(-unL, light.rightWS), -halfLength, halfLength);
+        float y = clamp(dot(-unL, light.upWS), -halfHeight, halfHeight);
+        float3 closestOffset = unL + x * light.rightWS + y * light.upWS;
+        float closestDist = length(closestOffset);
+        float3 contactL = closestDist > 1e-5f ? (closestOffset / closestDist) : -light.directionWS;
+
+        if (allowContactShadows && g_Properties.enableContactShadows != 0u && contactShadow != 0u
+            && TraceScreenContactShadow(ctx.positionRWS, ctx.normalWS, ctx.positionSS, g_Properties.depthTextureIndex, contactL,
+            min(closestDist, g_Properties.contactShadowDistance), g_Properties.contactShadowSteps, g_Properties.contactShadowNearThickness,
+            g_Properties.contactShadowNearThicknessDistance, g_Properties.contactShadowRelativeThickness, g_Properties.contactShadowMaxThickness, hitDist))
+        {
+            shadow = (ShadowType)0.0f;
+        }
+        else
+        {
+            shadow = GetAreaShadowAttenuation(ctx.positionRWS, lightIndex, g_Properties.shadowIndicesBufferSrv, g_Properties.shadowViewsBufferSrv, g_Properties.evsmShadowAtlasSrv);
+        }
+
+        lightColor *= lerp((ShadowType)1.0f, shadow, light.shadowDimmer);
+    }
+
+    if (any(lightColor > 0.0f))
+    {
+        lighting = strategy.EvaluateAreaLighting(bsdf, preLightData, light, unL, lightColor, isRectLight, halfLength, halfHeight);
+        lighting.diffuse *= light.diffuseDimmer;
+        lighting.specular *= light.specularDimmer;
+    }
+
+    return lighting;
+}
+
 template<typename T, typename TLightGrid>
 LightLoopOutput ExecuteLightLoop(ShadingContext ctx, BSDFData bsdf, T strategy, TLightGrid lightGrid, float3 V)
 {
@@ -283,7 +349,16 @@ LightLoopOutput ExecuteLightLoop(ShadingContext ctx, BSDFData bsdf, T strategy, 
                     continue;
                 }
 
-                DirectLighting lighting = ShadeSurface_Punctual<T>(ctx, bsdf, strategy, preLightData, V, light, lightIndex, allowContactShadows);
+                uint lightType = light.lightTypeAndShadowSize & 0xFu;
+                DirectLighting lighting;
+                if (lightType >= GPULIGHT_TYPE_RECTANGLE)
+                {
+                    lighting = ShadeSurface_Area<T>(ctx, bsdf, strategy, preLightData, light, lightIndex, allowContactShadows);
+                }
+                else
+                {
+                    lighting = ShadeSurface_Punctual<T>(ctx, bsdf, strategy, preLightData, V, light, lightIndex, allowContactShadows);
+                }
                 AccumulateDirectLighting(totalLighting, lighting);
             }
         }

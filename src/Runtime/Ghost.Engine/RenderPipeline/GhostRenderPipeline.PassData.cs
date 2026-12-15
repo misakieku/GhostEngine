@@ -49,6 +49,7 @@ internal partial class GhostRenderPipeline
     private struct ShadowMapPassData
     {
         public Identifier<RGTexture> shadowAtlas;
+        public Identifier<RGTexture> evsmShadowAtlas;
         public uint shadowViewsBufferSrv;
         public uint shadowIndicesBufferSrv;
         public Identifier<RGTexture> directionalShadowAtlas;

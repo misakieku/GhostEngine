@@ -1,0 +1,146 @@
+compute "Internal/EVSMBlur"
+{
+    properties
+    {
+        uint depthAtlasSrv;
+        uint inputMomentSrv;
+        uint outputMomentUav;
+        uint2 srcOffset;
+        uint2 dstOffset;
+        uint2 dstSize;
+        float evsmExponent;
+        uint _pad0;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/Properties.hlsl";
+    }
+
+    hlsl
+    {
+        #define THREADS 8
+        #define BLUR_BORDER 4
+        #define LDS_STRIDE (THREADS + 2 * BLUR_BORDER)
+
+        static const float BLUR_WEIGHTS[5] =
+        {
+            0.1531703f,
+            0.1448929f,
+            0.1226492f,
+            0.0929025f,
+            0.06297021f
+        };
+
+        groupshared float2 gs_Horiz[THREADS][LDS_STRIDE];
+        groupshared float2 gs_Vert[LDS_STRIDE][THREADS];
+
+        float2 DepthToMoments(float deviceDepth, float evsmExponent)
+        {
+            // Reversed-Z: 1.0 = near, 0.0 = far/clear
+            float depth = 1.0f - deviceDepth;
+            float warped = exp2(evsmExponent * (2.0f * depth - 1.0f));
+            return float2(warped, warped * warped);
+        }
+
+        float2 LoadSampleForEvsm(int2 relCoord, bool fromDepth)
+        {
+            int2 clampedRel = clamp(relCoord, int2(0, 0), int2(g_Properties.dstSize) - 1);
+            if (fromDepth)
+            {
+                Texture2D<float> depthAtlas = GET_TEXTURE2D(g_Properties.depthAtlasSrv);
+                int2 basePx = int2(g_Properties.srcOffset) + clampedRel * 2;
+                float2 m = DepthToMoments(depthAtlas[basePx + int2(0, 0)], g_Properties.evsmExponent);
+                m += DepthToMoments(depthAtlas[basePx + int2(1, 0)], g_Properties.evsmExponent);
+                m += DepthToMoments(depthAtlas[basePx + int2(0, 1)], g_Properties.evsmExponent);
+                m += DepthToMoments(depthAtlas[basePx + int2(1, 1)], g_Properties.evsmExponent);
+                return m * 0.25f;
+            }
+            else
+            {
+                Texture2D<float2> inputMoments = GET_TEXTURE2D(g_Properties.inputMomentSrv);
+                return inputMoments[int2(g_Properties.srcOffset) + clampedRel];
+            }
+        }
+
+        void ExecuteSeparableBlur(uint3 dispatchId, uint3 groupThreadId, uint3 groupId, bool fromDepth)
+        {
+            int2 tileOrigin = int2(groupId.xy) * THREADS;
+            float2 hBlurred[2];
+
+            [unroll]
+            for (int ih = 0; ih < 2; ih++)
+            {
+                int relY = tileOrigin.y + ih * THREADS + int(groupThreadId.y) - BLUR_BORDER;
+
+                [unroll]
+                for (int iw = 0; iw < 2; iw++)
+                {
+                    int col = int(groupThreadId.x) + iw * THREADS;
+                    int relX = tileOrigin.x + col - BLUR_BORDER;
+                    gs_Horiz[groupThreadId.y][col] = LoadSampleForEvsm(int2(relX, relY), fromDepth);
+                }
+
+                GroupMemoryBarrierWithGroupSync();
+
+                float2 sumH = float2(0.0f, 0.0f);
+                int centerCol = int(groupThreadId.x) + BLUR_BORDER;
+                [unroll]
+                for (int dx = -BLUR_BORDER; dx <= BLUR_BORDER; dx++)
+                {
+                    sumH += gs_Horiz[groupThreadId.y][centerCol + dx] * BLUR_WEIGHTS[abs(dx)];
+                }
+                hBlurred[ih] = sumH;
+
+                GroupMemoryBarrierWithGroupSync();
+            }
+
+            gs_Vert[groupThreadId.y][groupThreadId.x] = hBlurred[0];
+            gs_Vert[groupThreadId.y + THREADS][groupThreadId.x] = hBlurred[1];
+
+            GroupMemoryBarrierWithGroupSync();
+
+            if (all(dispatchId.xy < g_Properties.dstSize))
+            {
+                float2 sumV = float2(0.0f, 0.0f);
+                int centerRow = int(groupThreadId.y) + BLUR_BORDER;
+                [unroll]
+                for (int dy = -BLUR_BORDER; dy <= BLUR_BORDER; dy++)
+                {
+                    sumV += gs_Vert[centerRow + dy][groupThreadId.x] * BLUR_WEIGHTS[abs(dy)];
+                }
+
+                RWTexture2D<float2> outputMoments = GET_TEXTURE2D(g_Properties.outputMomentUav);
+                outputMoments[g_Properties.dstOffset + dispatchId.xy] = sumV;
+            }
+        }
+
+        [numthreads(THREADS, THREADS, 1)]
+        void ConvertAndBlur(uint3 dispatchId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupThreadID, uint3 groupId : SV_GroupID)
+        {
+            ExecuteSeparableBlur(dispatchId, groupThreadId, groupId, true);
+        }
+
+        [numthreads(THREADS, THREADS, 1)]
+        void Blur(uint3 dispatchId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupThreadID, uint3 groupId : SV_GroupID)
+        {
+            ExecuteSeparableBlur(dispatchId, groupThreadId, groupId, false);
+        }
+
+        [numthreads(THREADS, THREADS, 1)]
+        void CopyMoments(uint3 dispatchId : SV_DispatchThreadID)
+        {
+            if (all(dispatchId.xy < g_Properties.dstSize))
+            {
+                Texture2D<float2> inputMoments = GET_TEXTURE2D(g_Properties.inputMomentSrv);
+                RWTexture2D<float2> outputMoments = GET_TEXTURE2D(g_Properties.outputMomentUav);
+                outputMoments[g_Properties.dstOffset + dispatchId.xy] = inputMoments[g_Properties.srcOffset + dispatchId.xy];
+            }
+        }
+    }
+
+    cs "hlsl_block" : "ConvertAndBlur";
+    cs "hlsl_block" : "Blur";
+    cs "hlsl_block" : "CopyMoments";
+}

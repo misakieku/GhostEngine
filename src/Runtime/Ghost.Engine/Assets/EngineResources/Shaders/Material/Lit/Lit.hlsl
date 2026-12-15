@@ -2,6 +2,7 @@
 #define GHOST_LIT_HLSL
 
 #include "EngineResources/Shaders/MaterialPipeline/GBufferPacking.hlsl"
+#include "EngineResources/Shaders/Lighting/LightEvaluation.hlsl"
 
 struct SurfaceData
 {
@@ -73,6 +74,22 @@ SurfaceData ExtractSurfaceData(GBufferOutputs gbuffer)
     surface.occlusion = gbuffer.GetOcclusion();
     surface.emissive = gbuffer.GetEmissive();
     return surface;
+}
+
+DirectLighting EvaluateAreaLTCBSDF(float3x3 orthoBasisViewNormal, float3x3 ltcTransformDiffuse, float3x3 ltcTransformSpecular, float3 diffuseColor, float3 specularFGD, GPUPunctualLight light, float3 unL, float3 lightColor, bool isRectLight, float halfLength, float halfHeight)
+{
+    DirectLighting lighting = (DirectLighting)0;
+
+    float3 center = mul(orthoBasisViewNormal, unL);
+    float3 right = mul(orthoBasisViewNormal, light.rightWS);
+    float3 up = mul(orthoBasisViewNormal, light.upWS);
+
+    float ltcDiff = EvaluateLTC_Area(isRectLight, center, right, up, halfLength, halfHeight, ltcTransformDiffuse);
+    float ltcSpec = EvaluateLTC_Area(isRectLight, center, right, up, halfLength, halfHeight, ltcTransformSpecular);
+
+    lighting.diffuse = diffuseColor * ltcDiff * lightColor;
+    lighting.specular = specularFGD * ltcSpec * lightColor;
+    return lighting;
 }
 
 #endif // GHOST_LIT_HLSL

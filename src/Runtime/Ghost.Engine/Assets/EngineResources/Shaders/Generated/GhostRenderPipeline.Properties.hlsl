@@ -11,6 +11,7 @@ struct FrameBuffer
     uint materialBuffer;
     uint punctualLightsBuffer;
     uint punctualLightCount;
+    uint areaLightCount;
     uint directionalLightBuffer;
     uint directionalLightCount;
     int primaryDirectionalLightIndex;

@@ -73,7 +73,7 @@ public sealed class PunctualLightGizmoDrawer : EntityGizmoDrawer<PunctualLight>
             {
                 canvas.DrawWireSphere(pos, light.range, lineCol, 28, 1.5f);
             }
-            else
+            else if (light.type == PunctualLightType.Spot)
             {
                 var forward = math.normalizesafe(localToWorld.c2.xyz, new float3(0.0f, 0.0f, 1.0f));
                 var right = math.normalizesafe(localToWorld.c0.xyz, new float3(1.0f, 0.0f, 0.0f));
@@ -87,6 +87,64 @@ public sealed class PunctualLightGizmoDrawer : EntityGizmoDrawer<PunctualLight>
                 canvas.DrawLine(pos, coneEnd - right * outerRadius, lineCol, 1.5f);
                 canvas.DrawLine(pos, coneEnd + up * outerRadius, lineCol, 1.5f);
                 canvas.DrawLine(pos, coneEnd - up * outerRadius, lineCol, 1.5f);
+            }
+            else if (light.type == PunctualLightType.Rectangle)
+            {
+                var forward = math.normalizesafe(localToWorld.c2.xyz, new float3(0.0f, 0.0f, 1.0f));
+                var right = math.normalizesafe(localToWorld.c0.xyz, new float3(1.0f, 0.0f, 0.0f));
+                var up = math.normalizesafe(localToWorld.c1.xyz, new float3(0.0f, 1.0f, 0.0f));
+                var halfW = MathF.Max(light.areaSize.x * 0.5f, 0.001f);
+                var halfH = MathF.Max(light.areaSize.y * 0.5f, 0.001f);
+
+                var c0 = pos - right * halfW + up * halfH;
+                var c1 = pos + right * halfW + up * halfH;
+                var c2 = pos + right * halfW - up * halfH;
+                var c3 = pos - right * halfW - up * halfH;
+
+                canvas.DrawLine(c0, c1, lineCol, 1.5f);
+                canvas.DrawLine(c1, c2, lineCol, 1.5f);
+                canvas.DrawLine(c2, c3, lineCol, 1.5f);
+                canvas.DrawLine(c3, c0, lineCol, 1.5f);
+
+                var arrowLen = MathF.Min(light.range, MathF.Max(0.5f, MathF.Max(halfW, halfH)));
+                canvas.DrawArrow(pos, pos + forward * arrowLen, up, lineCol, MathF.Min(0.35f, arrowLen * 0.25f), 1.5f);
+
+                var cosDoor = MathF.Cos(Math.Clamp(light.barnDoorAngle, 0.0f, MathF.PI * 0.5f));
+                if (cosDoor > 0.017f && light.barnDoorLength > 0.05f)
+                {
+                    var sinDoor = MathF.Sqrt(MathF.Max(0.0f, 1.0f - cosDoor * cosDoor));
+                    var doorZ = cosDoor * light.barnDoorLength;
+                    var doorSpread = sinDoor * light.barnDoorLength;
+                    var b0 = pos - right * (halfW + doorSpread) + up * (halfH + doorSpread) + forward * doorZ;
+                    var b1 = pos + right * (halfW + doorSpread) + up * (halfH + doorSpread) + forward * doorZ;
+                    var b2 = pos + right * (halfW + doorSpread) - up * (halfH + doorSpread) + forward * doorZ;
+                    var b3 = pos - right * (halfW + doorSpread) - up * (halfH + doorSpread) + forward * doorZ;
+                    canvas.DrawLine(c0, b0, lineCol, 1.25f);
+                    canvas.DrawLine(c1, b1, lineCol, 1.25f);
+                    canvas.DrawLine(c2, b2, lineCol, 1.25f);
+                    canvas.DrawLine(c3, b3, lineCol, 1.25f);
+                    canvas.DrawLine(b0, b1, lineCol, 1.25f);
+                    canvas.DrawLine(b1, b2, lineCol, 1.25f);
+                    canvas.DrawLine(b2, b3, lineCol, 1.25f);
+                    canvas.DrawLine(b3, b0, lineCol, 1.25f);
+                }
+            }
+            else if (light.type == PunctualLightType.Tube)
+            {
+                var right = math.normalizesafe(localToWorld.c0.xyz, new float3(1.0f, 0.0f, 0.0f));
+                var up = math.normalizesafe(localToWorld.c1.xyz, new float3(0.0f, 1.0f, 0.0f));
+                var forward = math.normalizesafe(localToWorld.c2.xyz, new float3(0.0f, 0.0f, 1.0f));
+                var halfLen = MathF.Max(light.areaSize.x * 0.5f, 0.001f);
+                var p0 = pos - right * halfLen;
+                var p1 = pos + right * halfLen;
+
+                canvas.DrawLine(p0, p1, lineCol, 2.0f);
+                canvas.DrawWireCircle(p0, up, forward, light.range, lineCol, 24, 1.0f);
+                canvas.DrawWireCircle(p1, up, forward, light.range, lineCol, 24, 1.0f);
+                canvas.DrawLine(p0 + up * light.range, p1 + up * light.range, lineCol, 1.0f);
+                canvas.DrawLine(p0 - up * light.range, p1 - up * light.range, lineCol, 1.0f);
+                canvas.DrawLine(p0 + forward * light.range, p1 + forward * light.range, lineCol, 1.0f);
+                canvas.DrawLine(p0 - forward * light.range, p1 - forward * light.range, lineCol, 1.0f);
             }
         }
     }

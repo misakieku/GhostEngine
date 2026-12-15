@@ -77,6 +77,8 @@ struct DeferredLightingShaderProperties
     uint directionalTransmittanceDepthAtlasSrv;
     uint screenSpaceDirectionalShadowSrv;
     uint gbuffer4Srv;
+    uint ltcLutTextureSrv;
+    uint evsmShadowAtlasSrv;
 };
 
 struct RisResolveShadingShaderProperties
@@ -180,7 +182,9 @@ struct TransparentForwardShaderProperties
     float volumetricFogHeightFalloff;
     float volumetricFogBaseHeight;
     float3 volumetricFogAlbedo;
-    uint _pad0;
+    uint ltcLutTextureSrv;
+    uint evsmShadowAtlasSrv;
+    uint3 _padArea0;
 };
 
 struct TransparentShadowShaderProperties

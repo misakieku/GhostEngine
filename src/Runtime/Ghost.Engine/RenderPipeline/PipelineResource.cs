@@ -145,6 +145,9 @@ internal partial class LightingPipelineResource : IPipelineResource
     [ResolveAsset("EngineResources/Shaders/Lighting/RasterizeShadowSw")]
     public Handle<ComputeShader> rasterizeShadowSwShader;
 
+    [ResolveAsset("EngineResources/Shaders/Lighting/EVSMBlur")]
+    public Handle<ComputeShader> evsmBlurShader;
+
     [ResolveAsset("EngineResources/Shaders/Lighting/ConvolveSkyIrradianceSH")]
     public Handle<ComputeShader> convolveSkyIrradianceShader;
 
@@ -192,6 +195,9 @@ internal partial class LightingPipelineResource : IPipelineResource
 
     [ResolveAsset("EngineResources/Textures/PBR")]
     public Handle<GPUTexture> iblLutTexture;
+
+    [ResolveAsset("EngineResources/Textures/LTC")]
+    public Handle<GPUTexture> ltcLutTexture;
 
     [ResolveAsset("EngineResources/Textures/STBN")]
     public Handle<GPUTexture> stbnTexture;

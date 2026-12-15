@@ -113,6 +113,29 @@ public class Program
                         return StbnGenerator.GenerateAsync(size, depth, output, ct);
                     })
                     .Build())
+                .AddSubCommand(
+                    CommandBuilder.Create("ltc")
+                    .AddOption<int>("size", (builder) => builder
+                        .WithDescription("The resolution of each LTC LUT slice (default 64).")
+                        .WithDefaultValue(64))
+                    .AddOption<string>("output", (builder) => builder
+                        .WithDescription("The output path of the generated LTC LUT texture.")
+                        .WithRequired())
+                    .SetAsyncCommandAction(static (ctx, ct) =>
+                    {
+                        ctx.Options.TryGetValue("size", out var sizeObj);
+                        ctx.Options.TryGetValue("output", out var outputObj);
+                        var size = (int)sizeObj.value;
+                        var output = (string)outputObj.value;
+
+                        if (size <= 0)
+                        {
+                            throw new ArgumentException("Size must be greater than 0.");
+                        }
+
+                        return LtcLutGenerator.GenerateAsync(size, output, ct);
+                    })
+                    .Build())
                 .Build())
             .Build();
 
