@@ -260,7 +260,7 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
         });
         volumeData.Set(new ExposureSettings
         {
-            mode = ExposureMode.Fixed,
+            mode = ExposureMode.AutomaticHistogram,
             fixedExposure = 12.0f,
         });
         volumeData.Set(new ShadowSettings

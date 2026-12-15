@@ -29,6 +29,7 @@ struct TransparentForwardPixelInput
     nointerpolation uint instanceIndex : INSTANCE_ID;
     nointerpolation uint materialBufferIndex : CBUFFER_ID;
     nointerpolation uint chromatic : CHROMATIC_FLAG;
+    nointerpolation uint renderingLayerMask : RENDERING_LAYER_MASK;
 };
 
 struct TransparentForwardPrimitiveOutput
@@ -64,6 +65,7 @@ struct SharedTransparentForwardState
     uint instanceIndex;
     uint materialBufferIndex;
     uint chromatic;
+    uint renderingLayerMask;
     float doubleSided;
 };
 
@@ -126,6 +128,7 @@ void MSMain(
         s_Meshlet.instanceIndex = visible.instanceIndex;
         s_Meshlet.materialBufferIndex = materialBufferIndex;
         s_Meshlet.chromatic = chromatic;
+        s_Meshlet.renderingLayerMask = instanceData.renderingLayerMask;
         s_Meshlet.doubleSided = doubleSided;
     }
 
@@ -160,6 +163,7 @@ void MSMain(
         outVerts[groupThreadID].instanceIndex = s_Meshlet.instanceIndex;
         outVerts[groupThreadID].materialBufferIndex = s_Meshlet.materialBufferIndex;
         outVerts[groupThreadID].chromatic = s_Meshlet.chromatic;
+        outVerts[groupThreadID].renderingLayerMask = s_Meshlet.renderingLayerMask;
     }
 
     GroupMemoryBarrierWithGroupSync();
@@ -234,6 +238,7 @@ TransparentForwardOutput PSMain(TransparentForwardPixelInput input, bool isFront
     float3 V = GetWorldSpaceNormalizeViewDir(input.positionRWS);
 
     ShadingContext shadingCtx = (ShadingContext)0;
+    shadingCtx.renderingLayerMask = input.renderingLayerMask;
     shadingCtx.positionRWS = input.positionRWS;
     shadingCtx.normalWS = surface.normalWS;
     shadingCtx.positionNDC = ndc;
