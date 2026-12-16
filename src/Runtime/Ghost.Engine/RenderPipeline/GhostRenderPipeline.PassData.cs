@@ -84,4 +84,11 @@ internal partial class GhostRenderPipeline
         public float heightFalloff;
         public float baseHeight;
     }
+
+    private struct ScreenSpaceAoData
+    {
+        public Identifier<RGTexture> ssaoTexture;
+        public bool multiBounce;
+        public float specularOcclusionStrength;
+    }
 }

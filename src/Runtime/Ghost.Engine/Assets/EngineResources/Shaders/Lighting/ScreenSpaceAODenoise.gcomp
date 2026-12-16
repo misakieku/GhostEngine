@@ -1,0 +1,288 @@
+compute "Lighting/ScreenSpaceAODenoise"
+{
+    properties
+    {
+        uint linearDepthPyramidSrv;
+        uint gbuffer1Srv;
+        uint motionVectorTextureSrv;
+        uint rawAoTextureSrv;
+        uint historyAoTextureSrv;
+        uint historyDepthTextureSrv;
+        uint outputTemporalUav;
+        uint outputDepthUav;
+        uint outputFinalUav;
+        uint renderWidth;
+        uint renderHeight;
+        uint rawWidth;
+        uint rawHeight;
+        uint halfResolution;
+        uint historyValid;
+        uint frameIndex;
+        float temporalBlend;
+        uint3 _pad0;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/MaterialPipeline/GBufferPacking.hlsl";
+        "EngineResources/Shaders/Lighting/ScreenSpaceAOCommon.hlsl";
+    }
+
+    hlsl
+    {
+        float4 SampleRawAO(uint2 pixelCoord, uint2 renderSize, float centerLinearZ, float3 centerNormalWS, Texture2D<float> linearDepthTex, Texture2D<float4> gb1, Texture2D<float4> rawTex)
+        {
+            if (g_Properties.halfResolution == 0u)
+            {
+                return rawTex[min(pixelCoord, uint2(g_Properties.rawWidth - 1u, g_Properties.rawHeight - 1u))];
+            }
+
+            int2 rawMax = int2(int(g_Properties.rawWidth) - 1, int(g_Properties.rawHeight) - 1);
+            float2 rawPos = float2(pixelCoord) * 0.5f;
+            int2 baseRaw = int2(floor(rawPos));
+            float2 fracRaw = rawPos - float2(baseRaw);
+
+            // 2x2 bilateral depth+normal upsample across the 4 nearest half-res samples
+            float4 accum = float4(0.0f, 0.0f, 0.0f, 0.0f);
+            float totalWeight = 0.0f;
+            float invCenterZ = rcp(max(centerLinearZ, 1e-3f));
+
+            [unroll]
+            for (int dy = 0; dy <= 1; ++dy)
+            {
+                [unroll]
+                for (int dx = 0; dx <= 1; ++dx)
+                {
+                    int2 rawCoord = clamp(baseRaw + int2(dx, dy), int2(0, 0), rawMax);
+                    uint2 fullTap = min(uint2(rawCoord) * 2u, renderSize - 1u);
+                    float tapZ = linearDepthTex.Load(int3(fullTap, 0));
+                    if (tapZ >= 65000.0f)
+                    {
+                        continue;
+                    }
+
+                    float relZ = abs(tapZ - centerLinearZ) * invCenterZ;
+                    float depthWeight = exp(-relZ * 20.0f);
+
+                    float3 tapNormalWS = OctahedralDecode(gb1[fullTap].rg);
+                    float normalWeight = pow(saturate(dot(centerNormalWS, tapNormalWS)), 8.0f);
+
+                    float bx = (dx == 0) ? (1.0f - fracRaw.x) : fracRaw.x;
+                    float by = (dy == 0) ? (1.0f - fracRaw.y) : fracRaw.y;
+
+                    float w = max(depthWeight * normalWeight * bx * by, 1e-5f);
+                    accum += rawTex[rawCoord] * w;
+                    totalWeight += w;
+                }
+            }
+
+            if (totalWeight <= 1e-5f)
+            {
+                return rawTex[clamp(baseRaw, int2(0, 0), rawMax)];
+            }
+
+            float4 result = accum / totalWeight;
+            result.xyz = (dot(result.xyz, result.xyz) > 1e-6f) ? normalize(result.xyz) : centerNormalWS;
+            result.w = saturate(result.w);
+            return result;
+        }
+
+        [numthreads(8, 8, 1)]
+        void CSTemporalAndUpsample(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint2 pixelCoord = dispatchThreadId.xy;
+            if (pixelCoord.x >= g_Properties.renderWidth || pixelCoord.y >= g_Properties.renderHeight)
+            {
+                return;
+            }
+
+            RWTexture2D<float4> temporalOut = GET_TEXTURE2D(g_Properties.outputTemporalUav);
+            RWTexture2D<float> depthOut = GET_TEXTURE2D(g_Properties.outputDepthUav);
+
+            Texture2D<float> linearDepthTex = GET_TEXTURE2D(g_Properties.linearDepthPyramidSrv);
+            float centerLinearZ = linearDepthTex.Load(int3(pixelCoord, 0));
+            if (centerLinearZ >= 65000.0f)
+            {
+                temporalOut[pixelCoord] = float4(0.0f, 1.0f, 0.0f, 1.0f);
+                depthOut[pixelCoord] = 0.0f;
+                return;
+            }
+
+            uint2 renderSize = uint2(g_Properties.renderWidth, g_Properties.renderHeight);
+            Texture2D<float4> gb1 = GET_TEXTURE2D(g_Properties.gbuffer1Srv);
+            Texture2D<float4> rawTex = GET_TEXTURE2D(g_Properties.rawAoTextureSrv);
+
+            float2 currentUV = (float2(pixelCoord) + 0.5f) / float2(renderSize);
+            float3 posVS = ReconstructViewPosFromLinearZ(currentUV, centerLinearZ);
+            float3 positionRWS = TransformViewToWorld(posVS);
+            float3 centerNormalWS = OctahedralDecode(gb1[pixelCoord].rg);
+
+            float4 currentSample = SampleRawAO(pixelCoord, renderSize, centerLinearZ, centerNormalWS, linearDepthTex, gb1, rawTex);
+            depthOut[pixelCoord] = centerLinearZ;
+
+            if (g_Properties.historyValid == 0u || g_Properties.temporalBlend <= 0.001f || !IS_VALID_TEXTURE(g_Properties.historyAoTextureSrv) || !IS_VALID_TEXTURE(g_Properties.historyDepthTextureSrv))
+            {
+                temporalOut[pixelCoord] = currentSample;
+                return;
+            }
+
+            // MotionVectors are unjittered; map current jittered UV -> unjittered prev UV -> prev jittered UV
+            float4 prevClip = mul(g_ViewData.preVPMatrix, float4(positionRWS, 1.0f));
+            float2 prevUV;
+            if (IS_VALID_TEXTURE(g_Properties.motionVectorTextureSrv))
+            {
+                Texture2D<float2> mvTex = GET_TEXTURE2D(g_Properties.motionVectorTextureSrv);
+                prevUV = (currentUV - g_ViewData.jitterParams.xy) - mvTex[pixelCoord] + g_ViewData.jitterParams.zw;
+            }
+            else if (prevClip.w > 1e-4f)
+            {
+                float invW = rcp(prevClip.w);
+                prevUV = float2(prevClip.x * invW * 0.5f + 0.5f, 1.0f - (prevClip.y * invW * 0.5f + 0.5f)) + g_ViewData.jitterParams.zw;
+            }
+            else
+            {
+                temporalOut[pixelCoord] = currentSample;
+                return;
+            }
+
+            if (prevClip.w <= 1e-4f || any(prevUV <= 0.0f) || any(prevUV >= 1.0f))
+            {
+                temporalOut[pixelCoord] = currentSample;
+                return;
+            }
+
+            Texture2D<float4> histAoTex = GET_TEXTURE2D(g_Properties.historyAoTextureSrv);
+            Texture2D<float> histDepthTex = GET_TEXTURE2D(g_Properties.historyDepthTextureSrv);
+
+            float2 prevPos = prevUV * float2(renderSize) - 0.5f;
+            int2 baseCoord = int2(floor(prevPos));
+            float2 fracPos = prevPos - float2(baseCoord);
+            int2 maxCoord = int2(int(g_Properties.renderWidth) - 1, int(g_Properties.renderHeight) - 1);
+
+            float expectedPrevZ = prevClip.w;
+            float invExpectedPrevZ = rcp(max(expectedPrevZ, 1e-3f));
+
+            float4 histAccum = float4(0.0f, 0.0f, 0.0f, 0.0f);
+            float histWeight = 0.0f;
+
+            [unroll]
+            for (int y = 0; y <= 1; ++y)
+            {
+                [unroll]
+                for (int x = 0; x <= 1; ++x)
+                {
+                    int2 tap = clamp(baseCoord + int2(x, y), int2(0, 0), maxCoord);
+                    float tapZ = histDepthTex[tap];
+                    if (tapZ <= 0.0f)
+                    {
+                        continue;
+                    }
+
+                    float relZ = abs(tapZ - expectedPrevZ) * invExpectedPrevZ;
+                    if (relZ > 0.06f)
+                    {
+                        continue;
+                    }
+
+                    float4 h = histAoTex[tap];
+                    if (dot(h.xyz, centerNormalWS) < -0.1f)
+                    {
+                        continue;
+                    }
+
+                    float bx = (x == 0) ? (1.0f - fracPos.x) : fracPos.x;
+                    float by = (y == 0) ? (1.0f - fracPos.y) : fracPos.y;
+                    float w = bx * by;
+                    histAccum += h * w;
+                    histWeight += w;
+                }
+            }
+
+            if (histWeight <= 1e-4f)
+            {
+                temporalOut[pixelCoord] = currentSample;
+                return;
+            }
+
+            float4 historySample = histAccum / histWeight;
+            float4 blended = lerp(currentSample, historySample, g_Properties.temporalBlend);
+            blended.xyz = (dot(blended.xyz, blended.xyz) > 1e-6f) ? normalize(blended.xyz) : centerNormalWS;
+            blended.w = saturate(blended.w);
+            temporalOut[pixelCoord] = blended;
+        }
+
+        [numthreads(8, 8, 1)]
+        void CSSpatialFilter(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint2 pixelCoord = dispatchThreadId.xy;
+            if (pixelCoord.x >= g_Properties.renderWidth || pixelCoord.y >= g_Properties.renderHeight)
+            {
+                return;
+            }
+
+            RWTexture2D<float4> finalOut = GET_TEXTURE2D(g_Properties.outputFinalUav);
+            Texture2D<float> linearDepthTex = GET_TEXTURE2D(g_Properties.linearDepthPyramidSrv);
+            float centerLinearZ = linearDepthTex.Load(int3(pixelCoord, 0));
+            if (centerLinearZ >= 65000.0f)
+            {
+                finalOut[pixelCoord] = float4(0.0f, 1.0f, 0.0f, 1.0f);
+                return;
+            }
+
+            Texture2D<float4> gb1 = GET_TEXTURE2D(g_Properties.gbuffer1Srv);
+            Texture2D<float4> temporalTex = GET_TEXTURE2D(g_Properties.rawAoTextureSrv);
+
+            float invCenterZ = rcp(max(centerLinearZ, 1e-3f));
+            float3 centerNormalWS = OctahedralDecode(gb1[pixelCoord].rg);
+            float4 centerVal = temporalTex[pixelCoord];
+
+            float4 accum = centerVal;
+            float totalWeight = 1.0f;
+            int2 maxCoord = int2(int(g_Properties.renderWidth) - 1, int(g_Properties.renderHeight) - 1);
+
+            // 5x5 edge-aware bilateral filter reading 2-byte linear depth mip 0
+            [unroll]
+            for (int dy = -2; dy <= 2; ++dy)
+            {
+                [unroll]
+                for (int dx = -2; dx <= 2; ++dx)
+                {
+                    if (dx == 0 && dy == 0)
+                    {
+                        continue;
+                    }
+
+                    int2 tap = clamp(int2(pixelCoord) + int2(dx, dy), int2(0, 0), maxCoord);
+                    float tapZ = linearDepthTex.Load(int3(tap, 0));
+                    if (tapZ >= 65000.0f)
+                    {
+                        continue;
+                    }
+
+                    float relZ = abs(tapZ - centerLinearZ) * invCenterZ;
+                    float depthW = exp(-relZ * 28.0f);
+
+                    float3 tapNormalWS = OctahedralDecode(gb1[tap].rg);
+                    float normalW = pow(saturate(dot(centerNormalWS, tapNormalWS)), 8.0f);
+
+                    float distSq = float(dx * dx + dy * dy);
+                    float spatialW = exp(-distSq * 0.28f);
+                    float w = depthW * normalW * spatialW;
+
+                    accum += temporalTex[tap] * w;
+                    totalWeight += w;
+                }
+            }
+
+            float4 filtered = accum / totalWeight;
+            filtered.xyz = (dot(filtered.xyz, filtered.xyz) > 1e-6f) ? normalize(filtered.xyz) : centerNormalWS;
+            filtered.w = saturate(filtered.w);
+            finalOut[pixelCoord] = filtered;
+        }
+    }
+
+    cs "hlsl_block" : "CSTemporalAndUpsample";
+    cs "hlsl_block" : "CSSpatialFilter";
+}

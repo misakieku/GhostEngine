@@ -193,6 +193,15 @@ internal partial class LightingPipelineResource : IPipelineResource
     [ResolveAsset("EngineResources/Shaders/Lighting/ScreenSpaceDirectionalShadow")]
     public Handle<ComputeShader> screenSpaceDirectionalShadowShader;
 
+    [ResolveAsset("EngineResources/Shaders/Lighting/VisibilityBitmaskGTAO")]
+    public Handle<ComputeShader> visibilityBitmaskGtaoShader;
+
+    [ResolveAsset("EngineResources/Shaders/Lighting/ScreenSpaceAODenoise")]
+    public Handle<ComputeShader> screenSpaceAoDenoiseShader;
+
+    [ResolveAsset("EngineResources/Shaders/Lighting/ScreenSpaceAOPrefilterDepth")]
+    public Handle<ComputeShader> screenSpaceAoPrefilterDepthShader;
+
     [ResolveAsset("EngineResources/Textures/PBR")]
     public Handle<GPUTexture> iblLutTexture;
 

@@ -485,6 +485,9 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
 
             renderGraph.Blackboard.Add(ref gbufferData);
 
+            // Screen-Space Indirect Lighting (GTAO)
+            AddScreenSpaceAoPasses(renderGraph, viewContext, ghostPayload, request.viewId, depthTexture, viewPort.Size, (uint)frameNumber);
+
             // Exposure & Sky Preparation
             var persistentViewStateBuffer = renderGraph.ImportBuffer(_gpuViewManager.PersistentViewStateBuffer, ResourceBarrierData.Common, ResourceBarrierData.Common);
             var exposureHistoryValid = viewContext.isExposureInitialized;

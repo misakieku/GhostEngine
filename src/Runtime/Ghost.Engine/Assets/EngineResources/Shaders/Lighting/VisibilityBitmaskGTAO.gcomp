@@ -1,0 +1,192 @@
+compute "Lighting/VisibilityBitmaskGTAO"
+{
+    properties
+    {
+        uint linearDepthPyramidSrv;
+        uint gbuffer1Srv;
+        uint stbnTextureSrv;
+        uint outputRawUav;
+        uint renderWidth;
+        uint renderHeight;
+        uint dispatchWidth;
+        uint dispatchHeight;
+        uint halfResolution;
+        uint sliceCount;
+        uint stepsPerSide;
+        uint frameIndex;
+        float radius;
+        float thickness;
+        float intensity;
+        uint _pad0;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/Utilities/Random.hlsl";
+        "EngineResources/Shaders/MaterialPipeline/GBufferPacking.hlsl";
+        "EngineResources/Shaders/Lighting/ScreenSpaceAOCommon.hlsl";
+    }
+
+    hlsl
+    {
+        [numthreads(8, 8, 1)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            if (dispatchThreadId.x >= g_Properties.dispatchWidth || dispatchThreadId.y >= g_Properties.dispatchHeight)
+            {
+                return;
+            }
+
+            RWTexture2D<float4> rawOut = GET_TEXTURE2D(g_Properties.outputRawUav);
+
+            uint2 renderSize = uint2(g_Properties.renderWidth, g_Properties.renderHeight);
+            uint2 pixelCoord = (g_Properties.halfResolution != 0u)
+                ? min(dispatchThreadId.xy * 2u, renderSize - 1u)
+                : dispatchThreadId.xy;
+
+            Texture2D<float> linearDepthTex = GET_TEXTURE2D(g_Properties.linearDepthPyramidSrv);
+            float zView = linearDepthTex.Load(int3(pixelCoord, 0));
+            if (zView >= 65000.0f)
+            {
+                rawOut[dispatchThreadId.xy] = float4(0.0f, 1.0f, 0.0f, 1.0f);
+                return;
+            }
+
+            Texture2D<float4> gb1 = GET_TEXTURE2D(g_Properties.gbuffer1Srv);
+            float3 normalWS = OctahedralDecode(gb1[pixelCoord].rg);
+            float3 normalVS = normalize(TransformWorldToView(normalWS));
+
+            float2 centerUV = (float2(pixelCoord) + 0.5f) / float2(renderSize);
+            float3 posVS = ReconstructViewPosFromLinearZ(centerUV, zView);
+            float3 viewDirVS = normalize(-posVS);
+
+            float2 uvPerMeter = float2(abs(g_ViewData.projectionMatrix[0][0]), abs(g_ViewData.projectionMatrix[1][1])) * (0.5f / max(zView, 1e-4f));
+            float2 uvRadius = uvPerMeter * g_Properties.radius;
+            float screenRadiusPixels = max(uvRadius.x * float(g_Properties.renderWidth), uvRadius.y * float(g_Properties.renderHeight));
+
+            if (screenRadiusPixels < 1.5f)
+            {
+                rawOut[dispatchThreadId.xy] = float4(normalWS, 1.0f);
+                return;
+            }
+
+            float maxScreenRadius = float(max(g_Properties.renderWidth, g_Properties.renderHeight)) * 0.25f;
+            if (screenRadiusPixels > maxScreenRadius)
+            {
+                float clampScale = maxScreenRadius / screenRadiusPixels;
+                uvRadius *= clampScale;
+                screenRadiusPixels = maxScreenRadius;
+            }
+
+            float2 stbn = SampleStbn2D(g_Properties.stbnTextureSrv, pixelCoord, g_Properties.frameIndex);
+            uint slices = max(g_Properties.sliceCount, 1u);
+            uint steps = max(g_Properties.stepsPerSide, 1u);
+
+            SamplerState pointClamp = GET_SAMPLER(POINT_CLAMP_SAMPLER);
+
+            float visibilitySum = 0.0f;
+            float weightSum = 0.0f;
+            float3 bentNormalVS = float3(0.0f, 0.0f, 0.0f);
+
+            for (uint s = 0u; s < slices; ++s)
+            {
+                float phi = (float(s) + stbn.x) * (PI / float(slices));
+                float sinPhi, cosPhi;
+                sincos(phi, sinPhi, cosPhi);
+
+                float3 sliceDirVS = float3(cosPhi, sinPhi, 0.0f);
+                float3 planeNormal = cross(sliceDirVS, viewDirVS);
+                float planeNormalLenSq = dot(planeNormal, planeNormal);
+                if (planeNormalLenSq < 1e-6f)
+                {
+                    continue;
+                }
+                planeNormal *= rsqrt(planeNormalLenSq);
+
+                float3 tangentVS = cross(viewDirVS, planeNormal);
+                float3 projNormal = normalVS - planeNormal * dot(normalVS, planeNormal);
+                float projNormalLen = length(projNormal);
+                if (projNormalLen < 1e-4f)
+                {
+                    continue;
+                }
+
+                float3 projNormalN = projNormal / projNormalLen;
+                float thetaN = FastAtan2(dot(projNormalN, tangentVS), dot(projNormalN, viewDirVS));
+                float3 sliceTangentN = normalize(cross(projNormalN, planeNormal));
+
+                float2 uvStepDir = float2(cosPhi, -sinPhi) * uvRadius;
+                float minUvStep = 1.0f / max(screenRadiusPixels, 1.0f);
+                uint occluderMask = 0u;
+
+                // Batch 2 steps (4 texture fetches) per loop iteration to overlap memory latency
+                for (uint stepBase = 0u; stepBase < steps; stepBase += 2u)
+                {
+                    float t0 = pow(max((float(stepBase) + stbn.y) / float(steps), 1e-4f), 1.35f);
+                    float2 uvOff0 = uvStepDir * max(t0, minUvStep);
+                    float mip0 = float(clamp((int)floor(log2(max(t0 * screenRadiusPixels, 1.0f))) - 2, 0, 4));
+                    float2 uvNeg0 = centerUV - uvOff0;
+                    float2 uvPos0 = centerUV + uvOff0;
+                    bool inNeg0 = all(uvNeg0 > 0.0f) && all(uvNeg0 < 1.0f);
+                    bool inPos0 = all(uvPos0 > 0.0f) && all(uvPos0 < 1.0f);
+
+                    bool hasSecond = (stepBase + 1u) < steps;
+                    float t1 = hasSecond ? pow(max((float(stepBase + 1u) + stbn.y) / float(steps), 1e-4f), 1.35f) : 0.0f;
+                    float2 uvOff1 = uvStepDir * max(t1, minUvStep);
+                    float mip1 = float(clamp((int)floor(log2(max(t1 * screenRadiusPixels, 1.0f))) - 2, 0, 4));
+                    float2 uvNeg1 = centerUV - uvOff1;
+                    float2 uvPos1 = centerUV + uvOff1;
+                    bool inNeg1 = hasSecond && all(uvNeg1 > 0.0f) && all(uvNeg1 < 1.0f);
+                    bool inPos1 = hasSecond && all(uvPos1 > 0.0f) && all(uvPos1 < 1.0f);
+
+                    // Issue up to 4 R16_Float linear-Z fetches back-to-back before branching
+                    float zNeg0 = inNeg0 ? linearDepthTex.SampleLevel(pointClamp, uvNeg0, mip0) : 65504.0f;
+                    float zPos0 = inPos0 ? linearDepthTex.SampleLevel(pointClamp, uvPos0, mip0) : 65504.0f;
+                    float zNeg1 = inNeg1 ? linearDepthTex.SampleLevel(pointClamp, uvNeg1, mip1) : 65504.0f;
+                    float zPos1 = inPos1 ? linearDepthTex.SampleLevel(pointClamp, uvPos1, mip1) : 65504.0f;
+
+                    if (zNeg0 < 65000.0f)
+                    {
+                        float3 samplePosVS = ReconstructViewPosFromLinearZ(uvNeg0, zNeg0);
+                        occluderMask = UpdateVisibilityBitmask(occluderMask, samplePosVS - posVS, viewDirVS, tangentVS, thetaN, -1.0f, g_Properties.radius, g_Properties.thickness);
+                    }
+                    if (zPos0 < 65000.0f)
+                    {
+                        float3 samplePosVS = ReconstructViewPosFromLinearZ(uvPos0, zPos0);
+                        occluderMask = UpdateVisibilityBitmask(occluderMask, samplePosVS - posVS, viewDirVS, tangentVS, thetaN, 1.0f, g_Properties.radius, g_Properties.thickness);
+                    }
+                    if (zNeg1 < 65000.0f)
+                    {
+                        float3 samplePosVS = ReconstructViewPosFromLinearZ(uvNeg1, zNeg1);
+                        occluderMask = UpdateVisibilityBitmask(occluderMask, samplePosVS - posVS, viewDirVS, tangentVS, thetaN, -1.0f, g_Properties.radius, g_Properties.thickness);
+                    }
+                    if (zPos1 < 65000.0f)
+                    {
+                        float3 samplePosVS = ReconstructViewPosFromLinearZ(uvPos1, zPos1);
+                        occluderMask = UpdateVisibilityBitmask(occluderMask, samplePosVS - posVS, viewDirVS, tangentVS, thetaN, 1.0f, g_Properties.radius, g_Properties.thickness);
+                    }
+                }
+
+                float sliceVis;
+                float3 sliceBentVS;
+                IntegrateVisibilityBitmask(occluderMask, projNormalN, sliceTangentN, sliceVis, sliceBentVS);
+
+                visibilitySum += sliceVis * projNormalLen;
+                bentNormalVS += sliceBentVS * projNormalLen;
+                weightSum += projNormalLen;
+            }
+
+            float rawAO = (weightSum > 1e-4f) ? saturate(visibilitySum / weightSum) : 1.0f;
+            float finalAO = saturate(pow(rawAO, g_Properties.intensity));
+            float3 finalBentWS = (dot(bentNormalVS, bentNormalVS) > 1e-6f)
+                ? normalize(TransformViewToWorld(bentNormalVS))
+                : normalWS;
+
+            rawOut[dispatchThreadId.xy] = float4(finalBentWS, finalAO);
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}
