@@ -261,6 +261,12 @@ internal unsafe partial class GhostRenderPipeline
 
         builder.SetRenderFunc<TransparentPickingPassData>(static (ref readonly passData, rasterCtx) =>
         {
+            var variants = passData.variantRegistry.GetVariants(PassSemantic.TransparentPicking);
+            if (variants.Length == 0)
+            {
+                return;
+            }
+
             rasterCtx.SetViewport(new ViewportDesc { X = 0, Y = 0, Width = passData.renderSize.x, Height = passData.renderSize.y, MinDepth = 0.0f, MaxDepth = 1.0f });
             rasterCtx.SetScissorRect(new RectDesc { Left = passData.scissorOrigin.x, Top = passData.scissorOrigin.y, Right = passData.scissorOrigin.x + passData.scissorSize.x, Bottom = passData.scissorOrigin.y + passData.scissorSize.y });
 
@@ -268,7 +274,6 @@ internal unsafe partial class GhostRenderPipeline
             var visibleSrv = rasterCtx.GetActualBindlessIndex(passData.visibleMeshlets, BindlessAccess.ShaderResource);
             var binOffsetsSrv = rasterCtx.GetActualBindlessIndex(passData.binOffsetsBuffer, BindlessAccess.ShaderResource);
 
-            var variants = passData.variantRegistry.GetVariants(PassSemantic.TransparentPicking);
             for (var i = 0; i < variants.Length; i++)
             {
                 var variantIndex = variants[i];

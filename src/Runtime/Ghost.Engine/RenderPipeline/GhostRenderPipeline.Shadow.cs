@@ -2192,14 +2192,30 @@ internal unsafe partial class GhostRenderPipeline
 
             builder.SetRenderFunc<TransparentDirectionalShadowRasterPassData>(static (ref readonly passData, rasterCtx) =>
             {
+                var variants = passData.variantRegistry.GetVariants(PassSemantic.TransparentShadow);
+                if (variants.Length == 0)
+                {
+                    return;
+                }
+
                 var binnedSrv = rasterCtx.GetActualBindlessIndex(passData.binnedMeshlets, BindlessAccess.ShaderResource);
                 var binOffsetsSrv = rasterCtx.GetActualBindlessIndex(passData.binOffsetsBuffer, BindlessAccess.ShaderResource);
                 var opaqueAtlasSrv = rasterCtx.GetActualBindlessIndex(passData.opaqueShadowAtlas, BindlessAccess.ShaderResource);
                 var transDepthUav = rasterCtx.GetActualBindlessIndex(passData.transmittanceDepthAtlas, BindlessAccess.UnorderedAccess);
                 var actualIndirectBuf = rasterCtx.GetActualBuffer(passData.indirectArgs);
 
-                var propsBound = false;
-                var variants = passData.variantRegistry.GetVariants(PassSemantic.TransparentShadow);
+                var props = new TransparentShadowShaderProperties
+                {
+                    visibleMeshletsBufferIndex = binnedSrv,
+                    binOffsetsBufferIndex = binOffsetsSrv,
+                    shadowViewsBufferSrv = passData.shadowViewsBufferSrv,
+                    directionalShadowAtlasSrv = opaqueAtlasSrv,
+                    opaqueAtlasResolution = passData.opaqueAtlasResolution,
+                    transAtlasResolution = passData.transAtlasResolution,
+                    directionalTransmittanceDepthUav = transDepthUav,
+                };
+                rasterCtx.SetPassProperties(in props);
+
                 for (var i = 0; i < variants.Length; i++)
                 {
                     var variantIndex = variants[i];
@@ -2208,23 +2224,6 @@ internal unsafe partial class GhostRenderPipeline
                         !rasterCtx.TrySetActiveShaderPass(variant.Shader, PassSemantic.TransparentShadow))
                     {
                         continue;
-                    }
-
-                    if (!propsBound)
-                    {
-                        var props = new TransparentShadowShaderProperties
-                        {
-                            visibleMeshletsBufferIndex = binnedSrv,
-                            binOffsetsBufferIndex = binOffsetsSrv,
-                            shadowViewsBufferSrv = passData.shadowViewsBufferSrv,
-                            directionalShadowAtlasSrv = opaqueAtlasSrv,
-                            opaqueAtlasResolution = passData.opaqueAtlasResolution,
-                            transAtlasResolution = passData.transAtlasResolution,
-                            directionalTransmittanceDepthUav = transDepthUav,
-                        };
-
-                        rasterCtx.SetPassProperties(in props);
-                        propsBound = true;
                     }
 
                     var bin = (uint)variantIndex.Value;

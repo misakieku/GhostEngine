@@ -194,6 +194,12 @@ internal partial class GhostRenderPipeline
 
         builder.SetRenderFunc<DeferredTexturingPassData>(static (ref readonly passData, computeCtx) =>
         {
+            var dispatchVariants = passData.variantRegistry.GetDispatchVariants(PassSemantic.DeferredTexturing);
+            if (dispatchVariants.Length == 0)
+            {
+                return;
+            }
+
             var visSrv = computeCtx.GetActualBindlessIndex(passData.visBuffer, BindlessAccess.ShaderResource);
             var meshlets0Srv = computeCtx.GetActualBindlessIndex(passData.visibleMeshletsPass1, BindlessAccess.ShaderResource);
             var meshlets1Srv = computeCtx.GetActualBindlessIndex(passData.visibleMeshletsPass2, BindlessAccess.ShaderResource);
@@ -208,8 +214,25 @@ internal partial class GhostRenderPipeline
             var gb4Uav = computeCtx.GetActualBindlessIndex(passData.gbuffer4, BindlessAccess.UnorderedAccess);
             var motionVectorUav = computeCtx.GetActualBindlessIndex(passData.motionVectors, BindlessAccess.UnorderedAccess);
 
-            var propsBound = false;
-            var dispatchVariants = passData.variantRegistry.GetDispatchVariants(PassSemantic.DeferredTexturing);
+            var props = new DeferredTexturingShaderProperties
+            {
+                visBufferIndex = visSrv,
+                visibleMeshletsPass1 = meshlets0Srv,
+                visibleMeshletsPass2 = meshlets1Srv,
+                variantTileListIndex = tileListSrv,
+                tileOffsetsBufferIndex = tileOffsetsSrv,
+                tilesPerRow = passData.tilesPerRow,
+                renderWidth = passData.renderSize.x,
+                renderHeight = passData.renderSize.y,
+                gbuffer0Uav = gb0Uav,
+                gbuffer1Uav = gb1Uav,
+                gbuffer2Uav = gb2Uav,
+                gbuffer3Uav = gb3Uav,
+                gbuffer4Uav = gb4Uav,
+                motionVectorUav = motionVectorUav
+            };
+            computeCtx.SetPassProperties(in props);
+
             for (var i = 0; i < dispatchVariants.Length; i++)
             {
                 ref readonly var variant = ref dispatchVariants[i];
@@ -217,30 +240,6 @@ internal partial class GhostRenderPipeline
                     !computeCtx.TrySetActiveShaderPass(variant.Shader, PassSemantic.DeferredTexturing))
                 {
                     continue;
-                }
-
-                if (!propsBound)
-                {
-                    var props = new DeferredTexturingShaderProperties
-                    {
-                        visBufferIndex = visSrv,
-                        visibleMeshletsPass1 = meshlets0Srv,
-                        visibleMeshletsPass2 = meshlets1Srv,
-                        variantTileListIndex = tileListSrv,
-                        tileOffsetsBufferIndex = tileOffsetsSrv,
-                        tilesPerRow = passData.tilesPerRow,
-                        renderWidth = passData.renderSize.x,
-                        renderHeight = passData.renderSize.y,
-                        gbuffer0Uav = gb0Uav,
-                        gbuffer1Uav = gb1Uav,
-                        gbuffer2Uav = gb2Uav,
-                        gbuffer3Uav = gb3Uav,
-                        gbuffer4Uav = gb4Uav,
-                        motionVectorUav = motionVectorUav
-                    };
-
-                    computeCtx.SetPassProperties(in props);
-                    propsBound = true;
                 }
 
                 var v = (uint)variant.DenseIndex;
