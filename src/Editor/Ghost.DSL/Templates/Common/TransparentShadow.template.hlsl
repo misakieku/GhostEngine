@@ -88,7 +88,7 @@ void MSMain(
     {
         ByteAddressBuffer matBuf = GET_BUFFER(g_FrameData.materialBuffer);
         ByteAddressBuffer binOffsetsBuffer = GET_BUFFER(g_Properties.binOffsetsBufferIndex);
-        uint binStartOffset = binOffsetsBuffer.Load(g_Properties.binIndex * 4u);
+        uint binStartOffset = binOffsetsBuffer.Load(g_PushConstantData.userData0 * 4u);
         uint binnedSlot = binStartOffset + groupID;
 
         StructuredBuffer<UnbinnedMeshletEntry> visibleMeshlets = GET_BUFFER(g_Properties.visibleMeshletsBufferIndex);

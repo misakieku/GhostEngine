@@ -292,7 +292,6 @@ internal unsafe partial class GhostRenderPipeline
         public uint renderWidth;
         public uint renderHeight;
         public uint tilesPerRow;
-        public uint shadingModelId;
         public uint shadowAtlasSrv;
         public uint shadowViewsBufferSrv;
         public uint shadowIndicesBufferSrv;
@@ -352,7 +351,6 @@ internal unsafe partial class GhostRenderPipeline
         public uint renderWidth;
         public uint renderHeight;
         public uint tilesPerRow;
-        public uint shadingModelId;
         public uint iblLutTextureSrv;
         public uint persistentViewStateBufferSrv;
         public uint viewId;
@@ -713,6 +711,7 @@ internal unsafe partial class GhostRenderPipeline
                 ? new float2(passData.renderSize.x * 0.5f / passData.hzbContext.size.x, passData.renderSize.y * 0.5f / passData.hzbContext.size.y)
                 : new float2(1.0f, 1.0f);
 
+            var propsBound = false;
             var dispatchVariants = passData.variantRegistry.GetDispatchVariants(PassSemantic.DeferredLighting);
 
             for (var i = 0; i < dispatchVariants.Length; i++)
@@ -725,65 +724,66 @@ internal unsafe partial class GhostRenderPipeline
                     continue;
                 }
 
-                ref readonly var variantRecord = ref passData.variantRegistry.GetVariant(new ShaderVariantIndex(variant.DenseIndex));
-                var shadingModelId = variantRecord.ShadingModelId;
-
-                var props = new DeferredLightingShaderProperties
+                if (!propsBound)
                 {
-                    gbuffer0Srv = gb0Srv,
-                    gbuffer1Srv = gb1Srv,
-                    gbuffer2Srv = gb2Srv,
-                    gbuffer3Srv = gb3Srv,
-                    depthTextureIndex = depthSrv,
-                    tileLightListBufferIndex = tileLightListSrv,
-                    tileShadingModelMaskBufferIndex = tileShadingModelMaskSrv,
-                    litColorUav = litColorUav,
-                    renderWidth = passData.renderSize.x,
-                    renderHeight = passData.renderSize.y,
-                    tilesPerRow = passData.tilesPerRow,
-                    shadingModelId = shadingModelId,
-                    shadowAtlasSrv = shadowAtlasSrv,
-                    shadowViewsBufferSrv = passData.shadowViewsBufferSrv,
-                    shadowIndicesBufferSrv = passData.shadowIndicesBufferSrv,
-                    directionalShadowAtlasSrv = directionalShadowAtlasSrv,
-                    directionalShadowViewsBufferSrv = passData.directionalShadowViewsBufferSrv,
-                    cascadeCount = passData.cascadeCount,
-                    maxShadowDistance = passData.maxShadowDistance,
-                    shadowFadeRange = passData.shadowFadeRange,
-                    cascadeSplits = passData.cascadeSplits,
-                    cascadeBlends = passData.cascadeBlends,
-                    skyboxTextureSrv = skyboxSrv,
-                    iblLutTextureSrv = iblLutSrv,
-                    persistentViewStateBufferSrv = persistentViewStateSrv,
-                    viewId = passData.viewId,
-                    enableContactShadows = passData.enableContactShadows ? 1u : 0u,
-                    contactShadowSteps = passData.contactShadowSteps,
-                    contactShadowDistance = passData.contactShadowDistance,
-                    contactShadowNearThickness = passData.contactShadowNearThickness,
-                    contactShadowNearThicknessDistance = passData.contactShadowNearThicknessDistance,
-                    contactShadowRelativeThickness = passData.contactShadowRelativeThickness,
-                    contactShadowMaxThickness = passData.contactShadowMaxThickness,
-                    directionalTransmittanceAtlasSrv = directionalTransmittanceAtlasSrv,
-                    coloredShadowCascadeCount = passData.coloredShadowCascadeCount,
-                    coloredShadowAtlasTexelSize = passData.coloredShadowAtlasTexelSize,
-                    directionalTransmittanceDepthAtlasSrv = directionalTransmittanceDepthAtlasSrv,
-                    skyboxMipCount = passData.skyContext.skyboxMipCount,
-                    skyboxTintAndIntensity = passData.skyContext.skyTintAndIntensity,
-                    skyboxRotationSinCos = passData.skyContext.skyRotationSinCos,
-                    hzbTextureSrv = hzbSrv,
-                    hzbMipCount = passData.hzbContext.mipCount,
-                    hzbUvFactor = hzbUvFactor,
-                    hzbBaseSize = passData.hzbContext.size,
-                    tlasIndex = tlasSrv,
-                    risResolvedDiffuseSrv = risDiffSrv,
-                    risResolvedSpecularSrv = risSpecSrv,
-                    screenSpaceDirectionalShadowSrv = ssDirShadowSrv,
-                    gbuffer4Srv = gb4Srv,
-                    ltcLutTextureSrv = ltcLutSrv,
-                    evsmShadowAtlasSrv = evsmShadowAtlasSrv
-                };
+                    var props = new DeferredLightingShaderProperties
+                    {
+                        gbuffer0Srv = gb0Srv,
+                        gbuffer1Srv = gb1Srv,
+                        gbuffer2Srv = gb2Srv,
+                        gbuffer3Srv = gb3Srv,
+                        depthTextureIndex = depthSrv,
+                        tileLightListBufferIndex = tileLightListSrv,
+                        tileShadingModelMaskBufferIndex = tileShadingModelMaskSrv,
+                        litColorUav = litColorUav,
+                        renderWidth = passData.renderSize.x,
+                        renderHeight = passData.renderSize.y,
+                        tilesPerRow = passData.tilesPerRow,
+                        shadowAtlasSrv = shadowAtlasSrv,
+                        shadowViewsBufferSrv = passData.shadowViewsBufferSrv,
+                        shadowIndicesBufferSrv = passData.shadowIndicesBufferSrv,
+                        directionalShadowAtlasSrv = directionalShadowAtlasSrv,
+                        directionalShadowViewsBufferSrv = passData.directionalShadowViewsBufferSrv,
+                        cascadeCount = passData.cascadeCount,
+                        maxShadowDistance = passData.maxShadowDistance,
+                        shadowFadeRange = passData.shadowFadeRange,
+                        cascadeSplits = passData.cascadeSplits,
+                        cascadeBlends = passData.cascadeBlends,
+                        skyboxTextureSrv = skyboxSrv,
+                        iblLutTextureSrv = iblLutSrv,
+                        persistentViewStateBufferSrv = persistentViewStateSrv,
+                        viewId = passData.viewId,
+                        enableContactShadows = passData.enableContactShadows ? 1u : 0u,
+                        contactShadowSteps = passData.contactShadowSteps,
+                        contactShadowDistance = passData.contactShadowDistance,
+                        contactShadowNearThickness = passData.contactShadowNearThickness,
+                        contactShadowNearThicknessDistance = passData.contactShadowNearThicknessDistance,
+                        contactShadowRelativeThickness = passData.contactShadowRelativeThickness,
+                        contactShadowMaxThickness = passData.contactShadowMaxThickness,
+                        directionalTransmittanceAtlasSrv = directionalTransmittanceAtlasSrv,
+                        coloredShadowCascadeCount = passData.coloredShadowCascadeCount,
+                        coloredShadowAtlasTexelSize = passData.coloredShadowAtlasTexelSize,
+                        directionalTransmittanceDepthAtlasSrv = directionalTransmittanceDepthAtlasSrv,
+                        skyboxMipCount = passData.skyContext.skyboxMipCount,
+                        skyboxTintAndIntensity = passData.skyContext.skyTintAndIntensity,
+                        skyboxRotationSinCos = passData.skyContext.skyRotationSinCos,
+                        hzbTextureSrv = hzbSrv,
+                        hzbMipCount = passData.hzbContext.mipCount,
+                        hzbUvFactor = hzbUvFactor,
+                        hzbBaseSize = passData.hzbContext.size,
+                        tlasIndex = tlasSrv,
+                        risResolvedDiffuseSrv = risDiffSrv,
+                        risResolvedSpecularSrv = risSpecSrv,
+                        screenSpaceDirectionalShadowSrv = ssDirShadowSrv,
+                        gbuffer4Srv = gb4Srv,
+                        ltcLutTextureSrv = ltcLutSrv,
+                        evsmShadowAtlasSrv = evsmShadowAtlasSrv
+                    };
 
-                computeCtx.SetPassProperties(in props);
+                    computeCtx.SetPassProperties(in props);
+                    propsBound = true;
+                }
+
                 computeCtx.DispatchCompute(passData.tilesPerRow, passData.tilesY, 1);
             }
         });
@@ -1402,6 +1402,7 @@ internal unsafe partial class GhostRenderPipeline
                 var diffUav = computeCtx.GetActualBindlessIndex(passData.risResolvedDiffuse, BindlessAccess.UnorderedAccess);
                 var specUav = computeCtx.GetActualBindlessIndex(passData.risResolvedSpecular, BindlessAccess.UnorderedAccess);
 
+                var propsBound = false;
                 var dispatchVariants = passData.variantRegistry.GetDispatchVariants(PassSemantic.RisResolveShading);
 
                 for (var i = 0; i < dispatchVariants.Length; i++)
@@ -1414,38 +1415,39 @@ internal unsafe partial class GhostRenderPipeline
                         continue;
                     }
 
-                    ref readonly var variantRecord = ref passData.variantRegistry.GetVariant(new ShaderVariantIndex(variant.DenseIndex));
-                    var shadingModelId = variantRecord.ShadingModelId;
-
-                    var props = new RisResolveShadingShaderProperties
+                    if (!propsBound)
                     {
-                        depthTextureIndex = depthSrv,
-                        gbuffer0Srv = gb0Srv,
-                        gbuffer1Srv = gb1Srv,
-                        gbuffer2Srv = gb2Srv,
-                        gbuffer3Srv = gb3Srv,
-                        gbuffer4Srv = gb4Srv,
-                        risLightSamplesIndex = samplesSrv,
-                        risShadowMaskIndex = shadowSrv,
-                        tileShadingModelMaskBufferIndex = maskBufferSrv,
-                        risResolvedDiffuseUav = diffUav,
-                        risResolvedSpecularUav = specUav,
-                        renderWidth = passData.renderSize.x,
-                        renderHeight = passData.renderSize.y,
-                        tilesPerRow = passData.tilesPerRow,
-                        shadingModelId = shadingModelId,
-                        iblLutTextureSrv = RHIUtility.INVALID_BINDLESS_INDEX,
-                        persistentViewStateBufferSrv = persistentViewStateSrv,
-                        viewId = passData.viewId,
-                        skyboxTextureSrv = RHIUtility.INVALID_BINDLESS_INDEX,
-                        skyboxMipCount = 0,
-                        skyboxTintAndIntensity = default,
-                        skyboxRotationSinCos = default,
-                        _pad1 = 0,
-                        _pad2 = 0
-                    };
+                        var props = new RisResolveShadingShaderProperties
+                        {
+                            depthTextureIndex = depthSrv,
+                            gbuffer0Srv = gb0Srv,
+                            gbuffer1Srv = gb1Srv,
+                            gbuffer2Srv = gb2Srv,
+                            gbuffer3Srv = gb3Srv,
+                            gbuffer4Srv = gb4Srv,
+                            risLightSamplesIndex = samplesSrv,
+                            risShadowMaskIndex = shadowSrv,
+                            tileShadingModelMaskBufferIndex = maskBufferSrv,
+                            risResolvedDiffuseUav = diffUav,
+                            risResolvedSpecularUav = specUav,
+                            renderWidth = passData.renderSize.x,
+                            renderHeight = passData.renderSize.y,
+                            tilesPerRow = passData.tilesPerRow,
+                            iblLutTextureSrv = RHIUtility.INVALID_BINDLESS_INDEX,
+                            persistentViewStateBufferSrv = persistentViewStateSrv,
+                            viewId = passData.viewId,
+                            skyboxTextureSrv = RHIUtility.INVALID_BINDLESS_INDEX,
+                            skyboxMipCount = 0,
+                            skyboxTintAndIntensity = default,
+                            skyboxRotationSinCos = default,
+                            _pad1 = 0,
+                            _pad2 = 0
+                        };
 
-                    computeCtx.SetPassProperties(in props);
+                        computeCtx.SetPassProperties(in props);
+                        propsBound = true;
+                    }
+
                     computeCtx.DispatchCompute(passData.tilesPerRow, passData.tilesY, 1);
                 }
             });

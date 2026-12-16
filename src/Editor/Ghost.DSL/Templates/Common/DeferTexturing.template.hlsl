@@ -32,9 +32,9 @@ void CSMain(
     uint3 groupThreadId : SV_GroupThreadID,
     uint groupIndex : SV_GroupIndex)
 {
-    // groupID.x is the tile slot in VariantTileList for g_Properties.variantIndex
+    // groupID.x is the tile slot in VariantTileList for g_PushConstantData.userData0
     ByteAddressBuffer tileOffsetsBuffer = GET_BUFFER(g_Properties.tileOffsetsBufferIndex);
-    uint tileOffset = tileOffsetsBuffer.Load(g_Properties.variantIndex * 4u);
+    uint tileOffset = tileOffsetsBuffer.Load(g_PushConstantData.userData0 * 4u);
 
     ByteAddressBuffer tileList = GET_BUFFER(g_Properties.variantTileListIndex);
     uint tileSlot = groupID.x;
@@ -81,7 +81,7 @@ void CSMain(
     uint candidateVariant = UnpackMaterialVariantIndex(packedMaterial);
 
     // Check if pixel actually belongs to this shader variant
-    if (candidateVariant != g_Properties.variantIndex)
+    if (candidateVariant != g_PushConstantData.userData0)
     {
         return;
     }
