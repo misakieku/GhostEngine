@@ -385,7 +385,7 @@ LightLoopOutput ExecuteLightLoop(ShadingContext ctx, BSDFData bsdf, T strategy, 
         bsdf.emissive *= preExposure;
     }
 
-    LightLoopOutput output = strategy.PostEvaluateBSDF(totalLighting, bsdf, preLightData, V);
+    LightLoopOutput output = strategy.PostEvaluateBSDF(ctx, totalLighting, bsdf, preLightData, V);
 
     if (!useStochasticRIS)
     {

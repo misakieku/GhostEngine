@@ -77,6 +77,10 @@ struct DeferredLightingShaderProperties
     uint gbuffer4Srv;
     uint ltcLutTextureSrv;
     uint evsmShadowAtlasSrv;
+    uint ssaoTextureSrv;
+    uint aoMultiBounce;
+    float aoSpecularOcclusionStrength;
+    uint _ssaoPad0;
 };
 
 struct RisResolveShadingShaderProperties

@@ -25,6 +25,7 @@ struct PreLightData
     float3 specularFGD;
     float3x3 orthoBasisViewNormal;
     float3x3 ltcTransformSpecular;
+    float ssao;
 };
 
 struct SimpleLitDeferredLighting
@@ -68,6 +69,11 @@ struct SimpleLitDeferredLighting
         data.ltcTransformSpecular = SampleLtcMatrix(bsdf.perceptualRoughness, clampedNdotV, LTC_MODEL_GGX, g_Properties.ltcLutTextureSrv);
 #else
         data.ltcTransformSpecular = GetLtcIdentityMatrix();
+#endif
+#if defined(GHOST_PASS_DEFERREDLIGHTING)
+        data.ssao = SampleScreenSpaceAO(g_Properties.ssaoTextureSrv, ctx.positionSS, bsdf.normalWS).w;
+#else
+        data.ssao = 1.0f;
 #endif
         return data;
     }
@@ -114,7 +120,7 @@ struct SimpleLitDeferredLighting
         {
             PackedSH9 sh = LoadViewSH9(g_Properties.persistentViewStateBufferSrv, g_Properties.viewId);
             float3 diffuseIrradiance = EvaluateSH9Irradiance(sh, bsdf.normalWS);
-            indirect.diffuse = diffuseIrradiance * bsdf.diffuseColor * bsdf.ambientOcclusion;
+            indirect.diffuse = diffuseIrradiance * bsdf.diffuseColor;
         }
 
         // Specular IBL via GGX prefiltered cubemap + Split-Sum BRDF LUT
@@ -134,15 +140,23 @@ struct SimpleLitDeferredLighting
                 envBRDF = SampleTexture2DLevel<float4>(g_Properties.iblLutTextureSrv, LINEAR_CLAMP_SAMPLER, float2(preLightData.NdotV, bsdf.perceptualRoughness), 0.0f).rg;
             }
 
-            float3 specularColor = prefilteredSpec * (bsdf.fresnel0 * envBRDF.x + envBRDF.y) * bsdf.specularOcclusion;
+            float3 specularColor = prefilteredSpec * (bsdf.fresnel0 * envBRDF.x + envBRDF.y);
             indirect.specularReflected = specularColor;
         }
 
         return indirect;
     }
 
-    LightLoopOutput PostEvaluateBSDF(AggregateLighting lighting, BSDFData bsdf, PreLightData preLightData, float3 V)
+    LightLoopOutput PostEvaluateBSDF(ShadingContext ctx, AggregateLighting lighting, BSDFData bsdf, PreLightData preLightData, float3 V)
     {
+        float diffuseAO = min(bsdf.ambientOcclusion, preLightData.ssao);
+        float specularAO = bsdf.specularOcclusion;
+#if defined(GHOST_PASS_DEFERREDLIGHTING)
+        float scalarSpecAO = GetSpecularOcclusionFromAmbientOcclusion(preLightData.NdotV, diffuseAO, bsdf.perceptualRoughness);
+        specularAO *= lerp(1.0f, scalarSpecAO, g_Properties.aoSpecularOcclusionStrength);
+#endif
+        ApplyAmbientOcclusionToIndirectLighting(lighting.indirect, diffuseAO.xxx, specularAO);
+
         LightLoopOutput output;
         output.diffuse = lighting.direct.diffuse + lighting.indirect.diffuse + bsdf.emissive;
         output.specular = lighting.direct.specular + lighting.indirect.specularReflected;

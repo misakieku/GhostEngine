@@ -1,0 +1,181 @@
+compute "Lighting/ScreenSpaceAOPrefilterDepth"
+{
+    properties
+    {
+        uint depthTextureSrv;
+        uint dstUavMip0;
+        uint dstUavMip1;
+        uint dstUavMip2;
+        uint dstUavMip3;
+        uint dstUavMip4;
+        uint renderWidth;
+        uint renderHeight;
+        uint2 mip1Size;
+        uint2 mip2Size;
+        uint2 mip3Size;
+        uint2 mip4Size;
+        float effectRadius;
+        uint _pad0;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/Utilities/Math.hlsl";
+    }
+
+    hlsl
+    {
+        static const float GTAO_SKY_LINEAR_Z = HALF_MAX;
+
+        groupshared float s_mip2Depths[16];
+        groupshared float s_mip3Depths[4];
+
+        uint2 CoordInTileByIndex(uint i)
+        {
+            // Decode i = [yxxyyx] into Morton 2D coordinate inside 8x8 tile
+            return uint2(
+                (i & 1u) | ((i >> 2u) & 6u),
+                ((i >> 1u) & 3u) | ((i >> 3u) & 4u));
+        }
+
+        float DeviceDepthToLinearZ(float depth, float n, float f)
+        {
+            if (depth <= 0.0f)
+            {
+                return GTAO_SKY_LINEAR_Z;
+            }
+
+            float z = (n * f) / max((f - n) * depth + n, 1e-6f);
+            return min(z, 65000.0f);
+        }
+
+        float DepthMipFilter(float d0, float d1, float d2, float d3, float effectRadius)
+        {
+            float minD = min(min(d0, d1), min(d2, d3));
+            if (minD >= 65000.0f)
+            {
+                return GTAO_SKY_LINEAR_Z;
+            }
+
+            float depthRange = max(effectRadius * 0.6f, minD * 0.05f);
+            float invRange = rcp(max(depthRange, 1e-4f));
+
+            float4 depths = float4(d0, d1, d2, d3);
+            float4 weights = saturate(1.0f - abs(depths - minD) * invRange);
+            weights *= step(depths, 65000.0f);
+
+            float wSum = dot(weights, float4(1.0f, 1.0f, 1.0f, 1.0f));
+            return (wSum > 1e-5f) ? (dot(depths, weights) / wSum) : minD;
+        }
+
+        [numthreads(64, 1, 1)]
+        void CSMain(uint threadID : SV_GroupThreadID, uint3 groupID : SV_GroupID)
+        {
+            uint2 mip1Coord = (groupID.xy << 3u) | CoordInTileByIndex(threadID);
+            uint2 mip0Base = mip1Coord << 1u;
+
+            Texture2D<float> depthTex = GET_TEXTURE2D(g_Properties.depthTextureSrv);
+            RWTexture2D<float> dstMip0 = GET_TEXTURE2D(g_Properties.dstUavMip0);
+
+            int2 maxFull = int2(int(g_Properties.renderWidth) - 1, int(g_Properties.renderHeight) - 1);
+            int2 c00 = min(int2(mip0Base) + int2(0, 0), maxFull);
+            int2 c10 = min(int2(mip0Base) + int2(1, 0), maxFull);
+            int2 c01 = min(int2(mip0Base) + int2(0, 1), maxFull);
+            int2 c11 = min(int2(mip0Base) + int2(1, 1), maxFull);
+
+            float n = g_ViewData.nearClip;
+            float f = g_ViewData.farClip;
+
+            float d00 = DeviceDepthToLinearZ(depthTex[c00], n, f);
+            float d10 = DeviceDepthToLinearZ(depthTex[c10], n, f);
+            float d01 = DeviceDepthToLinearZ(depthTex[c01], n, f);
+            float d11 = DeviceDepthToLinearZ(depthTex[c11], n, f);
+
+            if (mip0Base.x < g_Properties.renderWidth && mip0Base.y < g_Properties.renderHeight)
+            {
+                dstMip0[mip0Base + uint2(0u, 0u)] = d00;
+            }
+            if (mip0Base.x + 1u < g_Properties.renderWidth && mip0Base.y < g_Properties.renderHeight)
+            {
+                dstMip0[mip0Base + uint2(1u, 0u)] = d10;
+            }
+            if (mip0Base.x < g_Properties.renderWidth && mip0Base.y + 1u < g_Properties.renderHeight)
+            {
+                dstMip0[mip0Base + uint2(0u, 1u)] = d01;
+            }
+            if (mip0Base.x + 1u < g_Properties.renderWidth && mip0Base.y + 1u < g_Properties.renderHeight)
+            {
+                dstMip0[mip0Base + uint2(1u, 1u)] = d11;
+            }
+
+            float dm1 = DepthMipFilter(d00, d10, d01, d11, g_Properties.effectRadius);
+            if (all(mip1Coord < g_Properties.mip1Size))
+            {
+                RWTexture2D<float> dstMip1 = GET_TEXTURE2D(g_Properties.dstUavMip1);
+                dstMip1[mip1Coord] = dm1;
+            }
+
+            // Merge 2x2 mip1 quad into mip2 using wave quad intrinsics
+            float q00 = dm1;
+            float q10 = QuadReadAcrossX(dm1);
+            float q01 = QuadReadAcrossY(dm1);
+            float q11 = QuadReadAcrossX(q01);
+            float dm2 = DepthMipFilter(q00, q10, q01, q11, g_Properties.effectRadius);
+
+            if ((threadID & 0x3u) == 0u)
+            {
+                uint2 mip2Coord = mip1Coord >> 1u;
+                if (all(mip2Coord < g_Properties.mip2Size))
+                {
+                    RWTexture2D<float> dstMip2 = GET_TEXTURE2D(g_Properties.dstUavMip2);
+                    dstMip2[mip2Coord] = dm2;
+                }
+                s_mip2Depths[threadID >> 2u] = dm2;
+            }
+
+            GroupMemoryBarrierWithGroupSync();
+
+            if ((threadID & 0xFu) == 0u)
+            {
+                uint baseIdx = threadID >> 2u;
+                float dm3 = DepthMipFilter(
+                    s_mip2Depths[baseIdx + 0u],
+                    s_mip2Depths[baseIdx + 1u],
+                    s_mip2Depths[baseIdx + 2u],
+                    s_mip2Depths[baseIdx + 3u],
+                    g_Properties.effectRadius);
+
+                uint2 mip3Coord = mip1Coord >> 2u;
+                if (all(mip3Coord < g_Properties.mip3Size))
+                {
+                    RWTexture2D<float> dstMip3 = GET_TEXTURE2D(g_Properties.dstUavMip3);
+                    dstMip3[mip3Coord] = dm3;
+                }
+                s_mip3Depths[threadID >> 4u] = dm3;
+            }
+
+            GroupMemoryBarrierWithGroupSync();
+
+            if (threadID == 0u)
+            {
+                float dm4 = DepthMipFilter(
+                    s_mip3Depths[0u],
+                    s_mip3Depths[1u],
+                    s_mip3Depths[2u],
+                    s_mip3Depths[3u],
+                    g_Properties.effectRadius);
+
+                uint2 mip4Coord = mip1Coord >> 3u;
+                if (all(mip4Coord < g_Properties.mip4Size))
+                {
+                    RWTexture2D<float> dstMip4 = GET_TEXTURE2D(g_Properties.dstUavMip4);
+                    dstMip4[mip4Coord] = dm4;
+                }
+            }
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

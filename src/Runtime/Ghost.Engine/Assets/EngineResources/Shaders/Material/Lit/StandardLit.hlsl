@@ -31,6 +31,8 @@ struct PreLightData
     float3x3 orthoBasisViewNormal;
     float3x3 ltcTransformDiffuse;
     float3x3 ltcTransformSpecular;
+    float ssao;
+    float3 bentNormalWS;
 };
 
 struct StandardLitDeferredLighting
@@ -90,6 +92,15 @@ struct StandardLitDeferredLighting
         data.ltcTransformSpecular = GetLtcIdentityMatrix();
 #endif
 
+#if defined(GHOST_PASS_DEFERREDLIGHTING)
+        float4 ssaoSample = SampleScreenSpaceAO(g_Properties.ssaoTextureSrv, ctx.positionSS, bsdf.normalWS);
+        data.bentNormalWS = ssaoSample.xyz;
+        data.ssao = ssaoSample.w;
+#else
+        data.bentNormalWS = bsdf.normalWS;
+        data.ssao = 1.0f;
+#endif
+
         return data;
     }
 
@@ -145,12 +156,13 @@ struct StandardLitDeferredLighting
     {
         IndirectLighting indirect = (IndirectLighting)0;
 
-        // Diffuse IBL via Spherical Harmonics L2
+        // Diffuse IBL via Spherical Harmonics L2 (using bent normal when available)
         if (IS_VALID_BUFFER(g_Properties.persistentViewStateBufferSrv))
         {
             PackedSH9 sh = LoadViewSH9(g_Properties.persistentViewStateBufferSrv, g_Properties.viewId);
-            float3 diffuseIrradiance = EvaluateSH9Irradiance(sh, bsdf.normalWS);
-            indirect.diffuse = diffuseIrradiance * bsdf.diffuseColor * bsdf.ambientOcclusion;
+            float3 diffuseNormalWS = normalize(lerp(bsdf.normalWS, preLightData.bentNormalWS, saturate(1.0f - preLightData.ssao)));
+            float3 diffuseIrradiance = EvaluateSH9Irradiance(sh, diffuseNormalWS);
+            indirect.diffuse = diffuseIrradiance * bsdf.diffuseColor;
         }
 
         // Specular IBL via GGX prefiltered cubemap + Split-Sum BRDF LUT
@@ -164,15 +176,33 @@ struct StandardLitDeferredLighting
             prefilteredSpec *= g_Properties.skyboxTintAndIntensity.rgb * g_Properties.skyboxTintAndIntensity.w;
 
             float2 envBRDF = preLightData.envBRDF;
-            float3 specularColor = prefilteredSpec * (bsdf.fresnel0 * envBRDF.x + envBRDF.y) * bsdf.specularOcclusion;
+            float3 specularColor = prefilteredSpec * (bsdf.fresnel0 * envBRDF.x + envBRDF.y);
             indirect.specularReflected = specularColor;
         }
 
         return indirect;
     }
 
-    LightLoopOutput PostEvaluateBSDF(AggregateLighting lighting, BSDFData bsdf, PreLightData preLightData, float3 V)
+    LightLoopOutput PostEvaluateBSDF(ShadingContext ctx, AggregateLighting lighting, BSDFData bsdf, PreLightData preLightData, float3 V)
     {
+        float diffuseAO = min(bsdf.ambientOcclusion, preLightData.ssao);
+        float3 diffuseAOColor = diffuseAO.xxx;
+        float specularAO = bsdf.specularOcclusion;
+
+#if defined(GHOST_PASS_DEFERREDLIGHTING)
+        if (g_Properties.aoMultiBounce != 0u)
+        {
+            diffuseAOColor = ComputeGTAOMultiBounce(diffuseAO, bsdf.diffuseColor);
+        }
+
+        float bentSpecAO = GetSpecularOcclusionFromBentAO(V, preLightData.bentNormalWS, bsdf.normalWS, diffuseAO, bsdf.perceptualRoughness);
+        specularAO *= lerp(1.0f, bentSpecAO, g_Properties.aoSpecularOcclusionStrength);
+#else
+        specularAO *= GetSpecularOcclusionFromAmbientOcclusion(preLightData.clampedNdotV, bsdf.ambientOcclusion, bsdf.perceptualRoughness);
+#endif
+
+        ApplyAmbientOcclusionToIndirectLighting(lighting.indirect, diffuseAOColor, specularAO);
+
         LightLoopOutput output;
         output.diffuse = lighting.direct.diffuse + lighting.indirect.diffuse + bsdf.emissive;
 
