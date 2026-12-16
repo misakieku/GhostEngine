@@ -54,44 +54,8 @@ compute "Internal/BuildHZB"
             GroupMemoryBarrierWithGroupSync();
         }
         
-        [numthreads(64, 1, 1)]
-        void CSMain(
-            uint threadID : SV_GroupThreadID,
-            uint3 groupID : SV_GroupID)
+        void WriteHZBMips(uint threadID, int2 dstCoord0, float2 depths)
         {
-
-            int2 dstCoord0 = (int2)((groupID.xy << 3) | CoordInTileByIndex(threadID));
-            int2 readOffsetUL = dstCoord0 << 1;
-
-            int2 srcCoord00 = readOffsetUL + int2(0, 0);
-            int2 srcCoord10 = readOffsetUL + int2(1, 0);
-            int2 srcCoord01 = readOffsetUL + int2(0, 1);
-            int2 srcCoord11 = readOffsetUL + int2(1, 1);
-
-            float2 depths;
-            if (g_Properties.isFirstBatch != 0)
-            {
-                Texture2D<uint2> visBuffer = GET_TEXTURE2D(g_Properties.srcBuffer);
-                float p00 = srcCoord00.x < g_Properties.srcLimit.x && srcCoord00.y < g_Properties.srcLimit.y ? asfloat(visBuffer[srcCoord00].y) : 0.0;
-                float p10 = srcCoord10.x < g_Properties.srcLimit.x && srcCoord10.y < g_Properties.srcLimit.y ? asfloat(visBuffer[srcCoord10].y) : 0.0;
-                float p01 = srcCoord01.x < g_Properties.srcLimit.x && srcCoord01.y < g_Properties.srcLimit.y ? asfloat(visBuffer[srcCoord01].y) : 0.0;
-                float p11 = srcCoord11.x < g_Properties.srcLimit.x && srcCoord11.y < g_Properties.srcLimit.y ? asfloat(visBuffer[srcCoord11].y) : 0.0;
-
-                depths.x = min(min(p00, p10), min(p01, p11));
-                depths.y = max(max(p00, p10), max(p01, p11));
-            }
-            else
-            {
-                RWTexture2D<float2> srcMip = GET_TEXTURE2D(g_Properties.srcUavMip);
-                float2 d00 = srcMip[srcCoord00];
-                float2 d10 = srcMip[srcCoord10];
-                float2 d01 = srcMip[srcCoord01];
-                float2 d11 = srcMip[srcCoord11];
-
-                depths.x = min(min(d00.x, d10.x), min(d01.x, d11.x));
-                depths.y = max(max(d00.y, d10.y), max(d01.y, d11.y));
-            }
-
             // Write Mip 0
             if (g_Properties.minDstCount >= 1 && all(dstCoord0 < (int2)g_Properties.dstSize01.xy))
             {
@@ -142,7 +106,88 @@ compute "Internal/BuildHZB"
                 }
             }
         }
+
+        [numthreads(64, 1, 1)]
+        void CSMain(
+            uint threadID : SV_GroupThreadID,
+            uint3 groupID : SV_GroupID)
+        {
+            int2 dstCoord0 = (int2)((groupID.xy << 3) | CoordInTileByIndex(threadID));
+            int2 readOffsetUL = dstCoord0 << 1;
+
+            int2 srcCoord00 = readOffsetUL + int2(0, 0);
+            int2 srcCoord10 = readOffsetUL + int2(1, 0);
+            int2 srcCoord01 = readOffsetUL + int2(0, 1);
+            int2 srcCoord11 = readOffsetUL + int2(1, 1);
+
+            float2 depths;
+            if (g_Properties.isFirstBatch != 0)
+            {
+                Texture2D<uint2> visBuffer = GET_TEXTURE2D(g_Properties.srcBuffer);
+                float p00 = srcCoord00.x < g_Properties.srcLimit.x && srcCoord00.y < g_Properties.srcLimit.y ? asfloat(visBuffer[srcCoord00].y) : 0.0;
+                float p10 = srcCoord10.x < g_Properties.srcLimit.x && srcCoord10.y < g_Properties.srcLimit.y ? asfloat(visBuffer[srcCoord10].y) : 0.0;
+                float p01 = srcCoord01.x < g_Properties.srcLimit.x && srcCoord01.y < g_Properties.srcLimit.y ? asfloat(visBuffer[srcCoord01].y) : 0.0;
+                float p11 = srcCoord11.x < g_Properties.srcLimit.x && srcCoord11.y < g_Properties.srcLimit.y ? asfloat(visBuffer[srcCoord11].y) : 0.0;
+
+                depths.x = min(min(p00, p10), min(p01, p11));
+                depths.y = max(max(p00, p10), max(p01, p11));
+            }
+            else
+            {
+                RWTexture2D<float2> srcMip = GET_TEXTURE2D(g_Properties.srcUavMip);
+                float2 d00 = srcMip[srcCoord00];
+                float2 d10 = srcMip[srcCoord10];
+                float2 d01 = srcMip[srcCoord01];
+                float2 d11 = srcMip[srcCoord11];
+
+                depths.x = min(min(d00.x, d10.x), min(d01.x, d11.x));
+                depths.y = max(max(d00.y, d10.y), max(d01.y, d11.y));
+            }
+
+            WriteHZBMips(threadID, dstCoord0, depths);
+        }
+
+        [numthreads(64, 1, 1)]
+        void CSMainDepth(
+            uint threadID : SV_GroupThreadID,
+            uint3 groupID : SV_GroupID)
+        {
+            int2 dstCoord0 = (int2)((groupID.xy << 3) | CoordInTileByIndex(threadID));
+            int2 readOffsetUL = dstCoord0 << 1;
+
+            int2 srcCoord00 = readOffsetUL + int2(0, 0);
+            int2 srcCoord10 = readOffsetUL + int2(1, 0);
+            int2 srcCoord01 = readOffsetUL + int2(0, 1);
+            int2 srcCoord11 = readOffsetUL + int2(1, 1);
+
+            float2 depths;
+            if (g_Properties.isFirstBatch != 0)
+            {
+                Texture2D<float> depthTex = GET_TEXTURE2D(g_Properties.srcBuffer);
+                float p00 = srcCoord00.x < g_Properties.srcLimit.x && srcCoord00.y < g_Properties.srcLimit.y ? depthTex[srcCoord00] : 0.0;
+                float p10 = srcCoord10.x < g_Properties.srcLimit.x && srcCoord10.y < g_Properties.srcLimit.y ? depthTex[srcCoord10] : 0.0;
+                float p01 = srcCoord01.x < g_Properties.srcLimit.x && srcCoord01.y < g_Properties.srcLimit.y ? depthTex[srcCoord01] : 0.0;
+                float p11 = srcCoord11.x < g_Properties.srcLimit.x && srcCoord11.y < g_Properties.srcLimit.y ? depthTex[srcCoord11] : 0.0;
+
+                depths.x = min(min(p00, p10), min(p01, p11));
+                depths.y = max(max(p00, p10), max(p01, p11));
+            }
+            else
+            {
+                RWTexture2D<float2> srcMip = GET_TEXTURE2D(g_Properties.srcUavMip);
+                float2 d00 = srcMip[srcCoord00];
+                float2 d10 = srcMip[srcCoord10];
+                float2 d01 = srcMip[srcCoord01];
+                float2 d11 = srcMip[srcCoord11];
+
+                depths.x = min(min(d00.x, d10.x), min(d01.x, d11.x));
+                depths.y = max(max(d00.y, d10.y), max(d01.y, d11.y));
+            }
+
+            WriteHZBMips(threadID, dstCoord0, depths);
+        }
     }
 
     cs "hlsl_block" : "CSMain";
+    cs "hlsl_block" : "CSMainDepth";
 }

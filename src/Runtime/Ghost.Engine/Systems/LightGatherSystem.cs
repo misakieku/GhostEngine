@@ -120,7 +120,7 @@ internal class LightGatherSystem : ISystem
                 var radianceOrCandela = ConvertPunctualIntensityToShaderUnits(in light, areaWidth, areaHeight);
                 var sizeVec = isArea
                     ? new float4(areaWidth, areaHeight, math.cos(math.clamp(light.barnDoorAngle, 0.0f, math.PI * 0.5f)), math.max(light.barnDoorLength, 0.0f))
-                    : new float4(light.sourceRadius, 0.0f, 0.0f, 0.0f);
+                    : new float4(light.sourceRadius * light.sourceRadius, 0.0f, 0.0f, 0.0f);
 
                 var gpuLight = new GPUPunctualLight
                 {

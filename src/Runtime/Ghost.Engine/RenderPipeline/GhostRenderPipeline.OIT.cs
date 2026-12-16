@@ -197,6 +197,16 @@ internal partial class GhostRenderPipeline
         public SkyContext skyContext;
         public Identifier<RGTexture> ltcLutTexture;
         public Identifier<RGBuffer> persistentViewStateBuffer;
+        public HzbContext hzbContext;
+        public Identifier<RGTexture> litColorPyramid;
+        public uint litColorPyramidMipCount;
+        public uint ssrEnableTransparent;
+        public uint ssrMaxSteps;
+        public float ssrMaxDistance;
+        public float ssrDepthThickness;
+        public float ssrRoughnessFadeStart;
+        public float ssrMaxRoughness;
+        public float ssrEdgeFade;
         public uint enableContactShadows;
         public uint contactShadowSteps;
         public float contactShadowDistance;
@@ -251,7 +261,7 @@ internal partial class GhostRenderPipeline
     }
 
     private Identifier<RGTexture> AddOitPasses(RenderGraph rg, uint viewId, GhostRenderPayload ghostPayload, in SkyContext skyContext, Identifier<RGBuffer> persistentViewStateBuffer,
-        Identifier<RGTexture> litColor, Identifier<RGTexture> sceneDepthTexture, Identifier<RGTexture> motionVectors, uint2 renderSize)
+        Identifier<RGTexture> litColor, Identifier<RGTexture> sceneDepthTexture, HzbContext hzbContext, Identifier<RGTexture> motionVectors, uint2 renderSize)
     {
         if (!_settings.EnableOit || renderSize.x == 0u || renderSize.y == 0u)
         {
@@ -282,7 +292,7 @@ internal partial class GhostRenderPipeline
         AddOitIntegrateExtinctionPass(rg, in resources, in config);
         AddOitSpawnZeroTransQuadsPass(rg, in resources, in config);
         AddOitEarlyDepthPrimePass(rg, in resources, in config);
-        AddOitTransparentForwardPass(rg, ghostPayload, in transVis, in clusterLightData, in skyContext, persistentViewStateBuffer, sceneDepthTexture, in resources, in config);
+        AddOitTransparentForwardPass(rg, ghostPayload, in transVis, in clusterLightData, in skyContext, persistentViewStateBuffer, sceneDepthTexture, hzbContext, in resources, in config);
         AddOitResolvePass(rg, litColor, in resources, in config);
 
         if (_renderEngine.ResourceManager.HasTransparentDepthMaterials &&
@@ -827,12 +837,23 @@ internal partial class GhostRenderPipeline
         });
     }
 
-    private void AddOitTransparentForwardPass(RenderGraph rg, GhostRenderPayload ghostPayload, in TransparentVisibilityData transVis, in ClusterLightData clusterLightData, in SkyContext skyContext, Identifier<RGBuffer> persistentViewStateBuffer, Identifier<RGTexture> sceneDepthTexture, in OitFrameResources resources, in OitFrameConfig config)
+    private void AddOitTransparentForwardPass(RenderGraph rg, GhostRenderPayload ghostPayload, in TransparentVisibilityData transVis, in ClusterLightData clusterLightData, in SkyContext skyContext,
+        Identifier<RGBuffer> persistentViewStateBuffer, Identifier<RGTexture> sceneDepthTexture, HzbContext hzbContext, in OitFrameResources resources, in OitFrameConfig config)
     {
         ref readonly var shadowMap = ref rg.Blackboard.TryGet<ShadowMapPassData>(out var hasShadowMap);
         ref readonly var volumetricFog = ref rg.Blackboard.TryGet<VolumetricFogPassData>(out var hasVolumetricFog);
+        ref readonly var litColorPyramid = ref rg.Blackboard.TryGet<LitColorPyramidData>(out var hasLitColorPyramid);
         ref readonly var shadowSettings = ref ghostPayload.GetViewVolumeData<ShadowSettings>(config.viewId);
         ref readonly var contactShadowSettings = ref ghostPayload.GetViewVolumeData<ContactShadowSettings>(config.viewId);
+        ref readonly var ssrSettings = ref ghostPayload.GetViewVolumeData<ScreenSpaceReflectionSettings>(config.viewId);
+        var ssrDefaults = ScreenSpaceReflectionSettings.Default;
+        var ssrEnabled = ssrSettings.enabled.GetValueOrDefault(ssrDefaults.enabled!.Value) && ssrSettings.enableTransparentSSR.GetValueOrDefault(ssrDefaults.enableTransparentSSR!.Value);
+        var ssrMaxRoughness = math.clamp(ssrSettings.maxRoughness.GetValueOrDefault(ssrDefaults.maxRoughness!.Value), 0.05f, 1.0f);
+        var ssrRoughnessFadeStart = math.clamp(ssrSettings.roughnessFadeStart.GetValueOrDefault(ssrDefaults.roughnessFadeStart!.Value), 0.02f, ssrMaxRoughness);
+        var ssrMaxSteps = (uint)math.clamp(ssrSettings.maxSteps.GetValueOrDefault(ssrDefaults.maxSteps!.Value), 16, 128);
+        var ssrMaxDistance = math.clamp(ssrSettings.maxDistance.GetValueOrDefault(ssrDefaults.maxDistance!.Value), 5.0f, 200.0f);
+        var ssrDepthThickness = math.clamp(ssrSettings.depthThickness.GetValueOrDefault(ssrDefaults.depthThickness!.Value), 0.02f, 1.0f);
+        var ssrEdgeFade = math.clamp(ssrSettings.edgeFade.GetValueOrDefault(ssrDefaults.edgeFade!.Value), 0.01f, 0.3f);
 
         using var builder = rg.AddRasterRenderPass<OitTransparentForwardPassData>("OitTransparentForward");
         builder.SetColorAttachment(resources.mrt0, 0, AccessFlags.Write);
@@ -869,6 +890,10 @@ internal partial class GhostRenderPipeline
             : Identifier<RGTexture>.Invalid;
         builder.UseTexture(ltcLutTexture, AccessFlags.Read);
 
+        var colorPyramidTex = hasLitColorPyramid ? litColorPyramid.colorPyramid : Identifier<RGTexture>.Invalid;
+        builder.UseTexture(colorPyramidTex, AccessFlags.Read);
+        builder.UseTexture(hzbContext.texture, AccessFlags.Read);
+
         builder.SetPassData(new OitTransparentForwardPassData
         {
             visibleMeshlets = transVis.visibleMeshlets,
@@ -895,6 +920,16 @@ internal partial class GhostRenderPipeline
             skyContext = skyContext,
             ltcLutTexture = ltcLutTexture,
             persistentViewStateBuffer = persistentViewStateBuffer,
+            hzbContext = hzbContext,
+            litColorPyramid = colorPyramidTex,
+            litColorPyramidMipCount = hasLitColorPyramid ? litColorPyramid.mipCount : 0u,
+            ssrEnableTransparent = (ssrEnabled && hasLitColorPyramid) ? 1u : 0u,
+            ssrMaxSteps = ssrMaxSteps,
+            ssrMaxDistance = ssrMaxDistance,
+            ssrDepthThickness = ssrDepthThickness,
+            ssrRoughnessFadeStart = ssrRoughnessFadeStart,
+            ssrMaxRoughness = ssrMaxRoughness,
+            ssrEdgeFade = ssrEdgeFade,
             enableContactShadows = contactShadowSettings.enabled.GetValueOrDefault() ? 1u : 0u,
             contactShadowSteps = (uint)math.max(contactShadowSettings.steps.GetValueOrDefault(), 0),
             contactShadowDistance = contactShadowSettings.maxDistance.GetValueOrDefault(),
@@ -941,6 +976,11 @@ internal partial class GhostRenderPipeline
             var viewStateSrv = rasterCtx.GetActualBindlessIndex(passData.persistentViewStateBuffer, BindlessAccess.ShaderResource);
             var volumetricFogSrv = rasterCtx.GetActualBindlessIndex(passData.volumetricFogIntegrated, BindlessAccess.ShaderResource);
             var ltcLutSrv = rasterCtx.GetActualBindlessIndex(passData.ltcLutTexture, BindlessAccess.ShaderResource);
+            var litColorPyramidSrv = rasterCtx.GetActualBindlessIndex(passData.litColorPyramid, BindlessAccess.ShaderResource);
+            var hzbSrv = rasterCtx.GetActualBindlessIndex(passData.hzbContext.texture, BindlessAccess.ShaderResource);
+            var hzbUvFactor = (passData.hzbContext.size.x > 0u && passData.hzbContext.size.y > 0u)
+                ? new float2(passData.config.renderSize.x * 0.5f / passData.hzbContext.size.x, passData.config.renderSize.y * 0.5f / passData.hzbContext.size.y)
+                : new float2(1.0f, 1.0f);
 
             var props = new TransparentForwardShaderProperties
             {
@@ -994,7 +1034,20 @@ internal partial class GhostRenderPipeline
                 volumetricFogBaseHeight = passData.volumetricFogBaseHeight,
                 volumetricFogAlbedo = passData.volumetricFogAlbedo,
                 ltcLutTextureSrv = ltcLutSrv,
-                evsmShadowAtlasSrv = evsmShadowAtlasSrv
+                evsmShadowAtlasSrv = evsmShadowAtlasSrv,
+                litColorPyramidSrv = litColorPyramidSrv,
+                litColorPyramidMipCount = passData.litColorPyramidMipCount,
+                hzbTextureSrv = hzbSrv,
+                hzbMipCount = passData.hzbContext.mipCount,
+                hzbBaseSize = passData.hzbContext.size,
+                hzbUvFactor = hzbUvFactor,
+                ssrEnableTransparent = passData.ssrEnableTransparent,
+                ssrMaxSteps = passData.ssrMaxSteps,
+                ssrMaxDistance = passData.ssrMaxDistance,
+                ssrDepthThickness = passData.ssrDepthThickness,
+                ssrRoughnessFadeStart = passData.ssrRoughnessFadeStart,
+                ssrMaxRoughness = passData.ssrMaxRoughness,
+                ssrEdgeFade = passData.ssrEdgeFade
             };
             rasterCtx.SetPassProperties(in props);
 

@@ -102,8 +102,8 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
 
     public void OnEngineInitialized(EngineCore engine)
     {
-        const int entityCapacity = 10;
-        const float size = 1.0f;
+        const int entityCapacity = 100;
+        const float size = 3.0f;
         const float baseScale = 1.0f;
         const float lightSize = size * 1.0f;
         const int lightCount = 1;
@@ -142,22 +142,54 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
 
         PrefabUtility.Instantiate(_world, _floorPrefab, new float3(0.0f, -3.0f, 0.0f), quaternion.identity, new float3(20.0f, 0.25f, 20.0f));
 
-        //var mat = engine.AssetManager.ResolveAsset("Meshes/dragon#Materials/Material_0");
+        var mat = engine.AssetManager.ResolveAsset("Meshes/cube#Materials/Material_0");
+
+        Task.Run(async () =>
+        {
+            while (!mat.IsLoadingComplete())
+            {
+                await Task.Delay(10);
+            }
+
+            if (mat.State != AssetState.Ready)
+            {
+                return;
+            }
+
+            var matHandle = default(Handle<Material>);
+            mat.ReadAssetData(ref matHandle);
+            _dragonMaterialHandle = matHandle;
+
+            engine.RenderEngine.ResourceManager.SetMaterialProperty(matHandle, new GhostStandardLitShaderProperties
+            {
+                baseColor = float3.one, // new float3(0.95f, 0.2f, 0.2f),
+                roughness = 0.08f,
+                metallic = 1.0f,
+                opacity = 0.75f,
+                surfaceType = (uint)MaterialSurfaceType.Opaque,
+                chromaticTransmittance = 1u,
+                transmittanceColor = new float3(0.92f, 0.12f, 0.12f),
+            });
+
+            mat.Release();
+        });
+
+        //var dmat = engine.AssetManager.ResolveAsset("Meshes/dragon#Materials/Material_0");
 
         //Task.Run(async () =>
         //{
-        //    while (!mat.IsLoadingComplete())
+        //    while (!dmat.IsLoadingComplete())
         //    {
         //        await Task.Delay(10);
         //    }
 
-        //    if (mat.State != AssetState.Ready)
+        //    if (dmat.State != AssetState.Ready)
         //    {
         //        return;
         //    }
 
         //    var matHandle = default(Handle<Material>);
-        //    mat.ReadAssetData(ref matHandle);
+        //    dmat.ReadAssetData(ref matHandle);
         //    _dragonMaterialHandle = matHandle;
 
         //    engine.RenderEngine.ResourceManager.SetMaterialProperty(matHandle, new GhostStandardLitShaderProperties
@@ -166,12 +198,12 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
         //        roughness = 0.08f,
         //        metallic = 0.0f,
         //        opacity = 0.75f,
-        //        surfaceType = (uint)MaterialSurfaceType.Transparent,
+        //        surfaceType = (uint)MaterialSurfaceType.TransparentDepth,
         //        chromaticTransmittance = 1u,
         //        transmittanceColor = new float3(0.92f, 0.12f, 0.12f),
         //    });
 
-        //    mat.Release();
+        //    dmat.Release();
         //});
 
         for (var i = 0; i < entityCapacity; i++)
@@ -198,7 +230,7 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
                 specularDimmer = 1.0f,
                 normalBias = 0.75f,
                 depthBias = 0.5f,
-                shadowLodErrorScale = 1.0f,
+                shadowLodErrorScale = 3.0f,
                 contactShadow = true,
                 renderingLayerMask = RenderingLayerMask.All,
             },
@@ -216,7 +248,7 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
             _world.EntityManager.CreateEntity(
                 new PunctualLight
                 {
-                    type = isSpot ? PunctualLightType.Spot : PunctualLightType.Point,
+                    type = PunctualLightType.Point,
                     unit = PunctualLightUnit.Lumen,
                     color = color,
                     shadowResolution = 256,

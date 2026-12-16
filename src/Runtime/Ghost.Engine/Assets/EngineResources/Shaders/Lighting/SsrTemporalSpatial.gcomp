@@ -1,0 +1,379 @@
+compute "Lighting/SsrTemporalSpatial"
+{
+    properties
+    {
+        uint depthTextureSrv;
+        uint gbuffer1Srv;
+        uint motionVectorTextureSrv;
+        uint rawSsrSrv;
+        uint rayInfoSrv;
+        uint historySsrSrv;
+        uint stbnTextureSrv;
+        uint outputSpatialUav;
+        uint outputRayLenUav;
+        uint outputFinalUav;
+        uint renderWidth;
+        uint renderHeight;
+        uint rawWidth;
+        uint rawHeight;
+        uint halfResolution;
+        uint historyValid;
+        uint frameIndex;
+        float temporalBlend;
+        float maxRoughness;
+        uint3 _pad0;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/Utilities/Random.hlsl";
+        "EngineResources/Shaders/Utilities/SpaceTransforms.hlsl";
+        "EngineResources/Shaders/MaterialPipeline/GBufferPacking.hlsl";
+        "EngineResources/Shaders/Lighting/ScreenSpaceReflectionCommon.hlsl";
+    }
+
+    hlsl
+    {
+        float ReconstructLinearZ(float depth)
+        {
+            float n = g_ViewData.nearClip;
+            float f = g_ViewData.farClip;
+            return (n * f) / max((f - n) * depth + n, 1e-6f);
+        }
+
+        float3 ReconstructPosRWS(uint2 pixelCoord, float zView)
+        {
+            float2 ndc = float2(
+                ((float(pixelCoord.x) + 0.5f) * g_ViewData.screenSize.z) * 2.0f - 1.0f,
+                1.0f - ((float(pixelCoord.y) + 0.5f) * g_ViewData.screenSize.w) * 2.0f);
+            ndc -= float2(g_ViewData.projectionMatrix[0][2], g_ViewData.projectionMatrix[1][2]);
+            float3 posVS = float3((ndc.x / g_ViewData.projectionMatrix[0][0]) * zView, (ndc.y / g_ViewData.projectionMatrix[1][1]) * zView, zView);
+            return TransformViewToWorld(posVS);
+        }
+
+        [numthreads(8, 8, 1)]
+        void CSSpatialReuse(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint2 pixelCoord = dispatchThreadId.xy;
+            if (pixelCoord.x >= g_Properties.renderWidth || pixelCoord.y >= g_Properties.renderHeight)
+            {
+                return;
+            }
+
+            RWTexture2D<float4> spatialOut = GET_TEXTURE2D(g_Properties.outputSpatialUav);
+            RWTexture2D<float> rayLenOut = GET_TEXTURE2D(g_Properties.outputRayLenUav);
+
+            Texture2D<float> depthTex = GET_TEXTURE2D(g_Properties.depthTextureSrv);
+            float centerDepth = depthTex[pixelCoord];
+            if (centerDepth <= 0.0f)
+            {
+                spatialOut[pixelCoord] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+                rayLenOut[pixelCoord] = 0.0f;
+                return;
+            }
+
+            Texture2D<float4> gb1 = GET_TEXTURE2D(g_Properties.gbuffer1Srv);
+            float4 centerGb1 = gb1[pixelCoord];
+            float centerRoughness = centerGb1.b;
+            if (centerRoughness >= g_Properties.maxRoughness)
+            {
+                spatialOut[pixelCoord] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+                rayLenOut[pixelCoord] = 0.0f;
+                return;
+            }
+
+            float3 centerNormalWS = OctahedralDecode(centerGb1.rg);
+            float centerZ = ReconstructLinearZ(centerDepth);
+            float invCenterZ = rcp(max(centerZ, 1e-3f));
+
+            Texture2D<float4> rawSsrTex = GET_TEXTURE2D(g_Properties.rawSsrSrv);
+            Texture2D<float2> rayInfoTex = GET_TEXTURE2D(g_Properties.rayInfoSrv);
+
+            uint2 renderSize = uint2(g_Properties.renderWidth, g_Properties.renderHeight);
+            int2 rawMax = int2(int(g_Properties.rawWidth) - 1, int(g_Properties.rawHeight) - 1);
+            float2 rawCenter = (g_Properties.halfResolution != 0u) ? ((float2(pixelCoord) + 0.5f) * 0.5f - 0.25f) : float2(pixelCoord);
+            int2 baseRaw = clamp(int2(floor(rawCenter)), int2(0, 0), rawMax);
+
+            float3 accumColor = float3(0.0f, 0.0f, 0.0f);
+            float hitWeightSum = 0.0f;
+            float accumConf = 0.0f;
+            float totalWeight = 0.0f;
+            float accumRayLen = 0.0f;
+            float rayWeightSum = 0.0f;
+
+            if (centerRoughness < 0.10f)
+            {
+                // Crisp 2x2 bilateral bilinear upsample for deterministic mirror/near-mirror rays (zero fuzzy halo blur)
+                float2 fracRaw = saturate(rawCenter - float2(baseRaw));
+                float wx[2] = { 1.0f - fracRaw.x, fracRaw.x };
+                float wy[2] = { 1.0f - fracRaw.y, fracRaw.y };
+
+                [unroll]
+                for (int dy = 0; dy <= 1; ++dy)
+                {
+                    [unroll]
+                    for (int dx = 0; dx <= 1; ++dx)
+                    {
+                        int2 rawCoord = clamp(baseRaw + int2(dx, dy), int2(0, 0), rawMax);
+                        uint2 fullTap = (g_Properties.halfResolution != 0u) ? min(uint2(rawCoord) * 2u, renderSize - 1u) : uint2(rawCoord);
+
+                        float tapDepth = depthTex[fullTap];
+                        if (tapDepth <= 0.0f)
+                        {
+                            continue;
+                        }
+
+                        float tapZ = ReconstructLinearZ(tapDepth);
+                        float relZ = abs(tapZ - centerZ) * invCenterZ;
+                        float depthW = exp(-relZ * 25.0f);
+
+                        float4 tapGb1 = gb1[fullTap];
+                        float3 tapNormalWS = OctahedralDecode(tapGb1.rg);
+                        float normalW = pow(saturate(dot(centerNormalWS, tapNormalWS)), 16.0f);
+                        float roughW = exp(-abs(tapGb1.b - centerRoughness) * 12.0f);
+                        float bilinearW = max(wx[dx] * wy[dy], 1e-4f);
+
+                        float w = depthW * normalW * roughW * bilinearW;
+
+                        float4 rawVal = rawSsrTex[rawCoord];
+                        float2 rayInfo = rayInfoTex[rawCoord];
+
+                        // Average color ONLY over valid hits so sky misses never create black halos
+                        if (rawVal.a > 1e-4f)
+                        {
+                            float hitW = w * rawVal.a;
+                            accumColor += SsrTonemapKaris(rawVal.rgb) * hitW;
+                            hitWeightSum += hitW;
+
+                            if (rayInfo.x > 0.0f)
+                            {
+                                accumRayLen += rayInfo.x * hitW;
+                                rayWeightSum += hitW;
+                            }
+                        }
+
+                        accumConf += rawVal.a * w;
+                        totalWeight += w;
+                    }
+                }
+            }
+            else
+            {
+                float2 stbn = SampleStbn2D(g_Properties.stbnTextureSrv, pixelCoord, g_Properties.frameIndex);
+                float reuseRadius = lerp(1.15f, 3.25f, saturate((centerRoughness - 0.10f) * 2.5f));
+                float rotAngle = stbn.x * TWO_PI;
+                float sinR, cosR;
+                sincos(rotAngle, sinR, cosR);
+                int2 centerRaw = clamp(int2(round(rawCenter)), int2(0, 0), rawMax);
+
+                static const float2 kPoissonOffsets[9] =
+                {
+                    float2(0.0f, 0.0f),
+                    float2(-0.7071f,  0.7071f),
+                    float2( 0.7071f,  0.7071f),
+                    float2(-0.7071f, -0.7071f),
+                    float2( 0.7071f, -0.7071f),
+                    float2(-1.0f,  0.0f),
+                    float2( 1.0f,  0.0f),
+                    float2( 0.0f, -1.0f),
+                    float2( 0.0f,  1.0f)
+                };
+
+                for (uint i = 0u; i < 9u; ++i)
+                {
+                    float2 off = kPoissonOffsets[i] * reuseRadius;
+                    float2 rotOff = float2(off.x * cosR - off.y * sinR, off.x * sinR + off.y * cosR);
+                    int2 rawCoord = clamp(centerRaw + int2(round(rotOff)), int2(0, 0), rawMax);
+                    uint2 fullTap = (g_Properties.halfResolution != 0u) ? min(uint2(rawCoord) * 2u, renderSize - 1u) : uint2(rawCoord);
+
+                    float tapDepth = depthTex[fullTap];
+                    if (tapDepth <= 0.0f)
+                    {
+                        continue;
+                    }
+
+                    float tapZ = ReconstructLinearZ(tapDepth);
+                    float relZ = abs(tapZ - centerZ) * invCenterZ;
+                    float depthW = exp(-relZ * 25.0f);
+
+                    float4 tapGb1 = gb1[fullTap];
+                    float3 tapNormalWS = OctahedralDecode(tapGb1.rg);
+                    float normalW = pow(saturate(dot(centerNormalWS, tapNormalWS)), 16.0f);
+                    float roughW = exp(-abs(tapGb1.b - centerRoughness) * 12.0f);
+                    float2 delta = float2(rawCoord) - rawCenter;
+                    float spatialW = exp(-dot(delta, delta) * 0.2f);
+
+                    float w = depthW * normalW * roughW * spatialW;
+                    if (i == 0u)
+                    {
+                        w = max(w, 1e-4f);
+                    }
+
+                    float4 rawVal = rawSsrTex[rawCoord];
+                    float2 rayInfo = rayInfoTex[rawCoord];
+
+                    if (rawVal.a > 1e-4f)
+                    {
+                        float hitW = w * rawVal.a;
+                        accumColor += SsrTonemapKaris(rawVal.rgb) * hitW;
+                        hitWeightSum += hitW;
+
+                        if (rayInfo.x > 0.0f)
+                        {
+                            accumRayLen += rayInfo.x * hitW;
+                            rayWeightSum += hitW;
+                        }
+                    }
+
+                    accumConf += rawVal.a * w;
+                    totalWeight += w;
+                }
+            }
+
+            if (totalWeight <= 1e-5f)
+            {
+                float4 fallback = rawSsrTex[clamp(baseRaw, int2(0, 0), rawMax)];
+                spatialOut[pixelCoord] = float4(max(fallback.rgb, 0.0f) * saturate(fallback.a), saturate(fallback.a));
+                rayLenOut[pixelCoord] = rayInfoTex[clamp(baseRaw, int2(0, 0), rawMax)].x;
+                return;
+            }
+
+            float3 resolvedColor = (hitWeightSum > 1e-5f) ? SsrUntonemapKaris(accumColor / hitWeightSum) : float3(0.0f, 0.0f, 0.0f);
+            float resolvedConf = saturate(accumConf / totalWeight);
+            // Output premultiplied RGBA (rgb * conf, conf) matching HDRP _SSRAccumTexture convention
+            spatialOut[pixelCoord] = float4(max(resolvedColor, 0.0f) * resolvedConf, resolvedConf);
+            rayLenOut[pixelCoord] = (rayWeightSum > 1e-4f) ? (accumRayLen / rayWeightSum) : 0.0f;
+        }
+
+        [numthreads(8, 8, 1)]
+        void CSTemporalResolve(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint2 pixelCoord = dispatchThreadId.xy;
+            if (pixelCoord.x >= g_Properties.renderWidth || pixelCoord.y >= g_Properties.renderHeight)
+            {
+                return;
+            }
+
+            RWTexture2D<float4> finalOut = GET_TEXTURE2D(g_Properties.outputFinalUav);
+
+            Texture2D<float> depthTex = GET_TEXTURE2D(g_Properties.depthTextureSrv);
+            float centerDepth = depthTex[pixelCoord];
+            if (centerDepth <= 0.0f)
+            {
+                finalOut[pixelCoord] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+                return;
+            }
+
+            Texture2D<float4> spatialTex = GET_TEXTURE2D(g_Properties.rawSsrSrv);
+            float4 currentVal = spatialTex[pixelCoord];
+
+            Texture2D<float4> gb1 = GET_TEXTURE2D(g_Properties.gbuffer1Srv);
+            float4 centerGb1 = gb1[pixelCoord];
+            float roughness = centerGb1.b;
+            if (roughness >= g_Properties.maxRoughness || g_Properties.historyValid == 0u || g_Properties.temporalBlend <= 0.001f || !IS_VALID_TEXTURE(g_Properties.historySsrSrv))
+            {
+                finalOut[pixelCoord] = currentVal;
+                return;
+            }
+
+            uint2 renderSize = uint2(g_Properties.renderWidth, g_Properties.renderHeight);
+            float centerZ = ReconstructLinearZ(centerDepth);
+            float3 positionRWS = ReconstructPosRWS(pixelCoord, centerZ);
+            float3 V = GetWorldSpaceNormalizeViewDir(positionRWS);
+
+            float2 currentUV = (float2(pixelCoord) + 0.5f) / float2(renderSize);
+            float2 surfacePrevUV;
+            if (IS_VALID_TEXTURE(g_Properties.motionVectorTextureSrv))
+            {
+                Texture2D<float2> mvTex = GET_TEXTURE2D(g_Properties.motionVectorTextureSrv);
+                surfacePrevUV = (currentUV - g_ViewData.jitterParams.xy) - mvTex[pixelCoord] + g_ViewData.jitterParams.zw;
+            }
+            else
+            {
+                float4 surfClip = mul(g_ViewData.preVPMatrix, float4(positionRWS, 1.0f));
+                if (surfClip.w <= 1e-4f)
+                {
+                    finalOut[pixelCoord] = currentVal;
+                    return;
+                }
+                float invW = rcp(surfClip.w);
+                surfacePrevUV = float2(surfClip.x * invW * 0.5f + 0.5f, 1.0f - (surfClip.y * invW * 0.5f + 0.5f)) + g_ViewData.jitterParams.zw;
+            }
+
+            Texture2D<float> rayLenTex = GET_TEXTURE2D(g_Properties.rayInfoSrv);
+            float rayLength = rayLenTex[pixelCoord];
+            float2 prevUV = surfacePrevUV;
+
+            if (rayLength > 0.001f)
+            {
+                float3 virtualHitRWS = positionRWS - V * rayLength;
+                float4 virtClip = mul(g_ViewData.preVPMatrix, float4(virtualHitRWS, 1.0f));
+                if (virtClip.w > 1e-4f)
+                {
+                    float invVirtW = rcp(virtClip.w);
+                    float2 virtualPrevUV = float2(virtClip.x * invVirtW * 0.5f + 0.5f, 1.0f - (virtClip.y * invVirtW * 0.5f + 0.5f)) + g_ViewData.jitterParams.zw;
+                    float parallaxWeight = saturate(1.0f - roughness * 2.5f);
+                    prevUV = lerp(surfacePrevUV, virtualPrevUV, parallaxWeight);
+                }
+            }
+
+            if (any(prevUV <= 0.0f) || any(prevUV >= 1.0f))
+            {
+                finalOut[pixelCoord] = currentVal;
+                return;
+            }
+
+            // Premultiplied neighborhood clamp + exponential accumulation (HDRP-style)
+            float4 boxMin = currentVal;
+            float4 boxMax = currentVal;
+            float4 m1 = float4(0.0f, 0.0f, 0.0f, 0.0f);
+            float4 m2 = float4(0.0f, 0.0f, 0.0f, 0.0f);
+            int stepStride = (g_Properties.halfResolution != 0u) ? 2 : 1;
+            int2 maxCoord = int2(int(g_Properties.renderWidth) - 1, int(g_Properties.renderHeight) - 1);
+
+            [unroll]
+            for (int dy = -1; dy <= 1; ++dy)
+            {
+                [unroll]
+                for (int dx = -1; dx <= 1; ++dx)
+                {
+                    int2 tap = clamp(int2(pixelCoord) + int2(dx, dy) * stepStride, int2(0, 0), maxCoord);
+                    float4 nv = spatialTex[tap];
+                    boxMin = min(boxMin, nv);
+                    boxMax = max(boxMax, nv);
+                    float4 tnv = float4(SsrTonemapKaris(nv.rgb), nv.a);
+                    m1 += tnv;
+                    m2 += tnv * tnv;
+                }
+            }
+
+            float4 historySample = SampleTexture2DLevel<float4>(g_Properties.historySsrSrv, LINEAR_CLAMP_SAMPLER, prevUV, 0.0f);
+            float4 clampedHistory;
+            if (roughness < 0.10f)
+            {
+                // Deterministic mirror rays: clamp cleanly to neighborhood min/max without narrowing contrast
+                clampedHistory = clamp(historySample, boxMin, boxMax);
+            }
+            else
+            {
+                float4 mean = m1 * (1.0f / 9.0f);
+                float4 stdDev = sqrt(max(m2 * (1.0f / 9.0f) - mean * mean, 0.0f));
+                float clampGamma = lerp(1.5f, 2.75f, saturate((roughness - 0.10f) * 2.0f));
+                float4 tHist = float4(SsrTonemapKaris(historySample.rgb), historySample.a);
+                tHist = clamp(tHist, max(mean - stdDev * clampGamma, 0.0f), mean + stdDev * clampGamma);
+                clampedHistory = float4(SsrUntonemapKaris(tHist.rgb), saturate(tHist.a));
+            }
+
+            // Speed-based ghosting rejection using motion magnitude
+            float mvSpeed = length(prevUV - currentUV);
+            float effectiveBlend = g_Properties.temporalBlend * saturate(1.0f - mvSpeed * 24.0f);
+            float4 blended = lerp(currentVal, clampedHistory, effectiveBlend);
+            finalOut[pixelCoord] = float4(max(blended.rgb, 0.0f), saturate(blended.a));
+        }
+    }
+
+    cs "hlsl_block" : "CSSpatialReuse";
+    cs "hlsl_block" : "CSTemporalResolve";
+}

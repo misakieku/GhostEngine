@@ -91,4 +91,17 @@ internal partial class GhostRenderPipeline
         public bool multiBounce;
         public float specularOcclusionStrength;
     }
+
+    private struct SsrPassData
+    {
+        public Identifier<RGTexture> ssrTexture;
+        public float roughnessFadeStart;
+        public float maxRoughness;
+    }
+
+    private struct LitColorPyramidData
+    {
+        public Identifier<RGTexture> colorPyramid;
+        public uint mipCount;
+    }
 }

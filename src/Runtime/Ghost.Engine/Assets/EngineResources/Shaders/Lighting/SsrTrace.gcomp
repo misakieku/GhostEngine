@@ -1,0 +1,204 @@
+compute "Lighting/SsrTrace"
+{
+    properties
+    {
+        uint depthTextureSrv;
+        uint traceDepthTextureSrv;
+        uint gbuffer1Srv;
+        uint motionVectorTextureSrv;
+        uint hzbTextureSrv;
+        uint prevHdrColorSrv;
+        uint stbnTextureSrv;
+        uint persistentViewStateBufferSrv;
+        uint outputRawUav;
+        uint outputRayInfoUav;
+        uint renderWidth;
+        uint renderHeight;
+        uint dispatchWidth;
+        uint dispatchHeight;
+        uint hzbMipCount;
+        uint2 hzbBaseSize;
+        float2 hzbUvFactor;
+        uint halfResolution;
+        uint maxSteps;
+        uint viewId;
+        uint frameIndex;
+        uint usePrevFrameTrace;
+        float maxRoughness;
+        float maxDistance;
+        float depthThickness;
+        float brdfBias;
+        float edgeFade;
+        uint _pad0;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/Utilities/Random.hlsl";
+        "EngineResources/Shaders/Utilities/SpaceTransforms.hlsl";
+        "EngineResources/Shaders/MaterialPipeline/GBufferPacking.hlsl";
+        "EngineResources/Shaders/Lighting/ScreenSpaceTracing.hlsl";
+        "EngineResources/Shaders/Lighting/ScreenSpaceReflectionCommon.hlsl";
+        "EngineResources/Shaders/PostProcess/ExposureCommon.hlsl";
+    }
+
+    hlsl
+    {
+        [numthreads(8, 8, 1)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            if (dispatchThreadId.x >= g_Properties.dispatchWidth || dispatchThreadId.y >= g_Properties.dispatchHeight)
+            {
+                return;
+            }
+
+            RWTexture2D<float4> rawOut = GET_TEXTURE2D(g_Properties.outputRawUav);
+            RWTexture2D<float2> rayInfoOut = GET_TEXTURE2D(g_Properties.outputRayInfoUav);
+
+            uint2 renderSize = uint2(g_Properties.renderWidth, g_Properties.renderHeight);
+            uint2 pixelCoord = (g_Properties.halfResolution != 0u)
+                ? min(dispatchThreadId.xy * 2u, renderSize - 1u)
+                : dispatchThreadId.xy;
+
+            Texture2D<float> depthTex = GET_TEXTURE2D(g_Properties.depthTextureSrv);
+            float depth = depthTex[pixelCoord];
+            if (depth <= 0.0f)
+            {
+                rawOut[dispatchThreadId.xy] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+                rayInfoOut[dispatchThreadId.xy] = float2(0.0f, 1.0f);
+                return;
+            }
+
+            Texture2D<float4> gb1 = GET_TEXTURE2D(g_Properties.gbuffer1Srv);
+            float4 gb1Val = gb1[pixelCoord];
+            float perceptualRoughness = gb1Val.b;
+            if (perceptualRoughness >= g_Properties.maxRoughness || !IS_VALID_TEXTURE(g_Properties.prevHdrColorSrv))
+            {
+                rawOut[dispatchThreadId.xy] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+                rayInfoOut[dispatchThreadId.xy] = float2(0.0f, perceptualRoughness);
+                return;
+            }
+
+            float3 normalWS = OctahedralDecode(gb1Val.rg);
+
+            // Reconstruct RWS from jitter-compensated screen UV and Reversed-Z depth
+            float n = g_ViewData.nearClip;
+            float f = g_ViewData.farClip;
+            float zView = (n * f) / max((f - n) * depth + n, 1e-6f);
+            float2 ndc = float2(
+                ((float(pixelCoord.x) + 0.5f) * g_ViewData.screenSize.z) * 2.0f - 1.0f,
+                1.0f - ((float(pixelCoord.y) + 0.5f) * g_ViewData.screenSize.w) * 2.0f);
+            ndc -= float2(g_ViewData.projectionMatrix[0][2], g_ViewData.projectionMatrix[1][2]);
+            float3 posVS = float3((ndc.x / g_ViewData.projectionMatrix[0][0]) * zView, (ndc.y / g_ViewData.projectionMatrix[1][1]) * zView, zView);
+            float3 positionRWS = TransformViewToWorld(posVS);
+            float3 V = GetWorldSpaceNormalizeViewDir(positionRWS);
+
+            float3 rayDirWS;
+            float sampleWeight = 1.0f;
+            float alpha = max(0.001f, perceptualRoughness * perceptualRoughness);
+
+            if (perceptualRoughness < 0.10f)
+            {
+                rayDirWS = reflect(-V, normalWS);
+            }
+            else
+            {
+                float2 stbn = SampleStbn2D(g_Properties.stbnTextureSrv, pixelCoord, g_Properties.frameIndex);
+                stbn.x *= (1.0f - g_Properties.brdfBias);
+                float3 H = SampleGGXVisibleNormalWS(stbn, V, normalWS, alpha);
+                rayDirWS = reflect(-V, H);
+
+                float NdotL = dot(normalWS, rayDirWS);
+                if (NdotL <= 0.0f)
+                {
+                    rawOut[dispatchThreadId.xy] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+                    rayInfoOut[dispatchThreadId.xy] = float2(0.0f, perceptualRoughness);
+                    return;
+                }
+
+                float NdotV = saturate(dot(normalWS, V));
+                sampleWeight = GetSsrVndfSampleWeight(NdotV, NdotL, alpha);
+            }
+
+            float2 hitScreenUV;
+            float hitDeviceZ;
+            float3 hitPosRWS;
+            float rayLength;
+            float confidence;
+
+            bool usePrevTrace = (g_Properties.usePrevFrameTrace != 0u) && IS_VALID_TEXTURE(g_Properties.traceDepthTextureSrv);
+            TEXTURE2D traceDepthSrv = usePrevTrace ? g_Properties.traceDepthTextureSrv : g_Properties.depthTextureSrv;
+
+            bool bHit = TraceScreenSpaceReflectionHZB(
+                positionRWS, normalWS, pixelCoord,
+                traceDepthSrv, g_Properties.hzbTextureSrv, g_Properties.hzbMipCount, g_Properties.hzbBaseSize, g_Properties.hzbUvFactor,
+                rayDirWS, g_Properties.maxDistance, g_Properties.maxSteps, g_Properties.depthThickness, g_Properties.edgeFade, true, usePrevTrace,
+                hitScreenUV, hitDeviceZ, hitPosRWS, rayLength, confidence);
+
+            if (!bHit)
+            {
+                rawOut[dispatchThreadId.xy] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+                rayInfoOut[dispatchThreadId.xy] = float2(0.0f, perceptualRoughness);
+                return;
+            }
+
+            int2 hitPixel = clamp(int2(floor(hitScreenUV * float2(renderSize))), int2(0, 0), int2(renderSize) - 1);
+            float2 hitCenterUV = (float2(hitPixel) + 0.5f) / float2(renderSize);
+            float2 prevHitUV = hitCenterUV;
+
+            if (!usePrevTrace)
+            {
+                if (IS_VALID_TEXTURE(g_Properties.motionVectorTextureSrv))
+                {
+                    Texture2D<float2> mvTex = GET_TEXTURE2D(g_Properties.motionVectorTextureSrv);
+                    prevHitUV = (hitCenterUV - g_ViewData.jitterParams.xy) - mvTex[hitPixel] + g_ViewData.jitterParams.zw;
+                }
+                else
+                {
+                    float4 prevHitClip = mul(g_ViewData.preVPMatrix, float4(hitPosRWS, 1.0f));
+                    if (prevHitClip.w <= 1e-4f)
+                    {
+                        rawOut[dispatchThreadId.xy] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+                        rayInfoOut[dispatchThreadId.xy] = float2(0.0f, perceptualRoughness);
+                        return;
+                    }
+
+                    float prevInvW = rcp(prevHitClip.w);
+                    prevHitUV = float2(prevHitClip.x * prevInvW * 0.5f + 0.5f, 1.0f - (prevHitClip.y * prevInvW * 0.5f + 0.5f)) + g_ViewData.jitterParams.zw;
+                }
+
+                if (any(prevHitUV <= 0.0f) || any(prevHitUV >= 1.0f))
+                {
+                    rawOut[dispatchThreadId.xy] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+                    rayInfoOut[dispatchThreadId.xy] = float2(0.0f, perceptualRoughness);
+                    return;
+                }
+
+                float2 prevEdge = min(prevHitUV, 1.0f - prevHitUV);
+                float prevEdgeFade = smoothstep(0.0f, max(g_Properties.edgeFade, 1e-3f), min(prevEdge.x, prevEdge.y));
+                confidence *= prevEdgeFade;
+            }
+
+            float3 hitRadiance;
+            if (perceptualRoughness < 0.10f)
+            {
+                float2 snappedPrevUV = (floor(prevHitUV * float2(renderSize)) + 0.5f) / float2(renderSize);
+                hitRadiance = SampleTexture2DLevel<float4>(g_Properties.prevHdrColorSrv, POINT_CLAMP_SAMPLER, snappedPrevUV, 0.0f).rgb;
+            }
+            else
+            {
+                float coneSpreadMip = clamp((perceptualRoughness - 0.10f) * 4.5f * saturate(0.35f + rayLength * 0.15f), 0.0f, 4.0f);
+                hitRadiance = SampleTexture2DLevel<float4>(g_Properties.prevHdrColorSrv, TRILINEAR_CLAMP_SAMPLER, prevHitUV, coneSpreadMip).rgb;
+            }
+            float prevPreExposure = GetViewPrevPreExposure(g_Properties.persistentViewStateBufferSrv, g_Properties.viewId);
+            hitRadiance = max(hitRadiance / prevPreExposure, 0.0f) * sampleWeight;
+
+            rawOut[dispatchThreadId.xy] = float4(hitRadiance, confidence);
+            rayInfoOut[dispatchThreadId.xy] = float2(rayLength, perceptualRoughness);
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

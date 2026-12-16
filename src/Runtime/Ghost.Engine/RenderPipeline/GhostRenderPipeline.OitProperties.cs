@@ -82,7 +82,20 @@ internal partial class GhostRenderPipeline
         public float3 volumetricFogAlbedo;
         public uint ltcLutTextureSrv;
         public uint evsmShadowAtlasSrv;
-        public uint3 _padArea0;
+        public uint litColorPyramidSrv;
+        public uint litColorPyramidMipCount;
+        public uint hzbTextureSrv;
+        public uint hzbMipCount;
+        public uint2 hzbBaseSize;
+        public float2 hzbUvFactor;
+        public uint ssrEnableTransparent;
+        public uint ssrMaxSteps;
+        public float ssrMaxDistance;
+        public float ssrDepthThickness;
+        public float ssrRoughnessFadeStart;
+        public float ssrMaxRoughness;
+        public float ssrEdgeFade;
+        public uint _ssrTransPad0;
     }
 
     [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl")]

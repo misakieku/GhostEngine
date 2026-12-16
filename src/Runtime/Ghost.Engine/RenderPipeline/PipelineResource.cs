@@ -202,6 +202,18 @@ internal partial class LightingPipelineResource : IPipelineResource
     [ResolveAsset("EngineResources/Shaders/Lighting/ScreenSpaceAOPrefilterDepth")]
     public Handle<ComputeShader> screenSpaceAoPrefilterDepthShader;
 
+    [ResolveAsset("EngineResources/Shaders/Lighting/SsrTrace")]
+    public Handle<ComputeShader> ssrTraceShader;
+
+    [ResolveAsset("EngineResources/Shaders/Lighting/SsrTemporalSpatial")]
+    public Handle<ComputeShader> ssrTemporalSpatialShader;
+
+    [ResolveAsset("EngineResources/Shaders/Lighting/ScreenSpaceCopyColor")]
+    public Handle<ComputeShader> screenSpaceCopyColorShader;
+
+    [ResolveAsset("EngineResources/Shaders/Lighting/BuildColorPyramid")]
+    public Handle<ComputeShader> buildColorPyramidShader;
+
     [ResolveAsset("EngineResources/Textures/PBR")]
     public Handle<GPUTexture> iblLutTexture;
 

@@ -114,6 +114,7 @@ internal unsafe partial class GhostRenderPipeline
         public Identifier<RGTexture> srcBuffer;
         public Identifier<RGTexture> dstTex;
         public Handle<ComputeShader> shader;
+        public uint kernelIndex;
         public uint startMip;
         public uint minDstCount;
         public uint isFirstBatch;
@@ -512,7 +513,7 @@ internal unsafe partial class GhostRenderPipeline
         });
     }
 
-    private void AddBuildHZBPasses(RenderGraph rg, Identifier<RGTexture> visBuffer, HzbContext hzbContext, uint2 renderSize)
+    private void AddBuildHZBPasses(RenderGraph rg, Identifier<RGTexture> visBuffer, HzbContext hzbContext, uint2 renderSize, uint kernelIndex = 0u)
     {
         if (hzbContext.mipCount == 0)
         {
@@ -545,7 +546,9 @@ internal unsafe partial class GhostRenderPipeline
             var s2 = (mipsInThisBatch >= 3) ? mipSizes[(int)startMip + 2] : default;
             var s3 = (mipsInThisBatch >= 4) ? mipSizes[(int)startMip + 3] : default;
 
-            var passName = StringUtility.DebugFormat("BuildHZB_Batch{0}", batchIndex);
+            var passName = (kernelIndex == 0u)
+                ? StringUtility.DebugFormat("BuildHZB_Batch{0}", batchIndex)
+                : StringUtility.DebugFormat("BuildPrevSsrHZB_Batch{0}", batchIndex);
             using (var builder = rg.AddComputeRenderPass<BuildHZBMipPassData>(passName))
             {
                 if (isFirstBatch)
@@ -563,6 +566,7 @@ internal unsafe partial class GhostRenderPipeline
                     srcBuffer = visBuffer,
                     dstTex = hzbContext.texture,
                     shader = _meshPipelineResource.buildHZBShader,
+                    kernelIndex = kernelIndex,
                     startMip = startMip,
                     minDstCount = mipsInThisBatch,
                     isFirstBatch = isFirstBatch ? 1u : 0u,
@@ -622,7 +626,7 @@ internal unsafe partial class GhostRenderPipeline
             dstSize23 = passData.dstSize23,
         };
 
-        computeCtx.SetActiveCompute(passData.shader, 0);
+        computeCtx.SetActiveCompute(passData.shader, (int)passData.kernelIndex);
         computeCtx.SetPassProperties(in props);
 
         var threadGroupsX = Math.Max(1u, (passData.dispatchSize.x + 7) / 8);

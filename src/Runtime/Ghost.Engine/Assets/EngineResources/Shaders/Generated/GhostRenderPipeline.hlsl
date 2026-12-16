@@ -81,6 +81,10 @@ struct DeferredLightingShaderProperties
     uint aoMultiBounce;
     float aoSpecularOcclusionStrength;
     uint _ssaoPad0;
+    uint ssrTextureSrv;
+    float ssrRoughnessFadeStart;
+    float ssrMaxRoughness;
+    uint _ssrPad0;
 };
 
 struct RisResolveShadingShaderProperties
@@ -183,7 +187,20 @@ struct TransparentForwardShaderProperties
     float3 volumetricFogAlbedo;
     uint ltcLutTextureSrv;
     uint evsmShadowAtlasSrv;
-    uint3 _padArea0;
+    uint litColorPyramidSrv;
+    uint litColorPyramidMipCount;
+    uint hzbTextureSrv;
+    uint hzbMipCount;
+    uint2 hzbBaseSize;
+    float2 hzbUvFactor;
+    uint ssrEnableTransparent;
+    uint ssrMaxSteps;
+    float ssrMaxDistance;
+    float ssrDepthThickness;
+    float ssrRoughnessFadeStart;
+    float ssrMaxRoughness;
+    float ssrEdgeFade;
+    uint _ssrTransPad0;
 };
 
 struct TransparentShadowShaderProperties

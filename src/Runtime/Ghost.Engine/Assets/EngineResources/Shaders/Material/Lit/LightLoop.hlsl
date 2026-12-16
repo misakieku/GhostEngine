@@ -111,9 +111,13 @@ DirectLighting ShadeSurface_Punctual(ShadingContext ctx, BSDFData bsdf, T strate
 
     uint lightType = light.lightTypeAndShadowSize & 0xFu;
 
+    float4 distance = float4(distSq * distRcp, distSq, distRcp, dot(lightToSurface, light.directionWS));
+    ModifyDistancesForFillLighting(distance, light.size.x);
+
     float factor = distSq * light.invRangeSq;
     float smoothFactor = saturate(1.0f - factor * factor);
-    float attenuation = (smoothFactor * smoothFactor) / max(distSq, 0.0001f);
+    float distAtten = min(distance.z, 100.0f) * smoothFactor;
+    float attenuation = distAtten * distAtten;
     if (lightType == GPULIGHT_TYPE_SPOT)
     {
         float cosAngle = dot(-L, light.directionWS);
@@ -128,9 +132,6 @@ DirectLighting ShadeSurface_Punctual(ShadingContext ctx, BSDFData bsdf, T strate
 
     float fogTransmittance = ComputeHeightFogSegmentTransmittance(TransformCameraRelativeToAbsoluteWorld(ctx.positionRWS), light.positionWS);
     float3 lightColor = light.color * (attenuation * light.lightDimmer * fogTransmittance);
-
-    float4 distance = float4(distSq * distRcp, distSq, distRcp, dot(lightToSurface, light.directionWS));
-    ModifyDistancesForFillLighting(distance, light.size.x);
 
     if (light.shadowDimmer > 0.0f)
     {

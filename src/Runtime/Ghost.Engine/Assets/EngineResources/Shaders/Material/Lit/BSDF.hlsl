@@ -48,7 +48,7 @@ float DV_SmithJointGGX(float NdotH, float NdotL, float NdotV, float roughness, f
     float2 D = float2(a2, s * s);
     float2 G = float2(1.0f, lambdaV + lambdaL);
 
-    return INV_PI * 0.5f * (D.x * G.x) / max(D.y * G.y, 1e-7f);
+    return INV_PI * 0.5f * (D.x * G.x) / max(D.y * G.y, FLT_MIN);
 }
 
 // Disney Burley diffuse (normalized for energy conservation)

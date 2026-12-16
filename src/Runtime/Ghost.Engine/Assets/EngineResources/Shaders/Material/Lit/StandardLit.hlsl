@@ -166,14 +166,45 @@ struct StandardLitDeferredLighting
         }
 
         // Specular IBL via GGX prefiltered cubemap + Split-Sum BRDF LUT
-        if (IS_VALID_TEXTURE(g_Properties.skyboxTextureSrv))
+        bool hasSkybox = IS_VALID_TEXTURE(g_Properties.skyboxTextureSrv);
+        bool hasSsr = false;
+#if defined(GHOST_PASS_DEFERREDLIGHTING)
+        hasSsr = IS_VALID_TEXTURE(g_Properties.ssrTextureSrv);
+#elif defined(GHOST_PASS_TRANSPARENTFORWARD)
+        hasSsr = (g_Properties.ssrEnableTransparent != 0u) && IS_VALID_TEXTURE(g_Properties.litColorPyramidSrv);
+#endif
+        if (hasSkybox || hasSsr)
         {
-            float3 R = reflect(-V, bsdf.normalWS);
-            float3 rotatedR = RotateDirectionY(R, g_Properties.skyboxRotationSinCos);
+            float3 prefilteredSpec = float3(0.0f, 0.0f, 0.0f);
+            if (hasSkybox)
+            {
+                float3 R = reflect(-V, bsdf.normalWS);
+                float3 rotatedR = RotateDirectionY(R, g_Properties.skyboxRotationSinCos);
 
-            float mip = bsdf.perceptualRoughness * max(0.0f, float(g_Properties.skyboxMipCount) - 1.0f);
-            float3 prefilteredSpec = SampleTextureCubeLevel<float4>(g_Properties.skyboxTextureSrv, TRILINEAR_CLAMP_SAMPLER, rotatedR, mip).rgb;
-            prefilteredSpec *= g_Properties.skyboxTintAndIntensity.rgb * g_Properties.skyboxTintAndIntensity.w;
+                float mip = bsdf.perceptualRoughness * max(0.0f, float(g_Properties.skyboxMipCount) - 1.0f);
+                prefilteredSpec = SampleTextureCubeLevel<float4>(g_Properties.skyboxTextureSrv, TRILINEAR_CLAMP_SAMPLER, rotatedR, mip).rgb;
+                prefilteredSpec *= g_Properties.skyboxTintAndIntensity.rgb * g_Properties.skyboxTintAndIntensity.w;
+            }
+
+#if defined(GHOST_PASS_DEFERREDLIGHTING)
+            if (hasSsr)
+            {
+                float4 ssrSample = SampleScreenSpaceReflection(g_Properties.ssrTextureSrv, ctx.positionSS, bsdf.perceptualRoughness, g_Properties.ssrRoughnessFadeStart, g_Properties.ssrMaxRoughness);
+                prefilteredSpec = prefilteredSpec * (1.0f - ssrSample.a) + ssrSample.rgb;
+            }
+#elif defined(GHOST_PASS_TRANSPARENTFORWARD)
+            if (hasSsr)
+            {
+                float preExposure = GetViewPreExposure(g_Properties.persistentViewStateBufferSrv, g_Properties.viewId);
+                float4 transSsr = EvaluateTransparentScreenSpaceReflection(
+                    ctx.positionRWS, bsdf.normalWS, V, ctx.positionSS, bsdf.perceptualRoughness,
+                    g_Properties.litColorPyramidSrv, g_Properties.litColorPyramidMipCount,
+                    g_Properties.depthTextureIndex, g_Properties.hzbTextureSrv, g_Properties.hzbMipCount, g_Properties.hzbBaseSize, g_Properties.hzbUvFactor,
+                    g_Properties.ssrMaxSteps, g_Properties.ssrMaxDistance, g_Properties.ssrDepthThickness,
+                    g_Properties.ssrRoughnessFadeStart, g_Properties.ssrMaxRoughness, g_Properties.ssrEdgeFade, preExposure);
+                prefilteredSpec = prefilteredSpec * (1.0f - transSsr.a) + transSsr.rgb;
+            }
+#endif
 
             float2 envBRDF = preLightData.envBRDF;
             float3 specularColor = prefilteredSpec * (bsdf.fresnel0 * envBRDF.x + envBRDF.y);

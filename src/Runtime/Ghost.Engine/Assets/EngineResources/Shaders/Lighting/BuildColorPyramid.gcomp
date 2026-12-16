@@ -1,0 +1,145 @@
+compute "Lighting/BuildColorPyramid"
+{
+    properties
+    {
+        uint srcColorSrv;
+        uint dstUavMip0;
+        uint dstUavMip1;
+        uint dstUavMip2;
+        uint dstUavMip3;
+        uint dstUavMip4;
+        uint renderWidth;
+        uint renderHeight;
+        uint2 mip1Size;
+        uint2 mip2Size;
+        uint2 mip3Size;
+        uint2 mip4Size;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Common.hlsl";
+    }
+
+    hlsl
+    {
+        groupshared float4 s_mip2Colors[16];
+        groupshared float4 s_mip3Colors[4];
+
+        uint2 CoordInTileByIndex(uint i)
+        {
+            return uint2(
+                (i & 1u) | ((i >> 2u) & 6u),
+                ((i >> 1u) & 3u) | ((i >> 3u) & 4u));
+        }
+
+        float4 SanitizeColor(float4 c)
+        {
+            float3 rgb = all(isfinite(c.rgb)) ? clamp(c.rgb, 0.0f, 65000.0f) : float3(0.0f, 0.0f, 0.0f);
+            return float4(rgb, saturate(isfinite(c.a) ? c.a : 1.0f));
+        }
+
+        [numthreads(64, 1, 1)]
+        void CSMain(uint threadID : SV_GroupThreadID, uint3 groupID : SV_GroupID)
+        {
+            uint2 mip1Coord = (groupID.xy << 3u) | CoordInTileByIndex(threadID);
+            uint2 mip0Base = mip1Coord << 1u;
+
+            Texture2D<float4> srcTex = GET_TEXTURE2D(g_Properties.srcColorSrv);
+            RWTexture2D<float4> dstMip0 = GET_TEXTURE2D(g_Properties.dstUavMip0);
+
+            int2 maxFull = int2(int(g_Properties.renderWidth) - 1, int(g_Properties.renderHeight) - 1);
+            int2 c00 = min(int2(mip0Base) + int2(0, 0), maxFull);
+            int2 c10 = min(int2(mip0Base) + int2(1, 0), maxFull);
+            int2 c01 = min(int2(mip0Base) + int2(0, 1), maxFull);
+            int2 c11 = min(int2(mip0Base) + int2(1, 1), maxFull);
+
+            float4 p00 = SanitizeColor(srcTex[c00]);
+            float4 p10 = SanitizeColor(srcTex[c10]);
+            float4 p01 = SanitizeColor(srcTex[c01]);
+            float4 p11 = SanitizeColor(srcTex[c11]);
+
+            if (mip0Base.x < g_Properties.renderWidth && mip0Base.y < g_Properties.renderHeight)
+            {
+                dstMip0[mip0Base + uint2(0u, 0u)] = p00;
+            }
+            if (mip0Base.x + 1u < g_Properties.renderWidth && mip0Base.y < g_Properties.renderHeight)
+            {
+                dstMip0[mip0Base + uint2(1u, 0u)] = p10;
+            }
+            if (mip0Base.x < g_Properties.renderWidth && mip0Base.y + 1u < g_Properties.renderHeight)
+            {
+                dstMip0[mip0Base + uint2(0u, 1u)] = p01;
+            }
+            if (mip0Base.x + 1u < g_Properties.renderWidth && mip0Base.y + 1u < g_Properties.renderHeight)
+            {
+                dstMip0[mip0Base + uint2(1u, 1u)] = p11;
+            }
+
+            float4 pm1 = (p00 + p10 + p01 + p11) * 0.25f;
+            if (all(mip1Coord < g_Properties.mip1Size))
+            {
+                RWTexture2D<float4> dstMip1 = GET_TEXTURE2D(g_Properties.dstUavMip1);
+                dstMip1[mip1Coord] = pm1;
+            }
+
+            float4 q00 = pm1;
+            float4 q10 = QuadReadAcrossX(pm1);
+            float4 q01 = QuadReadAcrossY(pm1);
+            float4 q11 = QuadReadAcrossX(q01);
+            float4 pm2 = (q00 + q10 + q01 + q11) * 0.25f;
+
+            if ((threadID & 0x3u) == 0u)
+            {
+                uint2 mip2Coord = mip1Coord >> 1u;
+                if (all(mip2Coord < g_Properties.mip2Size))
+                {
+                    RWTexture2D<float4> dstMip2 = GET_TEXTURE2D(g_Properties.dstUavMip2);
+                    dstMip2[mip2Coord] = pm2;
+                }
+                s_mip2Colors[threadID >> 2u] = pm2;
+            }
+
+            GroupMemoryBarrierWithGroupSync();
+
+            if ((threadID & 0xFu) == 0u)
+            {
+                uint baseIdx = threadID >> 2u;
+                float4 pm3 = (
+                    s_mip2Colors[baseIdx + 0u] +
+                    s_mip2Colors[baseIdx + 1u] +
+                    s_mip2Colors[baseIdx + 2u] +
+                    s_mip2Colors[baseIdx + 3u]) * 0.25f;
+
+                uint2 mip3Coord = mip1Coord >> 2u;
+                if (all(mip3Coord < g_Properties.mip3Size))
+                {
+                    RWTexture2D<float4> dstMip3 = GET_TEXTURE2D(g_Properties.dstUavMip3);
+                    dstMip3[mip3Coord] = pm3;
+                }
+                s_mip3Colors[threadID >> 4u] = pm3;
+            }
+
+            GroupMemoryBarrierWithGroupSync();
+
+            if (threadID == 0u)
+            {
+                float4 pm4 = (
+                    s_mip3Colors[0u] +
+                    s_mip3Colors[1u] +
+                    s_mip3Colors[2u] +
+                    s_mip3Colors[3u]) * 0.25f;
+
+                uint2 mip4Coord = mip1Coord >> 3u;
+                if (all(mip4Coord < g_Properties.mip4Size))
+                {
+                    RWTexture2D<float4> dstMip4 = GET_TEXTURE2D(g_Properties.dstUavMip4);
+                    dstMip4[mip4Coord] = pm4;
+                }
+            }
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}
