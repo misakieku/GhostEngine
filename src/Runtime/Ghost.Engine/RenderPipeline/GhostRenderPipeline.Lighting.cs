@@ -335,6 +335,10 @@ internal unsafe partial class GhostRenderPipeline
         public uint aoMultiBounce;
         public float aoSpecularOcclusionStrength;
         public uint _ssaoPad0;
+        public uint ssrTextureSrv;
+        public float ssrRoughnessFadeStart;
+        public float ssrMaxRoughness;
+        public uint _ssrPad0;
     }
 
     [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl")]
@@ -408,6 +412,9 @@ internal unsafe partial class GhostRenderPipeline
         public Identifier<RGTexture> ssaoTexture;
         public bool aoMultiBounce;
         public float aoSpecularOcclusionStrength;
+        public Identifier<RGTexture> ssrTexture;
+        public float ssrRoughnessFadeStart;
+        public float ssrMaxRoughness;
 
         public bool enableContactShadows;
         public uint contactShadowSteps;
@@ -568,6 +575,7 @@ internal unsafe partial class GhostRenderPipeline
         ref readonly var shadowMap = ref renderGraph.Blackboard.TryGet<ShadowMapPassData>(out var hasShadowMap);
         ref readonly var ris = ref renderGraph.Blackboard.TryGet<RisPassData>(out var hasRis);
         ref readonly var ssao = ref renderGraph.Blackboard.TryGet<ScreenSpaceAoData>(out var hasSsao);
+        ref readonly var ssr = ref renderGraph.Blackboard.TryGet<SsrPassData>(out var hasSsr);
 
         ref readonly var contactShadowSettings = ref payload.GetViewVolumeData<ContactShadowSettings>(viewId);
 
@@ -592,6 +600,9 @@ internal unsafe partial class GhostRenderPipeline
         var ssaoTexture = hasSsao ? ssao.ssaoTexture : Identifier<RGTexture>.Invalid;
         var aoMultiBounce = hasSsao && ssao.multiBounce;
         var aoSpecularOcclusionStrength = hasSsao ? ssao.specularOcclusionStrength : 0.0f;
+        var ssrTexture = hasSsr ? ssr.ssrTexture : Identifier<RGTexture>.Invalid;
+        var ssrRoughnessFadeStart = hasSsr ? ssr.roughnessFadeStart : 0.45f;
+        var ssrMaxRoughness = hasSsr ? ssr.maxRoughness : 0.65f;
         var ltcLutTexture = _lightingPipelineResource.ltcLutTexture.IsValid
             ? renderGraph.ImportTexture(_lightingPipelineResource.ltcLutTexture, ResourceBarrierData.ShaderResource, ResourceBarrierData.ShaderResource)
             : Identifier<RGTexture>.Invalid;
@@ -641,6 +652,7 @@ internal unsafe partial class GhostRenderPipeline
         builder.UseTexture(skyContext.iblLutTexture, AccessFlags.Read);
         builder.UseTexture(ltcLutTexture, AccessFlags.Read);
         builder.UseTexture(ssaoTexture, AccessFlags.Read);
+        builder.UseTexture(ssrTexture, AccessFlags.Read);
         builder.UseBuffer(persistentViewStateBuffer, AccessFlags.Read);
         builder.UseTexture(litColorTarget, AccessFlags.Write);
 
@@ -686,6 +698,9 @@ internal unsafe partial class GhostRenderPipeline
             ssaoTexture = ssaoTexture,
             aoMultiBounce = aoMultiBounce,
             aoSpecularOcclusionStrength = aoSpecularOcclusionStrength,
+            ssrTexture = ssrTexture,
+            ssrRoughnessFadeStart = ssrRoughnessFadeStart,
+            ssrMaxRoughness = ssrMaxRoughness,
 
             enableContactShadows = contactShadowSettings.enabled.GetValueOrDefault(),
             contactShadowSteps = (uint)math.max(contactShadowSettings.steps.GetValueOrDefault(), 0),
@@ -728,6 +743,7 @@ internal unsafe partial class GhostRenderPipeline
             var ssDirShadowSrv = computeCtx.GetActualBindlessIndex(passData.screenSpaceDirectionalShadow, BindlessAccess.ShaderResource);
             var ltcLutSrv = computeCtx.GetActualBindlessIndex(passData.ltcLutTexture, BindlessAccess.ShaderResource);
             var ssaoSrv = computeCtx.GetActualBindlessIndex(passData.ssaoTexture, BindlessAccess.ShaderResource);
+            var ssrSrv = computeCtx.GetActualBindlessIndex(passData.ssrTexture, BindlessAccess.ShaderResource);
 
             var hzbUvFactor = (passData.hzbContext.size.x > 0 && passData.hzbContext.size.y > 0)
                 ? new float2(passData.renderSize.x * 0.5f / passData.hzbContext.size.x, passData.renderSize.y * 0.5f / passData.hzbContext.size.y)
@@ -787,7 +803,10 @@ internal unsafe partial class GhostRenderPipeline
                 evsmShadowAtlasSrv = evsmShadowAtlasSrv,
                 ssaoTextureSrv = ssaoSrv,
                 aoMultiBounce = passData.aoMultiBounce ? 1u : 0u,
-                aoSpecularOcclusionStrength = passData.aoSpecularOcclusionStrength
+                aoSpecularOcclusionStrength = passData.aoSpecularOcclusionStrength,
+                ssrTextureSrv = ssrSrv,
+                ssrRoughnessFadeStart = passData.ssrRoughnessFadeStart,
+                ssrMaxRoughness = passData.ssrMaxRoughness
             };
             computeCtx.SetPassProperties(in props);
 

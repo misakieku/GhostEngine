@@ -1,0 +1,48 @@
+compute "Lighting/ScreenSpaceCopyColor"
+{
+    properties
+    {
+        uint srcColorSrv;
+        uint dstColorUav;
+        uint width;
+        uint height;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Common.hlsl";
+    }
+
+    hlsl
+    {
+        [numthreads(8, 8, 1)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            if (dispatchThreadId.x >= g_Properties.width || dispatchThreadId.y >= g_Properties.height)
+            {
+                return;
+            }
+
+            Texture2D<float4> srcTex = GET_TEXTURE2D(g_Properties.srcColorSrv);
+            RWTexture2D<float4> dstTex = GET_TEXTURE2D(g_Properties.dstColorUav);
+            dstTex[dispatchThreadId.xy] = srcTex[dispatchThreadId.xy];
+        }
+
+        [numthreads(8, 8, 1)]
+        void CSMainDepth(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            if (dispatchThreadId.x >= g_Properties.width || dispatchThreadId.y >= g_Properties.height)
+            {
+                return;
+            }
+
+            Texture2D<float> srcTex = GET_TEXTURE2D(g_Properties.srcColorSrv);
+            RWTexture2D<float> dstTex = GET_TEXTURE2D(g_Properties.dstColorUav);
+            dstTex[dispatchThreadId.xy] = srcTex[dispatchThreadId.xy];
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+    cs "hlsl_block" : "CSMainDepth";
+}

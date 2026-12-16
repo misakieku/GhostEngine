@@ -214,6 +214,19 @@ compute "Internal/ShadowCullGraph"
                             {
                                 passesDetail = false;
                             }
+
+                            if (passesDetail)
+                            {
+                                float z_view = dot(worldCenter, g_ViewData.cameraDirection);
+                                if (z_view > worldRadius && length(worldCenter) > worldRadius)
+                                {
+                                    float camPercentage = (worldRadius * g_ViewData.projectionMatrix[1][1] * 100.0f) / z_view;
+                                    if (camPercentage <= g_Properties.cullingThreshold)
+                                    {
+                                        passesDetail = false;
+                                    }
+                                }
+                            }
                         }
 
                         if (passesDetail && AABBIntersectFrustum(worldMin, worldMax, shadowCull.planes))

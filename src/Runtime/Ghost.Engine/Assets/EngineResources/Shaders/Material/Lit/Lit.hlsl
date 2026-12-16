@@ -3,6 +3,8 @@
 
 #include "EngineResources/Shaders/MaterialPipeline/GBufferPacking.hlsl"
 #include "EngineResources/Shaders/Lighting/LightEvaluation.hlsl"
+#include "EngineResources/Shaders/Lighting/ScreenSpaceTracing.hlsl"
+#include "EngineResources/Shaders/PostProcess/ExposureCommon.hlsl"
 
 struct SurfaceData
 {
@@ -143,6 +145,69 @@ void ApplyAmbientOcclusionToIndirectLighting(inout IndirectLighting indirect, fl
 {
     indirect.diffuse *= diffuseAO;
     indirect.specularReflected *= specularAO;
+}
+
+// Samples denoised premultiplied screen-space reflection (rgb = unexposed radiance * conf, a = roughness-faded confidence).
+float4 SampleScreenSpaceReflection(TEXTURE2D ssrTextureSrv, uint2 pixelCoord, float perceptualRoughness, float roughnessFadeStart, float maxRoughness)
+{
+    if (!IS_VALID_TEXTURE(ssrTextureSrv) || perceptualRoughness >= maxRoughness)
+    {
+        return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+
+    Texture2D<float4> ssrTex = GET_TEXTURE2D(ssrTextureSrv);
+    float4 ssrSample = ssrTex[pixelCoord];
+    float roughnessFade = 1.0f - smoothstep(roughnessFadeStart, maxRoughness, perceptualRoughness);
+    return float4(max(ssrSample.rgb, 0.0f), saturate(ssrSample.a)) * roughnessFade;
+}
+
+// Inline hierarchical HZB SSR trace for forward-rendered transparent surfaces against pre-OIT lit color pyramid.
+float4 EvaluateTransparentScreenSpaceReflection(
+    float3 positionRWS, float3 normalWS, float3 V, uint2 pixelCoord, float perceptualRoughness,
+    TEXTURE2D litColorPyramidSrv, uint litColorPyramidMipCount,
+    TEXTURE2D depthTextureIndex, TEXTURE2D hzbTextureIndex, uint hzbMipCount, uint2 hzbBaseSize, float2 hzbUvFactor,
+    uint maxSteps, float maxDistance, float depthThickness, float roughnessFadeStart, float maxRoughness, float edgeFade, float preExposure)
+{
+    if (!IS_VALID_TEXTURE(litColorPyramidSrv) || !IS_VALID_TEXTURE(hzbTextureIndex) || perceptualRoughness >= maxRoughness)
+    {
+        return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+
+    float3 rayDirWS = reflect(-V, normalWS);
+    float2 hitScreenUV;
+    float hitDeviceZ;
+    float3 hitPosRWS;
+    float rayLength;
+    float confidence;
+
+    bool bHit = TraceScreenSpaceReflectionHZB(
+        positionRWS, normalWS, pixelCoord,
+        depthTextureIndex, hzbTextureIndex, hzbMipCount, hzbBaseSize, hzbUvFactor,
+        rayDirWS, maxDistance, maxSteps, depthThickness, edgeFade, false, false,
+        hitScreenUV, hitDeviceZ, hitPosRWS, rayLength, confidence);
+
+    if (!bHit)
+    {
+        return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+
+    float3 hitColor;
+    if (perceptualRoughness < 0.10f)
+    {
+        float2 snappedHitUV = (floor(hitScreenUV * g_ViewData.screenSize.xy) + 0.5f) * g_ViewData.screenSize.zw;
+        hitColor = SampleTexture2DLevel<float4>(litColorPyramidSrv, POINT_CLAMP_SAMPLER, snappedHitUV, 0.0f).rgb;
+    }
+    else
+    {
+        float maxMip = max(float(litColorPyramidMipCount) - 1.0f, 0.0f);
+        float mip = clamp((perceptualRoughness - 0.10f) * maxMip * saturate(0.35f + rayLength * 0.15f), 0.0f, maxMip);
+        hitColor = SampleTexture2DLevel<float4>(litColorPyramidSrv, TRILINEAR_CLAMP_SAMPLER, hitScreenUV, mip).rgb;
+    }
+    hitColor = max(hitColor / max(preExposure, 1e-5f), 0.0f);
+
+    float roughnessFade = 1.0f - smoothstep(roughnessFadeStart, maxRoughness, perceptualRoughness);
+    float alpha = saturate(confidence) * roughnessFade;
+    return float4(hitColor * alpha, alpha);
 }
 
 #endif // GHOST_LIT_HLSL

@@ -46,7 +46,8 @@ float4 EvaluateLight_Punctual(GPUPunctualLight light, float3 L, float4 distance)
 
     float factor = distance.y * light.invRangeSq;
     float smoothFactor = saturate(1.0f - factor * factor);
-    float attenuation = (smoothFactor * smoothFactor) / max(distance.y, 0.0001f);
+    float distAtten = min(distance.z, 100.0f) * smoothFactor;
+    float attenuation = distAtten * distAtten;
 
     uint lightType = light.lightTypeAndShadowSize & 0xFu;
     if (lightType == GPULIGHT_TYPE_SPOT) // Spot = 1

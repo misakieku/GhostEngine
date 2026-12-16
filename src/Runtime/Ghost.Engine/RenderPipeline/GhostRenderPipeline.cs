@@ -516,7 +516,8 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
                 screenSpaceDirectionalShadow = AddScreenSpaceDirectionalShadowPass(renderGraph, ghostPayload, depthTexture, hzbContext, request.viewId, viewPort.Size, enableColoredShadow);
             }
 
-            // Sky & Lighting
+            // Sky, SSR & Lighting
+            AddSsrPasses(renderGraph, viewContext, ghostPayload, request.viewId, hzbContext, depthTexture, persistentViewStateBuffer, viewPort.Size, (uint)frameNumber);
             var skyContext = PrepareSky(renderGraph, viewContext, in request, ghostPayload, persistentViewStateBuffer);
             AddVolumetricFogPasses(renderGraph, viewContext, in request, ghostPayload, persistentViewStateBuffer, hzbContext, (uint)frameNumber, viewPort.Size);
             var litColor = AddDeferredLightingPass(renderGraph, ghostPayload, in skyContext, persistentViewStateBuffer, hzbContext, depthTexture,
@@ -524,8 +525,11 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
 
             AddSkyPass(renderGraph, in skyContext, litColor, depthTexture, request.viewId);
             AddVolumetricFogCompositePass(renderGraph, in skyContext, persistentViewStateBuffer, request.viewId, litColor, depthTexture, viewPort.Size);
-            var postProcessDepth = AddOitPasses(renderGraph, request.viewId, ghostPayload, in skyContext, persistentViewStateBuffer, litColor, depthTexture,
+            AddBuildLitColorPyramidPass(renderGraph, ghostPayload, request.viewId, litColor, viewPort.Size);
+            var postProcessDepth = AddOitPasses(renderGraph, request.viewId, ghostPayload, in skyContext, persistentViewStateBuffer, litColor, depthTexture, hzbContext,
                 gbuffer.MotionVectors, viewPort.Size);
+            AddExtractPrevHdrColorPass(renderGraph, viewContext, ghostPayload, request.viewId, litColor, viewPort.Size);
+            AddExtractPrevSsrDepthAndHzbPasses(renderGraph, viewContext, ghostPayload, request.viewId, postProcessDepth, depthTexture, viewPort.Size);
 
             // Auto Exposure & Post-Processing
             if (exposureMode == ExposureMode.AutomaticHistogram)

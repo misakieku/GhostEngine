@@ -1126,28 +1126,37 @@ internal unsafe partial class RenderGraphCompiler
             }
             else if (resource.isExtracted && !resource.inPlacePredecessor.IsValid && resource.extractionTarget.IsValid)
             {
+                var lastUse = resourceOrdering.GetLastUseScheduleIndex(i);
+                if (lastUse < 0 || effectiveQueues[lastUse] != activeQueue)
+                {
+                    continue;
+                }
+
+                var finalState = ResourceBarrierData.Common;
                 for (var j = 0; j < _resourceRegistry.ResourceCount; j++)
                 {
                     ref readonly var targetRes = ref _resourceRegistry.GetResourceByIndex(j);
                     if (targetRes.isImported && targetRes.backingResource == resource.extractionTarget && targetRes.hasFinalBarrierState)
                     {
-                        ref var bState = ref resourceStates[i];
-                        if (bState.isValid && (bState.state.layout != targetRes.finalBarrierState.layout
-                            || bState.state.access != targetRes.finalBarrierState.access
-                            || !IsSyncSatisfied(bState.state.sync, targetRes.finalBarrierState.sync)))
-                        {
-                            count += AddTransition(
-                                new Identifier<RGResource>(i),
-                                bState.state,
-                                targetRes.finalBarrierState,
-                                Identifier<RGResource>.Invalid,
-                                BarrierFlags.None,
-                                activeQueue,
-                                ref writer);
-                            bState = new CompiledResourceState(targetRes.finalBarrierState, writes: false);
-                        }
+                        finalState = targetRes.finalBarrierState;
                         break;
                     }
+                }
+
+                ref var bState = ref resourceStates[i];
+                if (bState.isValid && (bState.state.layout != finalState.layout
+                    || bState.state.access != finalState.access
+                    || !IsSyncSatisfied(bState.state.sync, finalState.sync)))
+                {
+                    count += AddTransition(
+                        new Identifier<RGResource>(i),
+                        bState.state,
+                        finalState,
+                        Identifier<RGResource>.Invalid,
+                        BarrierFlags.None,
+                        activeQueue,
+                        ref writer);
+                    bState = new CompiledResourceState(finalState, writes: false);
                 }
             }
             else if (!resource.isExtracted && activeQueue != CommandQueueType.Copy)
