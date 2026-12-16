@@ -7,16 +7,6 @@ internal partial class GhostRenderPipeline
 {
     [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl")]
     [StructLayout(LayoutKind.Sequential)]
-    private struct TransparentPickingShaderProperties
-    {
-        public uint visibleMeshletsBufferIndex;
-        public uint binOffsetsBufferIndex;
-        public uint binIndex;
-        public float alphaThreshold;
-    }
-
-    [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl")]
-    [StructLayout(LayoutKind.Sequential)]
     private struct PickingSeedShaderProperties
     {
         public uint visBufferIndex;

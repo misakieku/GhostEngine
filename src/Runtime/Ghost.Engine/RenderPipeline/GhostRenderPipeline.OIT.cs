@@ -650,6 +650,7 @@ internal partial class GhostRenderPipeline
             var scalarOverflowUav = rasterCtx.GetActualBindlessIndex(passData.scalarOverflowMin, BindlessAccess.UnorderedAccess);
             var rgbOverflowUav = rasterCtx.GetActualBindlessIndex(passData.rgbOverflowMin, BindlessAccess.UnorderedAccess);
 
+            var propsBound = false;
             var variants = passData.variantRegistry.GetVariants(PassSemantic.TransparentPrepass);
             for (var i = 0; i < variants.Length; i++)
             {
@@ -661,26 +662,31 @@ internal partial class GhostRenderPipeline
                     continue;
                 }
 
-                var bin = (uint)variantIndex.Value;
-                var props = new TransparentPrepassShaderProperties
+                if (!propsBound)
                 {
-                    visibleMeshletsBufferIndex = visibleSrv,
-                    binOffsetsBufferIndex = binOffsetsSrv,
-                    binIndex = bin,
-                    scalarExtinctionUav = scalarExtUav,
-                    rgbExtinctionUav = rgbExtUav,
-                    scalarOverflowMinUav = scalarOverflowUav,
-                    rgbOverflowMinUav = rgbOverflowUav,
-                    depthWarpLutSrv = depthWarpSrv,
-                    oitWidth = passData.config.oitSize.x,
-                    oitHeight = passData.config.oitSize.y,
-                    oitPhysicalSliceCount = passData.config.physicalSliceCount,
-                    oitVirtualSliceCount = passData.config.maxVirtualSliceCount,
-                    oitLinearizationFactor = passData.config.linearizationFactor,
-                    oitFarPlane = passData.config.farPlane
-                };
+                    var props = new TransparentPrepassShaderProperties
+                    {
+                        visibleMeshletsBufferIndex = visibleSrv,
+                        binOffsetsBufferIndex = binOffsetsSrv,
+                        scalarExtinctionUav = scalarExtUav,
+                        rgbExtinctionUav = rgbExtUav,
+                        scalarOverflowMinUav = scalarOverflowUav,
+                        rgbOverflowMinUav = rgbOverflowUav,
+                        depthWarpLutSrv = depthWarpSrv,
+                        oitWidth = passData.config.oitSize.x,
+                        oitHeight = passData.config.oitSize.y,
+                        oitPhysicalSliceCount = passData.config.physicalSliceCount,
+                        oitVirtualSliceCount = passData.config.maxVirtualSliceCount,
+                        oitLinearizationFactor = passData.config.linearizationFactor,
+                        oitFarPlane = passData.config.farPlane
+                    };
 
-                rasterCtx.SetPassProperties(in props);
+                    rasterCtx.SetPassProperties(in props);
+                    propsBound = true;
+                }
+
+                var bin = (uint)variantIndex.Value;
+                rasterCtx.SetUserData(bin, target: DataTarget.Graphics);
                 rasterCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, (ulong)bin * INDIRECT_ARGS_STRIDE);
             }
         });
@@ -931,6 +937,7 @@ internal partial class GhostRenderPipeline
             var volumetricFogSrv = rasterCtx.GetActualBindlessIndex(passData.volumetricFogIntegrated, BindlessAccess.ShaderResource);
             var ltcLutSrv = rasterCtx.GetActualBindlessIndex(passData.ltcLutTexture, BindlessAccess.ShaderResource);
 
+            var propsBound = false;
             var variants = passData.variantRegistry.GetVariants(PassSemantic.TransparentForward);
             for (var i = 0; i < variants.Length; i++)
             {
@@ -942,64 +949,69 @@ internal partial class GhostRenderPipeline
                     continue;
                 }
 
-                var bin = (uint)variantIndex.Value;
-                var props = new TransparentForwardShaderProperties
+                if (!propsBound)
                 {
-                    visibleMeshletsBufferIndex = visibleSrv,
-                    binOffsetsBufferIndex = binOffsetsSrv,
-                    binIndex = bin,
-                    depthTextureIndex = depthSrv,
-                    clusterLightGridBufferIndex = lightGridSrv,
-                    clusterLightIndexBufferIndex = lightIndicesSrv,
-                    clusterTilesX = passData.clusterTilesX,
-                    clusterSliceCount = passData.clusterSliceCount,
-                    oitIntegralLutSrv = integralLutSrv,
-                    oitDepthWarpLutSrv = depthWarpLutSrv,
-                    oitWidth = passData.config.oitSize.x,
-                    oitHeight = passData.config.oitSize.y,
-                    oitPhysicalSliceCount = passData.config.physicalSliceCount,
-                    oitVirtualSliceCount = passData.config.maxVirtualSliceCount,
-                    oitLinearizationFactor = passData.config.linearizationFactor,
-                    oitFarPlane = passData.config.farPlane,
-                    oitSampleBias = passData.config.sampleBias,
-                    shadowAtlasSrv = shadowAtlasSrv,
-                    shadowViewsBufferSrv = passData.shadowViewsBufferSrv,
-                    shadowIndicesBufferSrv = passData.shadowIndicesBufferSrv,
-                    skyboxTextureSrv = skyboxSrv,
-                    iblLutTextureSrv = iblLutSrv,
-                    persistentViewStateBufferSrv = viewStateSrv,
-                    viewId = passData.config.viewId,
-                    skyboxMipCount = passData.skyContext.skyboxMipCount,
-                    skyboxTintAndIntensity = passData.skyContext.skyTintAndIntensity,
-                    skyboxRotationSinCos = passData.skyContext.skyRotationSinCos,
-                    directionalShadowAtlasSrv = dirShadowAtlasSrv,
-                    directionalShadowViewsBufferSrv = passData.directionalShadowViewsBufferSrv,
-                    cascadeCount = passData.cascadeCount,
-                    maxShadowDistance = passData.maxShadowDistance,
-                    shadowFadeRange = passData.shadowFadeRange,
-                    cascadeSplits = passData.cascadeSplits,
-                    cascadeBlends = passData.cascadeBlends,
-                    enableContactShadows = passData.enableContactShadows,
-                    contactShadowSteps = passData.contactShadowSteps,
-                    contactShadowDistance = passData.contactShadowDistance,
-                    contactShadowNearThickness = passData.contactShadowNearThickness,
-                    contactShadowNearThicknessDistance = passData.contactShadowNearThicknessDistance,
-                    contactShadowRelativeThickness = passData.contactShadowRelativeThickness,
-                    contactShadowMaxThickness = passData.contactShadowMaxThickness,
-                    volumetricFogIntegratedSrv = volumetricFogSrv,
-                    volumetricFogUvScale = passData.volumetricFogUvScale,
-                    volumetricFogMaxDistance = passData.volumetricFogMaxDistance,
-                    volumetricFogDepthDistribution = passData.volumetricFogDepthDistribution,
-                    volumetricFogSliceCount = passData.volumetricFogSliceCount,
-                    volumetricFogExtinction = passData.volumetricFogExtinction,
-                    volumetricFogHeightFalloff = passData.volumetricFogHeightFalloff,
-                    volumetricFogBaseHeight = passData.volumetricFogBaseHeight,
-                    volumetricFogAlbedo = passData.volumetricFogAlbedo,
-                    ltcLutTextureSrv = ltcLutSrv,
-                    evsmShadowAtlasSrv = evsmShadowAtlasSrv
-                };
+                    var props = new TransparentForwardShaderProperties
+                    {
+                        visibleMeshletsBufferIndex = visibleSrv,
+                        binOffsetsBufferIndex = binOffsetsSrv,
+                        depthTextureIndex = depthSrv,
+                        clusterLightGridBufferIndex = lightGridSrv,
+                        clusterLightIndexBufferIndex = lightIndicesSrv,
+                        clusterTilesX = passData.clusterTilesX,
+                        clusterSliceCount = passData.clusterSliceCount,
+                        oitIntegralLutSrv = integralLutSrv,
+                        oitDepthWarpLutSrv = depthWarpLutSrv,
+                        oitWidth = passData.config.oitSize.x,
+                        oitHeight = passData.config.oitSize.y,
+                        oitPhysicalSliceCount = passData.config.physicalSliceCount,
+                        oitVirtualSliceCount = passData.config.maxVirtualSliceCount,
+                        oitLinearizationFactor = passData.config.linearizationFactor,
+                        oitFarPlane = passData.config.farPlane,
+                        oitSampleBias = passData.config.sampleBias,
+                        shadowAtlasSrv = shadowAtlasSrv,
+                        shadowViewsBufferSrv = passData.shadowViewsBufferSrv,
+                        shadowIndicesBufferSrv = passData.shadowIndicesBufferSrv,
+                        skyboxTextureSrv = skyboxSrv,
+                        iblLutTextureSrv = iblLutSrv,
+                        persistentViewStateBufferSrv = viewStateSrv,
+                        viewId = passData.config.viewId,
+                        skyboxMipCount = passData.skyContext.skyboxMipCount,
+                        skyboxTintAndIntensity = passData.skyContext.skyTintAndIntensity,
+                        skyboxRotationSinCos = passData.skyContext.skyRotationSinCos,
+                        directionalShadowAtlasSrv = dirShadowAtlasSrv,
+                        directionalShadowViewsBufferSrv = passData.directionalShadowViewsBufferSrv,
+                        cascadeCount = passData.cascadeCount,
+                        maxShadowDistance = passData.maxShadowDistance,
+                        shadowFadeRange = passData.shadowFadeRange,
+                        cascadeSplits = passData.cascadeSplits,
+                        cascadeBlends = passData.cascadeBlends,
+                        enableContactShadows = passData.enableContactShadows,
+                        contactShadowSteps = passData.contactShadowSteps,
+                        contactShadowDistance = passData.contactShadowDistance,
+                        contactShadowNearThickness = passData.contactShadowNearThickness,
+                        contactShadowNearThicknessDistance = passData.contactShadowNearThicknessDistance,
+                        contactShadowRelativeThickness = passData.contactShadowRelativeThickness,
+                        contactShadowMaxThickness = passData.contactShadowMaxThickness,
+                        volumetricFogIntegratedSrv = volumetricFogSrv,
+                        volumetricFogUvScale = passData.volumetricFogUvScale,
+                        volumetricFogMaxDistance = passData.volumetricFogMaxDistance,
+                        volumetricFogDepthDistribution = passData.volumetricFogDepthDistribution,
+                        volumetricFogSliceCount = passData.volumetricFogSliceCount,
+                        volumetricFogExtinction = passData.volumetricFogExtinction,
+                        volumetricFogHeightFalloff = passData.volumetricFogHeightFalloff,
+                        volumetricFogBaseHeight = passData.volumetricFogBaseHeight,
+                        volumetricFogAlbedo = passData.volumetricFogAlbedo,
+                        ltcLutTextureSrv = ltcLutSrv,
+                        evsmShadowAtlasSrv = evsmShadowAtlasSrv
+                    };
 
-                rasterCtx.SetPassProperties(in props);
+                    rasterCtx.SetPassProperties(in props);
+                    propsBound = true;
+                }
+
+                var bin = (uint)variantIndex.Value;
+                rasterCtx.SetUserData(bin, target: DataTarget.Graphics);
                 rasterCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, (ulong)bin * INDIRECT_ARGS_STRIDE);
             }
         });
@@ -1089,14 +1101,7 @@ internal partial class GhostRenderPipeline
                 }
 
                 var bin = passData.depthPostpassBinOffset + (uint)variantIndex.Value;
-                var props = new TransparentDepthPostpassShaderProperties
-                {
-                    visibleMeshletsBufferIndex = visibleSrv,
-                    binOffsetsBufferIndex = binOffsetsSrv,
-                    binIndex = bin
-                };
-
-                rasterCtx.SetPassProperties(in props);
+                rasterCtx.SetUserData(visibleSrv, binOffsetsSrv, bin, target: DataTarget.Graphics);
                 rasterCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, (ulong)bin * INDIRECT_ARGS_STRIDE);
             }
         });

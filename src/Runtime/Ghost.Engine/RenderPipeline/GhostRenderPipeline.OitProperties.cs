@@ -12,7 +12,6 @@ internal partial class GhostRenderPipeline
     {
         public uint visibleMeshletsBufferIndex;
         public uint binOffsetsBufferIndex;
-        public uint binIndex;
         public uint scalarExtinctionUav;
         public uint rgbExtinctionUav;
         public uint scalarOverflowMinUav;
@@ -34,7 +33,6 @@ internal partial class GhostRenderPipeline
     {
         public uint visibleMeshletsBufferIndex;
         public uint binOffsetsBufferIndex;
-        public uint binIndex;
         public uint depthTextureIndex;
         public uint clusterLightGridBufferIndex;
         public uint clusterLightIndexBufferIndex;
@@ -95,19 +93,8 @@ internal partial class GhostRenderPipeline
         public uint binOffsetsBufferIndex;
         public uint shadowViewsBufferSrv;
         public uint directionalShadowAtlasSrv;
-        public uint binIndex;
         public uint opaqueAtlasResolution;
         public uint transAtlasResolution;
         public uint directionalTransmittanceDepthUav;
-    }
-
-    [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl")]
-    [StructLayout(LayoutKind.Sequential)]
-    private struct TransparentDepthPostpassShaderProperties
-    {
-        public uint visibleMeshletsBufferIndex;
-        public uint binOffsetsBufferIndex;
-        public uint binIndex;
-        public uint _pad0;
     }
 }

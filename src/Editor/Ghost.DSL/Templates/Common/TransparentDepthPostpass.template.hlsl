@@ -7,11 +7,6 @@
 
 #include "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl"
 
-cbuffer PassProperties : register(b3, space0)
-{
-    TransparentDepthPostpassShaderProperties g_Properties;
-};
-
 #if defined(GHOST_TEMPLATE_LIT)
 #include "Lit/Lit_Common.template.hlsl"
 #elif defined(GHOST_TEMPLATE_UNLIT)
@@ -80,11 +75,11 @@ void MSMain(
     if (groupThreadID == 0)
     {
         ByteAddressBuffer matBuf = GET_BUFFER(g_FrameData.materialBuffer);
-        ByteAddressBuffer binOffsetsBuffer = GET_BUFFER(g_Properties.binOffsetsBufferIndex);
-        uint binStartOffset = binOffsetsBuffer.Load(g_Properties.binIndex * 4u);
+        ByteAddressBuffer binOffsetsBuffer = GET_BUFFER(g_PushConstantData.userData1);
+        uint binStartOffset = binOffsetsBuffer.Load(g_PushConstantData.userData2 * 4u);
         uint binnedSlot = binStartOffset + groupID;
 
-        StructuredBuffer<VisibleMeshletEntry> visibleMeshlets = GET_BUFFER(g_Properties.visibleMeshletsBufferIndex);
+        StructuredBuffer<VisibleMeshletEntry> visibleMeshlets = GET_BUFFER(g_PushConstantData.userData0);
         VisibleMeshletEntry visible = visibleMeshlets[binnedSlot];
 
         InstanceData instanceData = LoadData<InstanceData>(g_FrameData.sceneBuffer, visible.instanceIndex);

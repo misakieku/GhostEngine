@@ -31,7 +31,6 @@ internal partial class GhostRenderPipeline
         public uint gbuffer3Uav;
         public uint gbuffer4Uav;
         public uint motionVectorUav;
-        public uint variantIndex;
     }
 
     private readonly struct GBufferResources
@@ -209,6 +208,7 @@ internal partial class GhostRenderPipeline
             var gb4Uav = computeCtx.GetActualBindlessIndex(passData.gbuffer4, BindlessAccess.UnorderedAccess);
             var motionVectorUav = computeCtx.GetActualBindlessIndex(passData.motionVectors, BindlessAccess.UnorderedAccess);
 
+            var propsBound = false;
             var dispatchVariants = passData.variantRegistry.GetDispatchVariants(PassSemantic.DeferredTexturing);
             for (var i = 0; i < dispatchVariants.Length; i++)
             {
@@ -219,27 +219,32 @@ internal partial class GhostRenderPipeline
                     continue;
                 }
 
-                var v = (uint)variant.DenseIndex;
-                var props = new DeferredTexturingShaderProperties
+                if (!propsBound)
                 {
-                    visBufferIndex = visSrv,
-                    visibleMeshletsPass1 = meshlets0Srv,
-                    visibleMeshletsPass2 = meshlets1Srv,
-                    variantTileListIndex = tileListSrv,
-                    tileOffsetsBufferIndex = tileOffsetsSrv,
-                    tilesPerRow = passData.tilesPerRow,
-                    renderWidth = passData.renderSize.x,
-                    renderHeight = passData.renderSize.y,
-                    gbuffer0Uav = gb0Uav,
-                    gbuffer1Uav = gb1Uav,
-                    gbuffer2Uav = gb2Uav,
-                    gbuffer3Uav = gb3Uav,
-                    gbuffer4Uav = gb4Uav,
-                    motionVectorUav = motionVectorUav,
-                    variantIndex = v
-                };
+                    var props = new DeferredTexturingShaderProperties
+                    {
+                        visBufferIndex = visSrv,
+                        visibleMeshletsPass1 = meshlets0Srv,
+                        visibleMeshletsPass2 = meshlets1Srv,
+                        variantTileListIndex = tileListSrv,
+                        tileOffsetsBufferIndex = tileOffsetsSrv,
+                        tilesPerRow = passData.tilesPerRow,
+                        renderWidth = passData.renderSize.x,
+                        renderHeight = passData.renderSize.y,
+                        gbuffer0Uav = gb0Uav,
+                        gbuffer1Uav = gb1Uav,
+                        gbuffer2Uav = gb2Uav,
+                        gbuffer3Uav = gb3Uav,
+                        gbuffer4Uav = gb4Uav,
+                        motionVectorUav = motionVectorUav
+                    };
 
-                computeCtx.SetPassProperties(in props);
+                    computeCtx.SetPassProperties(in props);
+                    propsBound = true;
+                }
+
+                var v = (uint)variant.DenseIndex;
+                computeCtx.SetUserData(v, target: DataTarget.Compute);
                 computeCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectArgs, (ulong)v * INDIRECT_ARGS_STRIDE);
             }
         });

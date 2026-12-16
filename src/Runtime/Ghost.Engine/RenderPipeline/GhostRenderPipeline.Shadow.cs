@@ -2198,6 +2198,7 @@ internal unsafe partial class GhostRenderPipeline
                 var transDepthUav = rasterCtx.GetActualBindlessIndex(passData.transmittanceDepthAtlas, BindlessAccess.UnorderedAccess);
                 var actualIndirectBuf = rasterCtx.GetActualBuffer(passData.indirectArgs);
 
+                var propsBound = false;
                 var variants = passData.variantRegistry.GetVariants(PassSemantic.TransparentShadow);
                 for (var i = 0; i < variants.Length; i++)
                 {
@@ -2209,20 +2210,25 @@ internal unsafe partial class GhostRenderPipeline
                         continue;
                     }
 
-                    var bin = (uint)variantIndex.Value;
-                    var props = new TransparentShadowShaderProperties
+                    if (!propsBound)
                     {
-                        visibleMeshletsBufferIndex = binnedSrv,
-                        binOffsetsBufferIndex = binOffsetsSrv,
-                        shadowViewsBufferSrv = passData.shadowViewsBufferSrv,
-                        directionalShadowAtlasSrv = opaqueAtlasSrv,
-                        binIndex = bin,
-                        opaqueAtlasResolution = passData.opaqueAtlasResolution,
-                        transAtlasResolution = passData.transAtlasResolution,
-                        directionalTransmittanceDepthUav = transDepthUav,
-                    };
+                        var props = new TransparentShadowShaderProperties
+                        {
+                            visibleMeshletsBufferIndex = binnedSrv,
+                            binOffsetsBufferIndex = binOffsetsSrv,
+                            shadowViewsBufferSrv = passData.shadowViewsBufferSrv,
+                            directionalShadowAtlasSrv = opaqueAtlasSrv,
+                            opaqueAtlasResolution = passData.opaqueAtlasResolution,
+                            transAtlasResolution = passData.transAtlasResolution,
+                            directionalTransmittanceDepthUav = transDepthUav,
+                        };
 
-                    rasterCtx.SetPassProperties(in props);
+                        rasterCtx.SetPassProperties(in props);
+                        propsBound = true;
+                    }
+
+                    var bin = (uint)variantIndex.Value;
+                    rasterCtx.SetUserData(bin, target: DataTarget.Graphics);
                     rasterCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, (ulong)bin * INDIRECT_ARGS_STRIDE);
                 }
             });

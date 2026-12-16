@@ -22,7 +22,6 @@ struct DeferredTexturingShaderProperties
     uint gbuffer3Uav;
     uint gbuffer4Uav;
     uint motionVectorUav;
-    uint variantIndex;
 };
 
 
@@ -39,7 +38,6 @@ struct DeferredLightingShaderProperties
     uint renderWidth;
     uint renderHeight;
     uint tilesPerRow;
-    uint shadingModelId;
     uint shadowAtlasSrv;
     uint shadowViewsBufferSrv;
     uint shadowIndicesBufferSrv;
@@ -97,7 +95,6 @@ struct RisResolveShadingShaderProperties
     uint renderWidth;
     uint renderHeight;
     uint tilesPerRow;
-    uint shadingModelId;
     uint iblLutTextureSrv;
     uint persistentViewStateBufferSrv;
     uint viewId;
@@ -114,7 +111,6 @@ struct TransparentPrepassShaderProperties
 {
     uint visibleMeshletsBufferIndex;
     uint binOffsetsBufferIndex;
-    uint binIndex;
     uint scalarExtinctionUav;
     uint rgbExtinctionUav;
     uint scalarOverflowMinUav;
@@ -134,7 +130,6 @@ struct TransparentForwardShaderProperties
 {
     uint visibleMeshletsBufferIndex;
     uint binOffsetsBufferIndex;
-    uint binIndex;
     uint depthTextureIndex;
     uint clusterLightGridBufferIndex;
     uint clusterLightIndexBufferIndex;
@@ -193,28 +188,11 @@ struct TransparentShadowShaderProperties
     uint binOffsetsBufferIndex;
     uint shadowViewsBufferSrv;
     uint directionalShadowAtlasSrv;
-    uint binIndex;
     uint opaqueAtlasResolution;
     uint transAtlasResolution;
     uint directionalTransmittanceDepthUav;
 };
 
-struct TransparentDepthPostpassShaderProperties
-{
-    uint visibleMeshletsBufferIndex;
-    uint binOffsetsBufferIndex;
-    uint binIndex;
-    uint _pad0;
-};
-
-
-struct TransparentPickingShaderProperties
-{
-    uint visibleMeshletsBufferIndex;
-    uint binOffsetsBufferIndex;
-    uint binIndex;
-    float alphaThreshold;
-};
 
 struct PickingSeedShaderProperties
 {
