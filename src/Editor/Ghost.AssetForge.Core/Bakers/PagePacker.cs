@@ -131,12 +131,15 @@ public static unsafe class PagePacker
             pageBuffers: pageBuffers,
             handle: handle);
 
-        // Pack Bulk Pages 1..N (Streamable fine LODs)
+        // Pack Bulk Pages 1..N (Streamable fine LODs sorted coarse-to-fine, spatially clustered via 3D Morton code)
         if (bulkGroupIndices.Count > 0)
         {
+            SortBulkGroupsByLodAndMorton(meshletData, meshBounds, bulkGroupIndices.AsSpan(), handle);
+
             var currentGroupBatch = new List<int>();
             var currentBatchEstimatedBytes = sizeof(PageHeader);
             var batchLod = (byte)meshletData->groups[bulkGroupIndices[0]].lodLevel;
+            var batchLodBytes = 0;
 
             for (var i = 0; i < bulkGroupIndices.Count; i++)
             {
@@ -144,9 +147,10 @@ public static unsafe class PagePacker
                 ref readonly var grp = ref meshletData->groups[gIdx];
 
                 var groupBytes = EstimateGroupBytes(grp, encodingInfos.AsReadOnly());
+                var lodChanged = grp.lodLevel != batchLod;
 
-                // If adding this group exceeds 128 KB, emit the current page batch
-                if (currentGroupBatch.Count > 0 && (currentBatchEstimatedBytes + groupBytes > MeshletPageConstants.PAGE_SIZE))
+                // Emit the page when full or when transitioning LOD levels after filling at least a quarter page
+                if (currentGroupBatch.Count > 0 && ((currentBatchEstimatedBytes + groupBytes > MeshletPageConstants.PAGE_SIZE) || (lodChanged && currentBatchEstimatedBytes >= MeshletPageConstants.PAGE_SIZE / 4)))
                 {
                     PackSinglePage(
                         pageIndex: (uint)pageDirectory.Count,
@@ -166,10 +170,20 @@ public static unsafe class PagePacker
                     currentGroupBatch.Clear();
                     currentBatchEstimatedBytes = sizeof(PageHeader);
                     batchLod = (byte)grp.lodLevel;
+                    batchLodBytes = 0;
                 }
 
                 currentGroupBatch.Add(gIdx);
                 currentBatchEstimatedBytes += groupBytes;
+                if (grp.lodLevel == batchLod)
+                {
+                    batchLodBytes += groupBytes;
+                }
+                else if (groupBytes > batchLodBytes)
+                {
+                    batchLod = (byte)grp.lodLevel;
+                    batchLodBytes = groupBytes;
+                }
             }
 
             if (currentGroupBatch.Count > 0)
@@ -205,24 +219,15 @@ public static unsafe class PagePacker
             else
             {
                 var finerLod = grp.lodLevel - 1;
+                var grpMaterial = grp.meshletCount > 0 ? meshletData->meshlets[(int)grp.meshletStartIndex].localMaterialIndex : byte.MaxValue;
                 var minChildPage = uint.MaxValue;
                 var maxChildPage = 0u;
-                var found = false;
 
-                for (var p = 0; p < groupCount; p++)
+                // Match overlapping child groups from the same material part first so unrelated adjacent parts do not inflate childPageCount
+                var found = grpMaterial != byte.MaxValue && TryFindIntersectingChildPageSpan(meshletData, in grp, finerLod, grpMaterial, out minChildPage, out maxChildPage);
+                if (!found)
                 {
-                    ref readonly var cand = ref meshletData->groups[p];
-                    if (cand.lodLevel == finerLod)
-                    {
-                        var distSq = math.lengthsq(cand.boundingSphere.Center - grp.boundingSphere.Center);
-                        var rSum = cand.boundingSphere.Radius + grp.boundingSphere.Radius;
-                        if (distSq <= rSum * rSum)
-                        {
-                            if (cand.pageIndex < minChildPage) minChildPage = cand.pageIndex;
-                            if (cand.pageIndex > maxChildPage) maxChildPage = cand.pageIndex;
-                            found = true;
-                        }
-                    }
+                    found = TryFindIntersectingChildPageSpan(meshletData, in grp, finerLod, byte.MaxValue, out minChildPage, out maxChildPage);
                 }
 
                 if (!found)
@@ -230,7 +235,7 @@ public static unsafe class PagePacker
                     var minDistanceSq = float.MaxValue;
                     var bestChildPage = 0xFFFFu;
 
-                    for (var p = 0; p < groupCount; p++)
+                    for (var p = 0; p < meshletData->groups.Count; p++)
                     {
                         ref readonly var cand = ref meshletData->groups[p];
                         if (cand.lodLevel == finerLod)
@@ -334,6 +339,102 @@ public static unsafe class PagePacker
                 triByteSize = triWords * 4,
             };
         }
+    }
+
+    private struct BulkGroupSortKey : IComparable<BulkGroupSortKey>
+    {
+        public int groupIndex;
+        public uint lodLevel;
+        public uint morton3D;
+
+        public readonly int CompareTo(BulkGroupSortKey other)
+        {
+            var lodCmp = other.lodLevel.CompareTo(lodLevel);
+            if (lodCmp != 0)
+            {
+                return lodCmp;
+            }
+
+            var mortonCmp = morton3D.CompareTo(other.morton3D);
+            return mortonCmp != 0 ? mortonCmp : groupIndex.CompareTo(other.groupIndex);
+        }
+    }
+
+    private static void SortBulkGroupsByLodAndMorton(MeshletMeshData* meshletData, AABB meshBounds, Span<int> bulkGroupIndices, AllocationHandle handle)
+    {
+        var boundsSize = math.max(meshBounds.Max - meshBounds.Min, new float3(1e-5f));
+        using var keys = new UnsafeArray<BulkGroupSortKey>(bulkGroupIndices.Length, handle);
+
+        for (var i = 0; i < bulkGroupIndices.Length; i++)
+        {
+            var gIdx = bulkGroupIndices[i];
+            ref readonly var grp = ref meshletData->groups[gIdx];
+            keys[i] = new BulkGroupSortKey
+            {
+                groupIndex = gIdx,
+                lodLevel = grp.lodLevel,
+                morton3D = ComputeMortonCode3D(grp.boundingSphere.Center, meshBounds.Min, boundsSize),
+            };
+        }
+
+        keys.AsSpan().Sort();
+        for (var i = 0; i < bulkGroupIndices.Length; i++)
+        {
+            bulkGroupIndices[i] = keys[i].groupIndex;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint ComputeMortonCode3D(float3 center, float3 boundsMin, float3 boundsSize)
+    {
+        var normalized = math.saturate((center - boundsMin) / boundsSize);
+        var x = (uint)math.min(1023.0f, normalized.x * 1023.0f);
+        var y = (uint)math.min(1023.0f, normalized.y * 1023.0f);
+        var z = (uint)math.min(1023.0f, normalized.z * 1023.0f);
+        return ExpandBits10(x) | (ExpandBits10(y) << 1) | (ExpandBits10(z) << 2);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint ExpandBits10(uint v)
+    {
+        v = (v * 0x00010001u) & 0xFF0000FFu;
+        v = (v * 0x00000101u) & 0x0F00F00Fu;
+        v = (v * 0x00000011u) & 0xC30C30C3u;
+        v = (v * 0x00000005u) & 0x49249249u;
+        return v;
+    }
+
+    private static bool TryFindIntersectingChildPageSpan(MeshletMeshData* meshletData, in MeshletGroup grp, uint finerLod, byte materialFilter, out uint minChildPage, out uint maxChildPage)
+    {
+        minChildPage = uint.MaxValue;
+        maxChildPage = 0u;
+        var found = false;
+        var groupCount = meshletData->groups.Count;
+
+        for (var p = 0; p < groupCount; p++)
+        {
+            ref readonly var cand = ref meshletData->groups[p];
+            if (cand.lodLevel != finerLod)
+            {
+                continue;
+            }
+
+            if (materialFilter != byte.MaxValue && cand.meshletCount > 0 && meshletData->meshlets[(int)cand.meshletStartIndex].localMaterialIndex != materialFilter)
+            {
+                continue;
+            }
+
+            var distSq = math.lengthsq(cand.boundingSphere.Center - grp.boundingSphere.Center);
+            var rSum = cand.boundingSphere.Radius + grp.boundingSphere.Radius;
+            if (distSq <= rSum * rSum)
+            {
+                if (cand.pageIndex < minChildPage) minChildPage = cand.pageIndex;
+                if (cand.pageIndex > maxChildPage) maxChildPage = cand.pageIndex;
+                found = true;
+            }
+        }
+
+        return found;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

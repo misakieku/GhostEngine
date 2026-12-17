@@ -1014,6 +1014,104 @@ dist + childNode.bounds.Radius, $"Parent bounding sphere does not enclose child 
             NativeMemory.Free(meshletData);
         }
     }
+
+    [TestMethod]
+    public unsafe void PagePacker_SortsBulkPagesCoarseToFineAndTightensChildSpan()
+    {
+        var bounds = new Misaki.HighPerformance.Mathematics.Geometry.AABB(new(-100, -100, -100), new(100, 100, 100));
+        var meshletData = (MeshletMeshData*)NativeMemory.AllocZeroed((nuint)sizeof(MeshletMeshData));
+        try
+        {
+            meshletData->groups = new Misaki.HighPerformance.LowLevel.Collections.UnsafeList<MeshletGroup>(16, Misaki.HighPerformance.LowLevel.Buffer.AllocationHandle.Persistent);
+            meshletData->meshlets = new Misaki.HighPerformance.LowLevel.Collections.UnsafeList<Meshlet>(256, Misaki.HighPerformance.LowLevel.Buffer.AllocationHandle.Persistent);
+            meshletData->meshletVertices = new Misaki.HighPerformance.LowLevel.Collections.UnsafeList<PackedVertex>(16384, Misaki.HighPerformance.LowLevel.Buffer.AllocationHandle.Persistent);
+            meshletData->meshletTriangles = new Misaki.HighPerformance.LowLevel.Collections.UnsafeList<uint>(16384, Misaki.HighPerformance.LowLevel.Buffer.AllocationHandle.Persistent);
+            meshletData->lodLevelCount = 3;
+
+            void AddSyntheticGroup(uint lod, byte mat, Misaki.HighPerformance.Mathematics.float3 center, float radius, int meshletsInGroup)
+            {
+                var mlStart = (uint)meshletData->meshlets.Count;
+                for (var m = 0; m < meshletsInGroup; m++)
+                {
+                    var vStart = (uint)meshletData->meshletVertices.Count;
+                    var tStart = (uint)meshletData->meshletTriangles.Count;
+                    for (var v = 0; v < 64; v++)
+                    {
+                        var p = center + new Misaki.HighPerformance.Mathematics.float3((v & 3) * 0.25f, ((v >> 2) & 3) * 0.25f, (v >> 4) * 0.25f);
+                        meshletData->meshletVertices.Add(PackedVertex.Pack(new Vertex { position = p, normal = new(0, 1, 0), uv = new(0.25f, 0.5f), color = new Color128(1, 1, 1, 1) }));
+                    }
+                    for (var t = 0; t < 64; t++)
+                    {
+                        meshletData->meshletTriangles.Add((uint)(t % 60) | ((uint)((t + 1) % 60) << 8) | ((uint)((t + 2) % 60) << 16));
+                    }
+                    meshletData->meshlets.Add(new Meshlet
+                    {
+                        vertexOffset = vStart,
+                        triangleOffset = tStart,
+                        vertexCount = 64,
+                        triangleCount = 64,
+                        localMaterialIndex = mat,
+                        lodLevel = (byte)lod,
+                        boundingSphere = new(center, radius),
+                    });
+                }
+                meshletData->groups.Add(new MeshletGroup
+                {
+                    boundingSphere = new(center, radius),
+                    boundingBox = new(center - radius, center + radius),
+                    meshletStartIndex = mlStart,
+                    meshletCount = (uint)meshletsInGroup,
+                    lodLevel = lod,
+                });
+            }
+
+            // Coarse LOD 2 root groups (~6 KB total, fits in Root Page 0)
+            AddSyntheticGroup(2, 0, new(-40, 0, 0), 20, 4);
+            AddSyntheticGroup(2, 1, new(40, 0, 0), 20, 4);
+
+            // Emit Material 0 LOD 0 groups, then Material 0 LOD 1 groups, then Material 1 LOD 0 + LOD 1
+            // (spatially spread across the mesh so unsorted packing would scatter LOD 1 after LOD 0 across materials).
+            for (var i = 0; i < 6; i++)
+            {
+                AddSyntheticGroup(0, 0, new(-80 + i * 30, 0, 0), 10, 48);
+                AddSyntheticGroup(1, 0, new(-80 + i * 30, 0, 0), 10, 24);
+            }
+            for (var i = 0; i < 6; i++)
+            {
+                AddSyntheticGroup(0, 1, new(-80 + i * 30, 0, 0), 10, 48);
+                AddSyntheticGroup(1, 1, new(-80 + i * 30, 0, 0), 10, 24);
+            }
+
+            meshletData->meshletCount = meshletData->meshlets.Count;
+            meshletData->meshletGroupCount = meshletData->groups.Count;
+
+            using var packed = PagePacker.PackPages(meshletData, bounds, 21, Misaki.HighPerformance.LowLevel.Buffer.AllocationHandle.Persistent);
+            Assert.IsGreaterThan(3, packed.pageDirectory.Count, "Expected Root Page 0 plus multiple bulk pages.");
+            Assert.AreEqual((byte)1, packed.pageDirectory[0].isRootPage);
+
+            // Bulk pages must be ordered coarse-to-fine (lodLevel monotonically non-increasing).
+            for (var p = 2; p < packed.pageDirectory.Count; p++)
+            {
+                Assert.IsLessThanOrEqualTo(packed.pageDirectory[p - 1].lodLevel, packed.pageDirectory[p].lodLevel,
+                    $"Bulk page {p} (LOD {packed.pageDirectory[p].lodLevel}) must not precede coarser LOD after page {p - 1} (LOD {packed.pageDirectory[p - 1].lodLevel}).");
+            }
+
+            // Spatial + material grouping should keep child page spans compact even across overlapping multi-material bounds.
+            for (var g = 0; g < meshletData->groups.Count; g++)
+            {
+                ref readonly var grp = ref meshletData->groups[g];
+                if (grp.lodLevel > 0)
+                {
+                    Assert.IsTrue(grp.childPageCount >= 1 && grp.childPageCount <= 3, $"Expected compact childPageCount for group {g}, got {grp.childPageCount}.");
+                }
+            }
+        }
+        finally
+        {
+            meshletData->Dispose();
+            NativeMemory.Free(meshletData);
+        }
+    }
 }
 
 

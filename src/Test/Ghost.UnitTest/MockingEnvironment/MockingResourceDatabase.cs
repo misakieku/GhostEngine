@@ -154,7 +154,7 @@ internal unsafe class MockingResourceDatabase : IResourceDatabase
         if (record.mappedData == null)
         {
             var size = record.desc.Type == ResourceType.Buffer ? Math.Max(1UL, record.desc.BufferDescriptor.Size) : 1UL;
-            record.mappedData = NativeMemory.Alloc((nuint)size);
+            record.mappedData = NativeMemory.AllocZeroed((nuint)size);
         }
 
         return record.mappedData;

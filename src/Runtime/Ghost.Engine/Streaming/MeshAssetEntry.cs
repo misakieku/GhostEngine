@@ -193,6 +193,11 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
         return true;
     }
 
+    internal byte GetPageLodLevel(uint pageIndex)
+    {
+        return (_pageDirectory != null && pageIndex < (uint)_pageDirectory.Length) ? _pageDirectory[pageIndex].lodLevel : (byte)0;
+    }
+
     public int ReadPage(uint pageIndex, Span<byte> dst)
     {
         if (!TryGetPageReadDesc(pageIndex, out var pSrc, out var compressedSize, out var uncompressedSize, out var compressionMethod))
@@ -321,7 +326,7 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
 
             var streamingManager = Manager.MeshletStreamingManager;
             var rootPageSpan = new ReadOnlySpan<byte>(pStaging + pageBufferBase, (int)rootPageBytes);
-            var globalPageOffset = streamingManager.RegisterMesh(this, (uint)_header.pageCount, rootPageSpan);
+            var globalPageOffset = streamingManager.RegisterMesh(this, (uint)_header.pageCount, rootPageSpan, context.ResourceManager, copyCommandBuffer);
             _globalPageTableOffset = globalPageOffset;
 
             var meshBuffer = ResourceUtility.CreateBuffer(
@@ -454,5 +459,7 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
         copyCommandBuffer.Barrier(
             BarrierDesc.Buffer(dstMesh.MeshBuffer, BarrierSync.Copy, BarrierSync.AllShading, BarrierAccess.CopyDest, BarrierAccess.ShaderResource),
             BarrierDesc.Buffer(dstMesh.MeshDataBuffer, BarrierSync.Copy, BarrierSync.AllShading, BarrierAccess.CopyDest, BarrierAccess.ShaderResource));
+
+        Manager.MeshletStreamingManager.NotifyRootUploadComplete(_actualHandle);
     }
 }

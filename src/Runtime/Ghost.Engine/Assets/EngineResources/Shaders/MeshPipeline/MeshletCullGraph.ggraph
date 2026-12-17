@@ -23,6 +23,8 @@ compute "Internal/MeshletCullGraph"
         uint streamingRequestsUav;
         uint maxStreamingRequests;
         uint streamingRequestsBitmaskUav;
+        uint residencyTouchBitmaskUav;
+        uint pagePoolSlotCount;
     }
 
     includes
@@ -304,6 +306,17 @@ compute "Internal/MeshletCullGraph"
                                     reqBuf.Store((1u + reqSlot) * 4u, globalPageID);
                                 }
                             }
+                        }
+                    }
+                    else if (physicalSlot < g_Properties.pagePoolSlotCount && IS_VALID_BUFFER(g_Properties.residencyTouchBitmaskUav))
+                    {
+                        RWByteAddressBuffer touchBuf = GET_BUFFER(g_Properties.residencyTouchBitmaskUav);
+                        uint touchWordByteOffset = (physicalSlot >> 5u) * 4u;
+                        uint touchBit = 1u << (physicalSlot & 31u);
+                        if ((touchBuf.Load(touchWordByteOffset) & touchBit) == 0u)
+                        {
+                            uint unusedPrev;
+                            touchBuf.InterlockedOr(touchWordByteOffset, touchBit, unusedPrev);
                         }
                     }
                 }

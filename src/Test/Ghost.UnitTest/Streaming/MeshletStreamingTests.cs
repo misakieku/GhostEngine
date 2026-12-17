@@ -1,0 +1,425 @@
+using Ghost.Core;
+using Ghost.Core.Graphics;
+using Ghost.Engine.RenderPipeline;
+using Ghost.Engine.Streaming;
+using Ghost.Graphics;
+using Ghost.Graphics.Core;
+using Ghost.Graphics.D3D12;
+using Ghost.Graphics.RHI;
+using Ghost.Graphics.Services;
+using Ghost.UnitTest.MockingEnvironment;
+using Misaki.HighPerformance.Jobs;
+using Misaki.HighPerformance.LowLevel.Buffer;
+using Misaki.HighPerformance.LowLevel.Utilities;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+
+namespace Ghost.UnitTest.Streaming;
+
+#if GHOST_UNITTEST
+[TestClass]
+[DoNotParallelize]
+public unsafe class MeshletStreamingTests
+{
+    private sealed class DummySettings : IRenderPipelineSettings
+    {
+        private readonly uint _slots;
+        private readonly int _maxPages;
+
+        public DummySettings(uint slots, int maxPages)
+        {
+            _slots = slots;
+            _maxPages = maxPages;
+        }
+
+        public uint GetPagePoolSlotCount() => _slots;
+        public int MaxStreamingPagesPerFrame => _maxPages;
+        public IRenderPipeline CreatePipeline(RenderEngine renderEngine, AssetManager assetManager, JobScheduler jobScheduler) => throw new NotSupportedException();
+    }
+
+    private sealed class MeshletHarness : IDisposable
+    {
+        public IGraphicsEngine Engine { get; }
+        public FrameScheduler Scheduler { get; }
+        public ICommandAllocator CopyAllocator { get; }
+        public ICommandAllocator GraphicsAllocator { get; }
+        public ResourceManager ResourceManager { get; }
+        public ShaderLibrary ShaderLibrary { get; }
+        public JobScheduler JobScheduler { get; }
+        public MockingContentProvider ContentProvider { get; }
+        public AssetManager AssetManager { get; }
+        public MeshletStreamingManager Manager => AssetManager.MeshletStreamingManager;
+        public List<ICommandBuffer> RecordedCopyBuffers { get; } = new();
+
+        public MeshletHarness(IGraphicsEngine engine, uint pagePoolSlots = 8, int maxPagesPerFrame = 2, uint frameBufferCount = 2)
+        {
+            MockingCommandQueue.GlobalRecordedOps.Clear();
+            Engine = engine;
+            Scheduler = new FrameScheduler(engine);
+            CopyAllocator = engine.CreateCommandAllocator(CommandBufferType.Copy);
+            GraphicsAllocator = engine.CreateCommandAllocator(CommandBufferType.Graphics);
+            ShaderLibrary = new ShaderLibrary(null, engine.PipelineLibrary, null);
+            ResourceManager = new ResourceManager(engine.Device, engine.ResourceAllocator, engine.ResourceDatabase);
+            JobScheduler = new JobScheduler(new JobSchedulerDesc { ThreadCount = 2, ThreadPriority = ThreadPriority.Normal, DependencyChainCapacity = 1024 });
+            ContentProvider = new MockingContentProvider();
+            AssetManager = new AssetManager(engine.ResourceDatabase, ResourceManager, ContentProvider, new ResourceStreamingProcessor(), JobScheduler, engine, ShaderLibrary, frameBufferCount, new DummySettings(pagePoolSlots, maxPagesPerFrame));
+        }
+
+        public (MeshAssetEntry entry, nint payloadMem, uint baseGlobalPage) CreateAndRegisterSyntheticMesh(int pageCount, string name, ReadOnlySpan<byte> pageLodLevels = default)
+        {
+            var pageDirBytes = pageCount * sizeof(PageDirectoryEntry);
+            var totalPageBytes = pageCount * MeshletPageConstants.PAGE_SIZE;
+            var totalBytes = sizeof(MeshContentHeader) + pageDirBytes + totalPageBytes;
+
+            var pMem = (byte*)NativeMemory.AllocZeroed((nuint)totalBytes);
+            var header = (MeshContentHeader*)pMem;
+            header->magic = MeshContentHeader.MAGIC;
+            header->version = MeshContentHeader.VERSION;
+            header->meshletCount = 1;
+            header->meshletGroupCount = 1;
+            header->meshletHierarchyNodeCount = 1;
+            header->pageCount = pageCount;
+            header->rootPageCount = 1;
+            header->rootMeshletCount = 1;
+            header->pageDirectoryOffset = sizeof(MeshContentHeader);
+            header->pageDirectorySize = pageDirBytes;
+            header->rootPageOffset = sizeof(MeshContentHeader) + pageDirBytes;
+            header->rootPageSize = MeshletPageConstants.PAGE_SIZE;
+            header->bulkPagesOffset = header->rootPageOffset + MeshletPageConstants.PAGE_SIZE;
+            header->bulkPagesSize = (pageCount - 1L) * MeshletPageConstants.PAGE_SIZE;
+
+            var pDirs = (PageDirectoryEntry*)(pMem + header->pageDirectoryOffset);
+            for (var p = 0; p < pageCount; p++)
+            {
+                var pageOffset = header->rootPageOffset + (long)p * MeshletPageConstants.PAGE_SIZE;
+                pMem[pageOffset] = (byte)(0x10 + p);
+                pDirs[p] = new PageDirectoryEntry
+                {
+                    fileOffset = (ulong)pageOffset,
+                    compressedSize = MeshletPageConstants.PAGE_SIZE,
+                    uncompressedSize = MeshletPageConstants.PAGE_SIZE,
+                    lodLevel = p < pageLodLevels.Length ? pageLodLevels[p] : (byte)0,
+                    compressionMethod = PageCompressionMethod.None,
+                };
+            }
+
+            var meshEntry = new MeshAssetEntry(AssetManager, Engine.ResourceDatabase, ResourceManager, Guid.NewGuid(), Array.Empty<Guid>(), name);
+            var payload = AssetPayload.FromMappedMemory(pMem, totalBytes);
+            Assert.IsTrue(meshEntry.OnLoadContent(ref payload).IsSuccess);
+
+            var rootPageSpan = new ReadOnlySpan<byte>(pMem + header->rootPageOffset, MeshletPageConstants.PAGE_SIZE);
+            var baseOffset = Manager.RegisterMesh(meshEntry, (uint)pageCount, rootPageSpan);
+            return (meshEntry, (nint)pMem, baseOffset);
+        }
+
+        public RenderContext CreateContext(int frameIndex)
+        {
+            return new RenderContext
+            {
+                FrameScheduler = Scheduler,
+                CopyCommandAllocator = CopyAllocator,
+                GraphicsCommandAllocator = GraphicsAllocator,
+                ResourceManager = ResourceManager,
+                ResourceDatabase = Engine.ResourceDatabase,
+                ResourceAllocator = Engine.ResourceAllocator,
+                PipelineLibrary = Engine.PipelineLibrary,
+                SwapChainManager = null!,
+                ShaderLibrary = ShaderLibrary,
+                FrameIndex = frameIndex,
+                FrameBufferCount = 2,
+            };
+        }
+
+        public void StepFrame(int frameIndex)
+        {
+            var ctx = CreateContext(frameIndex);
+            var prelude = Scheduler.GetPooledCommandBuffer(CommandBufferType.Graphics);
+            prelude.Begin(GraphicsAllocator);
+            Manager.Update(in ctx, prelude);
+            prelude.End();
+            Scheduler.Submit(prelude);
+            Scheduler.Flush();
+
+            if (Engine is MockingGraphicsEngine mock)
+            {
+                for (var i = 0; i < mock.AcquiredCommandBuffers.Count; i++)
+                {
+                    var cb = mock.AcquiredCommandBuffers[i];
+                    if (cb.Type == CommandBufferType.Copy && !RecordedCopyBuffers.Contains(cb))
+                    {
+                        RecordedCopyBuffers.Add(cb);
+                    }
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            ResourceManager.BeginFrame(999);
+            AssetManager.Dispose();
+            ResourceManager.Dispose();
+            ShaderLibrary.Dispose();
+            JobScheduler.Dispose();
+            GraphicsAllocator.Dispose();
+            CopyAllocator.Dispose();
+            Scheduler.Dispose();
+            ContentProvider.Dispose();
+            Engine.Dispose();
+            MockingCommandQueue.GlobalRecordedOps.Clear();
+        }
+    }
+
+    [TestMethod]
+    public void Test_AsyncCopyQueueUpload_DefersResidencyUntilCopyComplete()
+    {
+        using var mockEngine = new MockingGraphicsEngine();
+        using var harness = new MeshletHarness(mockEngine, pagePoolSlots: 8, maxPagesPerFrame: 2);
+        var (meshEntry, pMem, baseOffset) = harness.CreateAndRegisterSyntheticMesh(4, "AsyncMesh");
+        try
+        {
+            // Frame 0 uploads pinned Root Page 0 on preludeCmd and initializes GPUPageTable.
+            harness.StepFrame(0);
+            Assert.IsTrue(harness.Manager.PageTable.IsPageResident(baseOffset));
+            Assert.IsFalse(harness.Manager.PageTable.IsPageResident(baseOffset + 1));
+            Assert.IsFalse(harness.Manager.PageTable.IsPageResident(baseOffset + 2));
+
+            // Request streaming pages 1 and 2.
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 1, baseOffset + 2 });
+
+            // Frame 1 decodes into persistent upload ring and submits CopyBuffer batch on CopyQueue.
+            // Residency MUST remain false until CopyQueue finishes!
+            harness.StepFrame(1);
+            Assert.AreEqual(2, harness.Manager.InFlightBatchCount);
+            Assert.IsFalse(harness.Manager.PageTable.IsPageResident(baseOffset + 1), "Page 1 must not become resident before CopyQueue completes.");
+            Assert.IsFalse(harness.Manager.PageTable.IsPageResident(baseOffset + 2), "Page 2 must not become resident before CopyQueue completes.");
+            Assert.IsNotEmpty(harness.RecordedCopyBuffers, "Streaming batch should have been submitted on CopyQueue.");
+
+            // Frame 2 observes CopyQueue completion and promotes pages 1 and 2 cleanly.
+            harness.StepFrame(2);
+            Assert.AreEqual(0, harness.Manager.InFlightBatchCount);
+            Assert.IsTrue(harness.Manager.PageTable.IsPageResident(baseOffset + 1));
+            Assert.IsTrue(harness.Manager.PageTable.IsPageResident(baseOffset + 2));
+
+            var uploaded = new List<Handle<Mesh>>();
+            harness.Manager.ConsumeUploadedMeshes(uploaded);
+            Assert.Contains(meshEntry.MeshHandle, uploaded);
+        }
+        finally
+        {
+            harness.Manager.UnregisterMesh(baseOffset);
+            harness.ResourceManager.ReleaseMesh(meshEntry.MeshHandle);
+            NativeMemory.Free((void*)pMem);
+        }
+    }
+
+    [TestMethod]
+    public void Test_LruEviction_RespectsFrameQuarantineAndFlushesDirtyRange()
+    {
+        using var mockEngine = new MockingGraphicsEngine();
+        // Pool has 3 slots total: 1 pinned Root Page 0 + 2 free slots for pages 1 and 2.
+        using var harness = new MeshletHarness(mockEngine, pagePoolSlots: 3, maxPagesPerFrame: 2, frameBufferCount: 2);
+        var (meshEntry, pMem, baseOffset) = harness.CreateAndRegisterSyntheticMesh(4, "LruMesh");
+        try
+        {
+            harness.StepFrame(0); // Root Page 0 resident (_currentFrame=1)
+
+            // Stream pages 1 and 2 (fills all 2 unpinned pool slots).
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 1, baseOffset + 2 });
+            harness.StepFrame(1); // Copy submitted (_currentFrame=2)
+            harness.StepFrame(2); // Finalized (_currentFrame=3, pages 1 & 2 lastUsedFrame = 3)
+            Assert.IsTrue(harness.Manager.PageTable.IsPageResident(baseOffset + 1));
+            Assert.IsTrue(harness.Manager.PageTable.IsPageResident(baseOffset + 2));
+
+            // Frame 3 (_currentFrame=4): lastUsedFrame(3) + quarantine(2) = 5 >= 4 -> cannot evict yet!
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 3 });
+            harness.StepFrame(3);
+            Assert.AreEqual(0, harness.Manager.InFlightBatchCount, "Slots inside frame quarantine must not be evicted.");
+
+            // Refresh ONLY page 1 on Frame 3's post-step (_currentFrame=4 -> lastUsedFrame=4), then step Frame 4 (_currentFrame=5).
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 1 });
+            harness.StepFrame(4); // _currentFrame = 5 (3+2 >= 5 still quarantined)
+
+            // Frame 5 (_currentFrame=6): page 2 (lastUsed=3, 3+2 < 6) is eligible for eviction, while page 1 (lastUsed=4, 4+2 >= 6) is protected!
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 3 });
+            harness.StepFrame(5);
+
+            // Eviction MUST immediately clear page 2 in GPUPageTable while page 1 stays resident!
+            Assert.IsTrue(harness.Manager.PageTable.IsPageResident(baseOffset + 1), "Hot page 1 must be spared by LRU + quarantine.");
+            Assert.IsFalse(harness.Manager.PageTable.IsPageResident(baseOffset + 2), "Cold page 2 should be evicted immediately in GPUPageTable.");
+            Assert.AreEqual(1, harness.Manager.InFlightBatchCount);
+
+            // Frame 6 completes page 3's CopyQueue upload and sets page 3 resident.
+            harness.StepFrame(6);
+            Assert.IsTrue(harness.Manager.PageTable.IsPageResident(baseOffset + 3));
+        }
+        finally
+        {
+            harness.Manager.UnregisterMesh(baseOffset);
+            harness.ResourceManager.ReleaseMesh(meshEntry.MeshHandle);
+            NativeMemory.Free((void*)pMem);
+        }
+    }
+
+    [TestMethod]
+    [SupportedOSPlatform("windows10.0.19041.0")]
+    public void Test_D3D12DebugLayer_AsyncCopyQueuePagePoolUpload()
+    {
+        var desc = new GraphicsEngineDesc { PreferredAdapterLuid = null, PipelineLibraryPath = null };
+        using var d3dEngine = D3D12GraphicsEngineFactory.Create(desc, enableDebugLayer: true);
+        using var harness = new MeshletHarness(d3dEngine, pagePoolSlots: 8, maxPagesPerFrame: 2, frameBufferCount: 2);
+        var (meshEntry, pMem, baseOffset) = harness.CreateAndRegisterSyntheticMesh(4, "D3D12AsyncMesh");
+        try
+        {
+            harness.StepFrame(0);
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 1, baseOffset + 2, baseOffset + 3 });
+
+            // Pump several frames through CopyQueue -> IsComplete -> GraphicsQueue barrier + GPUPageTable flush under D3D12 Debug Layer.
+            for (var f = 1; f <= 8; f++)
+            {
+                harness.StepFrame(f);
+                Thread.Sleep(5);
+            }
+
+            Assert.IsNull(d3dEngine.Device.GetDeviceRemovedReason());
+            Assert.IsTrue(harness.Manager.PageTable.IsPageResident(baseOffset + 1));
+            Assert.IsTrue(harness.Manager.PageTable.IsPageResident(baseOffset + 2));
+            Assert.IsTrue(harness.Manager.PageTable.IsPageResident(baseOffset + 3));
+        }
+        finally
+        {
+            harness.Manager.UnregisterMesh(baseOffset);
+            harness.ResourceManager.ReleaseMesh(meshEntry.MeshHandle);
+            NativeMemory.Free((void*)pMem);
+        }
+    }
+
+    [TestMethod]
+    public void Test_SteadyState_EnqueueAndUpdate_ZeroManagedAllocations()
+    {
+        using var mockEngine = new MockingGraphicsEngine();
+        using var harness = new MeshletHarness(mockEngine, pagePoolSlots: 8, maxPagesPerFrame: 2, frameBufferCount: 2);
+        var (meshEntry, pMem, baseOffset) = harness.CreateAndRegisterSyntheticMesh(4, "ZeroAllocMesh");
+        try
+        {
+            harness.StepFrame(0);
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 1, baseOffset + 2 });
+            Span<uint> warmupReq = stackalloc uint[] { baseOffset + 1 };
+            for (var warmup = 1; warmup <= 4; warmup++)
+            {
+                harness.Manager.EnqueueRequests(warmupReq);
+                harness.StepFrame(warmup);
+            }
+
+            var ctx = harness.CreateContext(5);
+            var prelude = harness.Scheduler.GetPooledCommandBuffer(CommandBufferType.Graphics);
+            prelude.Begin(harness.GraphicsAllocator);
+
+            var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 1, baseOffset + 2 });
+            harness.Manager.ApplyResidencyTouches(stackalloc uint[] { 0xFu });
+            harness.Manager.Update(in ctx, prelude);
+            var allocAfter = GC.GetAllocatedBytesForCurrentThread();
+
+            prelude.End();
+            harness.Scheduler.Submit(prelude);
+            harness.Scheduler.Flush();
+
+            Assert.AreEqual(0L, allocAfter - allocBefore, "Steady-state EnqueueRequests + Update must perform zero managed allocations.");
+        }
+        finally
+        {
+            harness.Manager.UnregisterMesh(baseOffset);
+            harness.ResourceManager.ReleaseMesh(meshEntry.MeshHandle);
+            NativeMemory.Free((void*)pMem);
+        }
+    }
+
+    [TestMethod]
+    public void Test_RequestPriority_CoarseLodAndActiveFramesStreamFirst()
+    {
+        using var mockEngine = new MockingGraphicsEngine();
+        using var harness = new MeshletHarness(mockEngine, pagePoolSlots: 8, maxPagesPerFrame: 1, frameBufferCount: 2);
+        var (meshEntry, pMem, baseOffset) = harness.CreateAndRegisterSyntheticMesh(5, "PriorityMesh", stackalloc byte[] { 3, 0, 0, 2, 0 });
+        try
+        {
+            // Frame 0: queue Page 1 (occupies the 1-page CopyQueue batch) and Page 2 (LOD 0, becomes stale at lastRequestedFrame=0).
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 1, baseOffset + 2 });
+            harness.StepFrame(0); // Finalizes nothing, schedules Page 1.
+
+            // Queue Page 4 (LOD 0) before Page 3 (LOD 2) at _currentFrame=1.
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 4, baseOffset + 3 });
+            harness.StepFrame(1); // Completes Page 1, must pick active coarse LOD 2 Page 3 over Page 4 and stale Page 2.
+
+            // Keep Page 4 active at _currentFrame=2 while Page 2 stays stale at frame 0.
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 4 });
+            harness.StepFrame(2); // Completes Page 3, must pick active Page 4 over stale Page 2.
+            Assert.IsTrue(harness.Manager.PageTable.IsPageResident(baseOffset + 3), "Active coarse LOD 2 page should stream before LOD 0 pages.");
+            Assert.IsFalse(harness.Manager.PageTable.IsPageResident(baseOffset + 4));
+            Assert.IsFalse(harness.Manager.PageTable.IsPageResident(baseOffset + 2));
+
+            harness.StepFrame(3); // Completes Page 4, schedules stale Page 2 last.
+            Assert.IsTrue(harness.Manager.PageTable.IsPageResident(baseOffset + 4), "Active page should stream before stale page.");
+            Assert.IsFalse(harness.Manager.PageTable.IsPageResident(baseOffset + 2));
+
+            harness.StepFrame(4); // Completes stale Page 2.
+            Assert.IsTrue(harness.Manager.PageTable.IsPageResident(baseOffset + 2));
+        }
+        finally
+        {
+            harness.Manager.UnregisterMesh(baseOffset);
+            harness.ResourceManager.ReleaseMesh(meshEntry.MeshHandle);
+            NativeMemory.Free((void*)pMem);
+        }
+    }
+
+    [TestMethod]
+    public void Test_ResidencyTouchBitmask_RefreshesLruAndSparesHotSlot()
+    {
+        using var mockEngine = new MockingGraphicsEngine();
+        using var harness = new MeshletHarness(mockEngine, pagePoolSlots: 3, maxPagesPerFrame: 2, frameBufferCount: 2);
+        var (meshEntry, pMem, baseOffset) = harness.CreateAndRegisterSyntheticMesh(4, "TouchLruMesh");
+        try
+        {
+            harness.StepFrame(0); // Root Page 0 pinned (_currentFrame=1)
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 1, baseOffset + 2 });
+            harness.StepFrame(1); // Submits Pages 1 & 2 (_currentFrame=2)
+            harness.StepFrame(2); // Finalizes Pages 1 & 2 (_currentFrame=3, both lastUsedFrame=3)
+
+            var slot1 = harness.Manager.PageTable.GetPhysicalSlot(baseOffset + 1);
+            var slot2 = harness.Manager.PageTable.GetPhysicalSlot(baseOffset + 2);
+            Assert.AreNotEqual(GPUPageTable.PAGE_NOT_RESIDENT, slot1);
+            Assert.AreNotEqual(GPUPageTable.PAGE_NOT_RESIDENT, slot2);
+
+            // Advance to _currentFrame=4, then simulate GPU residency touch bitmask marking ONLY slot1 as visible.
+            harness.StepFrame(3);
+            harness.Manager.ApplyResidencyTouches(stackalloc uint[] { 1u << (int)slot1 });
+            harness.StepFrame(4); // _currentFrame=5
+
+            // Request Page 3 on Frame 5 (_currentFrame=6): slot2 (lastUsed=3) is evicted while GPU-touched slot1 (lastUsed=4) survives!
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 3 });
+            harness.StepFrame(5);
+
+            Assert.IsTrue(harness.Manager.PageTable.IsPageResident(baseOffset + 1), "Resident slot touched by GPU bitmask must survive LRU eviction.");
+            Assert.IsFalse(harness.Manager.PageTable.IsPageResident(baseOffset + 2), "Untouched resident slot should be evicted first.");
+            Assert.AreEqual(1, harness.Manager.InFlightBatchCount);
+
+            // Verify RecordReadbackCopy executes cleanly without errors and submits CopyBuffer ops for both requests and residency touch bitmask.
+            var postCmd = harness.Scheduler.GetPooledCommandBuffer(CommandBufferType.Graphics);
+            postCmd.Begin(harness.GraphicsAllocator);
+            harness.Manager.RecordReadbackCopy(postCmd, 6);
+            postCmd.End();
+            var recordedCopies = ((MockingCommandBuffer)postCmd).CopyCallCount;
+            harness.Scheduler.Submit(postCmd);
+            harness.Scheduler.Flush();
+
+            Assert.AreEqual(2, recordedCopies, "RecordReadbackCopy should copy both the streaming requests buffer and the GPU residency touch bitmask buffer.");
+        }
+        finally
+        {
+            harness.Manager.UnregisterMesh(baseOffset);
+            harness.ResourceManager.ReleaseMesh(meshEntry.MeshHandle);
+            NativeMemory.Free((void*)pMem);
+        }
+    }
+}
+#endif
