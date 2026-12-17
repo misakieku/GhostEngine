@@ -146,7 +146,7 @@ internal unsafe class MockingResourceDatabase : IResourceDatabase
     public void* MapResource(Handle<GPUResource> handle, uint subResource, ResourceRange? readRange)
     {
         ref var record = ref CollectionsMarshal.GetValueRefOrNullRef(_resources, GetKey(handle));
-        if (!Unsafe.IsNullRef(ref record))
+        if (Unsafe.IsNullRef(ref record))
         {
             return null;
         }

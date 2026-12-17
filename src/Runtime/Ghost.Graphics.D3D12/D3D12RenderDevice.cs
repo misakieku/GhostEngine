@@ -49,6 +49,13 @@ internal unsafe class D3D12RenderDevice : D3D12Object<ID3D12Device14>, IRenderDe
         _deviceFeatureSupport = GetFeatureSupport();
     }
 
+    internal void BindResourceDatabase(D3D12ResourceDatabase resourceDatabase)
+    {
+        _graphicsQueue.SetResourceDatabase(resourceDatabase);
+        _computeQueue.SetResourceDatabase(resourceDatabase);
+        _copyQueue.SetResourceDatabase(resourceDatabase);
+    }
+
     private static ID3D12Device14* CreateDevice(ulong? preferredAdapterLuid, out IDXGIFactory7* dxgiFactory, out IDXGIAdapter1* adapter, out ulong luid)
     {
         IDXGIFactory7* pFactory = default;
@@ -117,6 +124,8 @@ internal unsafe class D3D12RenderDevice : D3D12Object<ID3D12Device14>, IRenderDe
     {
         var support = FeatureSupport.None;
         var maxGPUVirtualAddressBitsPerResource = 0u;
+        var tiledResourcesTier = TiledResourcesTier.NotSupported;
+        var samplerFeedbackTier = SamplerFeedbackTier.NotSupported;
 
         D3D12_FEATURE_DATA_D3D12_OPTIONS options = default;
         if (pNativeObject->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, (uint)sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS)).SUCCEEDED)
@@ -130,6 +139,15 @@ internal unsafe class D3D12RenderDevice : D3D12Object<ID3D12Device14>, IRenderDe
             {
                 support |= FeatureSupport.AliasBuffersAndTextures;
             }
+
+            tiledResourcesTier = options.TiledResourcesTier switch
+            {
+                D3D12_TILED_RESOURCES_TIER_1 => TiledResourcesTier.Tier1,
+                D3D12_TILED_RESOURCES_TIER_2 => TiledResourcesTier.Tier2,
+                D3D12_TILED_RESOURCES_TIER_3 => TiledResourcesTier.Tier3,
+                D3D12_TILED_RESOURCES_TIER_4 => TiledResourcesTier.Tier4,
+                _ => TiledResourcesTier.NotSupported,
+            };
 
             maxGPUVirtualAddressBitsPerResource = options.MaxGPUVirtualAddressBitsPerResource;
         }
@@ -172,6 +190,9 @@ internal unsafe class D3D12RenderDevice : D3D12Object<ID3D12Device14>, IRenderDe
             if (options7.SamplerFeedbackTier != D3D12_SAMPLER_FEEDBACK_TIER_NOT_SUPPORTED)
             {
                 support |= FeatureSupport.SamplerFeedback;
+                samplerFeedbackTier = options7.SamplerFeedbackTier == D3D12_SAMPLER_FEEDBACK_TIER_1_0
+                    ? SamplerFeedbackTier.Tier1_0
+                    : SamplerFeedbackTier.Tier0_9;
             }
         }
 
@@ -196,7 +217,9 @@ internal unsafe class D3D12RenderDevice : D3D12Object<ID3D12Device14>, IRenderDe
         return new DeviceFetureSupport
         {
             SupportedFeatures = support,
-            MaxGPUVirtualAddressBitsPerResource = maxGPUVirtualAddressBitsPerResource
+            MaxGPUVirtualAddressBitsPerResource = maxGPUVirtualAddressBitsPerResource,
+            SamplerFeedbackTier = samplerFeedbackTier,
+            TiledResourcesTier = tiledResourcesTier,
         };
     }
 

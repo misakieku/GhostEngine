@@ -24,6 +24,7 @@ public readonly struct SubAssetEntry()
     public required string SubPath { get; init; }
     public required AssetType Type { get; init; }
     public Guid[] Dependencies { get; init; } = Array.Empty<Guid>();
+    public bool CompressOutput { get; init; } = true;
 }
 
 public readonly record struct EmittedAssetEntry(string RelativePath, string SourceFile);
@@ -63,6 +64,15 @@ public class AssetBakerContext
     {
         get; init;
     }
+
+    /// <summary>
+    /// Controls whether the packer compresses the primary asset output in the pack file.
+    /// Initialized from <see cref="IAssetBaker.CompressOutput"/> and may be overridden per asset during baking.
+    /// </summary>
+    public bool CompressOutput
+    {
+        get; set;
+    } = true;
 
     internal BakerRegistry? BakerRegistry
     {
@@ -271,7 +281,7 @@ public class AssetBakerContext
 
     internal Func<string, Stream>? SubAssetStreamFactory { get; set; }
 
-    public Stream AddSubAsset(string subPath, AssetType type, ReadOnlySpan<Guid> dependencies = default)
+    public Stream AddSubAsset(string subPath, AssetType type, ReadOnlySpan<Guid> dependencies = default, bool? compressOutput = null)
     {
         if (SubAssetStreamFactory is null)
         {
@@ -283,7 +293,8 @@ public class AssetBakerContext
         {
             SubPath = subPath,
             Type = type,
-            Dependencies = dependencies.Length > 0 ? dependencies.ToArray() : Array.Empty<Guid>()
+            Dependencies = dependencies.Length > 0 ? dependencies.ToArray() : Array.Empty<Guid>(),
+            CompressOutput = compressOutput ?? CompressOutput
         });
         return stream;
     }

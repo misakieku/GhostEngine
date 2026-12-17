@@ -216,6 +216,7 @@ TransparentForwardOutput PSMain(TransparentForwardPixelInput input, bool isFront
     ctx.ddx_uv = ddx_uv;
     ctx.ddy_uv = ddy_uv;
     ctx.isFrontFace = isFrontFace;
+    ctx.writeFeedback = (((pixelCoord.x & 3u) | ((pixelCoord.y & 3u) << 2u)) == (g_FrameData.frameIndex & 15u));
 
     MaterialProperties matProps = LoadMaterialData<MaterialProperties>(materialIdx);
     TRANSPARENCY_STRATEGY transStrategy = TRANSPARENCY_STRATEGY::Create();

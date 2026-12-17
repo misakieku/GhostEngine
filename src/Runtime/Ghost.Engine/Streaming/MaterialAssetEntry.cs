@@ -150,6 +150,10 @@ internal unsafe class MaterialAssetEntry : AssetEntry, ILoadableAssetEntry
         {
             fixed (byte* pBuffer = propBytes)
             {
+                var maxFixups = (int)header.textureFixupCount;
+                Span<uint> textureSrvs = maxFixups <= 32 ? stackalloc uint[Math.Max(1, maxFixups)] : new uint[maxFixups];
+                var validSrvCount = 0;
+
                 for (var i = 0; i < header.textureFixupCount; i++)
                 {
                     var fixupOffset = header.textureFixupOffset + i * sizeof(MaterialTextureFixup);
@@ -164,8 +168,14 @@ internal unsafe class MaterialAssetEntry : AssetEntry, ILoadableAssetEntry
 
                             var srvIndex = ResourceDatabase.GetBindlessIndex(texHandle.AsResource());
                             *(uint*)(pBuffer + fixup.byteOffset) = srvIndex;
+                            textureSrvs[validSrvCount++] = srvIndex;
                         }
                     }
+                }
+
+                if (validSrvCount >= 2)
+                {
+                    Manager.VirtualTextureStreamingManager.RegisterFeedbackGroupBySrv(textureSrvs.Slice(0, validSrvCount));
                 }
 
                 for (var i = 0; i < header.samplerFixupCount; i++)

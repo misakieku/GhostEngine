@@ -21,6 +21,8 @@ internal unsafe class D3D12DescriptorHeap : IDisposable
     private D3D12_CPU_DESCRIPTOR_HANDLE _startCpuHandleShaderVisible;
     private D3D12_GPU_DESCRIPTOR_HANDLE _startGpuHandleShaderVisible;
 
+    private readonly int _generalStart;
+    private int _reservedSearchStart;
     private int _searchStart;
     private UnsafeBitSet _allocatedDescriptors;
 
@@ -54,7 +56,7 @@ internal unsafe class D3D12DescriptorHeap : IDisposable
     public ID3D12DescriptorHeap* Heap => _heap.Get();
     public ID3D12DescriptorHeap* ShaderVisibleHeap => _heap.Get();
 
-    public D3D12DescriptorHeap(string name, D3D12RenderDevice device, D3D12_DESCRIPTOR_HEAP_TYPE type, int numDescriptors)
+    public D3D12DescriptorHeap(string name, D3D12RenderDevice device, D3D12_DESCRIPTOR_HEAP_TYPE type, int numDescriptors, int reservedLowCount = 0)
     {
         numDescriptors = Math.Max(64, numDescriptors);
 
@@ -70,7 +72,34 @@ internal unsafe class D3D12DescriptorHeap : IDisposable
 
         _heap.Get()->SetName(ShaderVisible ? $"{name} Shader Visible" : name);
 
-        _searchStart = 1;
+        _reservedSearchStart = 1;
+        _generalStart = reservedLowCount > 0 ? Math.Min(1 + reservedLowCount, numDescriptors) : 1;
+        _searchStart = _generalStart;
+    }
+
+    public int AllocateReservedDescriptor()
+    {
+        if (_generalStart <= 1)
+        {
+            return AllocateDescriptor();
+        }
+
+        lock (_lock)
+        {
+            for (var index = Math.Max(1, _reservedSearchStart); index < _generalStart; index++)
+            {
+                if (!_allocatedDescriptors.IsSet(index))
+                {
+                    _allocatedDescriptors.SetBit(index);
+                    NumAllocatedDescriptors++;
+                    _reservedSearchStart = index + 1;
+                    return index;
+                }
+            }
+        }
+
+        // Fallback to general range if the reserved low range is exhausted.
+        return AllocateDescriptor();
     }
 
     public int AllocateDescriptor() => AllocateDescriptors(1);
@@ -84,7 +113,7 @@ internal unsafe class D3D12DescriptorHeap : IDisposable
             var found = false;
 
             // Find a contiguous range of 'count' indices for which _allocatedDescriptors[index] is false
-            for (var index = _searchStart; index < NumDescriptors; index++)
+            for (var index = Math.Max(_searchStart, _generalStart); index < NumDescriptors; index++)
             {
                 if (_allocatedDescriptors.IsSet(index))
                 {
@@ -155,7 +184,14 @@ internal unsafe class D3D12DescriptorHeap : IDisposable
 
             NumAllocatedDescriptors -= count;
 
-            if (_searchStart > baseIndex)
+            if (baseIndex < _generalStart)
+            {
+                if (_reservedSearchStart > baseIndex)
+                {
+                    _reservedSearchStart = baseIndex;
+                }
+            }
+            else if (_searchStart > baseIndex)
             {
                 _searchStart = baseIndex;
             }

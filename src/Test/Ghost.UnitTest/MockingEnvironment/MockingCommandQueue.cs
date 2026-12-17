@@ -1,3 +1,4 @@
+using Ghost.Core;
 using Ghost.Graphics.RHI;
 using System.Diagnostics;
 
@@ -44,6 +45,7 @@ internal class MockingCommandQueue : ICommandQueue
 
 #if GHOST_UNITTEST
     public static List<RecordedQueueOp> GlobalRecordedOps { get; } = new();
+    public List<(Handle<GPUTexture> texture, TileMappingUpdate[] updates)> RecordedTileMappings { get; } = new();
 #endif
 
     public CommandQueueType Type
@@ -142,6 +144,13 @@ internal class MockingCommandQueue : ICommandQueue
         {
             GlobalRecordedOps.Add(new RecordedQueueOp(Type, QueueOpType.Wait, value));
         }
+#endif
+    }
+
+    public void UpdateTileMappings(Handle<GPUTexture> reservedTexture, ReadOnlySpan<TileMappingUpdate> updates)
+    {
+#if GHOST_UNITTEST
+        RecordedTileMappings.Add((reservedTexture, updates.ToArray()));
 #endif
     }
 

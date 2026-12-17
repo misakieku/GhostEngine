@@ -1245,6 +1245,11 @@ internal unsafe class D3D12CommandBuffer : D3D12Object<ID3D12GraphicsCommandList
 
     public void UpdateSubResources(Handle<GPUResource> resource, Handle<GPUResource> intermediate, params ReadOnlySpan<SubResourceData> subResources)
     {
+        UpdateSubResources(resource, intermediate, 0u, subResources);
+    }
+
+    public void UpdateSubResources(Handle<GPUResource> resource, Handle<GPUResource> intermediate, uint firstSubresource, ReadOnlySpan<SubResourceData> subResources)
+    {
         AssertNotDisposed();
         AssertRecording();
         IncrementCommandCount();
@@ -1272,7 +1277,7 @@ internal unsafe class D3D12CommandBuffer : D3D12Object<ID3D12GraphicsCommandList
             d3d12Resource,
             d3d12Intermediate,
             0,
-            0,
+            firstSubresource,
             (uint)subResources.Length,
             d3d12Subresources);
     }
@@ -1348,6 +1353,80 @@ internal unsafe class D3D12CommandBuffer : D3D12Object<ID3D12GraphicsCommandList
         };
 
         pNativeObject->CopyTextureRegion(&dstLocation, dstRegionV.X, dstRegionV.Y, dstRegionV.Z, &srcLocation, &srcBoc);
+    }
+
+    public void CopyTiles(Handle<GPUTexture> tiledTexture, uint subresource, uint tileX, uint tileY, uint tileCountX, uint tileCountY, Handle<GPUBuffer> buffer, ulong bufferOffsetBytes)
+    {
+        AssertNotDisposed();
+        AssertRecording();
+
+        if (tileCountX == 0 || tileCountY == 0)
+        {
+            return;
+        }
+
+        IncrementCommandCount();
+
+        var pTiledResource = _resourceDatabase.GetResource(tiledTexture.AsResource());
+        var pBufferResource = _resourceDatabase.GetResource(buffer.AsResource());
+        if (pTiledResource == null || pBufferResource == null)
+        {
+            RecordError(nameof(CopyTiles), Error.InvalidArgument);
+            return;
+        }
+
+        var coord = new D3D12_TILED_RESOURCE_COORDINATE
+        {
+            X = tileX,
+            Y = tileY,
+            Z = 0,
+            Subresource = subresource,
+        };
+
+        var regionSize = new D3D12_TILE_REGION_SIZE
+        {
+            NumTiles = tileCountX * tileCountY,
+            UseBox = 1,
+            Width = tileCountX,
+            Height = (ushort)tileCountY,
+            Depth = 1,
+        };
+
+        pNativeObject->CopyTiles(pTiledResource, &coord, &regionSize, pBufferResource, bufferOffsetBytes, D3D12_TILE_COPY_FLAG_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE);
+    }
+
+    public void ResolveSamplerFeedback(Handle<GPUBuffer> dstBuffer, uint dstByteOffset, Handle<GPUTexture> feedbackTexture, uint srcSubresource = 0)
+    {
+        AssertNotDisposed();
+        AssertRecording();
+        IncrementCommandCount();
+
+        var pDstResource = _resourceDatabase.GetResource(dstBuffer.AsResource());
+        var pFeedbackResource = _resourceDatabase.GetResource(feedbackTexture.AsResource());
+        if (pDstResource == null || pFeedbackResource == null)
+        {
+            RecordError(nameof(ResolveSamplerFeedback), Error.InvalidArgument);
+            return;
+        }
+
+        pNativeObject->ResolveSubresourceRegion(pDstResource, 0u, dstByteOffset, 0u, pFeedbackResource, srcSubresource, null, DXGI_FORMAT_R8_UINT, D3D12_RESOLVE_MODE_DECODE_SAMPLER_FEEDBACK);
+    }
+
+    public void ResolveSamplerFeedback(Handle<GPUTexture> dstTexture, uint dstSubresource, uint dstX, uint dstY, Handle<GPUTexture> feedbackTexture, uint srcSubresource = 0)
+    {
+        AssertNotDisposed();
+        AssertRecording();
+        IncrementCommandCount();
+
+        var pDstResource = _resourceDatabase.GetResource(dstTexture.AsResource());
+        var pFeedbackResource = _resourceDatabase.GetResource(feedbackTexture.AsResource());
+        if (pDstResource == null || pFeedbackResource == null)
+        {
+            RecordError(nameof(ResolveSamplerFeedback), Error.InvalidArgument);
+            return;
+        }
+
+        pNativeObject->ResolveSubresourceRegion(pDstResource, dstSubresource, dstX, dstY, pFeedbackResource, srcSubresource, null, DXGI_FORMAT_R8_UINT, D3D12_RESOLVE_MODE_DECODE_SAMPLER_FEEDBACK);
     }
 
     public void EndTimestamp(IGpuQueryHeap queryHeap, uint queryIndex)

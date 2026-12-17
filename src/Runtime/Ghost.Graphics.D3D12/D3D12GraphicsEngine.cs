@@ -57,6 +57,7 @@ internal sealed class D3D12GraphicsEngine : IGraphicsEngine
         _descriptorAllocator = new D3D12DescriptorAllocator(_device);
 
         _resourceDatabase = new D3D12ResourceDatabase(_device, _descriptorAllocator);
+        _device.BindResourceDatabase(_resourceDatabase);
         _pipelineLibrary = new D3D12PipelineLibrary(_device, desc.PipelineLibraryPath);
         _resourceAllocator = new D3D12ResourceAllocator(_device, _descriptorAllocator, _resourceDatabase, _pipelineLibrary);
 

@@ -66,7 +66,7 @@ shader "Ghost/StandardLit" : "Lit"
                 float alpha = props.opacity;
                 if (IS_VALID_TEXTURE(props.baseColorMap))
                 {
-                    alpha *= SampleTexture2DGrad<float4>(props.baseColorMap, props.baseColorMap_sampler, ctx.uv, ctx.ddx_uv, ctx.ddy_uv).a;
+                    alpha *= SampleTexture2DGrad<float4>(props.baseColorMap, props.baseColorMap_sampler, ctx.uv, ctx.ddx_uv, ctx.ddy_uv, ctx.writeFeedback).a;
                 }
                 data.opacity = saturate(alpha);
                 data.transmittanceColor = props.transmittanceColor;
@@ -93,14 +93,14 @@ shader "Ghost/StandardLit" : "Lit"
                 surface.albedo = props.baseColor;
                 if (IS_VALID_TEXTURE(props.baseColorMap))
                 {
-                    surface.albedo *= SampleTexture2DGrad<float4>(props.baseColorMap, props.baseColorMap_sampler, ctx.uv, ctx.ddx_uv, ctx.ddy_uv).rgb;
+                    surface.albedo *= SampleTexture2DGrad<float4>(props.baseColorMap, props.baseColorMap_sampler, ctx.uv, ctx.ddx_uv, ctx.ddy_uv, ctx.writeFeedback).rgb;
                 }
 
                 ApplyDoubleSidedFlipOrMirror(ctx, props.doubleSidedConstants);
 
                 if (IS_VALID_TEXTURE(props.normalMap))
                 {
-                    float3 normalTS = SampleTexture2DGrad<float3>(props.normalMap, props.normalMap_sampler, ctx.uv, ctx.ddx_uv, ctx.ddy_uv);
+                    float3 normalTS = SampleTexture2DGrad<float3>(props.normalMap, props.normalMap_sampler, ctx.uv, ctx.ddx_uv, ctx.ddy_uv, ctx.writeFeedback);
                     surface.normalWS = TransformTangentToWorldDoubleSided(normalTS, ctx, props.doubleSidedConstants);
                 }
                 else
@@ -110,7 +110,7 @@ shader "Ghost/StandardLit" : "Lit"
 
                 if (IS_VALID_TEXTURE(props.ormMap))
                 {
-                    float3 orm = SampleTexture2DGrad<float3>(props.ormMap, props.ormMap_sampler, ctx.uv, ctx.ddx_uv, ctx.ddy_uv);
+                    float3 orm = SampleTexture2DGrad<float3>(props.ormMap, props.ormMap_sampler, ctx.uv, ctx.ddx_uv, ctx.ddy_uv, ctx.writeFeedback);
                     surface.occlusion = orm.r;
                     surface.roughness = orm.g;
                     surface.metallic = orm.b;
@@ -125,7 +125,7 @@ shader "Ghost/StandardLit" : "Lit"
                 surface.emissive = props.emissionColor;
                 if (IS_VALID_TEXTURE(props.emissionMap))
                 {
-                    surface.emissive *= SampleTexture2DGrad<float3>(props.emissionMap, props.emissionMap_sampler, ctx.uv, ctx.ddx_uv, ctx.ddy_uv);
+                    surface.emissive *= SampleTexture2DGrad<float3>(props.emissionMap, props.emissionMap_sampler, ctx.uv, ctx.ddx_uv, ctx.ddy_uv, ctx.writeFeedback);
                 }
 
                 return surface;

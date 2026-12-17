@@ -23,6 +23,8 @@ public struct FrameBuffer
     public uint activeInstanceIndicesBuffer;  // bindless index into dense active instance indices buffer
     public uint pagePoolBuffer;               // bindless index into Global Page Pool (128KB slabs)
     public uint pageTableBuffer;              // bindless index into Global Page Table (pageID -> physicalSlot)
+    public uint vtTableBuffer;                // bindless index into VirtualTextureGpuRecord buffer
+    public uint vtTableCount;                 // highest active persistent low-range texture SRV index + 1
 }
 
 [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.Properties.hlsl")]

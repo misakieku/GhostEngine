@@ -24,6 +24,7 @@ public static class RHIUtility
         {
             TextureFormat.R8_UNorm => 1,
             TextureFormat.R8_SNorm => 1,
+            TextureFormat.R8_UInt => 1,
             TextureFormat.R16_UNorm => 2,
             TextureFormat.R16_SNorm => 2,
             TextureFormat.R16_Float => 2,
@@ -232,6 +233,7 @@ public static class RHIUtility
             0 => TextureFormat.Unknown, // DXGI_FORMAT_UNKNOWN
 
             61 => TextureFormat.R8_UNorm, // DXGI_FORMAT_R8_UNORM
+            62 => TextureFormat.R8_UInt, // DXGI_FORMAT_R8_UINT
             63 => TextureFormat.R8_SNorm, // DXGI_FORMAT_R8_SNORM
             56 => TextureFormat.R16_UNorm, // DXGI_FORMAT_R16_UNORM
             58 => TextureFormat.R16_SNorm, // DXGI_FORMAT_R16_SNORM
@@ -282,6 +284,7 @@ public static class RHIUtility
             96 => TextureFormat.BC6H_SF16, // DXGI_FORMAT_BC6H_SF16
             98 => TextureFormat.BC7_UNorm, // DXGI_FORMAT_BC7_UNORM
             99 => TextureFormat.BC7_UNorm_SRGB, // DXGI_FORMAT_BC7_UNORM_SRGB
+            189 => TextureFormat.SamplerFeedbackMinMipOpaque, // DXGI_FORMAT_SAMPLER_FEEDBACK_MIN_MIP_OPAQUE
             _ => throw new NotSupportedException($"DXGI format value {format} is not supported.")
         };
     }

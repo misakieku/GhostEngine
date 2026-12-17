@@ -17,11 +17,13 @@ internal unsafe class D3D12DescriptorAllocator : IDisposable
 
     private bool _disposed;
 
+    public const int RESERVED_LOW_SRV_COUNT = 16384;
+
     public D3D12DescriptorAllocator(D3D12RenderDevice device, int initialRtvCount = 512, int initialDsvCount = 512, int initialSrvCount = 1_000_000, int initialSamplerCount = 2048)
     {
         _rtvHeap = new D3D12DescriptorHeap("rtv", device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, initialRtvCount);
         _dsvHeap = new D3D12DescriptorHeap("dsv", device, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, initialDsvCount);
-        _cbvSrvUavHeap = new D3D12DescriptorHeap("srv", device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, initialSrvCount);
+        _cbvSrvUavHeap = new D3D12DescriptorHeap("srv", device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, initialSrvCount, RESERVED_LOW_SRV_COUNT);
         _samplerHeap = new D3D12DescriptorHeap("sampler", device, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, initialSamplerCount);
     }
 
@@ -181,6 +183,19 @@ internal unsafe class D3D12DescriptorAllocator : IDisposable
         if (index == -1)
         {
             throw new InvalidOperationException("Failed to allocate CBV/SRV/UAV descriptor");
+        }
+
+        return new Identifier<CbvSrvUavDescriptor>(index);
+    }
+
+    public Identifier<CbvSrvUavDescriptor> AllocateReservedCbvSrvUav()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        var index = _cbvSrvUavHeap.AllocateReservedDescriptor();
+        if (index == -1)
+        {
+            throw new InvalidOperationException("Failed to allocate reserved CBV/SRV/UAV descriptor");
         }
 
         return new Identifier<CbvSrvUavDescriptor>(index);

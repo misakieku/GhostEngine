@@ -1,4 +1,5 @@
 using Ghost.Core;
+using Ghost.Core.Utilities;
 using Ghost.StbI;
 using Misaki.HighPerformance.Mathematics;
 using System.Runtime.InteropServices;
@@ -42,6 +43,13 @@ public enum MipmapFilter : uint
     Triangle,
     Kaiser,
     MitchellNetravali
+}
+
+public enum TextureStreamingMode : uint
+{
+    Auto,
+    Virtual,
+    Resident
 }
 
 public class TextureBakeSettings : IBakeSettings
@@ -102,6 +110,11 @@ public class TextureBakeSettings : IBakeSettings
         public byte ScaleAlphaForMipCoverageThreshold { get; set; } = 127;
 
         public int4 CustomChannelMapping { get; set; } = new int4(0, 1, 2, 3); // Default mapping: R=0, G=1, B=2, A=3
+
+        public TextureStreamingMode StreamingMode { get; set; } = TextureStreamingMode.Auto;
+
+        [ShowWhen(nameof(StreamingMode), TextureStreamingMode.Auto)]
+        public TextureSize MinVirtualSize { get; set; } = TextureSize.Size512;
     }
 
     public const int VERSION = 1;
@@ -261,22 +274,44 @@ internal partial class TextureBaker : IAssetBaker
 
             try
             {
-                var header = new TextureContentHeader
-                {
-                    width = (uint)finalWidth,
-                    height = (uint)finalHeight,
-                    bpc = (uint)info.bitsPerChannel,
-                    colorComponents = (uint)info.colorComponents,
-                    mipLevels = (uint)mipCount,
-                    dimension = GetTextureDimension(textureSettings)
-                };
-
-                // Write header
-                dst.Write(MemoryMarshal.AsBytes(new Span<TextureContentHeader>(ref header)));
-
-                // Write DDS payload
+                var dimension = GetTextureDimension(textureSettings);
                 using var ddsStream = new FileStream(tempFilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-                await ddsStream.CopyToAsync(dst, cancellationToken).ConfigureAwait(false);
+
+                var bakeAsVirtual = false;
+                if (DDSUtility.TryParseDdsHeader(ddsStream, ddsStream.Length, out var ddsHeader, out var dxt10, out _))
+                {
+                    var dxgiFormat = ResolveDxgiFormatFromDds(in ddsHeader, in dxt10);
+                    bakeAsVirtual = ShouldBakeAsVirtualTexture(textureSettings, (uint)finalWidth, (uint)finalHeight, dimension, dxgiFormat);
+                }
+
+                ddsStream.Position = 0;
+
+                if (bakeAsVirtual)
+                {
+                    ctx.CompressOutput = false;
+                    var ddsBytes = new byte[ddsStream.Length];
+                    await ddsStream.ReadExactlyAsync(ddsBytes, cancellationToken).ConfigureAwait(false);
+                    WriteTiledVirtualTextureFromDds(ddsBytes, dst, dimension, (uint)info.bitsPerChannel, (uint)info.colorComponents);
+                }
+                else
+                {
+                    ctx.CompressOutput = true;
+                    var header = new TextureContentHeader
+                    {
+                        width = (uint)finalWidth,
+                        height = (uint)finalHeight,
+                        bpc = (uint)info.bitsPerChannel,
+                        colorComponents = (uint)info.colorComponents,
+                        mipLevels = (uint)mipCount,
+                        dimension = dimension
+                    };
+
+                    // Write header
+                    dst.Write(MemoryMarshal.AsBytes(new Span<TextureContentHeader>(ref header)));
+
+                    // Write DDS payload
+                    await ddsStream.CopyToAsync(dst, cancellationToken).ConfigureAwait(false);
+                }
             }
             finally
             {

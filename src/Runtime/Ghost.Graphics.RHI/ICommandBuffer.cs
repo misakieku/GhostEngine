@@ -254,6 +254,26 @@ public interface ICommandBuffer : IRHIObject
     void UpdateSubResources(Handle<GPUResource> resource, Handle<GPUResource> intermediate, params ReadOnlySpan<SubResourceData> subResources);
 
     /// <summary>
+    /// Updates a contiguous subresource range starting at <paramref name="firstSubresource"/>.
+    /// </summary>
+    void UpdateSubResources(Handle<GPUResource> resource, Handle<GPUResource> intermediate, uint firstSubresource, ReadOnlySpan<SubResourceData> subResources);
+
+    /// <summary>
+    /// Copies linear 64 KB tile data from an upload buffer into a tiled (reserved) texture resource.
+    /// </summary>
+    void CopyTiles(Handle<GPUTexture> tiledTexture, uint subresource, uint tileX, uint tileY, uint tileCountX, uint tileCountY, Handle<GPUBuffer> buffer, ulong bufferOffsetBytes);
+
+    /// <summary>
+    /// Decodes an opaque sampler feedback map into a non-opaque <c>R8_UInt</c> buffer (for non-arrayed MinMip maps).
+    /// </summary>
+    void ResolveSamplerFeedback(Handle<GPUBuffer> dstBuffer, uint dstByteOffset, Handle<GPUTexture> feedbackTexture, uint srcSubresource = 0);
+
+    /// <summary>
+    /// Decodes an opaque sampler feedback map into a non-opaque <c>R8_UInt</c> texture.
+    /// </summary>
+    void ResolveSamplerFeedback(Handle<GPUTexture> dstTexture, uint dstSubresource, uint dstX, uint dstY, Handle<GPUTexture> feedbackTexture, uint srcSubresource = 0);
+
+    /// <summary>
     /// Writes a GPU timestamp into the specified query heap slot.
     /// </summary>
     void EndTimestamp(IGpuQueryHeap queryHeap, uint queryIndex);

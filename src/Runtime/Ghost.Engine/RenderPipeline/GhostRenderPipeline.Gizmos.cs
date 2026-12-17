@@ -154,7 +154,7 @@ internal unsafe partial class GhostRenderPipeline
                 renderHeight = passData.renderSize.y
             };
 
-            rasterCtx.SetUserDataWithProperties(in props, target: DataTarget.Graphics);
+            rasterCtx.SetPassProperties(in props);
             rasterCtx.DispatchMesh(1u, 1u, 1u);
         });
     }
@@ -238,7 +238,7 @@ internal unsafe partial class GhostRenderPipeline
                     alphaMultiplier = 1.0f,
                     pad0 = 0u
                 };
-                rasterCtx.SetUserDataWithProperties(in props, target: DataTarget.Graphics);
+                rasterCtx.SetPassProperties(in props);
                 rasterCtx.DispatchMesh((passData.depthLineCount + 31u) / 32u, 1u, 1u);
             }
 
@@ -251,7 +251,7 @@ internal unsafe partial class GhostRenderPipeline
                     alphaMultiplier = GIZMO_XRAY_ALPHA,
                     pad0 = 0u
                 };
-                rasterCtx.SetUserDataWithProperties(in props, target: DataTarget.Graphics);
+                rasterCtx.SetPassProperties(in props);
                 rasterCtx.DispatchMesh((passData.xrayLineCount + 31u) / 32u, 1u, 1u);
             }
 
@@ -264,7 +264,7 @@ internal unsafe partial class GhostRenderPipeline
                     alphaMultiplier = 1.0f,
                     pad0 = 0u
                 };
-                rasterCtx.SetUserDataWithProperties(in props, target: DataTarget.Graphics);
+                rasterCtx.SetPassProperties(in props);
                 rasterCtx.DispatchMesh((passData.depthTriCount + 31u) / 32u, 1u, 1u);
             }
 
@@ -277,7 +277,7 @@ internal unsafe partial class GhostRenderPipeline
                     alphaMultiplier = 1.0f,
                     pad0 = 0u
                 };
-                rasterCtx.SetUserDataWithProperties(in props, target: DataTarget.Graphics);
+                rasterCtx.SetPassProperties(in props);
                 rasterCtx.DispatchMesh((passData.overlayTriCount + 31u) / 32u, 1u, 1u);
             }
 
@@ -290,7 +290,7 @@ internal unsafe partial class GhostRenderPipeline
                     alphaMultiplier = 1.0f,
                     pad0 = 0u
                 };
-                rasterCtx.SetUserDataWithProperties(in props, target: DataTarget.Graphics);
+                rasterCtx.SetPassProperties(in props);
                 rasterCtx.DispatchMesh((passData.overlayLineCount + 31u) / 32u, 1u, 1u);
             }
         });
@@ -325,7 +325,7 @@ internal unsafe partial class GhostRenderPipeline
                 invViewProj = passData.invViewProj
             };
 
-            rasterCtx.SetUserDataWithProperties(in props, target: DataTarget.Graphics);
+            rasterCtx.SetPassProperties(in props);
             rasterCtx.DispatchMesh(1u, 1u, 1u);
         });
     }
@@ -359,7 +359,7 @@ internal unsafe partial class GhostRenderPipeline
                 oitHeight = passData.renderSize.y
             };
 
-            rasterCtx.SetUserDataWithProperties(in props, target: DataTarget.Graphics);
+            rasterCtx.SetPassProperties(in props);
             rasterCtx.DispatchMesh(1u, 1u, 1u);
         });
     }

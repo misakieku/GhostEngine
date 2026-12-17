@@ -251,7 +251,6 @@ public static unsafe class PrefabUtility
                 var meshInstance = world.EntityManager.GetComponent<MeshInstance>(tSlice[0]);
                 meshInstance.mesh = resolvedMeshes[f];
                 meshInstance.materialPalette = resolvedPalettes[f];
-                meshInstance.renderingLayerMask = RenderingLayerMask.All;
                 meshInstance.shadowCastingMode = ShadowCastingMode.On;
                 world.EntityManager.SetComponentsSequential(tSlice, in meshInstance);
             }

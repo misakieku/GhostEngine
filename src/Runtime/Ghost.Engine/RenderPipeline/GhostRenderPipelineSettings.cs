@@ -93,6 +93,33 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     } = 32;
 
     /// <summary>
+    /// Total memory size in megabytes for the GPU virtual texture physical tile pool (64 KB tiles). Default is 256 MB (4096 tiles). Acceptable range is 64 MB to 2048 MB.
+    /// </summary>
+    public uint VirtualTexturePoolSizeMB
+    {
+        get;
+        init => field = Math.Clamp(value, 64u, 2048u);
+    } = 256u;
+
+    /// <summary>
+    /// Maximum number of 64 KB virtual texture tiles uploaded per frame. Default is 32 (2 MB/frame). Acceptable range is 8 to 128.
+    /// </summary>
+    public int MaxVirtualTextureTilesPerFrame
+    {
+        get;
+        init => field = Math.Clamp(value, 8, 128);
+    } = 32;
+
+    /// <summary>
+    /// Maximum number of sampler feedback textures resolved and read back per frame. Default is 64. Acceptable range is 8 to 256.
+    /// </summary>
+    public int MaxVirtualTextureResolvesPerFrame
+    {
+        get;
+        init => field = Math.Clamp(value, 8, 256);
+    } = 64;
+
+    /// <summary>
     /// Enables or disables ray tracing support in the render pipeline. Default is false.
     /// </summary>
     public bool EnableRayTracing { get; init; } = false;
@@ -228,6 +255,14 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     public uint GetPagePoolSlotCount()
     {
         return MeshletStreamingPoolSizeMB * 1024u * 1024u / 131072u;
+    }
+
+    /// <summary>
+    /// Total number of 64KB physical tile slots available in the virtual texture tile pool.
+    /// </summary>
+    public uint GetVirtualTextureTilePoolSlotCount()
+    {
+        return VirtualTexturePoolSizeMB * 1024u * 1024u / 65536u;
     }
 
     public IRenderPipeline CreatePipeline(RenderEngine renderEngine, AssetManager assetManager, JobScheduler jobScheduler)

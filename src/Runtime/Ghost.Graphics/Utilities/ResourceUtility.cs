@@ -258,6 +258,77 @@ public static unsafe class ResourceUtility
         return Error.None;
     }
 
+    /// <summary>
+    /// Uploads a contiguous mip range [<paramref name="firstMip"/> .. <paramref name="firstMip"/> + <paramref name="mipCount"/>) for all slices of <paramref name="texture"/>.
+    /// </summary>
+    public static Error UploadTextureMipRange(ResourceManager resourceManager, IResourceDatabase resourceDatabase, ICommandBuffer cmd, Handle<GPUTexture> texture, uint firstMip, uint mipCount, void* pData, nuint sizeInBytes,
+        BarrierSync finalSync = BarrierSync.None, BarrierAccess finalAccess = BarrierAccess.Common, BarrierLayout finalLayout = BarrierLayout.Common)
+    {
+        if (mipCount == 0)
+        {
+            return Error.None;
+        }
+
+        var (resourceDesc, error) = resourceDatabase.GetResourceDescription(texture.AsResource());
+        if (error.IsFailure)
+        {
+            return error;
+        }
+
+        ref readonly var desc = ref resourceDesc.TextureDescriptor;
+        var sliceCount = desc.Dimension == TextureDimension.TextureCube ? 6u : Math.Max(1u, desc.Slice);
+        var totalMips = Math.Max(1u, desc.MipLevels);
+        if (firstMip + mipCount > totalMips)
+        {
+            return Error.InvalidArgument;
+        }
+
+        var isCopyQueue = cmd.Type == CommandBufferType.Copy;
+        var layoutDest = isCopyQueue ? BarrierLayout.Common : BarrierLayout.CopyDest;
+        var resolvedFinalSync = isCopyQueue ? BarrierSync.None : finalSync;
+        var resolvedFinalAccess = isCopyQueue ? BarrierAccess.Common : finalAccess;
+        var resolvedFinalLayout = isCopyQueue ? BarrierLayout.Common : finalLayout;
+
+        var pCurrent = (byte*)pData;
+        nuint totalCpuBytes = 0;
+        Span<SubResourceData> sliceSubresources = stackalloc SubResourceData[(int)mipCount];
+
+        cmd.Barrier(BarrierDesc.Texture(texture, BarrierSync.None, BarrierSync.Copy, BarrierAccess.NoAccess, BarrierAccess.CopyDest, BarrierLayout.Undefined, layoutDest));
+
+        for (var slice = 0u; slice < sliceCount; slice++)
+        {
+            var firstSubresource = slice * totalMips + firstMip;
+            var requiredSize = resourceDatabase.GetIntermediateResourceSize(texture.AsResource(), firstSubresource, mipCount);
+            var uploadHandle = resourceManager.CreateTransientBuffer(new BufferDesc { Size = requiredSize, Usage = BufferUsage.Upload, HeapType = HeapType.Upload }, "Transient mip tail upload");
+            if (uploadHandle.IsInvalid)
+            {
+                return Error.OutOfMemory;
+            }
+
+            for (var i = 0u; i < mipCount; i++)
+            {
+                var mip = firstMip + i;
+                var mipWidth = Math.Max(1u, desc.Width >> (int)mip);
+                var mipHeight = Math.Max(1u, desc.Height >> (int)mip);
+
+                desc.Format.GetSurfaceInfo(mipWidth, mipHeight, out var rowPitch, out var slicePitch, out _);
+                sliceSubresources[(int)i] = new SubResourceData { pData = pCurrent, rowPitch = rowPitch, slicePitch = slicePitch };
+                pCurrent += slicePitch;
+                totalCpuBytes += slicePitch;
+            }
+
+            if (sizeInBytes < totalCpuBytes)
+            {
+                return Error.InvalidArgument;
+            }
+
+            cmd.UpdateSubResources(texture.AsResource(), uploadHandle.AsResource(), firstSubresource, sliceSubresources);
+        }
+
+        cmd.Barrier(BarrierDesc.Texture(texture, BarrierSync.Copy, resolvedFinalSync, BarrierAccess.CopyDest, resolvedFinalAccess, layoutDest, resolvedFinalLayout));
+        return Error.None;
+    }
+
     public static Error UploadTexture<T>(ResourceManager resourceManager, IResourceDatabase resourceDatabase, ICommandBuffer cmd, Handle<GPUTexture> texture, ReadOnlySpan<T> data,
         BarrierSync finalSync = BarrierSync.None, BarrierAccess finalAccess = BarrierAccess.Common, BarrierLayout finalLayout = BarrierLayout.Common)
         where T : unmanaged

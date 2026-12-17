@@ -312,7 +312,6 @@ public static class Logger
     [StackTraceHidden]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     [Conditional("DEBUG")]
-    [Conditional("GHOST_EDITOR")]
     public static void Debug(object? message)
     {
         s_logger.Log(message?.ToString() ?? "null", LogLevel.Debug);
@@ -321,7 +320,6 @@ public static class Logger
     [StackTraceHidden]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     [Conditional("DEBUG")]
-    [Conditional("GHOST_EDITOR")]
     public static void Debug(string? message)
     {
         s_logger.Log(message, LogLevel.Debug);
@@ -330,7 +328,6 @@ public static class Logger
     [StackTraceHidden]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     [Conditional("DEBUG")]
-    [Conditional("GHOST_EDITOR")]
     public static void Debug(string format, params object?[] args)
     {
         s_logger.Log(string.Format(format, args), LogLevel.Debug);
@@ -339,7 +336,6 @@ public static class Logger
     [StackTraceHidden]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     [Conditional("DEBUG")]
-    [Conditional("GHOST_EDITOR")]
     public static void DebugAssert([DoesNotReturnIf(false)] bool condition, [CallerArgumentExpression(nameof(condition))] string? message = null)
     {
         s_logger.Assert(condition, message?.ToString() ?? "null");

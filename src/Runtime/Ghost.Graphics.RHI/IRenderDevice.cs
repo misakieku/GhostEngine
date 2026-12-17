@@ -15,6 +15,22 @@ public enum FeatureSupport
     Int64AtomicsOnTypedResources = 1 << 8,
 }
 
+public enum SamplerFeedbackTier
+{
+    NotSupported = 0,
+    Tier0_9 = 1,
+    Tier1_0 = 2,
+}
+
+public enum TiledResourcesTier
+{
+    NotSupported = 0,
+    Tier1 = 1,
+    Tier2 = 2,
+    Tier3 = 3,
+    Tier4 = 4,
+}
+
 public readonly struct DeviceFetureSupport
 {
     public FeatureSupport SupportedFeatures
@@ -23,6 +39,16 @@ public readonly struct DeviceFetureSupport
     }
 
     public uint MaxGPUVirtualAddressBitsPerResource
+    {
+        get; init;
+    }
+
+    public SamplerFeedbackTier SamplerFeedbackTier
+    {
+        get; init;
+    }
+
+    public TiledResourcesTier TiledResourcesTier
     {
         get; init;
     }

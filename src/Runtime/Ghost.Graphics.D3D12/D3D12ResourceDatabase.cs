@@ -717,7 +717,7 @@ internal unsafe class D3D12ResourceDatabase : IResourceDatabase
                 };
 
                 srvDesc.Texture2D.MipLevels = 1;
-                emptySrv = _descriptorAllocator.AllocateCbvSrvUav();
+                emptySrv = _descriptorAllocator.AllocateReservedCbvSrvUav();
                 var cpuHandle = _descriptorAllocator.GetCpuHandle(emptySrv);
                 _device.NativeObject.Get()->CreateShaderResourceView(null, &srvDesc, cpuHandle);
             }

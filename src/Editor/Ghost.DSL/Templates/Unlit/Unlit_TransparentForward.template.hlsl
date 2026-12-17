@@ -194,6 +194,7 @@ void MSMain(
 
 TransparentForwardOutput PSMain(TransparentForwardPixelInput input, bool isFrontFace : SV_IsFrontFace)
 {
+    uint2 pixelCoord = (uint2)input.position.xy;
     float3 normalWS = normalize(input.normalWS);
     float2 ddx_uv = ddx(input.uv);
     float2 ddy_uv = ddy(input.uv);
@@ -212,6 +213,7 @@ TransparentForwardOutput PSMain(TransparentForwardPixelInput input, bool isFront
     ctx.ddx_uv = ddx_uv;
     ctx.ddy_uv = ddy_uv;
     ctx.isFrontFace = isFrontFace;
+    ctx.writeFeedback = (((pixelCoord.x & 3u) | ((pixelCoord.y & 3u) << 2u)) == (g_FrameData.frameIndex & 15u));
 
     MaterialProperties matProps = LoadMaterialData<MaterialProperties>(materialIdx);
     TRANSPARENCY_STRATEGY transStrategy = TRANSPARENCY_STRATEGY::Create();

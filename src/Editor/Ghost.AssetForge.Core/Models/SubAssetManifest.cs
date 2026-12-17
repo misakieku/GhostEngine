@@ -13,7 +13,7 @@ public class SubAssetManifest
     public List<Guid> Dependencies { get; set; } = new();
     public List<SubAssetRecord> SubAssets { get; set; } = new();
 
-    public record SubAssetRecord(string SubPath, AssetType Type, List<Guid>? Dependencies = null);
+    public record SubAssetRecord(string SubPath, AssetType Type, List<Guid>? Dependencies = null, bool CompressOutput = true);
 
     public void Save(string path)
     {

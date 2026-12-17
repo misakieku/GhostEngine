@@ -332,7 +332,8 @@ public class BakeService
             RelativePath = relativePath,
             AssetDirectories = _context.AssetDirectories,
             BakeConfig = config,
-            BakerRegistry = _bakerRegistry
+            BakerRegistry = _bakerRegistry,
+            CompressOutput = baker.CompressOutput
         };
 
         var tempCacheFile = cacheFile + ".tmp";
@@ -361,11 +362,20 @@ public class BakeService
                 // type alongside the baker, and we returned Skipped above when the baker is null.
                 var cacheHeader = new CacheFileHeader
                 {
-                    bakerVersion = CacheFileHeader.ComputeBakerVersion(baker.GetType(), settingsType!)
+                    bakerVersion = CacheFileHeader.ComputeBakerVersion(baker.GetType(), settingsType!),
+                    flags = baker.CompressOutput ? CacheFileFlags.None : CacheFileFlags.SkipPackCompression
                 };
                 cacheHeader.WriteTo(fs);
 
                 await baker.BakeAssetAsync(sourceFile, fs, metadata.Settings, ctx, cancellationToken).ConfigureAwait(false);
+
+                var finalFlags = ctx.CompressOutput ? CacheFileFlags.None : CacheFileFlags.SkipPackCompression;
+                if (finalFlags != cacheHeader.flags)
+                {
+                    cacheHeader.flags = finalFlags;
+                    fs.Seek(0, SeekOrigin.Begin);
+                    cacheHeader.WriteTo(fs);
+                }
             }
 
             // Close any open sub-asset streams before moving files and saving manifests
@@ -387,7 +397,7 @@ public class BakeService
                 subManifest.Dependencies.AddRange(ctx.AssetDependencies);
                 foreach (var sub in ctx.SubAssets)
                 {
-                    subManifest.SubAssets.Add(new SubAssetManifest.SubAssetRecord(sub.SubPath, sub.Type, new List<Guid>(sub.Dependencies)));
+                    subManifest.SubAssets.Add(new SubAssetManifest.SubAssetRecord(sub.SubPath, sub.Type, new List<Guid>(sub.Dependencies), sub.CompressOutput));
                 }
                 subManifest.Save(cacheFile + ".sub.json");
 

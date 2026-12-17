@@ -18,6 +18,8 @@ struct FrameBuffer
     uint activeInstanceIndicesBuffer;
     uint pagePoolBuffer;
     uint pageTableBuffer;
+    uint vtTableBuffer;
+    uint vtTableCount;
 };
 
 struct ViewBuffer

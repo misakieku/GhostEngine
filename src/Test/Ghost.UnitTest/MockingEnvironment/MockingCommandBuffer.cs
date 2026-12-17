@@ -17,6 +17,7 @@ internal class MockingCommandBuffer : ICommandBuffer
     public int EndCount { get; private set; }
     public int DrawCallCount { get; private set; }
     public int CopyCallCount { get; private set; }
+    public int CopyTilesCallCount { get; private set; }
     public int DispatchCallCount { get; private set; }
     public int UpdateSubResourcesCount { get; private set; }
     public bool FailOnBegin { get; set; }
@@ -73,6 +74,7 @@ internal class MockingCommandBuffer : ICommandBuffer
         _state.ErrorCommandName = string.Empty;
         DrawCallCount = 0;
         CopyCallCount = 0;
+        CopyTilesCallCount = 0;
         DispatchCallCount = 0;
         UpdateSubResourcesCount = 0;
         RecordedBarriers.Clear();
@@ -230,6 +232,12 @@ internal class MockingCommandBuffer : ICommandBuffer
         UpdateSubResourcesCount++;
     }
 
+    public void UpdateSubResources(Handle<GPUResource> resource, Handle<GPUResource> intermediate, uint firstSubresource, ReadOnlySpan<SubResourceData> subResources)
+    {
+        _state.CommandCount++;
+        UpdateSubResourcesCount++;
+    }
+
     public void DiscardResource(Handle<GPUResource> resource, DiscardDesc? desc)
     {
         _state.CommandCount++;
@@ -246,6 +254,22 @@ internal class MockingCommandBuffer : ICommandBuffer
     }
 
     public void ResolveTimestamps(IGpuQueryHeap queryHeap, uint startIndex, uint queryCount, Handle<GPUBuffer> destinationBuffer, ulong destinationOffset = 0)
+    {
+        _state.CommandCount++;
+    }
+
+    public void CopyTiles(Handle<GPUTexture> tiledTexture, uint subresource, uint tileX, uint tileY, uint tileCountX, uint tileCountY, Handle<GPUBuffer> buffer, ulong bufferOffsetBytes)
+    {
+        _state.CommandCount++;
+        CopyTilesCallCount++;
+    }
+
+    public void ResolveSamplerFeedback(Handle<GPUBuffer> dstBuffer, uint dstByteOffset, Handle<GPUTexture> feedbackTexture, uint srcSubresource = 0)
+    {
+        _state.CommandCount++;
+    }
+
+    public void ResolveSamplerFeedback(Handle<GPUTexture> dstTexture, uint dstSubresource, uint dstX, uint dstY, Handle<GPUTexture> feedbackTexture, uint srcSubresource = 0)
     {
         _state.CommandCount++;
     }

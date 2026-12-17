@@ -99,6 +99,7 @@ void CSMain(
     ctx.ddx_uv = attrs.ddx_uv;
     ctx.ddy_uv = attrs.ddy_uv;
     ctx.isFrontFace = attrs.isFrontFacing;
+    ctx.writeFeedback = (((pixelCoord.x & 3u) | ((pixelCoord.y & 3u) << 2u)) == (g_FrameData.frameIndex & 15u));
 
     MaterialProperties matProps = LoadMaterialData<MaterialProperties>(attrs.cbufferIndex);
     DEFERREDTEXTURING_STRATEGY strategy = DEFERREDTEXTURING_STRATEGY::Create();

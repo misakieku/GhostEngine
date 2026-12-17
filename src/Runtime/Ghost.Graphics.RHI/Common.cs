@@ -1669,6 +1669,7 @@ public enum TextureFormat
 
     R8_UNorm,
     R8_SNorm,
+    R8_UInt,
     R16_UNorm,
     R16_SNorm,
     R16_Float,
@@ -1719,6 +1720,7 @@ public enum TextureFormat
     BC6H_SF16,
     BC7_UNorm,
     BC7_UNorm_SRGB,
+    SamplerFeedbackMinMipOpaque,
 }
 
 [Flags]
@@ -1865,4 +1867,37 @@ public enum RaytracingInstanceFlags : byte
     TriangleFrontCounterClockwise = 1 << 1,
     ForceOpaque = 1 << 2,
     ForceNonOpaque = 1 << 3,
+}
+
+public readonly struct SubresourceTiling
+{
+    public uint WidthInTiles { get; init; }
+    public uint HeightInTiles { get; init; }
+    public uint DepthInTiles { get; init; }
+    public uint StartTileIndexInOverallResource { get; init; }
+}
+
+public readonly struct ResourceTilingInfo
+{
+    public uint TotalTileCount { get; init; }
+    public uint StandardMipCount { get; init; }
+    public uint PackedMipCount { get; init; }
+    public uint PackedTileCount { get; init; }
+    public uint StartTileIndexForPackedMips { get; init; }
+    public uint TileWidthInTexels { get; init; }
+    public uint TileHeightInTexels { get; init; }
+    public uint TileDepthInTexels { get; init; }
+    public SubresourceTiling[] SubresourceTilings { get; init; }
+}
+
+public struct TileMappingUpdate
+{
+    public uint Subresource { get; set; }
+    public uint TileX { get; set; }
+    public uint TileY { get; set; }
+    public uint TileCount { get; set; }
+    public Handle<GPUResource> Heap { get; set; }
+    public uint HeapTileOffset { get; set; }
+    public bool IsNullMapping { get; set; }
+    public bool ReuseSingleTile { get; set; }
 }

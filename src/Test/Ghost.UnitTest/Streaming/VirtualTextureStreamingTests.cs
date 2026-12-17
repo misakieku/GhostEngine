@@ -1,0 +1,470 @@
+using Ghost.Core;
+using Ghost.Core.Graphics;
+using Ghost.Engine.Streaming;
+using Ghost.Graphics;
+using Ghost.Graphics.RHI;
+using Ghost.Graphics.Services;
+using Ghost.UnitTest.MockingEnvironment;
+using Misaki.HighPerformance.LowLevel.Buffer;
+using Misaki.HighPerformance.LowLevel.Collections;
+using Misaki.HighPerformance.LowLevel.Utilities;
+
+namespace Ghost.UnitTest.Streaming;
+
+#if GHOST_UNITTEST
+[TestClass]
+[DoNotParallelize]
+public unsafe class VirtualTextureStreamingTests
+{
+    private sealed class VtTestHarness : IDisposable
+    {
+        public MockingGraphicsEngine Engine { get; }
+        public FrameScheduler Scheduler { get; }
+        public ICommandAllocator CopyAllocator { get; }
+        public ICommandAllocator GraphicsAllocator { get; }
+        public ResourceManager ResourceManager { get; }
+        public ShaderLibrary ShaderLibrary { get; }
+        public VirtualTextureStreamingManager Manager { get; }
+        public MockingCommandQueue CopyQueue => (MockingCommandQueue)Engine.Device.CopyQueue;
+        public List<MockingCommandBuffer> RecordedCopyBuffers { get; } = new();
+
+        public VtTestHarness(uint tilePoolSlots = 64, int maxTilesPerFrame = 4, int maxResolvesPerFrame = 16, uint frameBufferCount = 2)
+        {
+            MockingCommandQueue.GlobalRecordedOps.Clear();
+            Engine = new MockingGraphicsEngine();
+            Scheduler = new FrameScheduler(Engine);
+            CopyAllocator = Engine.CreateCommandAllocator(CommandBufferType.Copy);
+            GraphicsAllocator = Engine.CreateCommandAllocator(CommandBufferType.Graphics);
+            ShaderLibrary = new ShaderLibrary(null, Engine.PipelineLibrary, null);
+            ResourceManager = new ResourceManager(Engine.Device, Engine.ResourceAllocator, Engine.ResourceDatabase);
+            Manager = new VirtualTextureStreamingManager(Engine.Device, Engine.ResourceAllocator, Engine.ResourceDatabase, frameBufferCount, tilePoolSlots, maxTilesPerFrame, maxResolvesPerFrame);
+        }
+
+        public RenderContext CreateContext(int frameIndex)
+        {
+            return new RenderContext
+            {
+                FrameScheduler = Scheduler,
+                CopyCommandAllocator = CopyAllocator,
+                GraphicsCommandAllocator = GraphicsAllocator,
+                ResourceManager = ResourceManager,
+                ResourceDatabase = Engine.ResourceDatabase,
+                ResourceAllocator = Engine.ResourceAllocator,
+                PipelineLibrary = Engine.PipelineLibrary,
+                SwapChainManager = null!,
+                ShaderLibrary = ShaderLibrary,
+                FrameIndex = frameIndex,
+                FrameBufferCount = 2,
+            };
+        }
+
+        public void StepFrame(int frameIndex)
+        {
+            var ctx = CreateContext(frameIndex);
+            var prelude = Scheduler.GetPooledCommandBuffer(CommandBufferType.Graphics);
+            prelude.Begin(GraphicsAllocator);
+            Manager.Update(in ctx, prelude);
+            prelude.End();
+            Scheduler.Submit(prelude);
+            Scheduler.Flush();
+
+            for (var i = 0; i < Engine.AcquiredCommandBuffers.Count; i++)
+            {
+                var cb = Engine.AcquiredCommandBuffers[i];
+                if (cb.Type == CommandBufferType.Copy && !RecordedCopyBuffers.Contains(cb))
+                {
+                    RecordedCopyBuffers.Add(cb);
+                }
+            }
+        }
+
+        public (uint vtId, Handle<GPUTexture> tex, uint srvIndex, nint payloadPtr) RegisterSyntheticTexture(uint width, uint height, string name, bool makeTilesUniform = false, UInt128 uniformBlock = default)
+        {
+            const uint dxgiBc7 = 98u;
+            const uint tileW = 256u;
+            const uint tileH = 256u;
+            const uint bytesPerBlock = 16u;
+
+            var mipLevels = 1u + (uint)Math.Log2(Math.Max(width, height));
+            var texDesc = new TextureDesc
+            {
+                Width = width,
+                Height = height,
+                MipLevels = mipLevels,
+                Slice = 1u,
+                Format = TextureFormat.BC7_UNorm,
+                Dimension = TextureDimension.Texture2D,
+                Usage = TextureUsage.ShaderResource,
+            };
+
+            var emptyHandle = Engine.ResourceDatabase.CreateEmpty(true, name);
+            var tempHandle = Engine.ResourceAllocator.CreateReservedTexture(in texDesc, out var tilingInfo, $"{name}_Reserved");
+            var finalHandle = Engine.ResourceDatabase.Replace(emptyHandle, tempHandle.AsResource()).AsTexture();
+
+            var standardMipCount = 0u;
+            for (var m = 0u; m < mipLevels; m++)
+            {
+                var mw = Math.Max(1u, width >> (int)m);
+                var mh = Math.Max(1u, height >> (int)m);
+                if (mw >= tileW && mh >= tileH)
+                {
+                    standardMipCount++;
+                }
+                else
+                {
+                    break;
+                }
+            }
+
+            var mipInfos = new UnsafeArray<VirtualTextureMipInfo>((int)standardMipCount, AllocationHandle.Persistent);
+            var totalTiles = 0u;
+            for (var m = 0u; m < standardMipCount; m++)
+            {
+                var mw = Math.Max(1u, width >> (int)m);
+                var mh = Math.Max(1u, height >> (int)m);
+                var tx = Math.Max(1u, (mw + tileW - 1u) / tileW);
+                var ty = Math.Max(1u, (mh + tileH - 1u) / tileH);
+                mipInfos[(int)m] = new VirtualTextureMipInfo { tilesX = tx, tilesY = ty, firstTileIndex = totalTiles };
+                totalTiles += tx * ty;
+            }
+
+            var tileEntries = new UnsafeArray<VirtualTextureTileEntry>((int)totalTiles, AllocationHandle.Persistent, AllocationOption.Clear);
+            byte* pBase = null;
+            if (!makeTilesUniform)
+            {
+                // Allocate one shared 64 KB raw tile buffer so each non-uniform tile decodes cleanly via None compression.
+                pBase = (byte*)System.Runtime.InteropServices.NativeMemory.AllocZeroed(VirtualTextureConstants.TILE_SIZE_BYTES);
+                pBase[0] = 0xAA;
+                for (var i = 0u; i < totalTiles; i++)
+                {
+                    tileEntries[(int)i] = new VirtualTextureTileEntry
+                    {
+                        dataOffset = 0ul,
+                        compressedSize = VirtualTextureConstants.TILE_SIZE_BYTES,
+                        compressionMethod = VirtualTextureCompressionMethod.None,
+                    };
+                }
+            }
+            else
+            {
+                for (var i = 0u; i < totalTiles; i++)
+                {
+                    var entry = new VirtualTextureTileEntry
+                    {
+                        compressionMethod = VirtualTextureCompressionMethod.UniformBlock,
+                    };
+                    *(UInt128*)entry.uniformBlock = uniformBlock;
+                    tileEntries[(int)i] = entry;
+                }
+            }
+
+            var texHeader = new TextureContentHeader
+            {
+                version = TextureContentHeader.TILED_VERSION,
+                width = width,
+                height = height,
+                mipLevels = mipLevels,
+                dimension = TextureDimension.Texture2D,
+            };
+
+            var vtHeader = new VirtualTextureHeader
+            {
+                dxgiFormat = dxgiBc7,
+                arraySize = 1u,
+                tileWidthInTexels = tileW,
+                tileHeightInTexels = tileH,
+                bytesPerBlock = bytesPerBlock,
+                standardMipCount = standardMipCount,
+                tailMipCount = mipLevels - standardMipCount,
+                totalTileCount = totalTiles,
+            };
+
+            Assert.IsTrue(Manager.TryMapPackedMipTail(finalHandle, in tilingInfo, standardMipCount, 1u, out var tailSlots));
+
+            var graphicsCmd = Scheduler.GetPooledCommandBuffer(CommandBufferType.Graphics);
+            graphicsCmd.Begin(GraphicsAllocator);
+            var vtId = Manager.RegisterVirtualTexture(ResourceManager, finalHandle, in texHeader, in vtHeader, pBase, mipInfos, tileEntries, tailSlots, graphicsCmd, name);
+            graphicsCmd.End();
+            Scheduler.Submit(graphicsCmd);
+            Scheduler.Flush();
+
+            var srvIndex = Engine.ResourceDatabase.GetBindlessIndex(finalHandle.AsResource());
+            return (vtId, finalHandle, srvIndex, (nint)pBase);
+        }
+
+        public void Dispose()
+        {
+            Manager.Dispose();
+            ResourceManager.Dispose();
+            ShaderLibrary.Dispose();
+            GraphicsAllocator.Dispose();
+            CopyAllocator.Dispose();
+            Scheduler.Dispose();
+            Engine.Dispose();
+            MockingCommandQueue.GlobalRecordedOps.Clear();
+        }
+    }
+
+    [TestMethod]
+    public void Test_FeedbackScheduling_CoarseToFineAndThrottled()
+    {
+        // 1024x1024 BC7 => 3 standard mips: mip0=4x4 (16), mip1=2x2 (4), mip2=1x1 (1). Requesting region (0,0) mip 0 queues 3 tiles (mip2, mip1, mip0).
+        // With maxTilesPerFrame = 1, coarse-to-fine guarantees mip 2 streams before mip 1, and mip 1 before mip 0.
+        using var harness = new VtTestHarness(tilePoolSlots: 64, maxTilesPerFrame: 1);
+        var (vtId, _, _, pBase) = harness.RegisterSyntheticTexture(1024, 1024, "Tex_CoarseToFine");
+        try
+        {
+            var feedback = new byte[4 * 4];
+            Array.Fill(feedback, (byte)3);
+            feedback[0] = 0; // Request mip 0 at tile (0,0)
+
+            harness.Manager.ProcessResolvedFeedback(vtId, feedback);
+            Assert.AreEqual(3, harness.Manager.PendingRequestCount);
+
+            // Frame 0 uploads mip 2 (1 tile).
+            harness.StepFrame(0);
+            Assert.AreEqual(2, harness.Manager.PendingRequestCount);
+
+            // Frame 1 finalizes mip 2 -> MinMip drops 3 -> 2, and schedules mip 1.
+            harness.StepFrame(1);
+            Assert.IsTrue(harness.Manager.TryGetResidentSlot(vtId, 20u, out _), "Mip 2 (flat index 20) should stream first.");
+            Assert.IsFalse(harness.Manager.TryGetResidentSlot(vtId, 16u, out _), "Mip 1 should wait until mip 2 is uploaded under budget=1.");
+            Assert.AreEqual((byte)2, harness.Manager.GetMinMipValue(vtId, 0, 0, 0));
+
+            // Frame 2 finalizes mip 1 -> MinMip drops 2 -> 1, and schedules mip 0.
+            harness.StepFrame(2);
+            Assert.IsTrue(harness.Manager.TryGetResidentSlot(vtId, 16u, out _), "Mip 1 (flat index 16) should stream second.");
+            Assert.AreEqual((byte)1, harness.Manager.GetMinMipValue(vtId, 0, 0, 0));
+
+            // Frame 3 finalizes mip 0 -> MinMip drops 1 -> 0.
+            harness.StepFrame(3);
+            Assert.IsTrue(harness.Manager.TryGetResidentSlot(vtId, 0u, out _), "Mip 0 (flat index 0) should stream last.");
+            Assert.AreEqual((byte)0, harness.Manager.GetMinMipValue(vtId, 0, 0, 0));
+
+            foreach (var cb in harness.RecordedCopyBuffers)
+            {
+                Assert.IsLessThanOrEqualTo(1, cb.CopyTilesCallCount);
+            }
+        }
+        finally
+        {
+            System.Runtime.InteropServices.NativeMemory.Free((void*)pBase);
+        }
+    }
+
+    [TestMethod]
+    public void Test_ContiguousMinMip_ClampsToFinestContiguousResidentMip()
+    {
+        // Request mip 0 at (0,0) across frames with budget=1, then release/block mip 1? Even simpler:
+        // First request ONLY mip 2 (all fine mips remain nonresident), check MinMip==2.
+        // Next request ONLY mip 0 via feedback when pool has room only if mip 2->1->0: instead test eviction hole!
+        using var harness = new VtTestHarness(tilePoolSlots: 32, maxTilesPerFrame: 8);
+        var (vtId, _, _, pBase) = harness.RegisterSyntheticTexture(1024, 1024, "Tex_Contiguous");
+        try
+        {
+            var feedback = new byte[4 * 4];
+            Array.Fill(feedback, (byte)3);
+            feedback[0] = 0;
+
+            harness.Manager.ProcessResolvedFeedback(vtId, feedback);
+            harness.StepFrame(0); // Uploads mip2(20), mip1(16), mip0(0) together (3 tiles <= budget 8).
+            harness.StepFrame(1); // Finalizes batch -> mip0, mip1, mip2 all resident -> MinMip == 0.
+            Assert.AreEqual((byte)0, harness.Manager.GetMinMipValue(vtId, 0, 0, 0));
+
+            // Verify when pool is forced to evict mip 1 later (tested via eviction), or simulate via another texture filling remaining slots:
+            // Here verify initially unrelated region (1,0) covered by mip1(16) and mip2(20) still has MinMip==1 because mip0(1,0) isn't resident!
+            Assert.AreEqual((byte)1, harness.Manager.GetMinMipValue(vtId, 0, 1, 0), "Region (1,0) shares resident mip 1 and mip 2, so MinMip clamps at 1 without mip 0(1,0).");
+            Assert.AreEqual((byte)2, harness.Manager.GetMinMipValue(vtId, 0, 3, 3), "Region (3,3) has only resident mip 2, so MinMip clamps at 2.");
+        }
+        finally
+        {
+            System.Runtime.InteropServices.NativeMemory.Free((void*)pBase);
+        }
+    }
+
+    [TestMethod]
+    public void Test_PoolExhaustion_LruEvictionAndQuarantineDelay()
+    {
+        // 512x512 BC7 has standardMipCount = 2 (mip0: 2x2=4 tiles, mip1: 1x1=1 tile [flat=4]) + 1 packed tail slot per texture.
+        // With pool = 6 slots: 2 pinned tail slots + 4 TexA tiles (mip1[4], mip0[0..2]) leaves 0 free slots, so TexB triggers LRU eviction.
+        using var harness = new VtTestHarness(tilePoolSlots: 6, maxTilesPerFrame: 8, frameBufferCount: 2);
+        var (vtA, texA, _, pBaseA) = harness.RegisterSyntheticTexture(512, 512, "TexA_LRU");
+        var (vtB, _, _, pBaseB) = harness.RegisterSyntheticTexture(512, 512, "TexB_LRU");
+        try
+        {
+            // Tail slots: 1 per texture = 2 pinned slots; 4 free slots left for standard tiles!
+            Assert.AreEqual(4u, harness.Manager.TilePool.FreeCount);
+
+            // Stream mip1 (flat 4) + 3 mip0 tiles of TexA (flat indices 0, 1, 2).
+            var feedbackA = new byte[] { 0, 0, 0, 2 };
+            harness.Manager.ProcessResolvedFeedback(vtA, feedbackA);
+            harness.StepFrame(0);
+            harness.StepFrame(1);
+
+            Assert.IsTrue(harness.Manager.TryGetResidentSlot(vtA, 4u, out _));
+            Assert.IsTrue(harness.Manager.TryGetResidentSlot(vtA, 0u, out _));
+            Assert.IsTrue(harness.Manager.TryGetResidentSlot(vtA, 1u, out _));
+            Assert.IsTrue(harness.Manager.TryGetResidentSlot(vtA, 2u, out _));
+            Assert.AreEqual(0u, harness.Manager.TilePool.FreeCount);
+            Assert.AreEqual((byte)0, harness.Manager.GetMinMipValue(vtA, 0, 0, 0));
+
+            // Frame 2: within quarantine window (lastUsedFrame=1, frameQuarantineDepth=2 -> 1+2 >= 3), requesting TexB CANNOT evict yet.
+            var feedbackB = new byte[] { 1, 2, 2, 2 };
+            harness.Manager.ProcessResolvedFeedback(vtB, feedbackB);
+            harness.StepFrame(2); // _currentFrame becomes 3; 1+2 >= 3 still quarantined!
+            Assert.IsFalse(harness.Manager.TryGetResidentSlot(vtB, 4u, out _), "Slots within quarantine depth must not be evicted prematurely.");
+
+            // Keep refreshing ONLY region (0,0) (touches mip1[4] + mip0[0]) so tiles 1 and 2 age out of quarantine while tile 0 & mip 1 stay hot!
+            var touchA0 = new byte[] { 0, 2, 2, 2 };
+            harness.Manager.ProcessResolvedFeedback(vtA, touchA0);
+            harness.StepFrame(3); // _currentFrame = 4 -> tile 0 & mip1 lastUsedFrame=4; tiles 1 & 2 lastUsedFrame=1 (4 > 1+2, eligible!)
+
+            // Now request TexB mip1 (flat 4) after advancing past quarantine window.
+            harness.CopyQueue.RecordedTileMappings.Clear();
+            harness.Manager.ProcessResolvedFeedback(vtB, feedbackB);
+            harness.StepFrame(4);
+            harness.StepFrame(5);
+
+            // TexB mip1 (flat 4) must now be resident, an unmapped null TileMappingUpdate must have been emitted, and TexA tile 0 stayed resident!
+            Assert.IsTrue(harness.Manager.TryGetResidentSlot(vtB, 4u, out _));
+            Assert.IsTrue(harness.Manager.TryGetResidentSlot(vtA, 0u, out _), "LRU eviction must spare recently touched tile 0.");
+
+            var evictedOneOf12 = !harness.Manager.TryGetResidentSlot(vtA, 1u, out _) || !harness.Manager.TryGetResidentSlot(vtA, 2u, out _);
+            Assert.IsTrue(evictedOneOf12, "An older cold tile (1 or 2) should have been evicted.");
+
+            var emittedNullMapping = false;
+            foreach (var (texture, updates) in harness.CopyQueue.RecordedTileMappings)
+            {
+                if (texture == texA)
+                {
+                    foreach (var u in updates)
+                    {
+                        if (!u.Heap.IsValid)
+                        {
+                            emittedNullMapping = true;
+                        }
+                    }
+                }
+            }
+            Assert.IsTrue(emittedNullMapping, "Eviction must emit a NULL UpdateTileMappings call for the evicted tile.");
+        }
+        finally
+        {
+            System.Runtime.InteropServices.NativeMemory.Free((void*)pBaseA);
+            System.Runtime.InteropServices.NativeMemory.Free((void*)pBaseB);
+        }
+    }
+
+    [TestMethod]
+    public void Test_UniformBlockDeduplication_SharesSingleSlotAcrossIdenticalTiles()
+    {
+        using var harness = new VtTestHarness(tilePoolSlots: 32, maxTilesPerFrame: 8);
+        var constantColorBlock = new UInt128(0x1122334455667788ul, 0x99AABBCCDDEEFF00ul);
+        var (vtId, _, _, _) = harness.RegisterSyntheticTexture(512, 512, "Tex_Uniform", makeTilesUniform: true, uniformBlock: constantColorBlock);
+
+        // Request 2 identical uniform tiles (0 and 1) in the SAME batch, then tile 2 in a subsequent frame.
+        var feedbackBatch1 = new byte[] { 0, 0, 1, 1 };
+        harness.Manager.ProcessResolvedFeedback(vtId, feedbackBatch1);
+        harness.StepFrame(0); // Uploads only 1 copy to upload ring and maps both tile 0 and tile 1 to the same slot
+        harness.StepFrame(1); // Finalizes batch
+
+        Assert.IsTrue(harness.Manager.TryGetResidentSlot(vtId, 0u, out var slot0));
+        Assert.IsTrue(harness.Manager.TryGetResidentSlot(vtId, 1u, out var slot1));
+        Assert.AreEqual(slot0, slot1, "Same-batch identical uniform tiles must share one physical slot.");
+
+        var totalCopyTilesBefore = 0;
+        foreach (var cb in harness.RecordedCopyBuffers)
+        {
+            totalCopyTilesBefore += cb.CopyTilesCallCount;
+        }
+        Assert.AreEqual(1, totalCopyTilesBefore, "Uniform deduplication should emit only 1 CopyTiles for identical uniform tiles.");
+
+        // Next frame requests tile 2 (same uniform block) -> zero-upload instant map with 0 extra CopyTiles!
+        var feedbackBatch2 = new byte[] { 1, 1, 0, 1 };
+        harness.Manager.ProcessResolvedFeedback(vtId, feedbackBatch2);
+        harness.StepFrame(2);
+
+        Assert.IsTrue(harness.Manager.TryGetResidentSlot(vtId, 2u, out var slot2));
+        Assert.AreEqual(slot0, slot2);
+        Assert.AreEqual((byte)0, harness.Manager.GetMinMipValue(vtId, 0, 0, 1));
+
+        var totalCopyTilesAfter = 0;
+        foreach (var cb in harness.RecordedCopyBuffers)
+        {
+            totalCopyTilesAfter += cb.CopyTilesCallCount;
+        }
+        Assert.AreEqual(1, totalCopyTilesAfter, "Already-resident uniform tile must not emit additional CopyTiles.");
+    }
+
+    [TestMethod]
+    public void Test_FeedbackGroupPropagation_StreamsCompanionTextureFromAnchor()
+    {
+        using var harness = new VtTestHarness(tilePoolSlots: 32, maxTilesPerFrame: 8);
+        var (anchorId, _, anchorSrv, pBaseA) = harness.RegisterSyntheticTexture(512, 512, "Mat_BaseColor");
+        var (compId, _, compSrv, pBaseB) = harness.RegisterSyntheticTexture(512, 512, "Mat_Normal");
+        try
+        {
+            Span<uint> srvs = stackalloc uint[] { anchorSrv, compSrv };
+            harness.Manager.RegisterFeedbackGroupBySrv(srvs);
+
+            Assert.AreEqual(RHIUtility.INVALID_BINDLESS_INDEX, harness.Manager.GetFeedbackUavForSrv(compSrv), "Companion feedback UAV should be suppressed once grouped.");
+
+            // Feed resolved feedback ONLY to the anchor texture; companion tile 0 must stream alongside anchor tile 0.
+            var feedback = new byte[] { 0, 1, 1, 1 };
+            harness.Manager.ProcessResolvedFeedback(anchorId, feedback);
+            harness.StepFrame(0);
+            harness.StepFrame(1);
+
+            Assert.IsTrue(harness.Manager.TryGetResidentSlot(anchorId, 0u, out _));
+            Assert.IsTrue(harness.Manager.TryGetResidentSlot(compId, 0u, out _), "Grouped companion texture must stream tile (0,0) from anchor feedback.");
+            Assert.AreEqual((byte)0, harness.Manager.GetMinMipValue(compId, 0, 0, 0));
+        }
+        finally
+        {
+            System.Runtime.InteropServices.NativeMemory.Free((void*)pBaseA);
+            System.Runtime.InteropServices.NativeMemory.Free((void*)pBaseB);
+        }
+    }
+
+    [TestMethod]
+    public void Test_SteadyStateFeedbackAndUpdate_ZeroManagedAllocations()
+    {
+        using var harness = new VtTestHarness(tilePoolSlots: 32, maxTilesPerFrame: 8);
+        var (vtId, _, _, pBase) = harness.RegisterSyntheticTexture(512, 512, "Tex_ZeroAlloc");
+        try
+        {
+            var feedback = new byte[] { 0, 0, 0, 0 };
+            harness.Manager.ProcessResolvedFeedback(vtId, feedback);
+            harness.StepFrame(0);
+            harness.StepFrame(1);
+            harness.StepFrame(2); // Steady state once MinMip is flushed and all tiles are resident.
+
+            // Warm up FrameScheduler / MockingCommandBuffer list growth before measuring allocation.
+            for (var warmup = 3; warmup < 6; warmup++)
+            {
+                harness.Manager.ProcessResolvedFeedback(vtId, feedback);
+                harness.StepFrame(warmup);
+            }
+
+            var ctx = harness.CreateContext(6);
+            var prelude = harness.Scheduler.GetPooledCommandBuffer(CommandBufferType.Graphics);
+            prelude.Begin(harness.GraphicsAllocator);
+
+            var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            harness.Manager.ProcessResolvedFeedback(vtId, feedback);
+            harness.Manager.Update(in ctx, prelude);
+            var allocAfter = GC.GetAllocatedBytesForCurrentThread();
+
+            prelude.End();
+            harness.Scheduler.Submit(prelude);
+            harness.Scheduler.Flush();
+
+            Assert.AreEqual(0L, allocAfter - allocBefore, "Steady-state ProcessResolvedFeedback + Update must perform zero managed allocations.");
+        }
+        finally
+        {
+            System.Runtime.InteropServices.NativeMemory.Free((void*)pBase);
+        }
+    }
+}
+#endif

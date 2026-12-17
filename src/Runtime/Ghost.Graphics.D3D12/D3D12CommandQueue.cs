@@ -2,6 +2,8 @@ using Ghost.Core;
 using Ghost.Graphics.RHI;
 using System.Diagnostics;
 
+using static Ghost.Aliases.D3D12_Alias;
+
 namespace Ghost.Graphics.D3D12;
 
 /// <summary>
@@ -11,6 +13,7 @@ internal unsafe class D3D12CommandQueue : D3D12Object<ID3D12CommandQueue>, IComm
 {
     private readonly ID3D12Device14* _pDevice;
     private readonly ulong _timestampFrequency;
+    private D3D12ResourceDatabase? _resourceDatabase;
 
     public CommandQueueType Type
     {
@@ -147,5 +150,110 @@ internal unsafe class D3D12CommandQueue : D3D12Object<ID3D12CommandQueue>, IComm
         Debug.Assert(d3d12Fence != null, "Fence must be a D3D12Fence");
 
         ThrowIfFailed(pNativeObject->Wait(d3d12Fence.NativeObject, value));
+    }
+
+    internal void SetResourceDatabase(D3D12ResourceDatabase resourceDatabase)
+    {
+        _resourceDatabase = resourceDatabase;
+    }
+
+    public void UpdateTileMappings(Handle<GPUTexture> reservedTexture, ReadOnlySpan<TileMappingUpdate> updates)
+    {
+        AssertNotDisposed();
+        if (updates.IsEmpty || _resourceDatabase == null)
+        {
+            return;
+        }
+
+        var pResource = _resourceDatabase.GetResource(reservedTexture.AsResource());
+        if (pResource == null)
+        {
+            return;
+        }
+
+        const int MAX_BATCH = 64;
+        var pCoords = stackalloc D3D12_TILED_RESOURCE_COORDINATE[MAX_BATCH];
+        var pRegionSizes = stackalloc D3D12_TILE_REGION_SIZE[MAX_BATCH];
+        var pRangeFlags = stackalloc D3D12_TILE_RANGE_FLAGS[MAX_BATCH];
+        var pHeapOffsets = stackalloc uint[MAX_BATCH];
+        var pTileCounts = stackalloc uint[MAX_BATCH];
+
+        var i = 0;
+        while (i < updates.Length)
+        {
+            var currentHeapHandle = updates[i].IsNullMapping ? Handle<GPUResource>.Invalid : updates[i].Heap;
+            ID3D12Heap* pHeap = null;
+            var baseHeapTileOffset = 0u;
+
+            if (currentHeapHandle.IsValid)
+            {
+                var heapRecord = _resourceDatabase.GetResourceRecord(currentHeapHandle);
+                if (heapRecord.IsFailure || heapRecord.Value.isExternal || heapRecord.Value.resource.allocation.Get() == null)
+                {
+                    Logger.Error("UpdateTileMappings received an invalid physical heap handle.");
+                    return;
+                }
+
+                var alloc = heapRecord.Value.resource.allocation.Get();
+                pHeap = alloc->GetHeap();
+                baseHeapTileOffset = (uint)(alloc->GetOffset() / 65536ul);
+                if (pHeap == null)
+                {
+                    Logger.Error("UpdateTileMappings heap allocation does not have an ID3D12Heap.");
+                    return;
+                }
+            }
+
+            var batchCount = 0;
+            while (i < updates.Length && batchCount < MAX_BATCH)
+            {
+                ref readonly var u = ref updates[i];
+                var batchHeap = u.IsNullMapping ? Handle<GPUResource>.Invalid : u.Heap;
+                if (batchHeap != currentHeapHandle)
+                {
+                    break;
+                }
+
+                pCoords[batchCount] = new D3D12_TILED_RESOURCE_COORDINATE
+                {
+                    X = u.TileX,
+                    Y = u.TileY,
+                    Z = 0,
+                    Subresource = u.Subresource,
+                };
+                pRegionSizes[batchCount] = new D3D12_TILE_REGION_SIZE
+                {
+                    NumTiles = u.TileCount,
+                    UseBox = 0,
+                };
+
+                if (u.IsNullMapping)
+                {
+                    pRangeFlags[batchCount] = D3D12_TILE_RANGE_FLAG_NULL;
+                    pHeapOffsets[batchCount] = 0;
+                }
+                else
+                {
+                    pRangeFlags[batchCount] = u.ReuseSingleTile ? D3D12_TILE_RANGE_FLAG_REUSE_SINGLE_TILE : D3D12_TILE_RANGE_FLAG_NONE;
+                    pHeapOffsets[batchCount] = baseHeapTileOffset + u.HeapTileOffset;
+                }
+
+                pTileCounts[batchCount] = u.TileCount;
+                batchCount++;
+                i++;
+            }
+
+            pNativeObject->UpdateTileMappings(
+                pResource,
+                (uint)batchCount,
+                pCoords,
+                pRegionSizes,
+                pHeap,
+                (uint)batchCount,
+                pRangeFlags,
+                pHeapOffsets,
+                pTileCounts,
+                D3D12_TILE_MAPPING_FLAG_NONE);
+        }
     }
 }
