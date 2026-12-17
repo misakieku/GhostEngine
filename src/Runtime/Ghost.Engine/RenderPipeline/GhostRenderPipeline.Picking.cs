@@ -198,7 +198,7 @@ internal unsafe partial class GhostRenderPipeline
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);
-            computeCtx.SetUserDataWithProperties(in props);
+            computeCtx.SetPassProperties(in props);
             computeCtx.DispatchCompute(1u, 1u, 1u);
         });
     }
@@ -232,7 +232,7 @@ internal unsafe partial class GhostRenderPipeline
                 oitHeight = passData.renderSize.y
             };
 
-            rasterCtx.SetUserDataWithProperties(in props, target: DataTarget.Graphics);
+            rasterCtx.SetPassProperties(in props);
             rasterCtx.DispatchMesh(1u, 1u, 1u);
         });
     }
@@ -320,7 +320,7 @@ internal unsafe partial class GhostRenderPipeline
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);
-            computeCtx.SetUserDataWithProperties(in props);
+            computeCtx.SetPassProperties(in props);
             computeCtx.DispatchCompute(1u, 1u, 1u);
         });
     }

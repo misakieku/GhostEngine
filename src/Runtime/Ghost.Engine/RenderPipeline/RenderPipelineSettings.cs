@@ -10,6 +10,10 @@ public interface IRenderPipelineSettings
     uint MaxStreamingRequestsPerFrame => 16_384;
     int MaxStreamingPagesPerFrame => 32;
 
+    uint GetVirtualTextureTilePoolSlotCount() => 4096;
+    int MaxVirtualTextureTilesPerFrame => 32;
+    int MaxVirtualTextureResolvesPerFrame => 64;
+
     IRenderPipeline CreatePipeline(RenderEngine renderEngine, AssetManager assetManager, JobScheduler jobScheduler);
 }
 

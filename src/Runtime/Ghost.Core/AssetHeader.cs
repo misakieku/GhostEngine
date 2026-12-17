@@ -86,15 +86,17 @@ public readonly struct AssetInfo()
 /// The header for a texture asset, containing metadata about the texture's properties.
 /// </summary>
 /// <remarks>
-/// The layout of the texture asset in binary will be:
-/// [TextureContentHeader]
-/// [TextureData]
+/// For <see cref="VERSION"/> (1), the binary layout is:
+/// [TextureContentHeader][DDS or raw texture data].
+/// For <see cref="TILED_VERSION"/> (2), the binary layout is:
+/// [TextureContentHeader][VirtualTextureHeader][VirtualTextureMipInfo[]][VirtualTextureTileEntry[]][TailData][TilePayloads].
 /// </remarks>
 [StructLayout(LayoutKind.Sequential, Size = 64)]
 public struct TextureContentHeader()
 {
     public const uint MAGIC = 0x58455447; // GTEX
     public const uint VERSION = 1;
+    public const uint TILED_VERSION = 2;
 
     public uint magic = MAGIC;
     public uint version = VERSION;
@@ -172,6 +174,13 @@ public struct ShaderContentHeader()
     public uint nameSize;
 }
 
+[Flags]
+public enum CacheFileFlags : ulong
+{
+    None = 0,
+    SkipPackCompression = 1 << 0,
+}
+
 /// <summary>
 /// The header written at offset 0 of every cache file produced by the asset baker.
 /// </summary>
@@ -192,7 +201,7 @@ public struct CacheFileHeader()
 
     public uint magic = MAGIC;
     public uint bakerVersion;
-    public ulong reserved;
+    public CacheFileFlags flags = CacheFileFlags.None;
 
     /// <summary>
     /// Computes a stable content-format version for a baker/settings type pair.
@@ -204,7 +213,7 @@ public struct CacheFileHeader()
     /// </returns>
     public static uint ComputeBakerVersion(Type bakerType, Type settingsType)
     {
-        return Fnv1a($"v4:{bakerType.FullName}:{settingsType.FullName}");
+        return Fnv1a($"v5:{bakerType.FullName}:{settingsType.FullName}");
     }
 
     /// <summary>

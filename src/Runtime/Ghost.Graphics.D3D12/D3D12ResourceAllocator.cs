@@ -356,6 +356,143 @@ internal sealed unsafe partial class D3D12ResourceAllocator : IResourceAllocator
         return _resourceDatabase.AddSampler(in desc, samplerDescriptor.Value);
     }
 
+    public Handle<GPUTexture> CreateReservedTexture(scoped in TextureDesc desc, out ResourceTilingInfo tilingInfo, string? name = null, AdditionalTextureDesc additionalDesc = default)
+    {
+        Logger.DebugAssert(!_disposed);
+        CheckTexture2DSize(desc.Width, desc.Height);
+
+        var resourceDesc = desc.ToD3D12ResourceDesc();
+        resourceDesc.Layout = D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE;
+
+        var pCastableFormats = stackalloc DXGI_FORMAT[additionalDesc.CastableFormat.Length];
+        for (var i = 0; i < additionalDesc.CastableFormat.Length; i++)
+        {
+            pCastableFormats[i] = additionalDesc.CastableFormat[i].ToDXGIFormat();
+        }
+
+        ID3D12Resource* pResource = default;
+        var hr = _device.NativeObject.Get()->CreateReservedResource2(
+            &resourceDesc,
+            D3D12_BARRIER_LAYOUT_COMMON,
+            null,
+            null,
+            (uint)additionalDesc.CastableFormat.Length,
+            additionalDesc.CastableFormat.Length > 0 ? pCastableFormats : null,
+            __uuidof(pResource),
+            (void**)&pResource);
+        ThrowIfFailed(hr);
+
+        var mipLevels = resourceDesc.MipLevels;
+        var arraySize = desc.Dimension == TextureDimension.Texture2DArray ? desc.Slice : 1u;
+        var totalSubresources = mipLevels * arraySize;
+
+        uint totalTiles = 0;
+        D3D12_PACKED_MIP_INFO packedMipInfo = default;
+        D3D12_TILE_SHAPE tileShape = default;
+        var numSubresourceTilings = totalSubresources;
+        var pNativeTilings = stackalloc D3D12_SUBRESOURCE_TILING[(int)numSubresourceTilings];
+        _device.NativeObject.Get()->GetResourceTiling(pResource, &totalTiles, &packedMipInfo, &tileShape, &numSubresourceTilings, 0, pNativeTilings);
+
+        var subresourceTilings = new SubresourceTiling[numSubresourceTilings];
+        for (var i = 0; i < (int)numSubresourceTilings; i++)
+        {
+            subresourceTilings[i] = new SubresourceTiling
+            {
+                WidthInTiles = pNativeTilings[i].WidthInTiles,
+                HeightInTiles = pNativeTilings[i].HeightInTiles,
+                DepthInTiles = pNativeTilings[i].DepthInTiles,
+                StartTileIndexInOverallResource = pNativeTilings[i].StartTileIndexInOverallResource,
+            };
+        }
+
+        tilingInfo = new ResourceTilingInfo
+        {
+            TotalTileCount = totalTiles,
+            StandardMipCount = packedMipInfo.NumStandardMips,
+            PackedMipCount = packedMipInfo.NumPackedMips,
+            PackedTileCount = packedMipInfo.NumTilesForPackedMips,
+            StartTileIndexForPackedMips = packedMipInfo.StartTileIndexInOverallResource,
+            TileWidthInTexels = tileShape.WidthInTexels,
+            TileHeightInTexels = tileShape.HeightInTexels,
+            TileDepthInTexels = tileShape.DepthInTexels,
+            SubresourceTilings = subresourceTilings,
+        };
+
+        var resourceDescriptor = D3D12Utility.CreateResourceDescriptor(_device, _descriptorAllocator, ResourceDesc.Texture(desc), pResource, viewCreationFlags: additionalDesc.ViewCreationFlags);
+        var resource = _resourceDatabase.ImportExternalResource(pResource, resourceDescriptor, ResourceDesc.Texture(desc), name);
+        return resource.AsTexture();
+    }
+
+    public Handle<GPUTexture> CreateSamplerFeedbackTexture(Handle<GPUTexture> targetTexture, uint mipRegionWidth, uint mipRegionHeight, string? name = null)
+    {
+        Logger.DebugAssert(!_disposed);
+        Logger.DebugAssert(_device.DeviceFeture.SupportedFeatures.HasFlag(FeatureSupport.SamplerFeedback), "Sampler Feedback is not supported by this device.");
+
+        var targetRecordResult = _resourceDatabase.GetResourceRecord(targetTexture.AsResource());
+        if (targetRecordResult.IsFailure || !targetRecordResult.Value.Allocated || targetRecordResult.Value.desc.Type != ResourceType.Texture)
+        {
+            return Handle<GPUTexture>.Invalid;
+        }
+
+        ref readonly var targetDesc = ref targetRecordResult.Value.desc.TextureDescriptor;
+        var pTargetResource = targetRecordResult.Value.ResourcePtr.Get();
+        var mipLevels = targetDesc.MipLevels == 0
+            ? (ushort)(1 + Math.Floor(Math.Log2(Math.Max(targetDesc.Width, targetDesc.Height))))
+            : (ushort)targetDesc.MipLevels;
+        var arraySize = targetDesc.Dimension == TextureDimension.Texture2DArray ? (ushort)targetDesc.Slice : (ushort)1;
+
+        var feedbackDesc1 = new D3D12_RESOURCE_DESC1
+        {
+            Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Alignment = 0,
+            Width = targetDesc.Width,
+            Height = targetDesc.Height,
+            DepthOrArraySize = arraySize,
+            MipLevels = mipLevels,
+            Format = TextureFormat.SamplerFeedbackMinMipOpaque.ToDXGIFormat(),
+            SampleDesc = new DXGI_SAMPLE_DESC(1, 0),
+            Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN,
+            Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            SamplerFeedbackMipRegion = new D3D12_MIP_REGION { Width = mipRegionWidth, Height = mipRegionHeight, Depth = 1 },
+        };
+
+        var allocationDesc = new D3D12MA_ALLOCATION_DESC
+        {
+            HeapType = D3D12_HEAP_TYPE_DEFAULT,
+            Flags = D3D12MA_ALLOCATION_FLAG_NONE,
+        };
+
+        D3D12MA_Allocation* pAllocation = default;
+        var iidNull = IID_NULL;
+        var hr = _d3d12MA.Get()->CreateResource3(&allocationDesc, &feedbackDesc1, D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS, null, 0, null, &pAllocation, &iidNull, null);
+        ThrowIfFailed(hr);
+
+        var pFeedbackResource = pAllocation->GetResource();
+        var uavDescriptor = _descriptorAllocator.AllocateCbvSrvUav();
+        var cpuHandle = _descriptorAllocator.GetCpuHandle(uavDescriptor);
+        _device.NativeObject.Get()->CreateSamplerFeedbackUnorderedAccessView(pTargetResource, pFeedbackResource, cpuHandle);
+
+        var viewGroup = new ResourceViewGroup
+        {
+            uav = uavDescriptor,
+            uavCount = 1,
+        };
+
+        var feedbackRhiDesc = new TextureDesc
+        {
+            Width = targetDesc.Width,
+            Height = targetDesc.Height,
+            MipLevels = mipLevels,
+            Slice = arraySize,
+            Format = TextureFormat.SamplerFeedbackMinMipOpaque,
+            Dimension = targetDesc.Dimension,
+            Usage = TextureUsage.UnorderedAccess,
+        };
+
+        var resource = _resourceDatabase.AddAllocation(pAllocation, viewGroup, ResourceDesc.Texture(feedbackRhiDesc), name);
+        return resource.AsTexture();
+    }
+
     public void Dispose()
     {
         if (_disposed)

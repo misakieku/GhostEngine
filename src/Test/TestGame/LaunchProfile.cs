@@ -164,7 +164,7 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
             {
                 baseColor = float3.one, // new float3(0.95f, 0.2f, 0.2f),
                 roughness = 0.08f,
-                metallic = 1.0f,
+                metallic = 0.0f,
                 opacity = 0.75f,
                 surfaceType = (uint)MaterialSurfaceType.Opaque,
                 chromaticTransmittance = 1u,

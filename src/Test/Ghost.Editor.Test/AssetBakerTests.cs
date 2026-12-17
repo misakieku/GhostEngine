@@ -304,4 +304,85 @@ public class AssetBakerTests
         Assert.AreEqual(0, result.Skipped, "Should NOT have skipped the 16-byte corrupt file.");
         Assert.IsGreaterThan(16L, new FileInfo(cachedFile).Length, "Cache file should contain actual baked payload.");
     }
+
+    private sealed class PerAssetCompressionTestBaker : IAssetBaker
+    {
+        public bool CompressOutput => true;
+
+        public Task BakeAssetAsync(string src, Stream dst, IBakeSettings settings, AssetBakerContext ctx, CancellationToken cancellationToken)
+        {
+            var mode = File.ReadAllText(src).Trim();
+            var skipPackCompression = mode.Contains("skip-primary", StringComparison.OrdinalIgnoreCase);
+            if (skipPackCompression)
+            {
+                ctx.CompressOutput = false;
+            }
+
+            var payload = new byte[256];
+            Array.Fill(payload, (byte)'A');
+            dst.Write(payload);
+
+            using (var subInherited = ctx.AddSubAsset("inherited", AssetType.Texture))
+            {
+                subInherited.Write(payload);
+            }
+
+            using (var subForcedUncompressed = ctx.AddSubAsset("uncompressed", AssetType.Texture, compressOutput: false))
+            {
+                subForcedUncompressed.Write(payload);
+            }
+
+            using (var subForcedCompressed = ctx.AddSubAsset("compressed", AssetType.Texture, compressOutput: true))
+            {
+                subForcedCompressed.Write(payload);
+            }
+
+            return Task.CompletedTask;
+        }
+    }
+
+    [TestMethod]
+    public async Task TestPerAssetAndSubAssetCompressionOverride()
+    {
+        var registry = new BakerRegistry(autoDiscover: false);
+        registry.Register<PerAssetCompressionTestBaker>(AssetType.Texture, typeof(TextureBakeSettings), TextureBakeSettings.VERSION, ".vttest");
+
+        var projectService = new ProjectService(registry);
+        var projectDir = Path.Combine(_tempDir, "PerAssetCompressionProject");
+        projectService.CreateProject(projectDir, "PerAssetCompressionProject");
+        projectService.CurrentProject!.BakeSettings.Compression = CompressionMethod.Zstd;
+
+        var assetDir = projectService.AssetDirectories[0];
+        foreach (var dir in Directory.GetDirectories(assetDir))
+        {
+            Directory.Delete(dir, true);
+        }
+
+        var texturesDir = Path.Combine(assetDir, "Textures");
+        Directory.CreateDirectory(texturesDir);
+
+        var compressedSrc = Path.Combine(texturesDir, "regular.vttest");
+        var uncompressedSrc = Path.Combine(texturesDir, "virtual.vttest");
+        await File.WriteAllTextAsync(compressedSrc, "compress-primary");
+        await File.WriteAllTextAsync(uncompressedSrc, "skip-primary");
+
+        var bakeService = new BakeService(projectService.GetContext(), registry);
+        var bakeResult = await bakeService.BakeProjectAsync();
+        Assert.AreEqual(2, bakeResult.Succeeded);
+
+        var packService = new PackService(projectService.GetContext(), registry);
+        await packService.PackProjectAsync();
+
+        var manifest = await Manifest.LoadFromDiskAsync(Path.Combine(projectService.BuildDirectory, "manifest.json"));
+
+        Assert.AreEqual(CompressionMethod.Zstd, manifest.Assets["Textures/regular"].Compression);
+        Assert.AreEqual(CompressionMethod.Zstd, manifest.Assets["Textures/regular#inherited"].Compression);
+        Assert.AreEqual(CompressionMethod.None, manifest.Assets["Textures/regular#uncompressed"].Compression);
+        Assert.AreEqual(CompressionMethod.Zstd, manifest.Assets["Textures/regular#compressed"].Compression);
+
+        Assert.AreEqual(CompressionMethod.None, manifest.Assets["Textures/virtual"].Compression);
+        Assert.AreEqual(CompressionMethod.None, manifest.Assets["Textures/virtual#inherited"].Compression);
+        Assert.AreEqual(CompressionMethod.None, manifest.Assets["Textures/virtual#uncompressed"].Compression);
+        Assert.AreEqual(CompressionMethod.Zstd, manifest.Assets["Textures/virtual#compressed"].Compression);
+    }
 }

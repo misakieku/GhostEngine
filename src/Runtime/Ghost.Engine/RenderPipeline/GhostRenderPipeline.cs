@@ -43,6 +43,8 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         public int primaryDirectionalLightIndex;
         public uint pagePoolBuffer;
         public uint pageTableBuffer;
+        public uint vtTableBuffer;
+        public uint vtTableCount;
         public uint activeInstanceIndicesBuffer;
     }
 
@@ -595,7 +597,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             renderGraph.SetFrameBuffer(frameData.frameBuffer);
             renderGraph.SetViewBuffer(viewBuffer);
 
-            var executeResult = renderGraph.Execute(executionContext, compileResult.Value, RGFlags.GenerateDump);
+            var executeResult = renderGraph.Execute(executionContext, compileResult.Value, RGFlags.Default);
             if (executeResult.IsFailure)
             {
                 return Result.Failure($"Render graph execution failed: {executeResult.Error}");

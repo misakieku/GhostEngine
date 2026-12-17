@@ -103,10 +103,32 @@ T SampleTextureArrayLevel(TEXTURE2D_ARRAY texId, SAMPLER sampId, float3 uvw, flo
 }
 
 template<typename T>
-T SampleTexture2DGrad(TEXTURE2D texId, SAMPLER sampId, float2 uv, float2 ddx, float2 ddy)
+T SampleTexture2DGrad(TEXTURE2D texId, SAMPLER sampId, float2 uv, float2 ddx, float2 ddy, bool writeFeedback = true)
 {
-    Texture2D<T> tex = GET_TEXTURE2D(texId);
-    SamplerState samp = GET_SAMPLER(sampId);
+    Texture2D<T> tex = GET_TEXTURE2D(NonUniformResourceIndex(texId));
+    SamplerState samp = GET_SAMPLER(NonUniformResourceIndex(sampId));
+#ifdef GHOST_PROPERTIES_HLSL
+    if (texId < g_FrameData.vtTableCount && IS_VALID_BUFFER(g_FrameData.vtTableBuffer))
+    {
+        ByteAddressBuffer vtTable = GET_BUFFER(g_FrameData.vtTableBuffer);
+        uint4 vtData = vtTable.Load<uint4>(texId * 16u);
+        if (vtData.x != 0u)
+        {
+            Texture2D<uint> minMipTex = GET_TEXTURE2D(NonUniformResourceIndex(vtData.x));
+            uint2 regionCount = uint2(vtData.z & 0xFFFFu, vtData.z >> 16u);
+            uint2 regionCoord = min((uint2)(frac(uv) * (float2)regionCount), regionCount - 1u);
+            float minMip = (float)minMipTex.Load(int3(regionCoord, 0));
+
+            if (writeFeedback && IS_VALID_TEXTURE(vtData.y))
+            {
+                FeedbackTexture2D<SAMPLER_FEEDBACK_MIN_MIP> feedbackTex = ResourceDescriptorHeap[NonUniformResourceIndex(vtData.y)];
+                feedbackTex.WriteSamplerFeedbackGrad(tex, samp, uv, ddx, ddy);
+            }
+
+            return tex.SampleGrad(samp, uv, ddx, ddy, int2(0, 0), minMip);
+        }
+    }
+#endif
     return tex.SampleGrad(samp, uv, ddx, ddy);
 }
 

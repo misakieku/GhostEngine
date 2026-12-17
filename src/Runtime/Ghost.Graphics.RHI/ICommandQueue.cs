@@ -1,3 +1,5 @@
+using Ghost.Core;
+
 namespace Ghost.Graphics.RHI;
 
 /// <summary>
@@ -59,4 +61,9 @@ public interface ICommandQueue : IRHIObject
     /// <param name="fence">Fence to wait on</param>
     /// <param name="value">Value to wait for</param>
     void Wait(IFence fence, ulong value);
+
+    /// <summary>
+    /// Updates virtual-to-physical 64 KB tile mappings for a reserved texture resource on this command queue.
+    /// </summary>
+    void UpdateTileMappings(Handle<GPUTexture> reservedTexture, ReadOnlySpan<TileMappingUpdate> updates);
 }

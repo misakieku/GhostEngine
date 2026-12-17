@@ -12,6 +12,7 @@ struct MaterialContext
     float2 ddx_uv;
     float2 ddy_uv;
     bool isFrontFace;
+    bool writeFeedback;
 };
 
 #endif // GHOST_MATERIALCONTEXT_HLSL

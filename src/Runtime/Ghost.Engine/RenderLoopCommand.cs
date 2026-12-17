@@ -59,3 +59,41 @@ internal class MeshletStreamingPostCommand : IRenderLoopCommand
     {
     }
 }
+
+internal class VirtualTexturePreCommand : IRenderLoopCommand
+{
+    private readonly VirtualTextureStreamingManager _vtManager;
+
+    public VirtualTexturePreCommand(VirtualTextureStreamingManager vtManager)
+    {
+        _vtManager = vtManager;
+    }
+
+    public void Execute(scoped in RenderContext context, ICommandBuffer commandBuffer)
+    {
+        _vtManager.Update(in context, commandBuffer);
+    }
+
+    public void Dispose()
+    {
+    }
+}
+
+internal class VirtualTexturePostCommand : IRenderLoopCommand
+{
+    private readonly VirtualTextureStreamingManager _vtManager;
+
+    public VirtualTexturePostCommand(VirtualTextureStreamingManager vtManager)
+    {
+        _vtManager = vtManager;
+    }
+
+    public void Execute(scoped in RenderContext context, ICommandBuffer commandBuffer)
+    {
+        _vtManager.RecordReadbackResolves(commandBuffer, context.FrameIndex);
+    }
+
+    public void Dispose()
+    {
+    }
+}

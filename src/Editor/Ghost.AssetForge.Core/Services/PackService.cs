@@ -530,15 +530,30 @@ public class PackService
 
                 Stream assetPayloadStream;
                 long uncompressedSize;
+                var shouldCompress = baker == null || baker.CompressOutput;
                 if (isShader && TryCreateStrippedShaderStream(cacheFile, uniqueBytecodes, out var strippedStream))
                 {
+                    using var headerFs = new FileStream(cacheFile, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    if (CacheFileHeader.TryReadFrom(headerFs, out var cacheHeader))
+                    {
+                        shouldCompress = !cacheHeader.flags.HasFlag(CacheFileFlags.SkipPackCompression);
+                    }
+
                     assetPayloadStream = strippedStream;
                     uncompressedSize = strippedStream.Length;
                 }
                 else
                 {
                     var fs = new FileStream(cacheFile, FileMode.Open, FileAccess.Read);
-                    fs.Seek(CacheFileHeader.SIZE, SeekOrigin.Begin);
+                    if (CacheFileHeader.TryReadFrom(fs, out var cacheHeader))
+                    {
+                        shouldCompress = !cacheHeader.flags.HasFlag(CacheFileFlags.SkipPackCompression);
+                    }
+                    else
+                    {
+                        fs.Seek(CacheFileHeader.SIZE, SeekOrigin.Begin);
+                    }
+
                     assetPayloadStream = fs;
                     uncompressedSize = cacheFileInfo.Length - CacheFileHeader.SIZE;
                 }
@@ -561,11 +576,11 @@ public class PackService
                         Logger.Info($"Creating new pack file: {currentPackName}");
                         currentPackStream = new FileStream(currentPackPath, FileMode.Create, FileAccess.Write);
                         new PackFileHeader().WriteTo(currentPackStream);
+                        currentPackSize = 0;
                     }
 
                     var offset = currentPackStream.Position;
 
-                    var shouldCompress = baker == null || baker.CompressOutput;
                     var compression = shouldCompress ? project.BakeSettings.Compression : CompressionMethod.None;
 
                     // Compress and write payload
@@ -623,9 +638,7 @@ public class PackService
                         }
 
                         var subOffset = currentPackStream!.Position;
-                        var subCompression = (baker != null && !baker.CompressOutput) || (sub.Type == AssetType.Mesh)
-                            ? CompressionMethod.None
-                            : project.BakeSettings.Compression;
+                        var subCompression = sub.CompressOutput ? project.BakeSettings.Compression : CompressionMethod.None;
 
                         using var subFsIn = new FileStream(subCachePath, FileMode.Open, FileAccess.Read);
                         var subSize = await CompressAndWriteAsync(subFsIn, currentPackStream, subCompression, cancellationToken);

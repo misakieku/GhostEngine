@@ -134,6 +134,7 @@ internal static unsafe class D3D12Utility
 
             TextureFormat.R8_UNorm => DXGI_FORMAT_R8_UNORM,
             TextureFormat.R8_SNorm => DXGI_FORMAT_R8_SNORM,
+            TextureFormat.R8_UInt => DXGI_FORMAT_R8_UINT,
             TextureFormat.R16_UNorm => DXGI_FORMAT_R16_UNORM,
             TextureFormat.R16_SNorm => DXGI_FORMAT_R16_SNORM,
             TextureFormat.R16_Float => DXGI_FORMAT_R16_FLOAT,
@@ -184,6 +185,7 @@ internal static unsafe class D3D12Utility
             TextureFormat.BC6H_SF16 => DXGI_FORMAT_BC6H_SF16,
             TextureFormat.BC7_UNorm => DXGI_FORMAT_BC7_UNORM,
             TextureFormat.BC7_UNorm_SRGB => DXGI_FORMAT_BC7_UNORM_SRGB,
+            TextureFormat.SamplerFeedbackMinMipOpaque => DXGI_FORMAT_SAMPLER_FEEDBACK_MIN_MIP_OPAQUE,
             _ => throw new NotSupportedException($"Texture format {format} is not supported."),
         };
     }
@@ -1206,6 +1208,10 @@ internal static unsafe class D3D12Utility
         if (desc.Type == ResourceType.Texture)
         {
             ref readonly var textureDesc = ref desc.TextureDescriptor;
+            if (textureDesc.Format == TextureFormat.SamplerFeedbackMinMipOpaque)
+            {
+                return resourceDescriptor;
+            }
 
             var mipLevels = resourceDesc.MipLevels;
             var arraySize = textureDesc.Dimension switch

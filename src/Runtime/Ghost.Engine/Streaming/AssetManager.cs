@@ -109,6 +109,7 @@ public partial class AssetManager : IDisposable
     private readonly ResourceManager _resourceManager;
     private readonly ResourceStreamingProcessor _streamingProcessor;
     private readonly MeshletStreamingManager _meshletStreamingManager;
+    private readonly VirtualTextureStreamingManager _virtualTextureStreamingManager;
     private readonly JobScheduler _jobScheduler;
     private readonly ShaderVariantRegistry _shaderVariants;
     private readonly ShaderBytecodePool? _bytecodePool;
@@ -131,6 +132,12 @@ public partial class AssetManager : IDisposable
     /// </summary>
     public MeshletStreamingManager MeshletStreamingManager => _meshletStreamingManager;
 
+    /// <summary>
+    /// Coordinates virtual texture tile streaming and sampler feedback resolution.
+    /// Owned and managed by AssetManager.
+    /// </summary>
+    public VirtualTextureStreamingManager VirtualTextureStreamingManager => _virtualTextureStreamingManager;
+
     internal AssetManager(RenderEngine renderEngine, IContentProvider contentProvider, ResourceStreamingProcessor streamingProcessor, JobScheduler jobScheduler, uint frameBufferCount, IRenderPipelineSettings? pipelineSettings = null)
         : this(renderEngine.GraphicsEngine.ResourceDatabase, renderEngine.ResourceManager, contentProvider, streamingProcessor, jobScheduler, renderEngine.GraphicsEngine, renderEngine.ShaderLibrary, frameBufferCount, pipelineSettings)
     {
@@ -151,6 +158,11 @@ public partial class AssetManager : IDisposable
         var maxRequestsPerFrame = pipelineSettings?.MaxStreamingRequestsPerFrame ?? MeshletStreamingManager.DEFAULT_MAX_REQUESTS_PER_FRAME;
         var maxPagesPerFrame = pipelineSettings?.MaxStreamingPagesPerFrame ?? MeshletStreamingManager.DEFAULT_MAX_PAGES_PER_FRAME;
         _meshletStreamingManager = new MeshletStreamingManager(graphicsEngine.ResourceAllocator, resourceDatabase, frameBufferCount, pagePoolSlots, maxRequestsPerFrame: maxRequestsPerFrame, maxPagesPerFrame: maxPagesPerFrame, jobScheduler: jobScheduler);
+
+        var vtPoolSlots = pipelineSettings?.GetVirtualTextureTilePoolSlotCount() ?? VirtualTextureStreamingManager.DEFAULT_TILE_POOL_SLOTS;
+        var vtMaxTilesPerFrame = pipelineSettings?.MaxVirtualTextureTilesPerFrame ?? VirtualTextureStreamingManager.DEFAULT_MAX_TILES_PER_FRAME;
+        var vtMaxResolvesPerFrame = pipelineSettings?.MaxVirtualTextureResolvesPerFrame ?? VirtualTextureStreamingManager.DEFAULT_MAX_RESOLVES_PER_FRAME;
+        _virtualTextureStreamingManager = new VirtualTextureStreamingManager(graphicsEngine.Device, graphicsEngine.ResourceAllocator, resourceDatabase, frameBufferCount, vtPoolSlots, maxTilesPerFrame: vtMaxTilesPerFrame, maxResolvesPerFrame: vtMaxResolvesPerFrame, jobScheduler: jobScheduler);
 
         if (contentProvider.HasAsset(ShaderBytecodePool.POOL_ASSET_ID))
         {
@@ -641,6 +653,7 @@ public partial class AssetManager : IDisposable
         _bytecodePool?.Dispose();
         _contentProvider.Dispose();
         _meshletStreamingManager.Dispose();
+        _virtualTextureStreamingManager.Dispose();
 
         GC.SuppressFinalize(this);
     }

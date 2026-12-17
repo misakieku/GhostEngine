@@ -153,4 +153,14 @@ public interface IResourceAllocator : IDisposable
     /// <param name="desc">A read-only reference to a <see cref="SamplerDesc"/> structure that defines the properties of the sampler to be created.</param>
     /// <returns>An <see cref="Identifier{Sampler}"/> that uniquely identifies the created sampler object.</returns>
     Identifier<Sampler> CreateSampler(scoped in SamplerDesc desc);
+
+    /// <summary>
+    /// Creates a D3D12 reserved (tiled) texture resource backed by 64 KB tiles without physical memory committed at creation.
+    /// </summary>
+    Handle<GPUTexture> CreateReservedTexture(scoped in TextureDesc desc, out ResourceTilingInfo tilingInfo, string? name = null, AdditionalTextureDesc additionalDesc = default);
+
+    /// <summary>
+    /// Creates a sampler feedback MinMip map texture paired with <paramref name="targetTexture"/> and binds its sampler feedback UAV.
+    /// </summary>
+    Handle<GPUTexture> CreateSamplerFeedbackTexture(Handle<GPUTexture> targetTexture, uint mipRegionWidth, uint mipRegionHeight, string? name = null);
 }

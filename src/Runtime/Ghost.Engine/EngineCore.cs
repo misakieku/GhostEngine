@@ -119,8 +119,8 @@ public sealed partial class EngineCore : IDisposable
         _inputManager = new RawInputManager();
         _stopwatch = new Stopwatch();
 
-        _renderEngine.AddPreRenderLoopCommand(new MeshletStreamingPreCommand(_assetManager.MeshletStreamingManager), new StreamingCommand(_streamingProcessor));
-        _renderEngine.AddPostRenderLoopCommand(new MeshletStreamingPostCommand(_assetManager.MeshletStreamingManager));
+        _renderEngine.AddPreRenderLoopCommand(new StreamingCommand(_streamingProcessor), new MeshletStreamingPreCommand(_assetManager.MeshletStreamingManager), new VirtualTexturePreCommand(_assetManager.VirtualTextureStreamingManager));
+        _renderEngine.AddPostRenderLoopCommand(new MeshletStreamingPostCommand(_assetManager.MeshletStreamingManager), new VirtualTexturePostCommand(_assetManager.VirtualTextureStreamingManager));
 
         if (renderDesc.PreRenderLoopCommands is { Length: > 0 } preCommands)
         {
