@@ -8,7 +8,7 @@ public interface IRenderPipelineSettings
 {
     uint GetPagePoolSlotCount() => 2048;
     uint MaxStreamingRequestsPerFrame => 16_384;
-    int MaxStreamingPagesPerFrame => 32;
+    int MaxStreamingPagesPerFrame => 64;
 
     uint GetVirtualTextureTilePoolSlotCount() => 4096;
     int MaxVirtualTextureTilesPerFrame => 32;

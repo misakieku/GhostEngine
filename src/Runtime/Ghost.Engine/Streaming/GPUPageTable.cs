@@ -21,7 +21,9 @@ public sealed unsafe class GPUPageTable : IDisposable
     private readonly uint _capacity;
     private uint _allocatedPages;
     private UnsafeArray<uint> _cpuTable;
-    private UnsafeList<uint> _dirtyPages;
+    private uint _dirtyMin = uint.MaxValue;
+    private uint _dirtyMax;
+    private bool _hasDirtyRange;
     private bool _isInShaderResource;
 
     public Handle<GPUBuffer> Buffer => _tableBuffer;
@@ -40,8 +42,6 @@ public sealed unsafe class GPUPageTable : IDisposable
         {
             _cpuTable[i] = PAGE_NOT_RESIDENT;
         }
-
-        _dirtyPages = new UnsafeList<uint>(1024, AllocationHandle.Persistent);
 
         var desc = new BufferDesc
         {
@@ -71,12 +71,25 @@ public sealed unsafe class GPUPageTable : IDisposable
     /// </summary>
     public void SetPageResidency(uint globalPageId, uint physicalSlot)
     {
-        if (globalPageId < _capacity)
+        if (globalPageId < _capacity && _cpuTable[(int)globalPageId] != physicalSlot)
         {
-            if (_cpuTable[(int)globalPageId] != physicalSlot)
+            _cpuTable[(int)globalPageId] = physicalSlot;
+            if (!_hasDirtyRange)
             {
-                _cpuTable[(int)globalPageId] = physicalSlot;
-                _dirtyPages.Add(globalPageId);
+                _dirtyMin = globalPageId;
+                _dirtyMax = globalPageId;
+                _hasDirtyRange = true;
+            }
+            else
+            {
+                if (globalPageId < _dirtyMin)
+                {
+                    _dirtyMin = globalPageId;
+                }
+                if (globalPageId > _dirtyMax)
+                {
+                    _dirtyMax = globalPageId;
+                }
             }
         }
     }
@@ -96,11 +109,26 @@ public sealed unsafe class GPUPageTable : IDisposable
     /// </summary>
     public void FlushUpdates(ResourceManager resourceManager, IResourceDatabase resourceDatabase, ICommandBuffer cmd)
     {
-        if (_dirtyPages.Count == 0) return;
+        if (!_hasDirtyRange)
+        {
+            return;
+        }
+
+        var firstIndex = _isInShaderResource ? _dirtyMin : 0u;
+        var lastIndex = _isInShaderResource ? _dirtyMax : _capacity - 1u;
+        if (lastIndex < firstIndex)
+        {
+            _hasDirtyRange = false;
+            return;
+        }
+
+        var count = lastIndex - firstIndex + 1u;
+        var byteCount = (ulong)count * sizeof(uint);
+        var dstByteOffset = (ulong)firstIndex * sizeof(uint);
 
         var desc = new BufferDesc
         {
-            Size = (ulong)_capacity * sizeof(uint),
+            Size = byteCount,
             Stride = sizeof(uint),
             Usage = BufferUsage.Raw | BufferUsage.ShaderResource,
             HeapType = HeapType.Upload,
@@ -108,10 +136,8 @@ public sealed unsafe class GPUPageTable : IDisposable
 
         var staging = resourceManager.CreateTransientUploadBuffer(desc, out var srcOffset);
         var pDst = (uint*)((byte*)resourceDatabase.MapResource(staging.AsResource(), 0, null) + srcOffset);
-        fixed (uint* pSrc = _cpuTable.AsSpan())
-        {
-            System.Buffer.MemoryCopy(pSrc, pDst, _capacity * sizeof(uint), _capacity * sizeof(uint));
-        }
+        var pSrc = (uint*)_cpuTable.GetUnsafePtr() + firstIndex;
+        System.Buffer.MemoryCopy(pSrc, pDst, byteCount, byteCount);
         resourceDatabase.UnmapResource(staging.AsResource(), 0, null);
 
         if (_isInShaderResource)
@@ -119,16 +145,15 @@ public sealed unsafe class GPUPageTable : IDisposable
             cmd.Barrier(BarrierDesc.Buffer(_tableBuffer, BarrierSync.AllShading, BarrierSync.Copy, BarrierAccess.ShaderResource, BarrierAccess.CopyDest));
         }
 
-        cmd.CopyBuffer(_tableBuffer, staging, 0, srcOffset, (ulong)_capacity * sizeof(uint));
+        cmd.CopyBuffer(_tableBuffer, staging, dstByteOffset, srcOffset, byteCount);
         cmd.Barrier(BarrierDesc.Buffer(_tableBuffer, BarrierSync.Copy, BarrierSync.AllShading, BarrierAccess.CopyDest, BarrierAccess.ShaderResource));
         _isInShaderResource = true;
-        _dirtyPages.Clear();
+        _hasDirtyRange = false;
     }
 
     public void Dispose()
     {
         _cpuTable.Dispose();
-        _dirtyPages.Dispose();
 
         if (_tableBuffer.IsValid)
         {

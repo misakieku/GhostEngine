@@ -309,14 +309,13 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         return tlasBuffer;
     }
 
-    private Identifier<RGTexture> AddCullingAndVbufferPasses(RenderGraph rg, uint2 renderSize, uint instanceCount, HzbContext hzbContext, uint sceneBuffer,
-        Identifier<RGBuffer> streamingRequests, Identifier<RGBuffer> streamingRequestsBitmask)
+    private Identifier<RGTexture> AddCullingAndVbufferPasses(RenderGraph rg, uint2 renderSize, uint instanceCount, HzbContext hzbContext, uint sceneBuffer, Identifier<RGBuffer> streamingRequests, Identifier<RGBuffer> streamingRequestsBitmask, Identifier<RGBuffer> residencyTouchBitmask)
     {
         var currentVisBuffer = Identifier<RGTexture>.Invalid;
 
         // Pass 1: Early-Z Hierarchical Meshlet Culling
 
-        AddMeshletCullPass1(rg, hzbContext, renderSize, instanceCount, streamingRequests, streamingRequestsBitmask,
+        AddMeshletCullPass1(rg, hzbContext, renderSize, instanceCount, streamingRequests, streamingRequestsBitmask, residencyTouchBitmask,
             out var unbinnedMeshlets0, out var occludedMeshlets, out var counterBuffer);
 
         AddPrepareIndirectArgsPass(rg, counterBuffer, 0, out var indirectArg0, out var binOffsets0, out var binScatterCounters0);
@@ -451,6 +450,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             var historyHzb = renderGraph.ImportTexture(hzbHistory.Texture, ResourceBarrierData.Common, ResourceBarrierData.Common);
             var streamingRequests = renderGraph.ImportBuffer(_assetManager.MeshletStreamingManager.StreamingRequestsGpuBuffer, ResourceBarrierData.UnorderedAccess, ResourceBarrierData.UnorderedAccess);
             var streamingRequestsBitmask = renderGraph.ImportBuffer(_assetManager.MeshletStreamingManager.StreamingRequestsBitmaskGpuBuffer, ResourceBarrierData.UnorderedAccess, ResourceBarrierData.UnorderedAccess);
+            var residencyTouchBitmask = renderGraph.ImportBuffer(_assetManager.MeshletStreamingManager.ResidencyTouchBitmaskGpuBuffer, ResourceBarrierData.UnorderedAccess, ResourceBarrierData.UnorderedAccess);
 
             var hzbContext = new HzbContext
             {
@@ -468,8 +468,8 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             }
 
             // Geometry & Visibility passes
-            var depthTexture = AddCullingAndVbufferPasses(renderGraph, viewPort.Size, ghostPayload.InstanceCount, hzbContext, _gpuScene.SceneBufferSrvIndex, streamingRequests, streamingRequestsBitmask);
-            AddTransparentCullingPasses(renderGraph, hzbContext, viewPort.Size, ghostPayload.InstanceCount, streamingRequests, streamingRequestsBitmask);
+            var depthTexture = AddCullingAndVbufferPasses(renderGraph, viewPort.Size, ghostPayload.InstanceCount, hzbContext, _gpuScene.SceneBufferSrvIndex, streamingRequests, streamingRequestsBitmask, residencyTouchBitmask);
+            AddTransparentCullingPasses(renderGraph, hzbContext, viewPort.Size, ghostPayload.InstanceCount, streamingRequests, streamingRequestsBitmask, residencyTouchBitmask);
 #if GHOST_EDITOR
             AddPickingPassesIfRequested(renderGraph, viewContext, ghostPayload, request.viewId, frameIndex, _renderEngine.MaxFrameLatency, depthTexture, viewPort.Size);
 #endif

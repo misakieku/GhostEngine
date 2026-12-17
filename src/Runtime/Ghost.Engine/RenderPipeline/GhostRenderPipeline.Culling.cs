@@ -38,11 +38,13 @@ internal unsafe partial class GhostRenderPipeline
         public Identifier<RGBuffer> counterBuffer;
         public Identifier<RGBuffer> streamingRequestsBuffer;
         public Identifier<RGBuffer> streamingRequestsBitmaskBuffer;
+        public Identifier<RGBuffer> residencyTouchBitmaskBuffer;
         public HzbContext hzbContext;
         public uint2 renderSize;
         public uint instanceCount;
         public uint maxVisibleMeshlets;
         public uint maxStreamingRequests;
+        public uint pagePoolSlotCount;
         public float lodErrorThreshold;
         public float cullingThreshold;
         public uint threadGroupCount;
@@ -167,15 +169,16 @@ internal unsafe partial class GhostRenderPipeline
     }
 
     private void AddMeshletCullPass1(RenderGraph rg, HzbContext hzbContext, uint2 screenSize, uint instanceCount, Identifier<RGBuffer> streamingRequests,
-        Identifier<RGBuffer> streamingRequestsBitmask, out Identifier<RGBuffer> visibleMeshlets, out Identifier<RGBuffer> occludedMeshlets, out Identifier<RGBuffer> counterBuffer)
+        Identifier<RGBuffer> streamingRequestsBitmask, Identifier<RGBuffer> residencyTouchBitmask, out Identifier<RGBuffer> visibleMeshlets, out Identifier<RGBuffer> occludedMeshlets,
+        out Identifier<RGBuffer> counterBuffer)
     {
-        AddMeshletCullPassInternal(rg, hzbContext, screenSize, instanceCount, streamingRequests, streamingRequestsBitmask, PassSemantic.Visibility, "MeshletCull_Pass1",
+        AddMeshletCullPassInternal(rg, hzbContext, screenSize, instanceCount, streamingRequests, streamingRequestsBitmask, residencyTouchBitmask, PassSemantic.Visibility, "MeshletCull_Pass1",
             out visibleMeshlets, out occludedMeshlets, out counterBuffer);
     }
 
     private void AddMeshletCullPassInternal(RenderGraph rg, HzbContext hzbContext, uint2 screenSize, uint instanceCount, Identifier<RGBuffer> streamingRequests,
-        Identifier<RGBuffer> streamingRequestsBitmask, PassSemantic cullSemantic, string passName, out Identifier<RGBuffer> visibleMeshlets, out Identifier<RGBuffer> occludedMeshlets,
-        out Identifier<RGBuffer> counterBuffer)
+        Identifier<RGBuffer> streamingRequestsBitmask, Identifier<RGBuffer> residencyTouchBitmask, PassSemantic cullSemantic, string passName, out Identifier<RGBuffer> visibleMeshlets,
+        out Identifier<RGBuffer> occludedMeshlets, out Identifier<RGBuffer> counterBuffer)
     {
         Logger.DebugAssert(_meshPipelineResource.cullWorkGraphProgram != null, "Cull work graph program should be initialized.");
 
@@ -227,6 +230,7 @@ internal unsafe partial class GhostRenderPipeline
         builder.UseBuffer(counterBuffer, AccessFlags.Write);
         builder.UseBuffer(streamingRequests, AccessFlags.ReadWrite);
         builder.UseBuffer(streamingRequestsBitmask, AccessFlags.ReadWrite);
+        builder.UseBuffer(residencyTouchBitmask, AccessFlags.ReadWrite);
         builder.UseTexture(hzbContext.texture, AccessFlags.Read);
 
         var cullPassSemantic = (uint)cullSemantic;
@@ -249,11 +253,13 @@ internal unsafe partial class GhostRenderPipeline
             counterBuffer = counterBuffer,
             streamingRequestsBuffer = streamingRequests,
             streamingRequestsBitmaskBuffer = streamingRequestsBitmask,
+            residencyTouchBitmaskBuffer = residencyTouchBitmask,
             hzbContext = hzbContext,
             renderSize = screenSize,
             instanceCount = instanceCount,
             maxVisibleMeshlets = _settings.MaxVisibleMeshletsOnScreen,
             maxStreamingRequests = _assetManager.MeshletStreamingManager.MaxStreamingRequestsPerFrame,
+            pagePoolSlotCount = _assetManager.MeshletStreamingManager.PagePoolSlotCount,
             lodErrorThreshold = _settings.MeshletLodErrorThreshold,
             cullingThreshold = _settings.InstanceCullingThreshold,
             threadGroupCount = Math.Max(1u, (instanceCount + 63) / 64),
@@ -272,6 +278,7 @@ internal unsafe partial class GhostRenderPipeline
             var counterUav = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.UnorderedAccess);
             var streamingRequestsUav = computeCtx.GetActualBindlessIndex(passData.streamingRequestsBuffer, BindlessAccess.UnorderedAccess);
             var streamingRequestsBitmaskUav = computeCtx.GetActualBindlessIndex(passData.streamingRequestsBitmaskBuffer, BindlessAccess.UnorderedAccess);
+            var residencyTouchBitmaskUav = computeCtx.GetActualBindlessIndex(passData.residencyTouchBitmaskBuffer, BindlessAccess.UnorderedAccess);
             var hzbTextureIndex = computeCtx.GetActualBindlessIndex(passData.hzbContext.texture, BindlessAccess.ShaderResource);
 
             var props = new InternalMeshletCullGraphShaderProperties
@@ -295,6 +302,8 @@ internal unsafe partial class GhostRenderPipeline
                 streamingRequestsUav = streamingRequestsUav,
                 maxStreamingRequests = passData.maxStreamingRequests,
                 streamingRequestsBitmaskUav = streamingRequestsBitmaskUav,
+                residencyTouchBitmaskUav = residencyTouchBitmaskUav,
+                pagePoolSlotCount = passData.pagePoolSlotCount,
                 supportedVariantMask0 = passData.supportedVariantMask0,
                 supportedVariantMask1 = passData.supportedVariantMask1,
             };
@@ -704,7 +713,7 @@ internal unsafe partial class GhostRenderPipeline
     }
 
     private TransparentVisibilityData AddTransparentCullingPasses(RenderGraph rg, HzbContext hzbContext, uint2 renderSize, uint instanceCount,
-        Identifier<RGBuffer> streamingRequests, Identifier<RGBuffer> streamingRequestsBitmask)
+        Identifier<RGBuffer> streamingRequests, Identifier<RGBuffer> streamingRequestsBitmask, Identifier<RGBuffer> residencyTouchBitmask)
     {
         if (instanceCount == 0 || _assetManager.ShaderVariants.GetVariants(PassSemantic.TransparentForward).Length == 0)
         {
@@ -713,7 +722,7 @@ internal unsafe partial class GhostRenderPipeline
             return emptyData;
         }
 
-        AddMeshletCullPassInternal(rg, hzbContext, renderSize, instanceCount, streamingRequests, streamingRequestsBitmask,
+        AddMeshletCullPassInternal(rg, hzbContext, renderSize, instanceCount, streamingRequests, streamingRequestsBitmask, residencyTouchBitmask,
             PassSemantic.TransparentForward, "TransparentMeshletCull", out var unbinnedTransparent, out _, out var counterBuffer);
 
         AddPrepareIndirectArgsPass(rg, counterBuffer, 0, out var indirectArgs, out var binOffsets, out var binScatterCounters, isTransparent: true);

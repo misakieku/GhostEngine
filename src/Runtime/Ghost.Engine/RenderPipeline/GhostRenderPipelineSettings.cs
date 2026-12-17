@@ -84,13 +84,13 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     } = 16_384;
 
     /// <summary>
-    /// Maximum number of 128KB meshlet pages uploaded per frame. Default is 32 (4 MB/frame). Acceptable range is 8 to 128 (1 MB/frame to 16 MB/frame).
+    /// Maximum number of 128KB meshlet pages uploaded per frame. Default is 64 (8 MB/frame). Acceptable range is 8 to 128 (1 MB/frame to 16 MB/frame).
     /// </summary>
     public int MaxStreamingPagesPerFrame
     {
         get;
         init => field = Math.Clamp(value, 8, 128);
-    } = 32;
+    } = 64;
 
     /// <summary>
     /// Total memory size in megabytes for the GPU virtual texture physical tile pool (64 KB tiles). Default is 256 MB (4096 tiles). Acceptable range is 64 MB to 2048 MB.

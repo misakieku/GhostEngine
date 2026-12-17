@@ -2,6 +2,7 @@ using Ghost.Core;
 using Ghost.Core.Graphics;
 using Ghost.Graphics;
 using Ghost.Graphics.Core;
+using Ghost.Graphics.FrameScheduling;
 using Ghost.Graphics.RHI;
 using Ghost.Graphics.Services;
 using Misaki.HighPerformance.Jobs;
@@ -9,6 +10,7 @@ using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.LowLevel.Collections;
 using Misaki.HighPerformance.LowLevel.Utilities;
 using System.IO.Compression;
+using System.Numerics;
 using System.Runtime.InteropServices;
 
 namespace Ghost.Engine.Streaming;
@@ -27,6 +29,7 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         public uint globalPageID;
         public ulong lastUsedFrame;
         public bool isPinned;
+        public bool inFlight;
     }
 
     private struct PendingRootUpload : IDisposable
@@ -46,6 +49,7 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         public uint globalPageID;
         public uint physicalSlot;
         public Handle<Mesh> meshHandle;
+        public ulong uploadBufferOffsetBytes;
         public byte* pSrc;
         public int compressedSize;
         public int uncompressedSize;
@@ -53,15 +57,30 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         public int bytesDecoded;
     }
 
+    private struct InFlightPageUpload
+    {
+        public uint globalPageID;
+        public uint physicalSlot;
+        public Handle<Mesh> meshHandle;
+    }
+
+    private struct PendingRequest
+    {
+        public uint globalPageID;
+        public ulong lastRequestedFrame;
+        public ulong arrivalSeq;
+        public byte lodLevel;
+    }
+
     private struct PageDecodeJob : IJobParallelFor
     {
         public PageDecodeTask* tasks;
-        public byte* pStagingBase;
+        public byte* pUploadBase;
 
         public void Execute(int loopIndex, ref readonly JobExecutionContext ctx)
         {
             ref var task = ref tasks[loopIndex];
-            var dstPtr = pStagingBase + loopIndex * MeshletPageConstants.PAGE_SIZE;
+            var dstPtr = pUploadBase + task.uploadBufferOffsetBytes;
             var srcSpan = new ReadOnlySpan<byte>(task.pSrc, task.compressedSize);
             var dstSpan = new Span<byte>(dstPtr, task.uncompressedSize);
 
@@ -87,7 +106,7 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
     internal const uint DEFAULT_PAGE_POOL_SLOTS = 2048; // 256 MB physical pool (2048 * 128KB)
     internal const uint DEFAULT_PAGE_TABLE_CAPACITY = 65536; // 65536 virtual pages
     internal const uint DEFAULT_MAX_REQUESTS_PER_FRAME = 16_384; // Max page requests reported by GPU
-    internal const int DEFAULT_MAX_PAGES_PER_FRAME = 32; // 4 MB per frame upload budget
+    internal const int DEFAULT_MAX_PAGES_PER_FRAME = 64; // 8 MB per frame upload budget
 
     private readonly IResourceAllocator _resourceAllocator;
     private readonly IResourceDatabase _resourceDatabase;
@@ -96,25 +115,39 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
     private readonly GPUPageTable _pageTable;
     private readonly Handle<GPUBuffer> _streamingRequestsGpuBuffer;
     private readonly Handle<GPUBuffer> _streamingRequestsBitmaskGpuBuffer;
+    private readonly Handle<GPUBuffer> _residencyTouchBitmaskGpuBuffer;
     private UnsafeArray<Handle<GPUBuffer>> _streamingRequestsReadbackBuffers;
+    private UnsafeArray<Handle<GPUBuffer>> _residencyTouchReadbackBuffers;
     private UnsafeArray<byte> _zeroBitmaskBuffer;
+    private UnsafeArray<byte> _zeroTouchBitmaskBuffer;
     private readonly ulong _bitmaskBufferSize;
+    private readonly ulong _touchBitmaskBufferSize;
     private readonly uint _maxRequestsPerFrame;
     private readonly int _maxPagesPerFrame;
+    private readonly uint _uploadRingSlotCount;
+    private readonly uint _frameQuarantineDepth;
+
+    private readonly Handle<GPUBuffer> _uploadRingBuffer;
+    private uint _uploadRingCursor;
+    private SubmissionHandle _pendingCopySubmission;
 
     private readonly List<RegisteredMesh> _registeredMeshes = new();
     private UnsafeArray<SlotInfo> _slotInfos;
-    private UnsafeQueue<uint> _requestQueue;
-    private UnsafeHashSet<uint> _queuedRequests;
+    private UnsafeList<PendingRequest> _pendingRequests;
+    private UnsafeHashMap<uint, int> _pendingRequestIndices;
+    private UnsafeArray<PendingRequest> _topCandidates;
     private UnsafeList<PendingRootUpload> _pendingRootUploads;
 
     private ulong _currentFrame;
-    private UnsafeArray<byte> _pageStagingBuffer;
+    private ulong _requestSequence;
     private UnsafeArray<PageDecodeTask> _decodeTasks;
-    private readonly List<Handle<Mesh>> _uploadedMeshesThisFrame = new();
+    private UnsafeList<InFlightPageUpload> _inFlightBatch;
+    private UnsafeList<Handle<Mesh>> _uploadedMeshesThisFrame;
     private bool _pagePoolInShaderResource;
+    private bool _needPoolCacheInvalidate;
     private bool _streamingRequestsInUav;
     private bool _streamingRequestsBitmaskInUav;
+    private bool _residencyTouchInUav;
     private bool _disposed;
 
     public GPUPagePool PagePool => _pagePool;
@@ -123,8 +156,12 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
     public uint PageTableSrvIndex => _pageTable.BindlessIndex;
     public Handle<GPUBuffer> StreamingRequestsGpuBuffer => _streamingRequestsGpuBuffer;
     public Handle<GPUBuffer> StreamingRequestsBitmaskGpuBuffer => _streamingRequestsBitmaskGpuBuffer;
+    public Handle<GPUBuffer> ResidencyTouchBitmaskGpuBuffer => _residencyTouchBitmaskGpuBuffer;
     public uint MaxStreamingRequestsPerFrame => _maxRequestsPerFrame;
-    public int PendingRequestCount => _requestQueue.Count;
+    public uint PagePoolSlotCount => _pagePool.SlotCount;
+    internal uint TouchBitmaskWordCount => (uint)(_touchBitmaskBufferSize >> 2);
+    public int PendingRequestCount => _pendingRequests.Count;
+    internal int InFlightBatchCount => _inFlightBatch.Count;
 
     internal MeshletStreamingManager(IResourceAllocator resourceAllocator, IResourceDatabase resourceDatabase, uint frameBufferCount, uint pagePoolSlots = DEFAULT_PAGE_POOL_SLOTS, uint pageTableCapacity = DEFAULT_PAGE_TABLE_CAPACITY, uint maxRequestsPerFrame = DEFAULT_MAX_REQUESTS_PER_FRAME, int maxPagesPerFrame = DEFAULT_MAX_PAGES_PER_FRAME, JobScheduler? jobScheduler = null)
     {
@@ -133,9 +170,21 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         _jobScheduler = jobScheduler;
         _maxRequestsPerFrame = Math.Max(64u, maxRequestsPerFrame);
         _maxPagesPerFrame = Math.Max(1, maxPagesPerFrame);
+        _uploadRingSlotCount = Math.Max(2u, frameBufferCount);
+        _frameQuarantineDepth = Math.Max(1u, frameBufferCount);
 
         _pagePool = new GPUPagePool(resourceAllocator, resourceDatabase, pagePoolSlots);
         _pageTable = new GPUPageTable(resourceAllocator, resourceDatabase, pageTableCapacity);
+
+        // Persistent Upload Ring for zero-copy parallel decode straight to HeapType.Upload.
+        var uploadRingBytes = (ulong)_uploadRingSlotCount * (ulong)_maxPagesPerFrame * (ulong)MeshletPageConstants.PAGE_SIZE;
+        _uploadRingBuffer = resourceAllocator.CreateBuffer(new BufferDesc
+        {
+            Size = uploadRingBytes,
+            Stride = 4,
+            Usage = BufferUsage.Upload,
+            HeapType = HeapType.Upload,
+        }, "Meshlet_UploadRing");
 
         // GPU feedback buffer written by culling shaders (offset 0: uint requestCount, followed by uint pageIDs[])
         var requestBufferSize = (ulong)(4 + _maxRequestsPerFrame * 4);
@@ -162,12 +211,33 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
 
         _streamingRequestsBitmaskGpuBuffer = resourceAllocator.CreateBuffer(in bitmaskDesc, "StreamingRequests_Bitmask_GPU");
 
+        // GPU residency touch bitmask buffer (1 bit per physical pool slot, cleared each frame)
+        _touchBitmaskBufferSize = Math.Max(4ul, (_pagePool.SlotCount + 31u) / 32u * 4ul);
+        _zeroTouchBitmaskBuffer = new UnsafeArray<byte>((int)_touchBitmaskBufferSize, AllocationHandle.Persistent, AllocationOption.Clear);
+
+        var touchBitmaskDesc = new BufferDesc
+        {
+            Size = _touchBitmaskBufferSize,
+            Stride = 4,
+            Usage = BufferUsage.Raw | BufferUsage.ShaderResource | BufferUsage.UnorderedAccess,
+            HeapType = HeapType.Default,
+        };
+        _residencyTouchBitmaskGpuBuffer = resourceAllocator.CreateBuffer(in touchBitmaskDesc, "ResidencyTouch_Bitmask_GPU");
+
         // CPU readback ring buffers on HeapType.Readback (never transitioned by barriers)
         var readbackRingLength = Math.Max(2, frameBufferCount);
         _streamingRequestsReadbackBuffers = new UnsafeArray<Handle<GPUBuffer>>((int)readbackRingLength, AllocationHandle.Persistent);
+        _residencyTouchReadbackBuffers = new UnsafeArray<Handle<GPUBuffer>>((int)readbackRingLength, AllocationHandle.Persistent);
         var readbackDesc = new BufferDesc
         {
             Size = requestBufferSize,
+            Stride = 4,
+            Usage = BufferUsage.Raw | BufferUsage.ShaderResource,
+            HeapType = HeapType.Readback,
+        };
+        var touchReadbackDesc = new BufferDesc
+        {
+            Size = _touchBitmaskBufferSize,
             Stride = 4,
             Usage = BufferUsage.Raw | BufferUsage.ShaderResource,
             HeapType = HeapType.Readback,
@@ -176,6 +246,7 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         for (var i = 0; i < readbackRingLength; i++)
         {
             _streamingRequestsReadbackBuffers[i] = resourceAllocator.CreateBuffer(in readbackDesc, $"StreamingRequests_Readback_{i}");
+            _residencyTouchReadbackBuffers[i] = resourceAllocator.CreateBuffer(in touchReadbackDesc, $"ResidencyTouch_Readback_{i}");
         }
 
         _slotInfos = new UnsafeArray<SlotInfo>((int)_pagePool.SlotCount, AllocationHandle.Persistent);
@@ -185,19 +256,22 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
             {
                 globalPageID = GPUPageTable.PAGE_NOT_RESIDENT,
                 lastUsedFrame = 0,
-                isPinned = false
+                isPinned = false,
+                inFlight = false,
             };
         }
 
-        _requestQueue = new UnsafeQueue<uint>((int)_maxRequestsPerFrame, AllocationHandle.Persistent);
-        _queuedRequests = new UnsafeHashSet<uint>((int)_maxRequestsPerFrame, AllocationHandle.Persistent);
+        _pendingRequests = new UnsafeList<PendingRequest>((int)_maxRequestsPerFrame, AllocationHandle.Persistent);
+        _pendingRequestIndices = new UnsafeHashMap<uint, int>((int)_maxRequestsPerFrame, AllocationHandle.Persistent);
+        _topCandidates = new UnsafeArray<PendingRequest>(_maxPagesPerFrame, AllocationHandle.Persistent, AllocationOption.Clear);
         _pendingRootUploads = new UnsafeList<PendingRootUpload>(16, AllocationHandle.Persistent);
 
-        _pageStagingBuffer = new UnsafeArray<byte>(_maxPagesPerFrame * MeshletPageConstants.PAGE_SIZE, AllocationHandle.Persistent);
-        _decodeTasks = new UnsafeArray<PageDecodeTask>(_maxPagesPerFrame, AllocationHandle.Persistent);
+        _decodeTasks = new UnsafeArray<PageDecodeTask>(_maxPagesPerFrame, AllocationHandle.Persistent, AllocationOption.Clear);
+        _inFlightBatch = new UnsafeList<InFlightPageUpload>(_maxPagesPerFrame, AllocationHandle.Persistent);
+        _uploadedMeshesThisFrame = new UnsafeList<Handle<Mesh>>(16, AllocationHandle.Persistent);
     }
 
-    internal uint RegisterMesh(MeshAssetEntry mesh, uint pageCount, ReadOnlySpan<byte> rootPage0Data)
+    internal uint RegisterMesh(MeshAssetEntry mesh, uint pageCount, ReadOnlySpan<byte> rootPage0Data, ResourceManager? resourceManager = null, ICommandBuffer? copyCommandBuffer = null)
     {
         lock (_registeredMeshes)
         {
@@ -213,7 +287,8 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
             {
                 globalPageID = baseOffset,
                 lastUsedFrame = ulong.MaxValue,
-                isPinned = true // Permanently pinned!
+                isPinned = true, // Permanently pinned!
+                inFlight = false,
             };
 
             _pageTable.SetPageResidency(baseOffset, rootSlot);
@@ -225,26 +300,40 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
 
             if (!rootPage0Data.IsEmpty)
             {
-                var copy = new UnsafeArray<byte>(rootPage0Data.Length, AllocationHandle.Persistent);
-                copy.CopyFrom(rootPage0Data);
-
-                _pendingRootUploads.Add(new PendingRootUpload
+                if (copyCommandBuffer != null && copyCommandBuffer.Type == CommandBufferType.Copy && resourceManager != null)
                 {
-                    physicalSlot = rootSlot,
-                    meshHandle = mesh.MeshHandle,
-                    data = copy
-                });
+                    var dstOffset = rootSlot * (uint)MeshletPageConstants.PAGE_SIZE;
+                    UploadBufferRange(resourceManager, _resourceDatabase, copyCommandBuffer, _pagePool.Buffer, rootPage0Data, dstOffset);
+                }
+                else
+                {
+                    var copy = new UnsafeArray<byte>(rootPage0Data.Length, AllocationHandle.Persistent);
+                    copy.CopyFrom(rootPage0Data);
+
+                    _pendingRootUploads.Add(new PendingRootUpload
+                    {
+                        physicalSlot = rootSlot,
+                        meshHandle = mesh.MeshHandle,
+                        data = copy,
+                    });
+                }
             }
 
             _registeredMeshes.Add(new RegisteredMesh
             {
                 mesh = mesh,
                 baseGlobalPageOffset = baseOffset,
-                pageCount = pageCount
+                pageCount = pageCount,
             });
 
             return baseOffset;
         }
+    }
+
+    internal void NotifyRootUploadComplete(Handle<Mesh> meshHandle)
+    {
+        _needPoolCacheInvalidate = true;
+        RecordUploadedMesh(meshHandle);
     }
 
     internal void UnregisterMesh(uint baseGlobalPageOffset)
@@ -269,6 +358,17 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
                         }
                     }
 
+                    // Mark any in-flight slots belonging to this mesh so FinalizeInFlightBatch frees them once CopyQueue finishes.
+                    for (var slot = 0u; slot < (uint)_slotInfos.Length; slot++)
+                    {
+                        if (_slotInfos[slot].inFlight &&
+                            _slotInfos[slot].globalPageID >= baseGlobalPageOffset &&
+                            _slotInfos[slot].globalPageID < baseGlobalPageOffset + entry.pageCount)
+                        {
+                            _slotInfos[slot].globalPageID = GPUPageTable.PAGE_NOT_RESIDENT;
+                        }
+                    }
+
                     _registeredMeshes.RemoveAt(i);
                     break;
                 }
@@ -278,24 +378,48 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
 
     internal void EnqueueRequests(ReadOnlySpan<uint> requestedGlobalPageIDs)
     {
-        for (var i = 0; i < requestedGlobalPageIDs.Length; i++)
+        if (requestedGlobalPageIDs.IsEmpty)
         {
-            var pageID = requestedGlobalPageIDs[i];
-            var currentSlot = _pageTable.GetPhysicalSlot(pageID);
+            return;
+        }
 
-            if (currentSlot != GPUPageTable.PAGE_NOT_RESIDENT)
+        lock (_registeredMeshes)
+        {
+            for (var i = 0; i < requestedGlobalPageIDs.Length; i++)
             {
-                // Already resident — refresh LRU timestamp
-                if (currentSlot < (uint)_slotInfos.Length && !_slotInfos[currentSlot].isPinned)
+                var pageID = requestedGlobalPageIDs[i];
+                var currentSlot = _pageTable.GetPhysicalSlot(pageID);
+
+                if (currentSlot != GPUPageTable.PAGE_NOT_RESIDENT)
                 {
-                    _slotInfos[currentSlot].lastUsedFrame = _currentFrame;
+                    if (currentSlot < (uint)_slotInfos.Length && !_slotInfos[currentSlot].isPinned)
+                    {
+                        _slotInfos[currentSlot].lastUsedFrame = _currentFrame;
+                    }
+                    RemovePendingRequest(pageID);
+                    continue;
                 }
-                continue;
-            }
 
-            if (_queuedRequests.Add(pageID))
-            {
-                _requestQueue.Enqueue(pageID);
+                if (_pendingRequestIndices.TryGetValue(pageID, out var existingIndex))
+                {
+                    ref var existing = ref _pendingRequests[existingIndex];
+                    existing.lastRequestedFrame = _currentFrame;
+                    continue;
+                }
+
+                var lodLevel = TryResolvePageUnlocked(pageID, out var mesh, out var localPageIndex)
+                    ? mesh.GetPageLodLevel(localPageIndex)
+                    : (byte)0;
+
+                var index = _pendingRequests.Count;
+                _pendingRequests.Add(new PendingRequest
+                {
+                    globalPageID = pageID,
+                    lastRequestedFrame = _currentFrame,
+                    arrivalSeq = ++_requestSequence,
+                    lodLevel = lodLevel,
+                });
+                _pendingRequestIndices.Add(pageID, index);
             }
         }
     }
@@ -304,7 +428,14 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
     {
         _currentFrame++;
 
-        // Asynchronous, zero-stall readback of Frame N-Ring missing page requests
+        // Finalize previous CopyQueue page batch once its GPU copy has completed.
+        if (_pendingCopySubmission.IsValid && context.FrameScheduler.IsComplete(_pendingCopySubmission))
+        {
+            FinalizeInFlightBatch();
+            _pendingCopySubmission = default;
+        }
+
+        // Asynchronous, zero-stall readback of Frame N-Ring missing page requests and GPU residency touches.
         if (_currentFrame > (ulong)_streamingRequestsReadbackBuffers.Length && _streamingRequestsReadbackBuffers.Length > 0)
         {
             var readbackSlot = context.FrameIndex % _streamingRequestsReadbackBuffers.Length;
@@ -319,242 +450,284 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
                 }
                 context.ResourceDatabase.UnmapResource(currentReadback.AsResource(), 0, null);
             }
+
+            if (_residencyTouchReadbackBuffers.IsCreated && readbackSlot < _residencyTouchReadbackBuffers.Length)
+            {
+                var touchReadback = _residencyTouchReadbackBuffers[readbackSlot];
+                var pTouch = (uint*)context.ResourceDatabase.MapResource(touchReadback.AsResource(), 0, null);
+                if (pTouch != null)
+                {
+                    ApplyResidencyTouches(new ReadOnlySpan<uint>(pTouch, (int)TouchBitmaskWordCount));
+                    context.ResourceDatabase.UnmapResource(touchReadback.AsResource(), 0, null);
+                }
+            }
         }
 
-        // Process pending Root Page uploads
-        var hadRootUploads = _pendingRootUploads.Count > 0;
-        var willUpload = hadRootUploads || _requestQueue.Count > 0;
-        if (willUpload && _pagePoolInShaderResource)
-        {
-            commandBuffer.Barrier(BarrierDesc.Buffer(
-                _pagePool.Buffer,
-                syncBefore: BarrierSync.AllShading,
-                syncAfter: BarrierSync.Copy,
-                accessBefore: BarrierAccess.ShaderResource,
-                accessAfter: BarrierAccess.CopyDest));
-            _pagePoolInShaderResource = false;
-        }
-
+        // Process fallback Root Page uploads on GraphicsQueue only when CopyQueue has no active batch on _pagePool.
+        var hadRootUploads = _pendingRootUploads.Count > 0 && !_pendingCopySubmission.IsValid;
         if (hadRootUploads)
         {
+            if (_pagePoolInShaderResource)
+            {
+                commandBuffer.Barrier(BarrierDesc.Buffer(
+                    _pagePool.Buffer,
+                    syncBefore: BarrierSync.AllShading,
+                    syncAfter: BarrierSync.Copy,
+                    accessBefore: BarrierAccess.ShaderResource,
+                    accessAfter: BarrierAccess.CopyDest));
+                _pagePoolInShaderResource = false;
+            }
+
             for (var i = 0; i < _pendingRootUploads.Count; i++)
             {
                 ref var rootUpload = ref _pendingRootUploads[i];
                 var dstOffset = rootUpload.physicalSlot * MeshletPageConstants.PAGE_SIZE;
                 UploadBufferRange(context.ResourceManager, context.ResourceDatabase, commandBuffer, _pagePool.Buffer, rootUpload.data.AsSpan(), dstOffset);
                 RecordUploadedMesh(rootUpload.meshHandle);
-
                 rootUpload.Dispose();
             }
 
             _pendingRootUploads.Clear();
+
+            commandBuffer.Barrier(BarrierDesc.Buffer(
+                _pagePool.Buffer,
+                syncBefore: BarrierSync.Copy,
+                syncAfter: BarrierSync.AllShading,
+                accessBefore: BarrierAccess.CopyDest,
+                accessAfter: BarrierAccess.ShaderResource));
+            _pagePoolInShaderResource = true;
+            _needPoolCacheInvalidate = false;
         }
 
-        // Collect streaming page requests up to frame budget
-        var taskCount = 0;
-        while (_requestQueue.Count > 0 && taskCount < _maxPagesPerFrame)
+        // Schedule next streaming page batch on CopyQueue if idle and requests are queued.
+        if (!_pendingCopySubmission.IsValid && _pendingRequests.Count > 0)
         {
-            var pageID = _requestQueue.Dequeue();
-            _queuedRequests.Remove(pageID);
+            SchedulePageUploadBatch(context);
+        }
 
-            // Double-check residency
+        // Ensure GraphicsQueue caches see any newly completed CopyQueue writes before _pageTable points to them.
+        if (_needPoolCacheInvalidate || !_pagePoolInShaderResource)
+        {
+            commandBuffer.Barrier(BarrierDesc.Buffer(
+                _pagePool.Buffer,
+                syncBefore: BarrierSync.None,
+                syncAfter: BarrierSync.AllShading,
+                accessBefore: BarrierAccess.NoAccess,
+                accessAfter: BarrierAccess.ShaderResource));
+            _pagePoolInShaderResource = true;
+            _needPoolCacheInvalidate = false;
+        }
+
+        // Flush dirty residency entries (including immediate quarantine-safe evictions and newly completed CopyQueue pages).
+        _pageTable.FlushUpdates(context.ResourceManager, context.ResourceDatabase, commandBuffer);
+
+        // Reset GPU streaming request counter, dedup bitmask, and residency touch bitmask for the upcoming frame.
+        ClearBufferRangeForUav(context.ResourceManager, context.ResourceDatabase, commandBuffer, _streamingRequestsGpuBuffer, stackalloc uint[] { 0 }, ref _streamingRequestsInUav);
+        ClearBufferRangeForUav(context.ResourceManager, context.ResourceDatabase, commandBuffer, _streamingRequestsBitmaskGpuBuffer, _zeroBitmaskBuffer.AsSpan(), ref _streamingRequestsBitmaskInUav);
+        ClearBufferRangeForUav(context.ResourceManager, context.ResourceDatabase, commandBuffer, _residencyTouchBitmaskGpuBuffer, _zeroTouchBitmaskBuffer.AsSpan(), ref _residencyTouchInUav);
+    }
+
+    private void FinalizeInFlightBatch()
+    {
+        for (var i = 0; i < _inFlightBatch.Count; i++)
+        {
+            ref readonly var item = ref _inFlightBatch[i];
+            if (item.physicalSlot >= (uint)_slotInfos.Length)
+            {
+                continue;
+            }
+
+            ref var slot = ref _slotInfos[(int)item.physicalSlot];
+            if (!slot.inFlight)
+            {
+                continue;
+            }
+
+            slot.inFlight = false;
+            if (slot.globalPageID != item.globalPageID)
+            {
+                // Mesh was unregistered while CopyQueue was uploading this slot.
+                slot.globalPageID = GPUPageTable.PAGE_NOT_RESIDENT;
+                _pagePool.FreeSlot(item.physicalSlot);
+                continue;
+            }
+
+            slot.lastUsedFrame = _currentFrame;
+            _pageTable.SetPageResidency(item.globalPageID, item.physicalSlot);
+            RecordUploadedMesh(item.meshHandle);
+        }
+
+        _inFlightBatch.Clear();
+        _needPoolCacheInvalidate = true;
+    }
+
+    private void SchedulePageUploadBatch(scoped in RenderContext context)
+    {
+        var selectedCount = SelectTopPendingRequests();
+        if (selectedCount == 0)
+        {
+            return;
+        }
+
+        var currentUploadSlot = _uploadRingCursor % _uploadRingSlotCount;
+        var ringBaseOffsetBytes = (ulong)currentUploadSlot * (ulong)_maxPagesPerFrame * (ulong)MeshletPageConstants.PAGE_SIZE;
+
+        var taskCount = 0;
+        for (var i = 0; i < selectedCount; i++)
+        {
+            var pageID = _topCandidates[i].globalPageID;
+
             if (_pageTable.GetPhysicalSlot(pageID) != GPUPageTable.PAGE_NOT_RESIDENT)
             {
+                RemovePendingRequest(pageID);
                 continue;
             }
 
             if (!TryResolvePage(pageID, out var mesh, out var localPageIndex))
             {
+                RemovePendingRequest(pageID);
                 continue;
             }
 
             if (!mesh.TryGetPageReadDesc(localPageIndex, out var pSrc, out var compressedSize, out var uncompressedSize, out var compressionMethod))
             {
+                RemovePendingRequest(pageID);
                 continue;
             }
 
-            // Allocate or LRU-evict a physical slot
             if (!TryAllocateOrEvictSlot(pageID, out var slot))
             {
-                Logger.Warning("Failed to allocate or evict a slot in GPUPagePool!");
                 break;
             }
 
-            _decodeTasks[taskCount++] = new PageDecodeTask
+            RemovePendingRequest(pageID);
+
+            _slotInfos[slot] = new SlotInfo
+            {
+                globalPageID = pageID,
+                lastUsedFrame = _currentFrame,
+                isPinned = false,
+                inFlight = true,
+            };
+
+            _decodeTasks[taskCount] = new PageDecodeTask
             {
                 globalPageID = pageID,
                 physicalSlot = slot,
                 meshHandle = mesh.MeshHandle,
+                uploadBufferOffsetBytes = ringBaseOffsetBytes + (ulong)taskCount * (ulong)MeshletPageConstants.PAGE_SIZE,
                 pSrc = pSrc,
                 compressedSize = compressedSize,
                 uncompressedSize = uncompressedSize,
                 compressionMethod = compressionMethod,
                 bytesDecoded = 0,
             };
+            taskCount++;
         }
 
-        // Decode queued pages in parallel across worker threads and upload in a single transient buffer batch
-        var pagesUploaded = 0;
-        if (taskCount > 0)
+        if (taskCount == 0)
         {
-            var pTasks = (PageDecodeTask*)_decodeTasks.GetUnsafePtr();
-            var pStagingBase = (byte*)_pageStagingBuffer.GetUnsafePtr();
-            var decodeJob = new PageDecodeJob
-            {
-                tasks = pTasks,
-                pStagingBase = pStagingBase,
-            };
+            return;
+        }
 
-            if (taskCount > 1 && _jobScheduler != null)
-            {
-                var decodeHandle = _jobScheduler.ScheduleParallelFor(ref decodeJob, taskCount, 1, JobPriority.High);
-                _jobScheduler.Wait(decodeHandle);
-            }
-            else
-            {
-                JobExecutionContext ctx = default;
-                for (var i = 0; i < taskCount; i++)
-                {
-                    decodeJob.Execute(i, in ctx);
-                }
-            }
+        var pTasks = (PageDecodeTask*)_decodeTasks.GetUnsafePtr();
+        var pUploadRing = (byte*)_resourceDatabase.MapResource(_uploadRingBuffer.AsResource(), 0, null);
+        if (pUploadRing == null)
+        {
+            ReleaseFailedBatch(pTasks, taskCount);
+            return;
+        }
 
-            ulong totalUploadBytes = 0;
+        var decodeJob = new PageDecodeJob
+        {
+            tasks = pTasks,
+            pUploadBase = pUploadRing,
+        };
+
+        if (taskCount > 1 && _jobScheduler != null)
+        {
+            var decodeHandle = _jobScheduler.ScheduleParallelFor(ref decodeJob, taskCount, 1, JobPriority.High);
+            _jobScheduler.Wait(decodeHandle);
+        }
+        else
+        {
+            JobExecutionContext execCtx = default;
             for (var i = 0; i < taskCount; i++)
             {
-                if (pTasks[i].bytesDecoded > 0)
-                {
-                    totalUploadBytes += (ulong)pTasks[i].bytesDecoded;
-                }
+                decodeJob.Execute(i, in execCtx);
             }
+        }
 
-            if (totalUploadBytes > 0)
+        _resourceDatabase.UnmapResource(_uploadRingBuffer.AsResource(), 0, null);
+
+        var copyCmd = context.FrameScheduler.GetPooledCommandBuffer(CommandBufferType.Copy);
+        copyCmd.Begin(context.CopyCommandAllocator);
+        var recordedCopies = 0;
+
+        for (var i = 0; i < taskCount; i++)
+        {
+            ref readonly var task = ref pTasks[i];
+            if (task.bytesDecoded <= 0)
             {
-                var uploadDesc = new BufferDesc
-                {
-                    Size = totalUploadBytes,
-                    Usage = BufferUsage.Upload,
-                    HeapType = HeapType.Upload,
-                };
-
-                var uploadHandle = context.ResourceManager.CreateTransientUploadBuffer(uploadDesc, out var baseUploadOffset);
-                var mappedPtr = (byte*)context.ResourceDatabase.MapResource(uploadHandle.AsResource(), 0, null);
-
-                var currentUploadOffset = 0u;
-                for (var i = 0; i < taskCount; i++)
-                {
-                    ref readonly var task = ref pTasks[i];
-                    if (task.bytesDecoded <= 0)
-                    {
-                        _slotInfos[task.physicalSlot].globalPageID = GPUPageTable.PAGE_NOT_RESIDENT;
-                        _slotInfos[task.physicalSlot].isPinned = false;
-                        _pagePool.FreeSlot(task.physicalSlot);
-                        continue;
-                    }
-
-                    var srcPtr = pStagingBase + i * MeshletPageConstants.PAGE_SIZE;
-                    MemoryUtility.MemCpy(mappedPtr + baseUploadOffset + currentUploadOffset, srcPtr, (nuint)task.bytesDecoded);
-                    currentUploadOffset += (uint)task.bytesDecoded;
-                }
-
-                context.ResourceDatabase.UnmapResource(uploadHandle.AsResource(), 0, null);
-
-                currentUploadOffset = 0u;
-                for (var i = 0; i < taskCount; i++)
-                {
-                    ref readonly var task = ref pTasks[i];
-                    if (task.bytesDecoded <= 0)
-                    {
-                        continue;
-                    }
-
-                    var dstOffset = task.physicalSlot * (ulong)MeshletPageConstants.PAGE_SIZE;
-                    commandBuffer.CopyBuffer(_pagePool.Buffer, uploadHandle, dstOffset, baseUploadOffset + currentUploadOffset, (ulong)task.bytesDecoded);
-                    currentUploadOffset += (uint)task.bytesDecoded;
-
-                    _slotInfos[task.physicalSlot].globalPageID = task.globalPageID;
-                    _slotInfos[task.physicalSlot].lastUsedFrame = _currentFrame;
-                    _slotInfos[task.physicalSlot].isPinned = false;
-
-                    _pageTable.SetPageResidency(task.globalPageID, task.physicalSlot);
-                    RecordUploadedMesh(task.meshHandle);
-                    pagesUploaded++;
-                }
+                _slotInfos[task.physicalSlot].inFlight = false;
+                _slotInfos[task.physicalSlot].globalPageID = GPUPageTable.PAGE_NOT_RESIDENT;
+                _pagePool.FreeSlot(task.physicalSlot);
+                continue;
             }
-            else
+
+            var dstOffset = task.physicalSlot * (ulong)MeshletPageConstants.PAGE_SIZE;
+            copyCmd.CopyBuffer(_pagePool.Buffer, _uploadRingBuffer, dstOffset, task.uploadBufferOffsetBytes, (ulong)task.bytesDecoded);
+            recordedCopies++;
+
+            _inFlightBatch.Add(new InFlightPageUpload
             {
-                for (var i = 0; i < taskCount; i++)
+                globalPageID = task.globalPageID,
+                physicalSlot = task.physicalSlot,
+                meshHandle = task.meshHandle,
+            });
+        }
+
+        if (copyCmd.End().IsFailure || recordedCopies == 0)
+        {
+            _inFlightBatch.Clear();
+            return;
+        }
+
+        _pendingCopySubmission = context.FrameScheduler.Submit(copyCmd);
+        _uploadRingCursor++;
+    }
+
+    private void ReleaseFailedBatch(PageDecodeTask* pTasks, int taskCount)
+    {
+        for (var i = 0; i < taskCount; i++)
+        {
+            var slot = pTasks[i].physicalSlot;
+            _slotInfos[slot].inFlight = false;
+            _slotInfos[slot].globalPageID = GPUPageTable.PAGE_NOT_RESIDENT;
+            _pagePool.FreeSlot(slot);
+        }
+    }
+
+    internal void ApplyResidencyTouches(ReadOnlySpan<uint> touchedSlotBitmask)
+    {
+        for (var wordIdx = 0; wordIdx < touchedSlotBitmask.Length; wordIdx++)
+        {
+            var mask = touchedSlotBitmask[wordIdx];
+            while (mask != 0u)
+            {
+                var bit = BitOperations.TrailingZeroCount(mask);
+                var slot = ((uint)wordIdx << 5) + (uint)bit;
+                if (slot < (uint)_slotInfos.Length)
                 {
-                    ref readonly var task = ref pTasks[i];
-                    _slotInfos[task.physicalSlot].globalPageID = GPUPageTable.PAGE_NOT_RESIDENT;
-                    _slotInfos[task.physicalSlot].isPinned = false;
-                    _pagePool.FreeSlot(task.physicalSlot);
+                    ref var info = ref _slotInfos[(int)slot];
+                    if (info.globalPageID != GPUPageTable.PAGE_NOT_RESIDENT && !info.isPinned && !info.inFlight)
+                    {
+                        info.lastUsedFrame = _currentFrame;
+                    }
                 }
+                mask &= mask - 1u;
             }
         }
-
-        if (pagesUploaded > 0 || hadRootUploads)
-        {
-            commandBuffer.Barrier(BarrierDesc.Buffer(
-                _pagePool.Buffer,
-                syncBefore: BarrierSync.Copy,
-                syncAfter: BarrierSync.AllShading,
-                accessBefore: BarrierAccess.CopyDest,
-                accessAfter: BarrierAccess.ShaderResource));
-            _pagePoolInShaderResource = true;
-        }
-        else if (!_pagePoolInShaderResource)
-        {
-            commandBuffer.Barrier(BarrierDesc.Buffer(
-                _pagePool.Buffer,
-                syncBefore: BarrierSync.Copy,
-                syncAfter: BarrierSync.AllShading,
-                accessBefore: BarrierAccess.CopyDest,
-                accessAfter: BarrierAccess.ShaderResource));
-            _pagePoolInShaderResource = true;
-        }
-
-        // Flush dirty residency entries to GPU
-        _pageTable.FlushUpdates(context.ResourceManager, context.ResourceDatabase, commandBuffer);
-
-        // Reset GPU streaming request counter and bitmask for the upcoming frame
-        if (_streamingRequestsInUav)
-        {
-            commandBuffer.Barrier(BarrierDesc.Buffer(
-                _streamingRequestsGpuBuffer,
-                syncBefore: BarrierSync.AllShading,
-                syncAfter: BarrierSync.Copy,
-                accessBefore: BarrierAccess.UnorderedAccess,
-                accessAfter: BarrierAccess.CopyDest));
-        }
-
-        UploadBufferRange(context.ResourceManager, context.ResourceDatabase, commandBuffer, _streamingRequestsGpuBuffer, stackalloc uint[] { 0 }, 0);
-        commandBuffer.Barrier(BarrierDesc.Buffer(
-            _streamingRequestsGpuBuffer,
-            syncBefore: BarrierSync.Copy,
-            syncAfter: BarrierSync.AllShading,
-            accessBefore: BarrierAccess.CopyDest,
-            accessAfter: BarrierAccess.UnorderedAccess));
-        _streamingRequestsInUav = true;
-
-        if (_streamingRequestsBitmaskInUav)
-        {
-            commandBuffer.Barrier(BarrierDesc.Buffer(
-                _streamingRequestsBitmaskGpuBuffer,
-                syncBefore: BarrierSync.AllShading,
-                syncAfter: BarrierSync.Copy,
-                accessBefore: BarrierAccess.UnorderedAccess,
-                accessAfter: BarrierAccess.CopyDest));
-        }
-
-        UploadBufferRange(context.ResourceManager, context.ResourceDatabase, commandBuffer, _streamingRequestsBitmaskGpuBuffer, _zeroBitmaskBuffer.AsSpan(), 0);
-        commandBuffer.Barrier(BarrierDesc.Buffer(
-            _streamingRequestsBitmaskGpuBuffer,
-            syncBefore: BarrierSync.Copy,
-            syncAfter: BarrierSync.AllShading,
-            accessBefore: BarrierAccess.CopyDest,
-            accessAfter: BarrierAccess.UnorderedAccess));
-        _streamingRequestsBitmaskInUav = true;
     }
 
     internal void RecordReadbackCopy(ICommandBuffer cmd, int frameIndex)
@@ -565,30 +738,34 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         }
 
         var readbackSlot = frameIndex % _streamingRequestsReadbackBuffers.Length;
-        var targetReadback = _streamingRequestsReadbackBuffers[readbackSlot];
         var copyBytes = (ulong)(4 + _maxRequestsPerFrame * 4);
+        RecordBufferReadbackCopy(cmd, _streamingRequestsReadbackBuffers[readbackSlot], _streamingRequestsGpuBuffer, copyBytes, ref _streamingRequestsInUav);
 
-        // Transition GPU buffer: UnorderedAccess -> CopySource
-        var toCopy = BarrierDesc.Buffer(
-            _streamingRequestsGpuBuffer,
-            syncBefore: BarrierSync.AllShading,
-            syncAfter: BarrierSync.Copy,
-            accessBefore: BarrierAccess.UnorderedAccess,
-            accessAfter: BarrierAccess.CopySource);
-        cmd.Barrier(toCopy);
+        if (_residencyTouchReadbackBuffers.IsCreated && readbackSlot < _residencyTouchReadbackBuffers.Length)
+        {
+            RecordBufferReadbackCopy(cmd, _residencyTouchReadbackBuffers[readbackSlot], _residencyTouchBitmaskGpuBuffer, _touchBitmaskBufferSize, ref _residencyTouchInUav);
+        }
+    }
 
-        // DMA copy into Readback staging buffer (Readback heap has NO transition barriers)
-        cmd.CopyBuffer(targetReadback, _streamingRequestsGpuBuffer, 0, 0, copyBytes);
+    private static void ClearBufferRangeForUav<T>(ResourceManager resourceManager, IResourceDatabase resourceDatabase, ICommandBuffer cmd, Handle<GPUBuffer> buffer, ReadOnlySpan<T> zeroData, ref bool inUavFlag)
+        where T : unmanaged
+    {
+        if (inUavFlag)
+        {
+            cmd.Barrier(BarrierDesc.Buffer(buffer, syncBefore: BarrierSync.AllShading, syncAfter: BarrierSync.Copy, accessBefore: BarrierAccess.UnorderedAccess, accessAfter: BarrierAccess.CopyDest));
+        }
 
-        // Transition GPU buffer back: CopySource -> UnorderedAccess
-        var toUav = BarrierDesc.Buffer(
-            _streamingRequestsGpuBuffer,
-            syncBefore: BarrierSync.Copy,
-            syncAfter: BarrierSync.AllShading,
-            accessBefore: BarrierAccess.CopySource,
-            accessAfter: BarrierAccess.UnorderedAccess);
-        cmd.Barrier(toUav);
-        _streamingRequestsInUav = true;
+        UploadBufferRange(resourceManager, resourceDatabase, cmd, buffer, zeroData, 0);
+        cmd.Barrier(BarrierDesc.Buffer(buffer, syncBefore: BarrierSync.Copy, syncAfter: BarrierSync.AllShading, accessBefore: BarrierAccess.CopyDest, accessAfter: BarrierAccess.UnorderedAccess));
+        inUavFlag = true;
+    }
+
+    private static void RecordBufferReadbackCopy(ICommandBuffer cmd, Handle<GPUBuffer> targetReadback, Handle<GPUBuffer> srcGpuBuffer, ulong copyBytes, ref bool inUavFlag)
+    {
+        cmd.Barrier(BarrierDesc.Buffer(srcGpuBuffer, syncBefore: BarrierSync.AllShading, syncAfter: BarrierSync.Copy, accessBefore: BarrierAccess.UnorderedAccess, accessAfter: BarrierAccess.CopySource));
+        cmd.CopyBuffer(targetReadback, srcGpuBuffer, 0, 0, copyBytes);
+        cmd.Barrier(BarrierDesc.Buffer(srcGpuBuffer, syncBefore: BarrierSync.Copy, syncAfter: BarrierSync.AllShading, accessBefore: BarrierAccess.CopySource, accessAfter: BarrierAccess.UnorderedAccess));
+        inUavFlag = true;
     }
 
     private static void UploadBufferRange<T>(ResourceManager resourceManager, IResourceDatabase resourceDatabase, ICommandBuffer cmd, Handle<GPUBuffer> buffer, ReadOnlySpan<T> data, uint byteOffset)
@@ -643,24 +820,158 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
             return;
         }
 
-        dst.AddRange(_uploadedMeshesThisFrame);
+        var span = _uploadedMeshesThisFrame.AsSpan();
+        for (var i = 0; i < span.Length; i++)
+        {
+            dst.Add(span[i]);
+        }
         _uploadedMeshesThisFrame.Clear();
+    }
+
+    private void RemovePendingRequest(uint globalPageID)
+    {
+        if (!_pendingRequestIndices.TryGetValue(globalPageID, out var index))
+        {
+            return;
+        }
+
+        var lastIndex = _pendingRequests.Count - 1;
+        if (index != lastIndex)
+        {
+            var moved = _pendingRequests[lastIndex];
+            _pendingRequests[index] = moved;
+            _pendingRequestIndices[moved.globalPageID] = index;
+        }
+
+        _pendingRequests.RemoveAt(lastIndex);
+        _pendingRequestIndices.Remove(globalPageID);
+    }
+
+    private int SelectTopPendingRequests()
+    {
+        var count = _pendingRequests.Count;
+        if (count == 0)
+        {
+            return 0;
+        }
+
+        var selectedCount = Math.Min(count, _maxPagesPerFrame);
+        for (var i = 0; i < selectedCount; i++)
+        {
+            _topCandidates[i] = _pendingRequests[i];
+        }
+
+        if (count > selectedCount)
+        {
+            for (var i = (selectedCount >> 1) - 1; i >= 0; i--)
+            {
+                SiftDownMinHeap(i, selectedCount);
+            }
+
+            for (var i = selectedCount; i < count; i++)
+            {
+                ref readonly var candidate = ref _pendingRequests[i];
+                if (HasHigherPriority(in candidate, in _topCandidates[0]))
+                {
+                    _topCandidates[0] = candidate;
+                    SiftDownMinHeap(0, selectedCount);
+                }
+            }
+        }
+
+        // Order top candidates highest-priority-first using simple insertion sort over the bounded batch (<= 128 items)
+        for (var i = 1; i < selectedCount; i++)
+        {
+            var key = _topCandidates[i];
+            var j = i - 1;
+            while (j >= 0 && HasHigherPriority(in key, in _topCandidates[j]))
+            {
+                _topCandidates[j + 1] = _topCandidates[j];
+                j--;
+            }
+            _topCandidates[j + 1] = key;
+        }
+
+        return selectedCount;
+    }
+
+    private void SiftDownMinHeap(int root, int heapSize)
+    {
+        while (true)
+        {
+            var left = (root << 1) + 1;
+            if (left >= heapSize)
+            {
+                break;
+            }
+
+            var smallest = left;
+            var right = left + 1;
+            if (right < heapSize && HasHigherPriority(in _topCandidates[smallest], in _topCandidates[right]))
+            {
+                smallest = right;
+            }
+
+            if (!HasHigherPriority(in _topCandidates[root], in _topCandidates[smallest]))
+            {
+                break;
+            }
+
+            (_topCandidates[root], _topCandidates[smallest]) = (_topCandidates[smallest], _topCandidates[root]);
+            root = smallest;
+        }
+    }
+
+    private static bool HasHigherPriority(in PendingRequest a, in PendingRequest b)
+    {
+        if (a.lastRequestedFrame != b.lastRequestedFrame)
+        {
+            return a.lastRequestedFrame > b.lastRequestedFrame;
+        }
+
+        if (a.lodLevel != b.lodLevel)
+        {
+            return a.lodLevel > b.lodLevel;
+        }
+
+        if (a.globalPageID != b.globalPageID)
+        {
+            return a.globalPageID < b.globalPageID;
+        }
+
+        return a.arrivalSeq < b.arrivalSeq;
     }
 
     private bool TryResolvePage(uint globalPageID, out MeshAssetEntry mesh, out uint localPageIndex)
     {
         lock (_registeredMeshes)
         {
-            for (var i = 0; i < _registeredMeshes.Count; i++)
+            return TryResolvePageUnlocked(globalPageID, out mesh, out localPageIndex);
+        }
+    }
+
+    private bool TryResolvePageUnlocked(uint globalPageID, out MeshAssetEntry mesh, out uint localPageIndex)
+    {
+        var span = CollectionsMarshal.AsSpan(_registeredMeshes);
+        var lo = 0;
+        var hi = span.Length - 1;
+        while (lo <= hi)
+        {
+            var mid = lo + ((hi - lo) >> 1);
+            ref readonly var entry = ref span[mid];
+            if (globalPageID < entry.baseGlobalPageOffset)
             {
-                ref readonly var entry = ref CollectionsMarshal.AsSpan(_registeredMeshes)[i];
-                if (globalPageID >= entry.baseGlobalPageOffset &&
-                    globalPageID < entry.baseGlobalPageOffset + entry.pageCount)
-                {
-                    mesh = entry.mesh;
-                    localPageIndex = globalPageID - entry.baseGlobalPageOffset;
-                    return true;
-                }
+                hi = mid - 1;
+            }
+            else if (globalPageID >= entry.baseGlobalPageOffset + entry.pageCount)
+            {
+                lo = mid + 1;
+            }
+            else
+            {
+                mesh = entry.mesh;
+                localPageIndex = globalPageID - entry.baseGlobalPageOffset;
+                return true;
             }
         }
 
@@ -671,26 +982,31 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
 
     private bool TryAllocateOrEvictSlot(uint newGlobalPageID, out uint physicalSlot)
     {
-        // Try allocate from free slots
         if (_pagePool.TryAllocateSlot(out physicalSlot))
         {
             return true;
         }
 
-        // Pool full: Find least-recently-used unpinned slot
+        // Pool full: find least-recently-used unpinned slot outside the frame quarantine window.
         var oldestFrame = ulong.MaxValue;
         var victimSlot = uint.MaxValue;
 
         for (var i = 0u; i < (uint)_slotInfos.Length; i++)
         {
-            if (_slotInfos[i].isPinned)
+            ref readonly var info = ref _slotInfos[i];
+            if (info.isPinned || info.inFlight)
             {
-                continue; // Never evict Root Page 0!
+                continue;
             }
 
-            if (_slotInfos[i].lastUsedFrame < oldestFrame)
+            if (info.lastUsedFrame + _frameQuarantineDepth >= _currentFrame)
             {
-                oldestFrame = _slotInfos[i].lastUsedFrame;
+                continue;
+            }
+
+            if (info.lastUsedFrame < oldestFrame)
+            {
+                oldestFrame = info.lastUsedFrame;
                 victimSlot = i;
             }
         }
@@ -701,24 +1017,33 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
             return false;
         }
 
-        // Evict victim slot
         var evictedPageID = _slotInfos[victimSlot].globalPageID;
         if (evictedPageID != GPUPageTable.PAGE_NOT_RESIDENT)
         {
             _pageTable.SetPageResidency(evictedPageID, GPUPageTable.PAGE_NOT_RESIDENT);
         }
 
+        _slotInfos[victimSlot].globalPageID = GPUPageTable.PAGE_NOT_RESIDENT;
         physicalSlot = victimSlot;
         return true;
     }
 
     public void Dispose()
     {
-        if (_disposed) return;
+        if (_disposed)
+        {
+            return;
+        }
         _disposed = true;
+
         for (var i = 0; i < _pendingRootUploads.Count; i++)
         {
             _pendingRootUploads[i].Dispose();
+        }
+
+        if (_uploadRingBuffer.IsValid)
+        {
+            _resourceDatabase.ReleaseResource(_uploadRingBuffer.AsResource());
         }
 
         if (_streamingRequestsGpuBuffer.IsValid)
@@ -731,11 +1056,30 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
             _resourceDatabase.ReleaseResource(_streamingRequestsBitmaskGpuBuffer.AsResource());
         }
 
-        for (var i = 0; i < _streamingRequestsReadbackBuffers.Length; i++)
+        if (_residencyTouchBitmaskGpuBuffer.IsValid)
         {
-            if (_streamingRequestsReadbackBuffers[i].IsValid)
+            _resourceDatabase.ReleaseResource(_residencyTouchBitmaskGpuBuffer.AsResource());
+        }
+
+        if (_streamingRequestsReadbackBuffers.IsCreated)
+        {
+            for (var i = 0; i < _streamingRequestsReadbackBuffers.Length; i++)
             {
-                _resourceDatabase.ReleaseResource(_streamingRequestsReadbackBuffers[i].AsResource());
+                if (_streamingRequestsReadbackBuffers[i].IsValid)
+                {
+                    _resourceDatabase.ReleaseResource(_streamingRequestsReadbackBuffers[i].AsResource());
+                }
+            }
+        }
+
+        if (_residencyTouchReadbackBuffers.IsCreated)
+        {
+            for (var i = 0; i < _residencyTouchReadbackBuffers.Length; i++)
+            {
+                if (_residencyTouchReadbackBuffers[i].IsValid)
+                {
+                    _resourceDatabase.ReleaseResource(_residencyTouchReadbackBuffers[i].AsResource());
+                }
             }
         }
 
@@ -745,12 +1089,16 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         _pageTable.Dispose();
 
         _slotInfos.Dispose();
-        _requestQueue.Dispose();
-        _queuedRequests.Dispose();
+        _pendingRequests.Dispose();
+        _pendingRequestIndices.Dispose();
+        _topCandidates.Dispose();
         _pendingRootUploads.Dispose();
-        _pageStagingBuffer.Dispose();
         _decodeTasks.Dispose();
+        _inFlightBatch.Dispose();
+        _uploadedMeshesThisFrame.Dispose();
         _zeroBitmaskBuffer.Dispose();
+        _zeroTouchBitmaskBuffer.Dispose();
         _streamingRequestsReadbackBuffers.Dispose();
+        _residencyTouchReadbackBuffers.Dispose();
     }
 }
