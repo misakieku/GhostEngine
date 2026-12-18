@@ -16,6 +16,9 @@ shader "Ghost/StandardLit" : "Lit"
         float roughness = 0.5;
         [Slider(0.0, 1.0)]
         float metallic;
+        [Slider(0.0, 8.0)]
+        float normalsScale = 1.0;
+
         [HDRColor]
         float3 emissionColor;
         Texture2D emissionMap;
@@ -78,6 +81,7 @@ shader "Ghost/StandardLit" : "Lit"
     strategy "DEFERREDTEXTURING_STRATEGY" "StandardLitDeferredTexturing"
     {
         #include "EngineResources/Shaders/Utilities/MaterialUtility.hlsl"
+        #include "EngineResources/Shaders/Utilities/Artistic.hlsl"
 
         struct StandardLitDeferredTexturing
         {
@@ -101,7 +105,7 @@ shader "Ghost/StandardLit" : "Lit"
                 if (IS_VALID_TEXTURE(props.normalMap))
                 {
                     float3 normalTS = SampleTexture2DGrad<float3>(props.normalMap, props.normalMap_sampler, ctx.uv, ctx.ddx_uv, ctx.ddy_uv, ctx.writeFeedback);
-                    surface.normalWS = TransformTangentToWorldDoubleSided(normalTS, ctx, props.doubleSidedConstants);
+                    surface.normalWS = NormalStrength(TransformTangentToWorldDoubleSided(normalTS, ctx, props.doubleSidedConstants), props.normalsScale);
                 }
                 else
                 {

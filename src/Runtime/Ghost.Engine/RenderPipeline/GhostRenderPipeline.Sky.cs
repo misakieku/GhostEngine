@@ -1,4 +1,5 @@
 using Ghost.Core;
+using Ghost.Core.Graphics;
 using Ghost.Core.Utilities;
 using Ghost.Engine.ShaderProperties;
 using Ghost.Engine.Volumes;
@@ -124,33 +125,54 @@ internal unsafe partial class GhostRenderPipeline
         }
 
         ref readonly var skyDesc = ref renderGraph.GetTextureDesc(skyboxTexture);
+        if (skyDesc.dimension != TextureDimension.TextureCube || skyDesc.width == 0 || skyDesc.mipLevels == 0)
+        {
+            viewContext.prevSkyHash = 0;
+            return new SkyContext(
+                SkyType.HDRI,
+                Identifier<RGTexture>.Invalid,
+                iblLutTexture,
+                persistentViewStateBuffer,
+                0,
+                skyTintAndIntensity,
+                skyRotationSinCos);
+        }
+
         var skyboxMipCount = skyDesc.mipLevels;
 
         var hTex = (uint)skyTextureHandle.ID | ((ulong)(uint)skyTextureHandle.Generation << 32);
+        var hDesc = (ulong)skyDesc.width | ((ulong)skyboxMipCount << 32) ^ ((ulong)(uint)skyDesc.format << 48);
         var hIntensity = (ulong)BitConverter.SingleToUInt32Bits(skyIntensity);
         var hRotation = (ulong)BitConverter.SingleToUInt32Bits(skyRotation);
         var hTint = BitConverter.SingleToUInt32Bits(skyTint.x) ^
                     ((ulong)BitConverter.SingleToUInt32Bits(skyTint.y) << 16) ^
                     ((ulong)BitConverter.SingleToUInt32Bits(skyTint.z) << 32);
-        var skyHash = Hash.Combine64(hTex, hIntensity, hRotation, hTint);
+        var skyHash = Hash.Combine64(hTex ^ hDesc, hIntensity, hRotation, hTint);
         if (skyHash == 0)
         {
             skyHash = 1;
         }
 
-        if (skyHash != viewContext.prevSkyHash)
+        if (_lightingPipelineResource.IsConvolveSkyIrradianceShaderReady)
         {
-            AddConvolveSkyIrradiancePass(
-                renderGraph,
-                skyboxTexture,
-                persistentViewStateBuffer,
-                request.viewId,
-                skyboxMipCount,
-                skyDesc.width,
-                skyTintAndIntensity,
-                skyRotationSinCos);
+            if (skyHash != viewContext.prevSkyHash)
+            {
+                AddConvolveSkyIrradiancePass(
+                    renderGraph,
+                    skyboxTexture,
+                    persistentViewStateBuffer,
+                    request.viewId,
+                    skyboxMipCount,
+                    skyDesc.width,
+                    skyTintAndIntensity,
+                    skyRotationSinCos);
 
-            viewContext.prevSkyHash = skyHash;
+                viewContext.prevSkyHash = skyHash;
+            }
+        }
+        else
+        {
+            viewContext.prevSkyHash = 0;
         }
 
         return new SkyContext(
