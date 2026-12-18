@@ -10,7 +10,6 @@ using System.IO;
 using System.Threading.Tasks;
 using TKCode.Arc;
 using TKCode.Arc.DesignTokens;
-using ArcButton = TKCode.Arc.Button;
 
 namespace Ghost.Studio.Services;
 
@@ -326,6 +325,141 @@ public static class StudioDialogs
         dialog.Content = root;
         dialog.Opened += (_, _) => nameBox.Focus();
         dialog.Closed += (_, _) => tcs.TrySetResult(null);
+
+        await dialog.ShowDialog(owner);
+        return await tcs.Task;
+    }
+
+    public static async Task<bool> ShowConfirmDeleteAssetsAsync(Window owner, IReadOnlyList<string> paths, IReadOnlyList<string> referencingFiles, bool recycleBinAvailable)
+    {
+        var tcs = new TaskCompletionSource<bool>();
+        var dialog = new ArcWindow
+        {
+            Title = paths.Count == 1 ? $"Delete '{Path.GetFileName(paths[0])}'?" : $"Delete {paths.Count} Selected Items?",
+            Width = 480,
+            MinWidth = 380,
+            SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            CanResize = false,
+            UnavailableCaptionButtons = UnavailableCaptionButtonMode.Hide,
+        };
+
+        var root = new StackPanel { Spacing = 12, Margin = new Thickness(18) };
+
+        var modeDesc = recycleBinAvailable
+            ? "Source files and .meta sidecars will be moved to the Recycle Bin. Baked cache files will be removed."
+            : "Source files, .meta sidecars, and baked cache files will be permanently deleted.";
+
+        root.Children.Add(new TextBlock
+        {
+            Text = modeDesc,
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 12.5,
+        });
+
+        var previewLines = new List<string>(Math.Min(paths.Count, 8));
+        for (var i = 0; i < Math.Min(paths.Count, 8); i++)
+        {
+            previewLines.Add($"• {Path.GetFileName(paths[i])}");
+        }
+
+        if (paths.Count > 8)
+        {
+            previewLines.Add($"• ...and {paths.Count - 8} more item(s)");
+        }
+
+        var itemsBox = new Border
+        {
+            Padding = new Thickness(10, 8),
+            BorderThickness = new Thickness(1),
+            Child = new TextBlock
+            {
+                Text = string.Join(Environment.NewLine, previewLines),
+                FontSize = 11.5,
+                TextWrapping = TextWrapping.Wrap,
+            },
+        };
+        ArcTokens.Bind(itemsBox, Border.BackgroundProperty, ArcDesignTokenKind.SurfaceMuted);
+        ArcTokens.Bind(itemsBox, Border.BorderBrushProperty, ArcDesignTokenKind.BorderSubtle);
+        ArcTokens.Bind(itemsBox, Border.CornerRadiusProperty, ArcDesignTokenKind.RadiusControl);
+        root.Children.Add(itemsBox);
+
+        if (referencingFiles.Count > 0)
+        {
+            var refPreview = new List<string>(Math.Min(referencingFiles.Count, 6));
+            for (var i = 0; i < Math.Min(referencingFiles.Count, 6); i++)
+            {
+                refPreview.Add($"• {referencingFiles[i]}");
+            }
+
+            if (referencingFiles.Count > 6)
+            {
+                refPreview.Add($"• ...and {referencingFiles.Count - 6} more file(s)");
+            }
+
+            var warnHeader = new TextBlock
+            {
+                Text = $"Warning: Referenced by {referencingFiles.Count} project file(s):",
+                FontSize = 11.5,
+                FontWeight = FontWeight.SemiBold,
+            };
+            ArcTokens.Bind(warnHeader, TextBlock.ForegroundProperty, ArcDesignTokenKind.Warning);
+
+            var warnBody = new TextBlock
+            {
+                Text = string.Join(Environment.NewLine, refPreview),
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
+            };
+
+            var warnStack = new StackPanel { Spacing = 4 };
+            warnStack.Children.Add(warnHeader);
+            warnStack.Children.Add(warnBody);
+
+            var warnBox = new Border
+            {
+                Padding = new Thickness(10, 8),
+                BorderThickness = new Thickness(1),
+                Child = warnStack,
+            };
+            ArcTokens.Bind(warnBox, Border.BackgroundProperty, ArcDesignTokenKind.SurfaceMuted);
+            ArcTokens.Bind(warnBox, Border.BorderBrushProperty, ArcDesignTokenKind.Warning);
+            ArcTokens.Bind(warnBox, Border.CornerRadiusProperty, ArcDesignTokenKind.RadiusControl);
+            root.Children.Add(warnBox);
+        }
+
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+
+        var deleteBtn = new ArcButton
+        {
+            Content = recycleBinAvailable ? "Move to Recycle Bin" : "Delete Permanently",
+            Variant = ButtonVariant.Primary,
+            Size = ControlSize.Small,
+        };
+        deleteBtn.Click += (_, _) =>
+        {
+            tcs.TrySetResult(true);
+            dialog.Close();
+        };
+
+        var cancelBtn = new ArcButton { Content = "Cancel", Variant = ButtonVariant.Ghost, Size = ControlSize.Small, IsCancel = true };
+        cancelBtn.Click += (_, _) =>
+        {
+            tcs.TrySetResult(false);
+            dialog.Close();
+        };
+
+        buttons.Children.Add(cancelBtn);
+        buttons.Children.Add(deleteBtn);
+        root.Children.Add(buttons);
+
+        dialog.Content = root;
+        dialog.Closed += (_, _) => tcs.TrySetResult(false);
 
         await dialog.ShowDialog(owner);
         return await tcs.Task;

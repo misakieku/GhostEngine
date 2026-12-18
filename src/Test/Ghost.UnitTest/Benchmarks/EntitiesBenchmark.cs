@@ -9,6 +9,7 @@ using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.Mathematics;
 using Misaki.HighPerformance.Utilities;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Ghost.UnitTest.Benchmarks;
 
@@ -43,10 +44,10 @@ public class EntitiesBenchmark
 
     private class GameObject
     {
-        private Dictionary<nint, ScriptComponent> _components = new Dictionary<nint, ScriptComponent>(1);
+        private readonly List<ScriptComponent> _components = new List<ScriptComponent>(1);
         public float4x4 transform;
 
-        public IReadOnlyCollection<ScriptComponent> Components => _components.Values;
+        public Span<ScriptComponent> Components => CollectionsMarshal.AsSpan(_components);
 
         public void AddComponent<T>()
             where T : ScriptComponent, new()
@@ -62,13 +63,7 @@ public class EntitiesBenchmark
         public void AddComponent<T>(T comp)
             where T : ScriptComponent
         {
-            _components[typeof(T).TypeHandle.Value] = comp;
-        }
-
-        public T GetComponent<T>()
-            where T : ScriptComponent
-        {
-            return (T)_components[typeof(T).TypeHandle.Value];
+            _components.Add(comp);
         }
     }
 
@@ -123,6 +118,8 @@ public class EntitiesBenchmark
             .WithAllRW<LocalToWorld>()
             .WithAll<VelocityComponent>()
             .Build(_world);
+
+        Random.Shared.Shuffle(_gameObjects);
 #endif
     }
 

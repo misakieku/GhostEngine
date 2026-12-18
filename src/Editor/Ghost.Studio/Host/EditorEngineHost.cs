@@ -380,6 +380,26 @@ public sealed class EditorEngineHost : IDisposable
         return null;
     }
 
+    public void NotifyAssetsDeleted(IReadOnlyList<Guid> deletedGuids)
+    {
+        _contentProvider.RefreshProjectIndex();
+        AssetCatalog.MarkDirty();
+
+        if (deletedGuids == null || deletedGuids.Count == 0)
+        {
+            return;
+        }
+
+        var guidsCopy = deletedGuids is Guid[] arr ? arr : deletedGuids.ToArray();
+        EditorSyncBridge.Instance.EnqueueMainThreadAction(world =>
+        {
+            if (world.TryGetService<AssetManager>(out var assetManager))
+            {
+                assetManager.InvalidateDeletedAssets(guidsCopy);
+            }
+        });
+    }
+
     private static void HandleProjectAssetsBaked(IReadOnlyList<Guid> bakedGuids)
     {
         if (bakedGuids.Count == 0)

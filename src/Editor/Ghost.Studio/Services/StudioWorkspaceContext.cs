@@ -7,6 +7,7 @@ using Ghost.Editor.Core.Sync;
 using Ghost.Engine;
 using Ghost.Studio.Host;
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 
 namespace Ghost.Studio.Services;
@@ -39,8 +40,9 @@ public sealed class StudioWorkspaceContext
     public Func<string, SceneLoadingType, Task>? OpenSceneAsync { get; set; }
     public Action<string>? PingAssetInProject { get; set; }
     public Action<string>? OpenAssetInEditor { get; set; }
-    public Action<string>? OpenImportSettings { get; set; }
-    public Action<string>? RequestReimportAsset { get; set; }
+    public Action<IReadOnlyList<string>>? OpenImportSettings { get; set; }
+    public Action<IReadOnlyList<string>>? RequestReimportAssets { get; set; }
+    public Func<IReadOnlyList<string>, Task<bool>>? DeleteAssetsAsync { get; set; }
     public Func<string, Task>? CreateSceneInDirectoryAsync { get; set; }
     public Action? RefreshAfterSceneWrite { get; set; }
 

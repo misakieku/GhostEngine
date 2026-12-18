@@ -29,7 +29,6 @@ using System.IO;
 using System.Numerics;
 using TKCode.Arc;
 using TKCode.Arc.DesignTokens;
-using ArcButton = TKCode.Arc.Button;
 using ContextMenu = Avalonia.Controls.ContextMenu;
 using MenuEntry = TKCode.Arc.MenuEntry;
 

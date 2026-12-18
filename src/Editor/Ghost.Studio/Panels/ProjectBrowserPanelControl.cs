@@ -12,11 +12,16 @@ using Avalonia.Platform.Storage;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using Ghost.AssetForge.Core.Bakers;
 using Ghost.AssetForge.Core.Models;
+using Ghost.AssetForge.Core.Services;
+using Ghost.AssetForge.Core.Utilities;
 using Ghost.Core;
 using Ghost.Editor.Core.Icons;
 using Ghost.Editor.Core.Services;
 using Ghost.Engine;
+using Ghost.Studio.Controls;
+using Ghost.Studio.Dialogs;
 using Ghost.Studio.Services;
 using System;
 using System.Collections;
@@ -28,9 +33,6 @@ using System.Linq;
 using System.Threading.Tasks;
 using TKCode.Arc;
 using TKCode.Arc.DesignTokens;
-using ArcButton = TKCode.Arc.Button;
-using ArcProgress = TKCode.Arc.Progress;
-using ArcTreeView = TKCode.Arc.TreeView;
 
 namespace Ghost.Studio.Panels;
 
@@ -46,7 +48,7 @@ public sealed class ProjectBrowserPanelControl : UserControl
         Grid = 1,
     }
 
-    private readonly struct AssetEntryInfo
+    private sealed class AssetEntryInfo
     {
         public string Name { get; }
         public string FullPath { get; }
@@ -95,6 +97,7 @@ public sealed class ProjectBrowserPanelControl : UserControl
     private readonly ObservableCollection<AssetEntryInfo> _displayedItems = new();
     private readonly ObservableCollection<FolderNode> _rootFolderNodes = new();
     private readonly HashSet<string> _expandedDirectories = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _selectedPaths = new(StringComparer.OrdinalIgnoreCase);
 
     private const string OPT_META = "meta";
     private const string OPT_GRID = "grid";
@@ -104,6 +107,7 @@ public sealed class ProjectBrowserPanelControl : UserControl
     private readonly ToggleGroup _optionsToggleGroup;
     private readonly StackPanel _breadcrumbPanel;
     private readonly SearchField _searchTextBox;
+    private readonly ArcButton _regexSearchButton;
     private readonly ArcTreeView _folderTree;
     private readonly ListBox _assetListBox;
     private readonly EmptyState _emptyState;
@@ -117,6 +121,7 @@ public sealed class ProjectBrowserPanelControl : UserControl
     private bool _isWorkspaceSubscribed;
     private string _rootDirectory = string.Empty;
     private string _searchQuery = string.Empty;
+    private bool _useRegexSearch;
     private string _selectedPath = string.Empty;
     private AssetViewMode _viewMode = AssetViewMode.List;
     private bool _showMetaFiles;
@@ -179,13 +184,28 @@ public sealed class ProjectBrowserPanelControl : UserControl
         _searchTextBox = new SearchField
         {
             IsLabelVisible = false,
-            Placeholder = "Search assets...",
+            Placeholder = "Search assets (/regex/)...",
             Size = ControlSize.Small,
             MinWidth = 130,
             MaxWidth = 220,
             VerticalAlignment = VerticalAlignment.Center,
         };
         _searchTextBox.TextChanged += OnSearchTextChanged;
+
+        _regexSearchButton = StudioInspectorWidgets.CreateRegexToggleButton(false, enabled =>
+        {
+            _useRegexSearch = enabled;
+            RebuildFilter();
+        });
+
+        var searchGroup = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        searchGroup.Children.Add(_searchTextBox);
+        searchGroup.Children.Add(_regexSearchButton);
 
         var toolbarGrid = new Grid
         {
@@ -206,11 +226,11 @@ public sealed class ProjectBrowserPanelControl : UserControl
         Grid.SetColumn(leftButtons, 0);
         Grid.SetColumn(breadcrumbScroll, 4);
         breadcrumbScroll.Margin = new Thickness(8, 0);
-        Grid.SetColumn(_searchTextBox, 5);
+        Grid.SetColumn(searchGroup, 5);
 
         toolbarGrid.Children.Add(leftButtons);
         toolbarGrid.Children.Add(breadcrumbScroll);
-        toolbarGrid.Children.Add(_searchTextBox);
+        toolbarGrid.Children.Add(searchGroup);
 
         var toolbarBorder = new Border
         {
@@ -242,6 +262,7 @@ public sealed class ProjectBrowserPanelControl : UserControl
         _folderTree.SelectionChanged += OnFolderTreeSelectionChanged;
         _folderTree.ItemExpanded += OnFolderTreeItemExpanded;
         _folderTree.ItemCollapsed += OnFolderTreeItemCollapsed;
+        _folderTree.KeyDown += OnFolderTreeKeyDown;
         _folderTree.AddHandler(PointerPressedEvent, OnFolderTreePointerPressedTunnel, RoutingStrategies.Tunnel);
 
         var treeBorder = new Border
@@ -264,7 +285,7 @@ public sealed class ProjectBrowserPanelControl : UserControl
         _assetListBox = new ListBox
         {
             ItemsSource = _displayedItems,
-            SelectionMode = SelectionMode.Single,
+            SelectionMode = SelectionMode.Multiple,
             Padding = new Thickness(4),
             ItemsPanel = new FuncTemplate<Panel?>(() => new VirtualizingStackPanel()),
             ItemTemplate = _listItemTemplate,
@@ -273,6 +294,7 @@ public sealed class ProjectBrowserPanelControl : UserControl
         ConfigureAssetListStyles(_assetListBox);
         _assetListBox.SelectionChanged += OnAssetListSelectionChanged;
         _assetListBox.DoubleTapped += OnAssetListDoubleTapped;
+        _assetListBox.KeyDown += OnAssetListKeyDown;
         _assetListBox.AddHandler(PointerPressedEvent, OnAssetListPointerPressedTunnel, RoutingStrategies.Tunnel);
         _assetListBox.AddHandler(PointerMovedEvent, OnAssetListPointerMoved, RoutingStrategies.Bubble | RoutingStrategies.Tunnel);
         _assetListBox.AddHandler(PointerReleasedEvent, OnAssetListPointerReleased, RoutingStrategies.Bubble | RoutingStrategies.Tunnel);
@@ -409,9 +431,27 @@ public sealed class ProjectBrowserPanelControl : UserControl
             _dirty = true;
         }
 
+        if (!string.IsNullOrWhiteSpace(_searchQuery))
+        {
+            var matcher = SearchQueryMatcher.Create(_searchQuery, _useRegexSearch);
+            if (!matcher.IsMatch(Path.GetFileName(canonical)))
+            {
+                _searchQuery = string.Empty;
+                _searchTextBox.Text = string.Empty;
+            }
+        }
+
         _selectedPath = canonical;
+        _selectedPaths.Clear();
+        _selectedPaths.Add(canonical);
         RefreshIfNeeded();
         SyncSelectionInAssetList();
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            SyncSelectionInAssetList();
+            _assetListBox.Focus();
+        }, DispatcherPriority.Loaded);
     }
 
     /// <summary>
@@ -430,6 +470,7 @@ public sealed class ProjectBrowserPanelControl : UserControl
         _rootDirectory = ResolveAssetRoot(rootDirectory);
         CurrentDirectory = _rootDirectory;
         _selectedPath = string.Empty;
+        _selectedPaths.Clear();
         _expandedDirectories.Clear();
         _expandedDirectories.Add(_rootDirectory);
         _dirty = true;
@@ -632,19 +673,39 @@ public sealed class ProjectBrowserPanelControl : UserControl
 
     private void RebuildFilter()
     {
-        _displayedItems.Clear();
-        for (var i = 0; i < _currentItems.Count; i++)
+        var matcher = SearchQueryMatcher.Create(_searchQuery, _useRegexSearch);
+
+        _suppressListSelection = true;
+        try
         {
-            var item = _currentItems[i];
-            if (string.IsNullOrWhiteSpace(_searchQuery) || item.Name.Contains(_searchQuery, StringComparison.OrdinalIgnoreCase))
+            _displayedItems.Clear();
+            for (var i = 0; i < _currentItems.Count; i++)
             {
-                _displayedItems.Add(item);
+                var item = _currentItems[i];
+                if (matcher.IsMatch(item.Name))
+                {
+                    _displayedItems.Add(item);
+                }
             }
         }
+        finally
+        {
+            _suppressListSelection = false;
+        }
 
-        _emptyState.IsVisible = _displayedItems.Count == 0;
-        _emptyState.Title = string.IsNullOrWhiteSpace(_searchQuery) ? "Empty folder" : "No matching assets";
-        _emptyState.Description = string.IsNullOrWhiteSpace(_searchQuery) ? "Drop files anywhere to import" : "Try a different search query";
+        if (matcher.IsInvalidRegex)
+        {
+            _emptyState.IsVisible = true;
+            _emptyState.Title = "Invalid regex pattern";
+            _emptyState.Description = "Check your regular expression syntax";
+        }
+        else
+        {
+            _emptyState.IsVisible = _displayedItems.Count == 0;
+            _emptyState.Title = string.IsNullOrWhiteSpace(_searchQuery) ? "Empty folder" : "No matching assets";
+            _emptyState.Description = string.IsNullOrWhiteSpace(_searchQuery) ? "Drop files anywhere to import" : "Try a different search query";
+        }
+
         SyncSelectionInAssetList();
     }
 
@@ -653,23 +714,40 @@ public sealed class ProjectBrowserPanelControl : UserControl
         _suppressListSelection = true;
         try
         {
-            if (string.IsNullOrEmpty(_selectedPath))
+            if (_selectedPaths.Count == 0 && !string.IsNullOrEmpty(_selectedPath))
             {
-                _assetListBox.SelectedIndex = -1;
-                return;
+                _selectedPaths.Add(_selectedPath);
             }
 
-            for (var i = 0; i < _displayedItems.Count; i++)
+            var firstSelectedIndex = -1;
+            _assetListBox.Selection.BeginBatchUpdate();
+            try
             {
-                if (string.Equals(_displayedItems[i].FullPath, _selectedPath, StringComparison.OrdinalIgnoreCase))
+                _assetListBox.Selection.Clear();
+                if (_selectedPaths.Count > 0)
                 {
-                    _assetListBox.SelectedIndex = i;
-                    _assetListBox.ScrollIntoView(i);
-                    return;
+                    for (var i = 0; i < _displayedItems.Count; i++)
+                    {
+                        if (_selectedPaths.Contains(_displayedItems[i].FullPath))
+                        {
+                            _assetListBox.Selection.Select(i);
+                            if (firstSelectedIndex < 0 || string.Equals(_displayedItems[i].FullPath, _selectedPath, StringComparison.OrdinalIgnoreCase))
+                            {
+                                firstSelectedIndex = i;
+                            }
+                        }
+                    }
                 }
             }
+            finally
+            {
+                _assetListBox.Selection.EndBatchUpdate();
+            }
 
-            _assetListBox.SelectedIndex = -1;
+            if (firstSelectedIndex >= 0)
+            {
+                _assetListBox.ScrollIntoView(firstSelectedIndex);
+            }
         }
         finally
         {
@@ -1285,7 +1363,79 @@ public sealed class ProjectBrowserPanelControl : UserControl
             menu.Items.Add(revealItem);
         }
 
+        var isRootFolder = string.Equals(Path.GetFullPath(targetDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            Path.GetFullPath(_rootDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
+
+        menu.Items.Add(new MenuEntrySeparator());
+        var deleteFolderItem = new MenuEntry
+        {
+            Header = "Delete",
+            IsEnabled = !isRootFolder,
+        };
+        if (isRootFolder)
+        {
+            ToolTip.SetTip(deleteFolderItem, "Cannot delete the Assets root folder.");
+        }
+        deleteFolderItem.Click += (_, _) => _ = DeletePathsAsync(new[] { targetDir });
+        menu.Items.Add(deleteFolderItem);
+
         menu.OpenAt(_folderTree, pointerPosition);
+    }
+
+    private void OnFolderTreeKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Delete)
+        {
+            return;
+        }
+
+        if (_folderTree.SelectedItem is FolderNode node && !string.IsNullOrEmpty(_rootDirectory))
+        {
+            var isRoot = string.Equals(Path.GetFullPath(node.FullPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                Path.GetFullPath(_rootDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
+            if (!isRoot)
+            {
+                _ = DeletePathsAsync(new[] { node.FullPath });
+                e.Handled = true;
+            }
+        }
+    }
+
+    private void OnAssetListKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.A)
+        {
+            _suppressListSelection = true;
+            try
+            {
+                _selectedPaths.Clear();
+                _assetListBox.SelectedItems?.Clear();
+                for (var i = 0; i < _displayedItems.Count; i++)
+                {
+                    _selectedPaths.Add(_displayedItems[i].FullPath);
+                    _assetListBox.SelectedItems?.Add(_displayedItems[i]);
+                }
+
+                _selectedPath = _displayedItems.Count > 0 ? _displayedItems[0].FullPath : string.Empty;
+            }
+            finally
+            {
+                _suppressListSelection = false;
+            }
+
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key == Key.Delete)
+        {
+            var paths = GetSelectedNonMetaPaths();
+            if (paths.Count > 0)
+            {
+                _ = DeletePathsAsync(paths);
+                e.Handled = true;
+            }
+        }
     }
 
     private void OnAssetListSelectionChanged(object? sender, SelectionChangedEventArgs e)
@@ -1295,10 +1445,21 @@ public sealed class ProjectBrowserPanelControl : UserControl
             return;
         }
 
-        if (_assetListBox.SelectedItem is AssetEntryInfo item)
+        _selectedPaths.Clear();
+        string primary = string.Empty;
+        if (_assetListBox.SelectedItems != null)
         {
-            _selectedPath = item.FullPath;
+            foreach (var obj in _assetListBox.SelectedItems)
+            {
+                if (obj is AssetEntryInfo item)
+                {
+                    _selectedPaths.Add(item.FullPath);
+                    primary = item.FullPath;
+                }
+            }
         }
+
+        _selectedPath = primary;
     }
 
     private void OnAssetListDoubleTapped(object? sender, TappedEventArgs e)
@@ -1334,9 +1495,20 @@ public sealed class ProjectBrowserPanelControl : UserControl
         if (props.IsRightButtonPressed)
         {
             _contextTargetItem = hitItem;
-            if (hitItem.HasValue)
+            if (hitItem != null)
             {
-                _selectedPath = hitItem.Value.FullPath;
+                if (!_selectedPaths.Contains(hitItem.FullPath))
+                {
+                    _selectedPaths.Clear();
+                    _selectedPaths.Add(hitItem.FullPath);
+                    _selectedPath = hitItem.FullPath;
+                    SyncSelectionInAssetList();
+                }
+            }
+            else
+            {
+                _selectedPaths.Clear();
+                _selectedPath = string.Empty;
                 SyncSelectionInAssetList();
             }
 
@@ -1347,7 +1519,7 @@ public sealed class ProjectBrowserPanelControl : UserControl
             return;
         }
 
-        if (props.IsLeftButtonPressed && hitItem.HasValue && !hitItem.Value.IsDirectory)
+        if (props.IsLeftButtonPressed && hitItem != null && !hitItem.IsDirectory)
         {
             _dragStartPoint = e.GetPosition(_assetListBox);
             _pendingDragItem = hitItem;
@@ -1362,7 +1534,7 @@ public sealed class ProjectBrowserPanelControl : UserControl
 
     private void OnAssetListPointerMoved(object? sender, PointerEventArgs e)
     {
-        if (!_pendingDragItem.HasValue || _pendingDragPointerArgs == null)
+        if (_pendingDragItem == null || _pendingDragPointerArgs == null)
         {
             return;
         }
@@ -1382,7 +1554,7 @@ public sealed class ProjectBrowserPanelControl : UserControl
             return;
         }
 
-        var item = _pendingDragItem.Value;
+        var item = _pendingDragItem;
         var triggerArgs = _pendingDragPointerArgs;
         _pendingDragItem = null;
         _pendingDragPointerArgs = null;
@@ -1420,7 +1592,13 @@ public sealed class ProjectBrowserPanelControl : UserControl
 
         if (_contextTargetItem is { } item)
         {
-            if (item.IsDirectory)
+            var selectedEntries = GetSelectedEntries();
+            if (selectedEntries.Count == 0)
+            {
+                selectedEntries.Add(item);
+            }
+
+            if (selectedEntries.Count == 1 && item.IsDirectory)
             {
                 var openItem = new MenuEntry { Header = "Open" };
                 openItem.Click += (_, _) => NavigateToDirectory(item.FullPath);
@@ -1437,39 +1615,108 @@ public sealed class ProjectBrowserPanelControl : UserControl
             }
             else
             {
-                var hasBaker = _workspace?.ProjectService.BakerRegistry.HasBaker(item.Extension) ?? false;
+                var bakeablePaths = new List<string>(selectedEntries.Count);
+                var texturePaths = new List<string>(selectedEntries.Count);
 
+                for (var i = 0; i < selectedEntries.Count; i++)
+                {
+                    var entry = selectedEntries[i];
+                    if (entry.IsDirectory)
+                    {
+                        continue;
+                    }
+
+                    if (_workspace?.ProjectService.BakerRegistry.HasBaker(entry.Extension) == true)
+                    {
+                        bakeablePaths.Add(entry.FullPath);
+                        if (_workspace.ProjectService.BakerRegistry.DetectAssetType(entry.Extension) == AssetType.Texture)
+                        {
+                            texturePaths.Add(entry.FullPath);
+                        }
+                    }
+                }
+
+                var hasAnyBakeable = bakeablePaths.Count > 0;
+                var importSettingsHeader = bakeablePaths.Count > 1 ? $"Import Settings ({bakeablePaths.Count})..." : "Import Settings...";
                 var importSettingsItem = new MenuEntry
                 {
-                    Header = "Import Settings...",
-                    IsEnabled = hasBaker,
+                    Header = importSettingsHeader,
+                    IsEnabled = hasAnyBakeable,
                 };
-                if (!hasBaker)
+                if (!hasAnyBakeable)
                 {
                     ToolTip.SetTip(importSettingsItem, $"No baker registered for '{item.Extension}'.");
                 }
-                importSettingsItem.Click += (_, _) => _workspace?.OpenImportSettings?.Invoke(item.FullPath);
+                importSettingsItem.Click += (_, _) => _workspace?.OpenImportSettings?.Invoke(bakeablePaths);
                 menu.Items.Add(importSettingsItem);
 
+                var reimportHeader = bakeablePaths.Count > 1 ? $"Reimport ({bakeablePaths.Count})" : "Reimport";
                 var reimportItem = new MenuEntry
                 {
-                    Header = "Reimport",
-                    IsEnabled = hasBaker,
+                    Header = reimportHeader,
+                    IsEnabled = hasAnyBakeable,
                 };
-                if (!hasBaker)
+                if (!hasAnyBakeable)
                 {
                     ToolTip.SetTip(reimportItem, $"No baker registered for '{item.Extension}'.");
                 }
-                reimportItem.Click += (_, _) => _workspace?.RequestReimportAsset?.Invoke(item.FullPath);
+                reimportItem.Click += (_, _) => _workspace?.RequestReimportAssets?.Invoke(bakeablePaths);
                 menu.Items.Add(reimportItem);
+
+                if (texturePaths.Count > 0)
+                {
+                    var presetMenu = new MenuEntry { Header = "Apply Texture Preset" };
+                    var presets = new[]
+                    {
+                        TextureImportPreset.NormalMap,
+                        TextureImportPreset.LinearMask,
+                        TextureImportPreset.SingleChannelLinear,
+                        TextureImportPreset.DefaultSrgb,
+                    };
+                    for (var p = 0; p < presets.Length; p++)
+                    {
+                        var preset = presets[p];
+                        var pItem = new MenuEntry { Header = ImportPresetDetector.GetPresetDisplayName(preset) };
+                        pItem.Click += (_, _) => ApplyTexturePresetAndReimport(texturePaths, preset);
+                        presetMenu.Items.Add(pItem);
+                    }
+                    menu.Items.Add(presetMenu);
+
+                    var packOrmItem = new MenuEntry { Header = "Pack ORM Texture..." };
+                    packOrmItem.Click += (_, _) =>
+                    {
+                        if (_workspace != null)
+                        {
+                            _ = OrmPackerDialog.ShowAsync(_workspace.OwnerWindow, _workspace, texturePaths, CurrentDirectory ?? _rootDirectory);
+                        }
+                    };
+                    menu.Items.Add(packOrmItem);
+                }
             }
 
-            if (OperatingSystem.IsWindows())
+            if (OperatingSystem.IsWindows() && selectedEntries.Count == 1)
             {
                 menu.Items.Add(new MenuEntrySeparator());
                 var revealItem = new MenuEntry { Header = "Show in Explorer" };
                 revealItem.Click += (_, _) => RevealInExplorer(item.FullPath);
                 menu.Items.Add(revealItem);
+            }
+
+            var deletePaths = GetSelectedNonMetaPaths();
+            if (deletePaths.Count == 0 && !string.Equals(item.Extension, ".meta", StringComparison.OrdinalIgnoreCase))
+            {
+                deletePaths.Add(item.FullPath);
+            }
+
+            if (deletePaths.Count > 0)
+            {
+                menu.Items.Add(new MenuEntrySeparator());
+                var deleteItem = new MenuEntry
+                {
+                    Header = deletePaths.Count > 1 ? $"Delete ({deletePaths.Count})" : "Delete",
+                };
+                deleteItem.Click += (_, _) => _ = DeletePathsAsync(deletePaths);
+                menu.Items.Add(deleteItem);
             }
 
             menu.OpenAt(_assetListBox, pointerPosition);
@@ -1545,8 +1792,114 @@ public sealed class ProjectBrowserPanelControl : UserControl
             return;
         }
 
-        importService.EnqueueImport(localPaths.ToArray(), CurrentDirectory);
+        var (items, ormGroups) = importService.BuildPendingImportItems(localPaths.ToArray(), CurrentDirectory, applyNamingPresets: true);
+        if (items.Count == 0)
+        {
+            return;
+        }
+
+        if (e.KeyModifiers.HasFlag(KeyModifiers.Shift))
+        {
+            importService.EnqueueImport(items, ormGroups);
+        }
+        else if (_workspace != null)
+        {
+            var displayTarget = CurrentDirectory;
+            var primaryDir = _workspace.ProjectService.AssetDirectories.LastOrDefault();
+            if (!string.IsNullOrEmpty(primaryDir))
+            {
+                var rel = Path.GetRelativePath(Path.GetFullPath(primaryDir), Path.GetFullPath(CurrentDirectory));
+                displayTarget = rel == "." ? "Assets" : $"Assets/{rel.Replace('\\', '/')}";
+            }
+
+            _ = ImportStagingWindow.ShowAsync(_workspace.OwnerWindow, _workspace, items, ormGroups, displayTarget);
+        }
+
         e.Handled = true;
+    }
+
+    private List<AssetEntryInfo> GetSelectedEntries()
+    {
+        var result = new List<AssetEntryInfo>();
+        for (var i = 0; i < _displayedItems.Count; i++)
+        {
+            if (_selectedPaths.Contains(_displayedItems[i].FullPath))
+            {
+                result.Add(_displayedItems[i]);
+            }
+        }
+
+        return result;
+    }
+
+    private List<string> GetSelectedNonMetaPaths()
+    {
+        var entries = GetSelectedEntries();
+        var paths = new List<string>(entries.Count);
+        for (var i = 0; i < entries.Count; i++)
+        {
+            if (!string.Equals(entries[i].Extension, ".meta", StringComparison.OrdinalIgnoreCase))
+            {
+                paths.Add(entries[i].FullPath);
+            }
+        }
+
+        return paths;
+    }
+
+    private void ApplyTexturePresetAndReimport(IReadOnlyList<string> texturePaths, TextureImportPreset preset)
+    {
+        if (_workspace == null || texturePaths.Count == 0)
+        {
+            return;
+        }
+
+        var changedPaths = new List<string>(texturePaths.Count);
+        for (var i = 0; i < texturePaths.Count; i++)
+        {
+            var fullPath = Path.GetFullPath(texturePaths[i]);
+            var meta = _workspace.ProjectService.GetOrCreateMetadata(fullPath);
+            if (meta?.Settings == null)
+            {
+                continue;
+            }
+
+            if (ImportPresetDetector.ApplyPreset(meta.Settings, preset))
+            {
+                _workspace.ProjectService.SaveMetadata(fullPath + ".meta", meta);
+                changedPaths.Add(fullPath);
+            }
+        }
+
+        if (changedPaths.Count > 0)
+        {
+            _workspace.AssetImportService?.EnqueueReimport(changedPaths, forceRebake: true);
+        }
+    }
+
+    private async Task DeletePathsAsync(IReadOnlyList<string> paths)
+    {
+        if (_workspace?.DeleteAssetsAsync == null || paths.Count == 0)
+        {
+            return;
+        }
+
+        var deleted = await _workspace.DeleteAssetsAsync(paths);
+        if (deleted)
+        {
+            for (var i = 0; i < paths.Count; i++)
+            {
+                _selectedPaths.Remove(paths[i]);
+            }
+
+            if (!string.IsNullOrEmpty(_selectedPath) && !_selectedPaths.Contains(_selectedPath))
+            {
+                _selectedPath = _selectedPaths.FirstOrDefault() ?? string.Empty;
+            }
+
+            _dirty = true;
+            RefreshIfNeeded();
+        }
     }
 
     private void OpenAsset(string fullPath)

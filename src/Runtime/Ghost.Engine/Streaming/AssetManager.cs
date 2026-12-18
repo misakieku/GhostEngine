@@ -246,25 +246,43 @@ public partial class AssetManager : IDisposable
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private AssetEntry GetOrCreateEntry(Guid guid)
+    private bool TryGetOrCreateEntry(Guid guid, [NotNullWhen(true)] out AssetEntry? entry)
     {
         lock (_scheduleLock)
         {
-            var entry = GetOrCreateUnscheduled(guid, out var needsSchedule);
+            if (!TryGetOrCreateUnscheduled(guid, out entry, out var needsSchedule))
+            {
+                return false;
+            }
+
             if (needsSchedule)
             {
                 ScheduleEntryGraph(entry);
             }
 
-            return entry;
+            return true;
         }
     }
 
-    private AssetEntry GetOrCreateUnscheduled(Guid guid, out bool needsSchedule)
+    private bool TryGetOrCreateUnscheduled(Guid guid, [NotNullWhen(true)] out AssetEntry? entry, out bool needsSchedule)
     {
-        if (!_entries.TryGetValue(guid, out var entry))
+        if (!_entries.TryGetValue(guid, out entry))
         {
+            if (!_contentProvider.HasAsset(guid))
+            {
+                Logger.Warning($"Asset '{guid}' does not exist in content provider.");
+                needsSchedule = false;
+                return false;
+            }
+
             var type = _contentProvider.GetAssetType(guid);
+            if (type == AssetType.Unknown)
+            {
+                Logger.Warning($"Asset '{guid}' resolved to AssetType.Unknown and cannot be loaded.");
+                needsSchedule = false;
+                return false;
+            }
+
             var deps = _contentProvider.GetDependencies(guid);
             var name = _contentProvider.VirtualPathFromGuid(guid);
 
@@ -274,7 +292,7 @@ public partial class AssetManager : IDisposable
 
         entry.AddRef();
         needsSchedule = entry.State == AssetState.Unloaded;
-        return entry;
+        return true;
     }
 
     private void ScheduleEntryGraph(AssetEntry root, bool forceReimportRoot = false)
@@ -383,8 +401,7 @@ public partial class AssetManager : IDisposable
                     continue;
                 }
 
-                var depEntry = GetOrCreateUnscheduled(depGuid, out var depNeedsSchedule);
-                if (depNeedsSchedule && !expandedSet.Contains(depGuid))
+                if (TryGetOrCreateUnscheduled(depGuid, out var depEntry, out var depNeedsSchedule) && depNeedsSchedule && !expandedSet.Contains(depGuid))
                 {
                     stack.Push(new ScheduleFrame(depEntry, false));
                 }
@@ -422,6 +439,33 @@ public partial class AssetManager : IDisposable
                     queue.Enqueue(dep);
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Unloads zero-ref entries or marks active entries for deleted asset GUIDs so stale content is invalidated.
+    /// </summary>
+    public void InvalidateDeletedAssets(IReadOnlyList<Guid> deletedGuids)
+    {
+        if (deletedGuids == null || deletedGuids.Count == 0)
+        {
+            return;
+        }
+
+        for (var i = 0; i < deletedGuids.Count; i++)
+        {
+            var guid = deletedGuids[i];
+            if (guid == Guid.Empty || !_entries.TryGetValue(guid, out var entry))
+            {
+                continue;
+            }
+
+            if (entry.RefCount == 0 && TryUnloadIfZero(entry))
+            {
+                continue;
+            }
+
+            ReimportAsset(guid);
         }
     }
 
@@ -466,7 +510,7 @@ public partial class AssetManager : IDisposable
 
             if (!ContainsGuid(oldDeps, depGuid) || !_entries.TryGetValue(depGuid, out _))
             {
-                GetOrCreateUnscheduled(depGuid, out _);
+                TryGetOrCreateUnscheduled(depGuid, out _, out _);
             }
         }
 
@@ -525,7 +569,13 @@ public partial class AssetManager : IDisposable
             return false;
         }
 
-        asset = GetOrCreateEntry(guid);
+        if (!TryGetOrCreateEntry(guid, out var entry))
+        {
+            asset = null;
+            return false;
+        }
+
+        asset = entry;
         return true;
     }
 
@@ -544,7 +594,13 @@ public partial class AssetManager : IDisposable
             return false;
         }
 
-        asset = GetOrCreateEntry(assetID);
+        if (!TryGetOrCreateEntry(assetID, out var entry))
+        {
+            asset = null;
+            return false;
+        }
+
+        asset = entry;
         return true;
     }
 

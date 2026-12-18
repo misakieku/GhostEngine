@@ -1,4 +1,6 @@
 using Ghost.AssetForge.Core.Models;
+using Ghost.AssetForge.Core.Services;
+using Ghost.AssetForge.Core.Utilities;
 using Ghost.Core;
 using Ghost.Core.Utilities;
 using Ghost.Ufbx;
@@ -220,9 +222,105 @@ public unsafe partial class MeshBaker
 
         TryBindMaterialTextureSlot(textures, "baseColorMap", SelectTexture(pMat->pbr.base_color, pMat->fbx.diffuse_color), "baseColor", state);
         TryBindMaterialTextureSlot(textures, "normalMap", SelectTexture(pMat->pbr.normal_map, pMat->fbx.normal_map, pMat->fbx.bump), "normal", state);
-        TryBindMaterialTextureSlot(textures, "ormMap", SelectTexture(pMat->pbr.ambient_occlusion, pMat->pbr.roughness, pMat->pbr.metalness), "orm", state);
+        TryBindOrmTextureSlot(textures, pMat, state);
         TryBindMaterialTextureSlot(textures, "emissionMap", SelectTexture(pMat->pbr.emission_color, pMat->fbx.emission_color), "emission", state);
         return textures;
+    }
+
+    private static void TryBindOrmTextureSlot(Dictionary<string, Guid> textures, ufbx_material* pMat, MaterialResolutionState state)
+    {
+        var aoTex = UnwrapFileTexture(pMat->pbr.ambient_occlusion.texture_enabled ? pMat->pbr.ambient_occlusion.texture : null);
+        var roughTex = UnwrapFileTexture(pMat->pbr.roughness.texture_enabled ? pMat->pbr.roughness.texture : null);
+        var metalTex = UnwrapFileTexture(pMat->pbr.metalness.texture_enabled ? pMat->pbr.metalness.texture : null);
+
+        var hasDistinctMaps = (aoTex != null && roughTex != null && aoTex != roughTex)
+            || (aoTex != null && metalTex != null && aoTex != metalTex)
+            || (roughTex != null && metalTex != null && roughTex != metalTex);
+
+        if (!hasDistinctMaps)
+        {
+            TryBindMaterialTextureSlot(textures, "ormMap", SelectTexture(pMat->pbr.ambient_occlusion, pMat->pbr.roughness, pMat->pbr.metalness), "orm", state);
+            return;
+        }
+
+        var matName = SanitizeAssetFileName(pMat->name.ToString(), $"Material_{pMat->element_id}");
+        var ormVirtualPath = $"{state.ExtractRootVirtualDir}/Textures/{matName}_orm.png";
+        if (state.Context.TryResolveProjectAssetGuid(ormVirtualPath, out var existingOrmGuid, out _))
+        {
+            textures["ormMap"] = existingOrmGuid;
+            return;
+        }
+
+        var aoInput = BuildOrmChannelInput(aoTex, sourceChannel: 0, defaultValue: 255, state);
+        var sharedMetallicRoughness = roughTex != null && metalTex != null && roughTex == metalTex;
+        var roughInput = BuildOrmChannelInput(roughTex, sourceChannel: sharedMetallicRoughness ? 1 : 0, defaultValue: 128, state);
+        var metalInput = BuildOrmChannelInput(metalTex, sourceChannel: sharedMetallicRoughness ? 2 : 0, defaultValue: 0, state);
+
+        if (!aoInput.HasSource && !roughInput.HasSource && !metalInput.HasSource)
+        {
+            TryBindMaterialTextureSlot(textures, "ormMap", SelectTexture(pMat->pbr.ambient_occlusion, pMat->pbr.roughness, pMat->pbr.metalness), "orm", state);
+            return;
+        }
+
+        var tempFile = Path.Combine(Path.GetTempPath(), $"ghost_orm_{Guid.NewGuid():N}.png");
+        try
+        {
+            var packRes = OrmTexturePacker.PackToPngFile(new OrmPackRequest(aoInput, roughInput, metalInput, tempFile));
+            if (packRes.IsSuccess && File.Exists(tempFile))
+            {
+                var bytes = File.ReadAllBytes(tempFile);
+                var ormGuid = state.Context.ImportAsset(ormVirtualPath, bytes, overwrite: false, meta => ImportPresetDetector.ApplyPreset(meta.Settings, TextureImportPreset.OrmPacked));
+                if (ormGuid != Guid.Empty)
+                {
+                    textures["ormMap"] = ormGuid;
+                    return;
+                }
+            }
+        }
+        finally
+        {
+            if (File.Exists(tempFile))
+            {
+                try
+                {
+                    File.Delete(tempFile);
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        TryBindMaterialTextureSlot(textures, "ormMap", SelectTexture(pMat->pbr.ambient_occlusion, pMat->pbr.roughness, pMat->pbr.metalness), "orm", state);
+    }
+
+    private static OrmChannelInput BuildOrmChannelInput(ufbx_texture* fileTex, int sourceChannel, byte defaultValue, MaterialResolutionState state)
+    {
+        if (fileTex == null)
+        {
+            return new OrmChannelInput(null, null, sourceChannel, Invert: false, defaultValue);
+        }
+
+        foreach (var candidateVirtualPath in BuildExternalTextureCandidatePaths(fileTex, state))
+        {
+            if (state.Context.TryResolveProjectAssetGuid(candidateVirtualPath, out _, out var resolvedFullPath) && File.Exists(resolvedFullPath))
+            {
+                return new OrmChannelInput(resolvedFullPath, null, sourceChannel, Invert: false, defaultValue);
+            }
+        }
+
+        var rawPath = fileTex->filename.ToString();
+        if (!string.IsNullOrWhiteSpace(rawPath) && File.Exists(rawPath))
+        {
+            return new OrmChannelInput(rawPath, null, sourceChannel, Invert: false, defaultValue);
+        }
+
+        if (TryGetEmbeddedTextureBytes(fileTex, state.Scene, out var embeddedData))
+        {
+            return new OrmChannelInput(null, embeddedData.ToArray(), sourceChannel, Invert: false, defaultValue);
+        }
+
+        return new OrmChannelInput(null, null, sourceChannel, Invert: false, defaultValue);
     }
 
     private static ufbx_texture* SelectTexture(in ufbx_material_map primary, in ufbx_material_map secondary)

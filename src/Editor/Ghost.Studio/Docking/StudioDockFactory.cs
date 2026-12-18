@@ -3,6 +3,7 @@ using Avalonia.Layout;
 using Ghost.Studio.Documents;
 using System;
 using System.Collections.Generic;
+using System.IO;
 using TKCode.Arc;
 
 namespace Ghost.Studio.Docking;
@@ -289,6 +290,57 @@ public sealed class StudioDockFactory
         }
 
         return dirty;
+    }
+
+    public T? FindDocumentControl<T>(string docId) where T : Control
+    {
+        return _dockLayout.Workspace?.FindPane(docId)?.Content as T;
+    }
+
+    public void CloseDocumentsForPaths(IReadOnlyList<string> deletedPaths)
+    {
+        var workspace = _dockLayout.Workspace;
+        if (workspace == null || deletedPaths.Count == 0)
+        {
+            return;
+        }
+
+        var canonicalDeleted = new string[deletedPaths.Count];
+        for (var i = 0; i < deletedPaths.Count; i++)
+        {
+            canonicalDeleted[i] = Path.GetFullPath(deletedPaths[i]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+
+        var toClose = new List<DockPane>();
+        foreach (var pane in workspace.AllPanes())
+        {
+            if (!pane.CanClose || IsBuiltInPane(pane.Id) || pane.Content is not IAssetDocumentTab tab)
+            {
+                continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(tab.AssetPath))
+            {
+                continue;
+            }
+
+            var tabPath = Path.GetFullPath(tab.AssetPath);
+            for (var i = 0; i < canonicalDeleted.Length; i++)
+            {
+                var del = canonicalDeleted[i];
+                if (string.Equals(tabPath, del, StringComparison.OrdinalIgnoreCase)
+                    || tabPath.StartsWith(del + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                {
+                    toClose.Add(pane);
+                    break;
+                }
+            }
+        }
+
+        for (var i = 0; i < toClose.Count; i++)
+        {
+            _dockLayout.Close(toClose[i]);
+        }
     }
 
     /// <summary>
