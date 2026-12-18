@@ -33,7 +33,6 @@ using System.IO;
 using System.Numerics;
 using TKCode.Arc;
 using TKCode.Arc.DesignTokens;
-using ArcButton = TKCode.Arc.Button;
 
 namespace Ghost.Studio.Controls;
 

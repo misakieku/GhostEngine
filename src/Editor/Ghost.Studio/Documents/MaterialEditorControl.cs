@@ -18,7 +18,6 @@ using System.Linq;
 using System.Text.Json;
 using TKCode.Arc;
 using TKCode.Arc.DesignTokens;
-using ArcButton = TKCode.Arc.Button;
 
 namespace Ghost.Studio.Documents;
 

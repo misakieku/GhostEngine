@@ -6,6 +6,7 @@ using Avalonia.Styling;
 using Avalonia.Threading;
 using Ghost.AssetForge.Core.Models;
 using Ghost.AssetForge.Core.Services;
+using Ghost.AssetForge.Core.Utilities;
 using Ghost.Core;
 using Ghost.Editor.Core.Commands;
 using Ghost.Editor.Core.Menus;
@@ -25,7 +26,6 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using TKCode.Arc;
-using ArcMenuEntry = TKCode.Arc.MenuEntry;
 
 namespace Ghost.Studio;
 
@@ -160,33 +160,65 @@ public partial class MainWindow : ArcWindow
 
             Logger.Info($"No dedicated asset editor registered for '{Path.GetFileName(path)}'.");
         };
-        _workspace.OpenImportSettings = path =>
+        _workspace.OpenImportSettings = paths =>
         {
-            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            if (paths == null || paths.Count == 0)
             {
                 return;
             }
 
-            var fullPath = Path.GetFullPath(path);
-            var docId = $"ImportSettings:{fullPath.ToLowerInvariant()}";
-            if (_dockFactory.IsDockableOpen(docId))
+            const string docId = "ImportSettings";
+            var existingControl = _dockFactory.FindDocumentControl<AssetImportStagingControl>(docId);
+            if (existingControl != null)
             {
+                existingControl.EnqueueOrAppendAssets(paths);
                 _dockFactory.FocusDockable(docId);
                 return;
             }
 
-            var control = new AssetImportSettingsControl(_workspace);
-            if (!control.OpenForAsset(fullPath))
-            {
-                Logger.Info($"No configurable import settings for '{Path.GetFileName(fullPath)}'.");
-                return;
-            }
-
+            var control = new AssetImportStagingControl(_workspace, ImportStagingMode.EditExistingTab);
+            control.EnqueueOrAppendAssets(paths);
             _dockFactory.OpenOrFocusDocument(docId, control.DisplayTitle, control);
         };
-        _workspace.RequestReimportAsset = path =>
+        _workspace.RequestReimportAssets = paths =>
         {
-            _workspace.AssetImportService?.EnqueueReimport(path, forceRebake: true);
+            if (paths != null && paths.Count > 0)
+            {
+                _workspace.AssetImportService?.EnqueueReimport(paths, forceRebake: true);
+            }
+        };
+        _workspace.DeleteAssetsAsync = async paths =>
+        {
+            if (paths == null || paths.Count == 0)
+            {
+                return false;
+            }
+
+            var (sourceFiles, targetGuids) = _projectService.CollectDeletionTargets(paths);
+            var referencing = AssetReferenceScanner.FindReferencingFiles(_projectService, targetGuids, sourceFiles);
+            var recycleAvailable = RecycleBinUtility.IsRecycleBinSupported;
+
+            var confirmed = await StudioDialogs.ShowConfirmDeleteAssetsAsync(this, paths, referencing, recycleAvailable);
+            if (!confirmed)
+            {
+                return false;
+            }
+
+            _dockFactory.CloseDocumentsForPaths(paths);
+            _dockFactory.FindDocumentControl<AssetImportStagingControl>("ImportSettings")?.RemovePaths(paths);
+
+            var delRes = _projectService.DeleteAssets(paths, preferRecycleBin: recycleAvailable);
+            if (delRes.IsFailure)
+            {
+                Logger.Error($"Asset deletion failed: {delRes.Message}");
+                return false;
+            }
+
+            _host?.NotifyAssetsDeleted(delRes.Value.DeletedGuids);
+            _projectPanel.MarkDirty();
+            _workspace.AssetCatalog?.MarkDirty();
+            Logger.Info($"Deleted {delRes.Value.DeletedItemCount} item(s) and purged {delRes.Value.DeletedCacheCount} cache artifact(s).");
+            return true;
         };
         _workspace.CreateSceneInDirectoryAsync = dir =>
         {

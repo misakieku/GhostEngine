@@ -101,7 +101,7 @@ public class AssetBakerContext
     /// ensures its <c>.meta</c> file exists, queues it for follow-up baking in <see cref="BakeService"/>,
     /// and returns its asset <see cref="Guid"/>.
     /// </summary>
-    public Guid ImportAsset(string relativeVirtualPath, ReadOnlySpan<byte> data, bool overwrite = false)
+    public Guid ImportAsset(string relativeVirtualPath, ReadOnlySpan<byte> data, bool overwrite = false, Action<AssetMetadata>? configureNewMetadata = null)
     {
         if (string.IsNullOrWhiteSpace(relativeVirtualPath))
         {
@@ -144,7 +144,7 @@ public class AssetBakerContext
                 fs.Write(data);
             }
 
-            assetGuid = EnsureAssetMetadata(destFullPath);
+            assetGuid = EnsureAssetMetadata(destFullPath, configureNewMetadata);
         }
 
         RecordEmittedAsset(new EmittedAssetEntry(canonicalVirtualPath, destFullPath));
@@ -210,7 +210,7 @@ public class AssetBakerContext
         return false;
     }
 
-    private Guid EnsureAssetMetadata(string assetFullPath)
+    private Guid EnsureAssetMetadata(string assetFullPath, Action<AssetMetadata>? configureNewMetadata = null)
     {
         var metaPath = assetFullPath + ".meta";
         if (File.Exists(metaPath))
@@ -238,6 +238,7 @@ public class AssetBakerContext
             Settings = registry.CreateDefaultSettings(ext)
         };
 
+        configureNewMetadata?.Invoke(metadata);
         File.WriteAllText(metaPath, JsonSerializer.Serialize(metadata, ProjectContext.JsonOptions));
         return metadata.Id;
     }

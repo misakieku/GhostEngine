@@ -14,7 +14,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using TKCode.Arc;
-using ArcButton = TKCode.Arc.Button;
 
 namespace Ghost.Studio.Controls;
 
@@ -99,10 +98,9 @@ public sealed class AssetPickerControl : UserControl
             Content = _pillText,
             Variant = ButtonVariant.Secondary,
             Size = ControlSize.Small,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Left,
             Padding = new Thickness(8, 0),
         };
+        StudioInspectorWidgets.ConfigureEllipsisPillButton(_pillButton, _pillText);
         _pillButton.Click += HandlePillClicked;
 
         _pickButton = new ArcButton
@@ -232,16 +230,17 @@ public sealed class AssetPickerControl : UserControl
         var allChoices = BuildChoices();
         var filteredChoices = new List<AssetChoiceItem>(allChoices);
 
+        var useRegex = false;
         var searchBox = new SearchField
         {
             IsLabelVisible = false,
-            Placeholder = $"Search {_expectedAssetType}...",
+            Placeholder = $"Search {_expectedAssetType} (/regex/)...",
             Size = ControlSize.Small,
-            Margin = new Thickness(0, 0, 0, 6),
         };
+
         var listBox = new ListBox
         {
-            Width = 300,
+            Width = 312,
             MaxHeight = 320,
             ItemsSource = filteredChoices,
             ItemTemplate = new FuncDataTemplate<AssetChoiceItem>((item, _) =>
@@ -252,35 +251,47 @@ public sealed class AssetPickerControl : UserControl
                 }
 
                 var panel = new StackPanel { Spacing = 1 };
-                panel.Children.Add(new TextBlock { Text = item.DisplayName, FontSize = 12 });
+                panel.Children.Add(new TextBlock { Text = item.DisplayName, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis });
                 if (!string.IsNullOrEmpty(item.Subtitle))
                 {
-                    panel.Children.Add(new TextBlock { Text = item.Subtitle, FontSize = 10, Opacity = 0.65 });
+                    panel.Children.Add(new TextBlock { Text = item.Subtitle, FontSize = 10, Opacity = 0.65, TextTrimming = TextTrimming.CharacterEllipsis });
                 }
 
                 return panel;
             }),
         };
 
-        var flyout = new Flyout { Placement = PlacementMode.BottomEdgeAlignedLeft };
-
-        searchBox.TextChanged += (_, _) =>
+        void RefreshChoices()
         {
-            var query = searchBox.Text?.Trim() ?? string.Empty;
+            var matcher = SearchQueryMatcher.Create(searchBox.Text, useRegex);
             var next = new List<AssetChoiceItem>();
             for (var i = 0; i < allChoices.Count; i++)
             {
                 var choice = allChoices[i];
-                if (string.IsNullOrEmpty(query)
-                    || choice.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase)
-                    || choice.Subtitle.Contains(query, StringComparison.OrdinalIgnoreCase))
+                if (matcher.IsMatch(choice.DisplayName) || matcher.IsMatch(choice.Subtitle))
                 {
                     next.Add(choice);
                 }
             }
 
             listBox.ItemsSource = next;
-        };
+        }
+
+        var regexBtn = StudioInspectorWidgets.CreateRegexToggleButton(false, enabled =>
+        {
+            useRegex = enabled;
+            RefreshChoices();
+        });
+
+        var searchRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 4, Margin = new Thickness(0, 0, 0, 6) };
+        Grid.SetColumn(searchBox, 0);
+        Grid.SetColumn(regexBtn, 1);
+        searchRow.Children.Add(searchBox);
+        searchRow.Children.Add(regexBtn);
+
+        var flyout = new Flyout { Placement = PlacementMode.BottomEdgeAlignedLeft };
+
+        searchBox.TextChanged += (_, _) => RefreshChoices();
 
         listBox.SelectionChanged += (_, _) =>
         {
@@ -296,8 +307,8 @@ public sealed class AssetPickerControl : UserControl
             }
         };
 
-        var container = new StackPanel { Width = 312 };
-        container.Children.Add(searchBox);
+        var container = new StackPanel { Width = 316 };
+        container.Children.Add(searchRow);
         container.Children.Add(listBox);
         flyout.Content = container;
         flyout.ShowAt(_pickButton);

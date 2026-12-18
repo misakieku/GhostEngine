@@ -7,7 +7,6 @@ using System.Globalization;
 using System.Numerics;
 using TKCode.Arc;
 using TKCode.Arc.DesignTokens;
-using ArcButton = TKCode.Arc.Button;
 
 namespace Ghost.Studio.Drawer;
 

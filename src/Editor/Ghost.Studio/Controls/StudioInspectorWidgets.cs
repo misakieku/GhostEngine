@@ -9,8 +9,7 @@ using System;
 using System.Text;
 using TKCode.Arc;
 using TKCode.Arc.DesignTokens;
-using ArcColorPicker = TKCode.Arc.ColorPicker;
-using ArcSlider = TKCode.Arc.Slider;
+using TKCode.Arc.Primitives;
 
 namespace Ghost.Studio.Controls;
 
@@ -23,6 +22,59 @@ internal static class StudioInspectorWidgets
     public static readonly Color AxisYColor = Color.Parse("#57AB5A");
     public static readonly Color AxisZColor = Color.Parse("#539BF5");
     public static readonly Color AxisWColor = Color.Parse("#9EA7B3");
+
+    /// <summary>
+    /// Configures an <see cref="ArcButton"/> hosting a <see cref="TextBlock"/> pill label so long names clip and
+    /// ellipsize cleanly inside the button border instead of overflowing via <see cref="SpringSizeDecorator"/>.
+    /// </summary>
+    public static void ConfigureEllipsisPillButton(ArcButton button, TextBlock labelText)
+    {
+        labelText.TextTrimming = TextTrimming.CharacterEllipsis;
+        labelText.HorizontalAlignment = HorizontalAlignment.Stretch;
+
+        button.MinWidth = 0;
+        button.ClipToBounds = true;
+        button.HorizontalAlignment = HorizontalAlignment.Stretch;
+        button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+
+        button.TemplateApplied += (_, e) =>
+        {
+            if (e.NameScope.Find<SpringSizeDecorator>("PART_LabelSlot") is { } labelSlot)
+            {
+                labelSlot.CapsToAvailable = true;
+            }
+
+            if (e.NameScope.Find<Border>("PART_Frame") is { } frame)
+            {
+                frame.ClipToBounds = true;
+            }
+        };
+    }
+
+    public static ArcButton CreateRegexToggleButton(bool initialEnabled, Action<bool> onToggled)
+    {
+        var state = initialEnabled;
+        var btn = new ArcButton
+        {
+            Content = ".*",
+            Variant = state ? ButtonVariant.Primary : ButtonVariant.Secondary,
+            Size = ControlSize.Small,
+            Width = 28,
+            Height = 24,
+            Padding = new Thickness(0),
+            FontFamily = new FontFamily("JetBrainsMono NFM, Consolas, Monospace"),
+            FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        ToolTip.SetTip(btn, "Use Regular Expression (or wrap query in /pattern/)");
+        btn.Click += (_, _) =>
+        {
+            state = !state;
+            btn.Variant = state ? ButtonVariant.Primary : ButtonVariant.Secondary;
+            onToggled(state);
+        };
+        return btn;
+    }
 
     public static ArcColorPicker CreateCompactColorPicker(Color initialColor)
     {

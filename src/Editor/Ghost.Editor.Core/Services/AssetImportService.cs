@@ -1,5 +1,6 @@
 using Ghost.AssetForge.Core.Models;
 using Ghost.AssetForge.Core.Services;
+using Ghost.AssetForge.Core.Utilities;
 using Ghost.Core;
 using Ghost.Core.Utilities;
 using System.Threading.Channels;
@@ -15,7 +16,7 @@ public sealed class AssetImportService : IDisposable
 {
     public readonly record struct ImportProgressSnapshot(bool IsImporting, int CompletedFiles, int TotalFiles, string CurrentItemName);
 
-    private readonly record struct ImportRequest(string[] DroppedPaths, string TargetDirectory, bool IsReimport, bool ForceRebake);
+    private readonly record struct ImportRequest(string[] DroppedPaths, string TargetDirectory, bool IsReimport, bool ForceRebake, PendingImportItem[]? PrebuiltItems = null, PendingOrmPackGroup[]? OrmGroups = null);
 
     private readonly ProjectService _projectService;
     private readonly Channel<ImportRequest> _queue = Channel.CreateUnbounded<ImportRequest>(new UnboundedChannelOptions { SingleReader = true });
@@ -50,6 +51,106 @@ public sealed class AssetImportService : IDisposable
         }
     }
 
+    public (List<PendingImportItem> Items, List<PendingOrmPackGroup> OrmGroups) BuildPendingImportItems(string[] droppedPaths, string targetDirectory, bool applyNamingPresets = true)
+    {
+        var items = new List<PendingImportItem>();
+        var ormGroups = new List<PendingOrmPackGroup>();
+        if (_projectService.CurrentProject == null || droppedPaths.Length == 0)
+        {
+            return (items, ormGroups);
+        }
+
+        var baseContext = _projectService.GetContext();
+        var primaryAssetDir = baseContext.AssetDirectories.LastOrDefault();
+        if (string.IsNullOrEmpty(primaryAssetDir))
+        {
+            return (items, ormGroups);
+        }
+
+        var fullPrimaryDir = Path.GetFullPath(primaryAssetDir);
+        var baseTargetDir = ResolveTargetDirectory(fullPrimaryDir, targetDirectory);
+        var baseVirtualDir = GetRelativeVirtualDirectory(fullPrimaryDir, baseTargetDir);
+        var expanded = ExpandDroppedPaths(droppedPaths, baseVirtualDir);
+
+        var pathsBySubDir = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+
+        for (var i = 0; i < expanded.Count; i++)
+        {
+            var (sourceFile, virtualSubDir) = expanded[i];
+            var destDir = string.IsNullOrEmpty(virtualSubDir) ? fullPrimaryDir : Path.Combine(fullPrimaryDir, virtualSubDir);
+            var destFilePath = Path.GetFullPath(Path.Combine(destDir, Path.GetFileName(sourceFile)));
+            var ext = Path.GetExtension(sourceFile);
+            var hasBaker = _projectService.BakerRegistry.HasBaker(ext);
+            var assetType = hasBaker ? _projectService.BakerRegistry.DetectAssetType(ext) : AssetType.Unknown;
+            var alreadyExists = File.Exists(destFilePath);
+
+            AssetMetadata? draftMeta = null;
+            var baselineJson = string.Empty;
+            if (hasBaker)
+            {
+                var existingId = alreadyExists ? (_projectService.LoadMetadata(destFilePath + ".meta")?.Id ?? Guid.Empty) : Guid.Empty;
+                draftMeta = new AssetMetadata
+                {
+                    Id = existingId != Guid.Empty ? existingId : Guid.NewGuid(),
+                    Type = assetType,
+                    Settings = ImportPresetDetector.CreateDefaultSettings(sourceFile, _projectService.BakerRegistry, applyNamingPresets),
+                };
+                baselineJson = _projectService.SerializeMetadata(draftMeta);
+            }
+
+            var relDisplay = string.IsNullOrEmpty(virtualSubDir)
+                ? Path.GetFileName(sourceFile)
+                : $"{virtualSubDir.Replace('\\', '/')}/{Path.GetFileName(sourceFile)}";
+
+            items.Add(new PendingImportItem
+            {
+                SourcePath = Path.GetFullPath(sourceFile),
+                TargetVirtualSubDir = virtualSubDir,
+                TargetDirectory = destDir,
+                DisplayRelativePath = relDisplay,
+                IsNewImport = true,
+                HasBaker = hasBaker,
+                AlreadyExists = alreadyExists,
+                ConflictAction = ImportConflictAction.Overwrite,
+                Included = true,
+                Metadata = draftMeta,
+                BaselineJson = baselineJson,
+            });
+
+            if (!pathsBySubDir.TryGetValue(virtualSubDir, out var subList))
+            {
+                subList = new List<string>();
+                pathsBySubDir[virtualSubDir] = subList;
+            }
+            subList.Add(Path.GetFullPath(sourceFile));
+        }
+
+        foreach (var (virtualSubDir, groupPaths) in pathsBySubDir)
+        {
+            var destDir = string.IsNullOrEmpty(virtualSubDir) ? fullPrimaryDir : Path.Combine(fullPrimaryDir, virtualSubDir);
+            var detected = OrmTexturePacker.DetectOrmGroups(groupPaths);
+            for (var i = 0; i < detected.Count; i++)
+            {
+                var g = detected[i];
+                ormGroups.Add(new PendingOrmPackGroup
+                {
+                    Stem = g.Stem,
+                    TargetDirectory = destDir,
+                    TargetVirtualSubDir = virtualSubDir,
+                    OcclusionPath = g.OcclusionPath,
+                    RoughnessPath = g.RoughnessPath,
+                    InvertRoughness = g.InvertRoughness,
+                    MetallicPath = g.MetallicPath,
+                    OutputFileName = g.OutputFileName,
+                    Enabled = false,
+                    SkipSourceFiles = true,
+                });
+            }
+        }
+
+        return (items, ormGroups);
+    }
+
     public void EnqueueImport(string[] droppedPaths, string targetDirectory)
     {
         if (_disposed || droppedPaths.Length == 0 || _projectService.CurrentProject == null)
@@ -58,6 +159,23 @@ public sealed class AssetImportService : IDisposable
         }
 
         _queue.Writer.TryWrite(new ImportRequest(droppedPaths, targetDirectory, IsReimport: false, ForceRebake: false));
+    }
+
+    public void EnqueueImport(IReadOnlyList<PendingImportItem> items, IReadOnlyList<PendingOrmPackGroup>? ormGroups = null)
+    {
+        if (_disposed || _projectService.CurrentProject == null)
+        {
+            return;
+        }
+
+        var itemsCopy = items.Count == 0 ? Array.Empty<PendingImportItem>() : items.ToArray();
+        var groupsCopy = ormGroups is { Count: > 0 } ? ormGroups.ToArray() : null;
+        if (itemsCopy.Length == 0 && groupsCopy == null)
+        {
+            return;
+        }
+
+        _queue.Writer.TryWrite(new ImportRequest(Array.Empty<string>(), string.Empty, IsReimport: false, ForceRebake: false, itemsCopy, groupsCopy));
     }
 
     public void EnqueueReimport(string assetFilePath, bool forceRebake = true)
@@ -70,6 +188,22 @@ public sealed class AssetImportService : IDisposable
         _queue.Writer.TryWrite(new ImportRequest(new[] { assetFilePath }, string.Empty, IsReimport: true, ForceRebake: forceRebake));
     }
 
+    public void EnqueueReimport(IReadOnlyList<string> assetFilePaths, bool forceRebake = true)
+    {
+        if (_disposed || assetFilePaths.Count == 0 || _projectService.CurrentProject == null)
+        {
+            return;
+        }
+
+        var copy = new string[assetFilePaths.Count];
+        for (var i = 0; i < assetFilePaths.Count; i++)
+        {
+            copy[i] = assetFilePaths[i];
+        }
+
+        _queue.Writer.TryWrite(new ImportRequest(copy, string.Empty, IsReimport: true, ForceRebake: forceRebake));
+    }
+
     private async Task ProcessQueueAsync()
     {
         try
@@ -80,7 +214,11 @@ public sealed class AssetImportService : IDisposable
                 {
                     if (request.IsReimport)
                     {
-                        await ReimportSingleAssetAsync(request.DroppedPaths[0], request.ForceRebake, _cts.Token).ConfigureAwait(false);
+                        await ReimportBatchAsync(request.DroppedPaths, request.ForceRebake, _cts.Token).ConfigureAwait(false);
+                    }
+                    else if (request.PrebuiltItems != null)
+                    {
+                        await ImportPrebuiltBatchAsync(request.PrebuiltItems, request.OrmGroups, request.ForceRebake, _cts.Token).ConfigureAwait(false);
                     }
                     else
                     {
@@ -106,18 +244,10 @@ public sealed class AssetImportService : IDisposable
         }
     }
 
-    private async Task ReimportSingleAssetAsync(string assetFilePath, bool forceRebake, CancellationToken cancellationToken)
+    private async Task ReimportBatchAsync(string[] assetFilePaths, bool forceRebake, CancellationToken cancellationToken)
     {
-        if (!File.Exists(assetFilePath))
+        if (assetFilePaths.Length == 0)
         {
-            Logger.Warning($"Cannot reimport missing asset: {assetFilePath}");
-            return;
-        }
-
-        var ext = Path.GetExtension(assetFilePath);
-        if (!_projectService.BakerRegistry.HasBaker(ext))
-        {
-            Logger.Info($"Skipped reimport for '{Path.GetFileName(assetFilePath)}' (no baker for '{ext}').");
             return;
         }
 
@@ -128,27 +258,232 @@ public sealed class AssetImportService : IDisposable
             return;
         }
 
-        var fullAssetPath = Path.GetFullPath(assetFilePath);
-        var relativePath = Path.GetRelativePath(Path.GetFullPath(primaryAssetDir), fullAssetPath).Replace('\\', '/');
+        var fullPrimaryDir = Path.GetFullPath(primaryAssetDir);
+        var targets = new List<(string relativePath, string sourceFile)>(assetFilePaths.Length);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        var metaFilePath = fullAssetPath + ".meta";
-        if (!File.Exists(metaFilePath))
+        for (var i = 0; i < assetFilePaths.Length; i++)
         {
-            var defaultMeta = _projectService.GetOrCreateMetadata(fullAssetPath);
-            if (defaultMeta != null)
+            cancellationToken.ThrowIfCancellationRequested();
+            var rawPath = assetFilePaths[i];
+            if (string.IsNullOrWhiteSpace(rawPath) || !File.Exists(rawPath))
             {
-                _projectService.SaveMetadata(metaFilePath, defaultMeta);
-                Interlocked.Increment(ref _importRevision);
+                Logger.Warning($"Cannot reimport missing asset: {rawPath}");
+                continue;
             }
+
+            var fullAssetPath = Path.GetFullPath(rawPath);
+            if (!seen.Add(fullAssetPath))
+            {
+                continue;
+            }
+
+            var ext = Path.GetExtension(fullAssetPath);
+            if (!_projectService.BakerRegistry.HasBaker(ext))
+            {
+                Logger.Info($"Skipped reimport for '{Path.GetFileName(fullAssetPath)}' (no baker for '{ext}').");
+                continue;
+            }
+
+            var metaFilePath = fullAssetPath + ".meta";
+            if (!File.Exists(metaFilePath))
+            {
+                var defaultMeta = _projectService.GetOrCreateMetadata(fullAssetPath);
+                if (defaultMeta != null)
+                {
+                    _projectService.SaveMetadata(metaFilePath, defaultMeta);
+                    Interlocked.Increment(ref _importRevision);
+                }
+            }
+
+            var relativePath = Path.GetRelativePath(fullPrimaryDir, fullAssetPath).Replace('\\', '/');
+            targets.Add((relativePath, fullAssetPath));
         }
 
-        var targets = new[] { (relativePath, fullAssetPath) };
+        if (targets.Count == 0)
+        {
+            return;
+        }
+
         var result = await RunBakeTargetsAsync(baseContext, targets, forceRebake, cancellationToken).ConfigureAwait(false);
         SetProgress(false, 0, 0, string.Empty);
         NotifyBakedAssets(baseContext, targets, result);
         Interlocked.Increment(ref _importRevision);
 
-        Logger.Info($"Reimport finished for '{relativePath}': {result.Succeeded} baked, {result.Skipped} skipped, {result.Failed} failed.");
+        Logger.Info($"Reimport finished ({targets.Count} asset(s)): {result.Succeeded} baked, {result.Skipped} skipped, {result.Failed} failed.");
+    }
+
+    private async Task ImportPrebuiltBatchAsync(PendingImportItem[] items, PendingOrmPackGroup[]? ormGroups, bool forceRebake, CancellationToken cancellationToken)
+    {
+        var baseContext = _projectService.GetContext();
+        var primaryAssetDir = baseContext.AssetDirectories.LastOrDefault();
+        if (string.IsNullOrEmpty(primaryAssetDir))
+        {
+            return;
+        }
+
+        var skippedSources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var bakeTargets = new List<(string relativePath, string sourceFile)>();
+        var copiedCount = 0;
+        var skippedNoBakerCount = 0;
+
+        if (ormGroups != null)
+        {
+            for (var i = 0; i < ormGroups.Length; i++)
+            {
+                var group = ormGroups[i];
+                if (!group.Enabled || !group.SkipSourceFiles)
+                {
+                    continue;
+                }
+
+                if (!string.IsNullOrWhiteSpace(group.OcclusionPath)) skippedSources.Add(Path.GetFullPath(group.OcclusionPath));
+                if (!string.IsNullOrWhiteSpace(group.RoughnessPath)) skippedSources.Add(Path.GetFullPath(group.RoughnessPath));
+                if (!string.IsNullOrWhiteSpace(group.MetallicPath)) skippedSources.Add(Path.GetFullPath(group.MetallicPath));
+            }
+        }
+
+        var totalWork = items.Length + (ormGroups?.Length ?? 0);
+        SetProgress(true, 0, Math.Max(1, totalWork), "Preparing import...");
+
+        if (ormGroups != null)
+        {
+            for (var i = 0; i < ormGroups.Length; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var group = ormGroups[i];
+                if (!group.Enabled)
+                {
+                    continue;
+                }
+
+                SetProgress(true, i, Math.Max(1, totalWork), $"Packing {group.OutputFileName}");
+                var tempOrmPath = Path.Combine(Path.GetTempPath(), $"ghost_orm_stage_{Guid.NewGuid():N}.png");
+                try
+                {
+                    var req = new OrmPackRequest(
+                        new OrmChannelInput(group.OcclusionPath, null, 0, false, 255),
+                        new OrmChannelInput(group.RoughnessPath, null, 0, group.InvertRoughness, 128),
+                        new OrmChannelInput(group.MetallicPath, null, 0, false, 0),
+                        tempOrmPath);
+
+                    var packRes = OrmTexturePacker.PackToPngFile(req);
+                    if (packRes.IsFailure)
+                    {
+                        Logger.Error(packRes.Message);
+                        continue;
+                    }
+
+                    var ormMeta = new AssetMetadata
+                    {
+                        Id = Guid.NewGuid(),
+                        Type = AssetType.Texture,
+                        Settings = ImportPresetDetector.CreateDefaultSettings(group.OutputFileName, _projectService.BakerRegistry, applyNamingRules: false),
+                    };
+                    ImportPresetDetector.ApplyPreset(ormMeta.Settings, TextureImportPreset.OrmPacked);
+
+                    var importedOrm = _projectService.ImportAssetFile(tempOrmPath, group.TargetVirtualSubDir, ormMeta, overwrite: true, targetFileNameOverride: group.OutputFileName);
+                    if (importedOrm != null)
+                    {
+                        copiedCount++;
+                        Interlocked.Increment(ref _importRevision);
+                        if (importedOrm.Value.HasBaker)
+                        {
+                            bakeTargets.Add((importedOrm.Value.RelativePath, importedOrm.Value.DestinationPath));
+                        }
+                    }
+                }
+                finally
+                {
+                    if (File.Exists(tempOrmPath))
+                    {
+                        try
+                        {
+                            File.Delete(tempOrmPath);
+                        }
+                        catch
+                        {
+                        }
+                    }
+                }
+            }
+        }
+
+        for (var i = 0; i < items.Length; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var item = items[i];
+            if (!item.Included || skippedSources.Contains(Path.GetFullPath(item.SourcePath)))
+            {
+                continue;
+            }
+
+            if (item.AlreadyExists && item.ConflictAction == ImportConflictAction.Skip)
+            {
+                continue;
+            }
+
+            string? fileNameOverride = null;
+            if (item.AlreadyExists && item.ConflictAction == ImportConflictAction.KeepBoth)
+            {
+                fileNameOverride = ResolveUniqueFileName(item.TargetDirectory, Path.GetFileName(item.SourcePath));
+            }
+
+            SetProgress(true, (ormGroups?.Length ?? 0) + i, Math.Max(1, totalWork), $"Importing {fileNameOverride ?? item.DisplayName}");
+
+            var imported = _projectService.ImportAssetFile(item.SourcePath, item.TargetVirtualSubDir, item.Metadata, overwrite: true, targetFileNameOverride: fileNameOverride);
+            if (imported == null)
+            {
+                continue;
+            }
+
+            copiedCount++;
+            Interlocked.Increment(ref _importRevision);
+
+            if (imported.Value.HasBaker)
+            {
+                bakeTargets.Add((imported.Value.RelativePath, imported.Value.DestinationPath));
+            }
+            else
+            {
+                skippedNoBakerCount++;
+            }
+        }
+
+        var bakedSucceeded = 0;
+        var bakedSkipped = 0;
+        var bakedFailed = 0;
+
+        if (bakeTargets.Count > 0)
+        {
+            var bakeResult = await RunBakeTargetsAsync(baseContext, bakeTargets, forceRebake, cancellationToken).ConfigureAwait(false);
+            bakedSucceeded = bakeResult.Succeeded;
+            bakedSkipped = bakeResult.Skipped;
+            bakedFailed = bakeResult.Failed;
+            NotifyBakedAssets(baseContext, bakeTargets, bakeResult);
+            Interlocked.Increment(ref _importRevision);
+        }
+
+        SetProgress(false, 0, 0, string.Empty);
+        var totalSkipped = skippedNoBakerCount + bakedSkipped;
+        Logger.Info($"Import finished: {copiedCount} file(s) added ({bakedSucceeded} baked, {totalSkipped} skipped, {bakedFailed} failed).");
+    }
+
+    private static string ResolveUniqueFileName(string targetDirectory, string fileName)
+    {
+        var stem = Path.GetFileNameWithoutExtension(fileName);
+        var ext = Path.GetExtension(fileName);
+        var index = 1;
+        while (true)
+        {
+            var candidate = $"{stem}_{index}{ext}";
+            if (!File.Exists(Path.Combine(targetDirectory, candidate)))
+            {
+                return candidate;
+            }
+
+            index++;
+        }
     }
 
     private async Task ImportBatchAsync(ImportRequest request, CancellationToken cancellationToken)

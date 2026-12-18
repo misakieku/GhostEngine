@@ -12,7 +12,6 @@ using System;
 using System.Collections.Generic;
 using TKCode.Arc;
 using TKCode.Arc.DesignTokens;
-using ArcButton = TKCode.Arc.Button;
 using MenuEntry = TKCode.Arc.MenuEntry;
 
 namespace Ghost.Studio.Panels;

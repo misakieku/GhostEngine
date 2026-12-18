@@ -20,8 +20,6 @@ using System.Numerics;
 using System.Reflection;
 using TKCode.Arc;
 using TKCode.Arc.DesignTokens;
-using ArcButton = TKCode.Arc.Button;
-using ArcInput = TKCode.Arc.Input;
 using MenuEntry = TKCode.Arc.MenuEntry;
 
 namespace Ghost.Studio.Panels;

@@ -14,8 +14,6 @@ using System.Numerics;
 using System.Reflection;
 using TKCode.Arc;
 using TKCode.Arc.DesignTokens;
-using ArcColorPicker = TKCode.Arc.ColorPicker;
-using ArcInput = TKCode.Arc.Input;
 
 namespace Ghost.Studio.Panels;
 
