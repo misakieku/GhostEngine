@@ -137,6 +137,10 @@ public class Program
                     })
                     .Build())
                 .Build())
+            .AddSubCommand(
+                CommandBuilder.Create("texture")
+                .BuildTextureProcessCommand()
+                .Build())
             .Build();
 
         AllocationManager.Initialize();
