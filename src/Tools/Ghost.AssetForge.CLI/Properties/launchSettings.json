@@ -2,7 +2,7 @@
   "profiles": {
     "Ghost.AssetForge.CLI": {
       "commandName": "Project",
-      "commandLineArgs": "bake --force-shader-debug true --asset-dir \"F:\\csharp\\GhostEngine\\src\\Runtime/Ghost.Engine/Assets;F:\\csharp\\GhostEngine\\src\\Test\\TestGame\\Assets\" --cache-dir \"F:\\csharp\\GhostEngine\\src\\Test\\TestGame\\obj\\Debug\\net10.0\\AssetCache\" --build-dir \"F:\\csharp\\GhostEngine\\src\\Test\\TestGame\\bin\\Debug\\net10.0\\Assets\"",
+      "commandLineArgs": "process set-channel --input \"F:\\GhostEngine\\Test\\Assets\\textures\\wood_tile_01_Roughnesswood_tile_01_Metalness.png\" --values 1.0 --indices 0",
       "debugEngines": "managed,native"
     }
   }

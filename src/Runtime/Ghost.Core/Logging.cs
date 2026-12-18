@@ -100,7 +100,7 @@ public static class Logger
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Log(string? message, LogLevel level)
         {
-            var stackTrace = CaptureStackTrace ? new StackTrace(true).ToString() : null;
+            var stackTrace = CaptureStackTrace || level == LogLevel.Error ? new StackTrace(true).ToString() : null;
             var logMessage = new LogMessage(level, message ?? string.Empty, stackTrace);
 
             lock (_lock)
