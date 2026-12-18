@@ -40,7 +40,7 @@ struct DefaultAlphaStrategy
         return (DefaultAlphaStrategy) 0;
     }
 
-    float GetAlphaCoverage(uint materialBufferIndex, float2 uv)
+    float GetAlphaCoverage(uint materialBufferIndex, float2 uv, bool writeFeedback = false)
     {
         return 1.0f;
     }

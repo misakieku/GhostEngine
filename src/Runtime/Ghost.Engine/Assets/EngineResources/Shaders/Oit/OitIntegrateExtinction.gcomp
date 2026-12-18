@@ -218,8 +218,11 @@ compute "Oit/IntegrateExtinction"
                 if (safePhysSlice < header.physicalSliceCount)
                 {
                     uint virtSlice = warpLut.Load((4u + g_Properties.maxVirtualSliceCount + safePhysSlice) * 4u);
-                    float viewZ = OitVirtualSliceToDepth((float)(virtSlice + 1u), header.linearizationFactor, header.farPlane, header.virtualSliceCount);
-                    zeroDevZ = OitViewDepthToDeviceDepth(viewZ, g_ViewData.nearClip, g_ViewData.farClip);
+                    if (virtSlice > 0u || safePhysSlice == 0u)
+                    {
+                        float viewZ = OitVirtualSliceToDepth((float)(virtSlice + 1u), header.linearizationFactor, header.farPlane, header.virtualSliceCount);
+                        zeroDevZ = OitViewDepthToDeviceDepth(viewZ, g_ViewData.nearClip, g_ViewData.farClip);
+                    }
                 }
             }
 

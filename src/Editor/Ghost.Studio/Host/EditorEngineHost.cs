@@ -50,6 +50,7 @@ public sealed class EditorEngineHost : IDisposable
     private readonly Action<IReadOnlyList<Guid>> _assetsBakedHandler;
     private readonly Action<IReadOnlyList<string>> _sourcePathsUpdatedHandler;
     private readonly Action _projectLoadedHandler;
+    private readonly Action<IEditorCommand> _commandAppliedHandler;
     private bool _started;
     private bool _disposed;
 
@@ -180,6 +181,8 @@ public sealed class EditorEngineHost : IDisposable
         FileWatcher.OverflowOccurred += HandleFileWatcherOverflow;
         _projectLoadedHandler = () => FileWatcher.UpdateWatchedDirectories(ProjectService.AssetDirectories);
         ProjectService.OnProjectLoaded += _projectLoadedHandler;
+        _commandAppliedHandler = static cmd => EditorSyncBridge.Instance.MarkCommandScenesDirty(cmd);
+        CommandHistory.Instance.CommandApplied += _commandAppliedHandler;
 
         if (!SceneSession.TryLoadDefaultSceneOnStartup(EditorWorld))
         {
@@ -327,6 +330,7 @@ public sealed class EditorEngineHost : IDisposable
         _disposed = true;
 
         ProjectService.OnProjectLoaded -= _projectLoadedHandler;
+        CommandHistory.Instance.CommandApplied -= _commandAppliedHandler;
         FileWatcher.BatchReady -= HandleFileWatcherBatch;
         FileWatcher.OverflowOccurred -= HandleFileWatcherOverflow;
         FileWatcher.Dispose();
