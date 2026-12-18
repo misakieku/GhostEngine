@@ -161,6 +161,7 @@ public sealed class MaterialEditorControl : UserControl, IAssetDocumentTab
         try
         {
             var json = SerializeDocument(_document);
+            _workspace.FileWatcher?.SuppressPath(_assetPath);
             File.WriteAllText(_assetPath, json);
             _baselineJson = json;
             _isDirty = false;

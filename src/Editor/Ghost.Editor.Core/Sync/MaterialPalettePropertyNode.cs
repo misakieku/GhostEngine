@@ -298,7 +298,7 @@ public sealed class MaterialPalettePropertyNode : PropertyNode
         for (var i = _entriesToRelease.Count - 1; i >= 0; i--)
         {
             var entry = _entriesToRelease[i];
-            if (entry.State == AssetState.Ready)
+            if (entry.IsLoadingComplete())
             {
                 entry.Release();
                 _entriesToRelease.RemoveAt(i);

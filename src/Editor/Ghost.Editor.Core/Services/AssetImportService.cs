@@ -30,6 +30,7 @@ public sealed class AssetImportService : IDisposable
     private string _currentItemName = string.Empty;
     private int _importRevision;
     private bool _disposed;
+    private ProjectFileWatcherService? _fileWatcher;
 
     public AssetImportService(ProjectService projectService)
     {
@@ -37,9 +38,16 @@ public sealed class AssetImportService : IDisposable
         _workerTask = Task.Run(ProcessQueueAsync);
     }
 
+    public void AttachFileWatcher(ProjectFileWatcherService? fileWatcher)
+    {
+        _fileWatcher = fileWatcher;
+    }
+
     public int ImportRevision => Volatile.Read(ref _importRevision);
 
     public event Action? ProjectCacheUpdated;
+
+    public event Action<IReadOnlyList<string>>? ProjectSourcePathsUpdated;
 
     public event Action<IReadOnlyList<Guid>>? ProjectAssetsBaked;
 
@@ -144,6 +152,115 @@ public sealed class AssetImportService : IDisposable
                     OutputFileName = g.OutputFileName,
                     Enabled = false,
                     SkipSourceFiles = true,
+                });
+            }
+        }
+
+        return (items, ormGroups);
+    }
+
+    /// <summary>
+    /// Builds pending in-place import items for brand-new external files already located under <see cref="ProjectService.AssetDirectories"/>.
+    /// </summary>
+    public (List<PendingImportItem> Items, List<PendingOrmPackGroup> OrmGroups) BuildPendingInPlaceImportItems(IReadOnlyList<string> assetFilePaths, bool applyNamingPresets = true)
+    {
+        var items = new List<PendingImportItem>();
+        var ormGroups = new List<PendingOrmPackGroup>();
+        if (_projectService.CurrentProject == null || assetFilePaths.Count == 0)
+        {
+            return (items, ormGroups);
+        }
+
+        var baseContext = _projectService.GetContext();
+        var primaryAssetDir = baseContext.AssetDirectories.LastOrDefault();
+        if (string.IsNullOrEmpty(primaryAssetDir))
+        {
+            return (items, ormGroups);
+        }
+
+        var fullPrimaryDir = Path.GetFullPath(primaryAssetDir);
+        var pathsBySubDir = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+
+        for (var i = 0; i < assetFilePaths.Count; i++)
+        {
+            var raw = assetFilePaths[i];
+            if (string.IsNullOrWhiteSpace(raw) || !File.Exists(raw))
+            {
+                continue;
+            }
+
+            var fullPath = Path.GetFullPath(raw);
+            var ext = Path.GetExtension(fullPath);
+            var hasBaker = _projectService.BakerRegistry.HasBaker(ext);
+            var assetType = hasBaker ? _projectService.BakerRegistry.DetectAssetType(ext) : AssetType.Unknown;
+
+            var dir = Path.GetDirectoryName(fullPath) ?? fullPrimaryDir;
+            var virtualSubDir = Path.GetRelativePath(fullPrimaryDir, dir);
+            if (virtualSubDir == ".")
+            {
+                virtualSubDir = string.Empty;
+            }
+
+            AssetMetadata? draftMeta = null;
+            var baselineJson = string.Empty;
+            if (hasBaker)
+            {
+                draftMeta = new AssetMetadata
+                {
+                    Id = Guid.NewGuid(),
+                    Type = assetType,
+                    Settings = ImportPresetDetector.CreateDefaultSettings(fullPath, _projectService.BakerRegistry, applyNamingPresets),
+                };
+                baselineJson = _projectService.SerializeMetadata(draftMeta);
+            }
+
+            var relDisplay = string.IsNullOrEmpty(virtualSubDir)
+                ? Path.GetFileName(fullPath)
+                : $"{virtualSubDir.Replace('\\', '/')}/{Path.GetFileName(fullPath)}";
+
+            items.Add(new PendingImportItem
+            {
+                SourcePath = fullPath,
+                TargetVirtualSubDir = virtualSubDir,
+                TargetDirectory = dir,
+                DisplayRelativePath = relDisplay,
+                IsNewImport = true,
+                IsAlreadyInAssets = true,
+                HasBaker = hasBaker,
+                AlreadyExists = false,
+                ConflictAction = ImportConflictAction.Overwrite,
+                Included = true,
+                Metadata = draftMeta,
+                BaselineJson = baselineJson,
+            });
+
+            if (!pathsBySubDir.TryGetValue(virtualSubDir, out var subList))
+            {
+                subList = new List<string>();
+                pathsBySubDir[virtualSubDir] = subList;
+            }
+            subList.Add(fullPath);
+        }
+
+        foreach (var (virtualSubDir, groupPaths) in pathsBySubDir)
+        {
+            var destDir = string.IsNullOrEmpty(virtualSubDir) ? fullPrimaryDir : Path.Combine(fullPrimaryDir, virtualSubDir);
+            var detected = OrmTexturePacker.DetectOrmGroups(groupPaths);
+            for (var i = 0; i < detected.Count; i++)
+            {
+                var g = detected[i];
+                ormGroups.Add(new PendingOrmPackGroup
+                {
+                    Stem = g.Stem,
+                    TargetDirectory = destDir,
+                    TargetVirtualSubDir = virtualSubDir,
+                    OcclusionPath = g.OcclusionPath,
+                    RoughnessPath = g.RoughnessPath,
+                    InvertRoughness = g.InvertRoughness,
+                    MetallicPath = g.MetallicPath,
+                    OutputFileName = g.OutputFileName,
+                    Enabled = false,
+                    SkipSourceFiles = false,
                 });
             }
         }
@@ -291,6 +408,7 @@ public sealed class AssetImportService : IDisposable
                 var defaultMeta = _projectService.GetOrCreateMetadata(fullAssetPath);
                 if (defaultMeta != null)
                 {
+                    _fileWatcher?.SuppressPath(fullAssetPath);
                     _projectService.SaveMetadata(metaFilePath, defaultMeta);
                     Interlocked.Increment(ref _importRevision);
                 }
@@ -382,6 +500,8 @@ public sealed class AssetImportService : IDisposable
                     };
                     ImportPresetDetector.ApplyPreset(ormMeta.Settings, TextureImportPreset.OrmPacked);
 
+                    var ormDestPath = Path.Combine(group.TargetDirectory, group.OutputFileName);
+                    _fileWatcher?.SuppressPath(ormDestPath);
                     var importedOrm = _projectService.ImportAssetFile(tempOrmPath, group.TargetVirtualSubDir, ormMeta, overwrite: true, targetFileNameOverride: group.OutputFileName);
                     if (importedOrm != null)
                     {
@@ -430,6 +550,9 @@ public sealed class AssetImportService : IDisposable
             }
 
             SetProgress(true, (ormGroups?.Length ?? 0) + i, Math.Max(1, totalWork), $"Importing {fileNameOverride ?? item.DisplayName}");
+
+            var targetName = fileNameOverride ?? Path.GetFileName(item.SourcePath);
+            _fileWatcher?.SuppressPath(Path.Combine(item.TargetDirectory, targetName));
 
             var imported = _projectService.ImportAssetFile(item.SourcePath, item.TargetVirtualSubDir, item.Metadata, overwrite: true, targetFileNameOverride: fileNameOverride);
             if (imported == null)
@@ -519,6 +642,8 @@ public sealed class AssetImportService : IDisposable
 
             SetProgress(true, i, itemsToImport.Count, $"Importing {fileName}");
 
+            var targetDest = Path.Combine(fullPrimaryDir, virtualSubDir, fileName);
+            _fileWatcher?.SuppressPath(targetDest);
             var imported = _projectService.ImportAssetFile(sourceFile, virtualSubDir);
             if (imported == null)
             {
@@ -562,6 +687,8 @@ public sealed class AssetImportService : IDisposable
 
     private async Task<BakeResult> RunBakeTargetsAsync(ProjectContext baseContext, IReadOnlyList<(string relativePath, string sourceFile)> bakeTargets, bool forceRebake, CancellationToken cancellationToken)
     {
+        await WaitForFilesReadableAsync(bakeTargets, cancellationToken).ConfigureAwait(false);
+
         var bakeContext = BuildBakeContext(baseContext);
         var bakeService = new BakeService(bakeContext, _projectService.BakerRegistry);
         bakeService.OnProgress += (done, total) => SetProgress(true, done, total, total == 1 ? $"Baking {Path.GetFileName(bakeTargets[0].relativePath)}" : $"Baking assets ({done}/{total})");
@@ -585,9 +712,44 @@ public sealed class AssetImportService : IDisposable
         return bakeResult;
     }
 
+    private static async Task WaitForFilesReadableAsync(IReadOnlyList<(string relativePath, string sourceFile)> targets, CancellationToken cancellationToken)
+    {
+        for (var i = 0; i < targets.Count; i++)
+        {
+            var path = targets[i].sourceFile;
+            if (!File.Exists(path))
+            {
+                continue;
+            }
+
+            for (var attempt = 0; attempt < 5; attempt++)
+            {
+                try
+                {
+                    using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    break;
+                }
+                catch (IOException) when (attempt < 4)
+                {
+                    await Task.Delay(80, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+    }
+
     private void NotifyBakedAssets(ProjectContext baseContext, IReadOnlyList<(string relativePath, string sourceFile)> targets, BakeResult bakeResult)
     {
         ProjectCacheUpdated?.Invoke();
+
+        if (targets.Count > 0 && ProjectSourcePathsUpdated != null)
+        {
+            var paths = new string[targets.Count];
+            for (var i = 0; i < targets.Count; i++)
+            {
+                paths[i] = targets[i].sourceFile;
+            }
+            ProjectSourcePathsUpdated.Invoke(paths);
+        }
 
         if (bakeResult.Succeeded <= 0 || ProjectAssetsBaked == null)
         {

@@ -361,4 +361,44 @@ public class AssetWorkflowTests
         Assert.IsTrue(invalid.IsInvalidRegex);
         Assert.IsFalse(invalid.IsMatch("anything"));
     }
+
+    [TestMethod]
+    public unsafe void TextureBaker_NormalMapFormatOpenGL_FlipsGreenChannelAndDetectsNaming()
+    {
+        Assert.IsTrue(ImportPresetDetector.TryDetectTexturePreset("brick_normalgl.png", out var glPreset));
+        Assert.AreEqual(TextureImportPreset.NormalMapOpenGL, glPreset);
+
+        Assert.IsTrue(ImportPresetDetector.TryDetectTexturePreset("brick_normal_gl.png", out var glSplitPreset));
+        Assert.AreEqual(TextureImportPreset.NormalMapOpenGL, glSplitPreset);
+
+        Assert.IsTrue(ImportPresetDetector.TryDetectTexturePreset("brick_normaldx.png", out var dxPreset));
+        Assert.AreEqual(TextureImportPreset.NormalMap, dxPreset);
+
+        using var registry = new BakerRegistry();
+        var glSettings = ImportPresetDetector.CreateDefaultSettings("brick_normalgl.png", registry) as TextureBakeSettings;
+        Assert.IsNotNull(glSettings);
+        Assert.AreEqual(TextureType.Normal, glSettings.Basic.TextureType);
+        Assert.AreEqual(NormalMapFormat.OpenGL, glSettings.Basic.NormalFormat);
+        Assert.IsFalse(glSettings.Basic.IsSRGB);
+
+        // Verify byte and float green-channel inversion helpers used by TextureBaker.GetImageInfo.
+        var bytes = new byte[] { 128, 220, 255, 255, 100, 40, 255, 255 };
+        fixed (byte* pBytes = bytes)
+        {
+            TextureBaker.FlipGreenChannel(pBytes, 2, 1);
+        }
+
+        Assert.AreEqual((byte)128, bytes[0]);
+        Assert.AreEqual((byte)35, bytes[1]);
+        Assert.AreEqual((byte)255, bytes[2]);
+        Assert.AreEqual((byte)215, bytes[5]);
+
+        var floats = new float[] { 0.5f, 0.8f, 1.0f, 1.0f };
+        fixed (float* pFloats = floats)
+        {
+            TextureBaker.FlipGreenChannel(pFloats, 1, 1);
+        }
+
+        Assert.AreEqual(0.2f, floats[1], 1e-5f);
+    }
 }

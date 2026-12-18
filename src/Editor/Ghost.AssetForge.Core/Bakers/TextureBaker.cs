@@ -52,6 +52,12 @@ public enum TextureStreamingMode : uint
     Resident
 }
 
+public enum NormalMapFormat : uint
+{
+    DirectX,
+    OpenGL
+}
+
 public class TextureBakeSettings : IBakeSettings
 {
     public class BasicSettings
@@ -71,6 +77,9 @@ public class TextureBakeSettings : IBakeSettings
 
         [ShowWhen(nameof(TextureType), TextureType.Default)]
         public bool IsSRGB { get; set; } = true;
+
+        [ShowWhen(nameof(TextureType), TextureType.Normal)]
+        public NormalMapFormat NormalFormat { get; set; } = NormalMapFormat.DirectX;
     }
 
     public class AdvancedSettings
@@ -191,6 +200,24 @@ internal partial class TextureBaker : IAssetBaker
         }
     }
 
+    internal static unsafe void FlipGreenChannel(byte* pixelData, int width, int height)
+    {
+        var count = width * height * 4;
+        for (var i = 1; i < count; i += 4)
+        {
+            pixelData[i] = (byte)(255 - pixelData[i]);
+        }
+    }
+
+    internal static unsafe void FlipGreenChannel(float* pixelData, int width, int height)
+    {
+        var count = width * height * 4;
+        for (var i = 1; i < count; i += 4)
+        {
+            pixelData[i] = 1.0f - pixelData[i];
+        }
+    }
+
     private static unsafe TextureInfo GetImageInfo(string sourcePath, TextureBakeSettings settings)
     {
         var nameBytes = System.Text.Encoding.UTF8.GetBytes(sourcePath);
@@ -239,6 +266,18 @@ internal partial class TextureBaker : IAssetBaker
                 else
                 {
                     SwizzleChannels((byte*)pPixels, imageWidth, imageHeight, settings.Advanced.CustomChannelMapping);
+                }
+            }
+
+            if (settings.Basic.TextureType == TextureType.Normal && settings.Basic.NormalFormat == NormalMapFormat.OpenGL)
+            {
+                if (isFloat)
+                {
+                    FlipGreenChannel((float*)pPixels, imageWidth, imageHeight);
+                }
+                else
+                {
+                    FlipGreenChannel((byte*)pPixels, imageWidth, imageHeight);
                 }
             }
 

@@ -48,8 +48,18 @@ public sealed class EditorEngineHost : IDisposable
 
     private readonly EditorContentProvider _contentProvider;
     private readonly Action<IReadOnlyList<Guid>> _assetsBakedHandler;
+    private readonly Action<IReadOnlyList<string>> _sourcePathsUpdatedHandler;
+    private readonly Action _projectLoadedHandler;
     private bool _started;
     private bool _disposed;
+
+    public event Action<IReadOnlyList<string>>? NewExternalAssetsDetected;
+    public event Action? ExternalDirectoryChanged;
+
+    /// <summary>
+    /// Gets the debounced project file system watcher.
+    /// </summary>
+    public ProjectFileWatcherService FileWatcher { get; }
 
     /// <summary>
     /// Gets the hosted <see cref="EngineCore"/> instance.
@@ -157,10 +167,19 @@ public sealed class EditorEngineHost : IDisposable
         AssetCatalog = new EditorAssetCatalog(projectService, _contentProvider);
         SceneSession = new EditorSceneSession(projectService, AssetCatalog);
         AssetImportService = new AssetImportService(projectService);
+        FileWatcher = new ProjectFileWatcherService(projectService.AssetDirectories);
+        AssetImportService.AttachFileWatcher(FileWatcher);
+
         AssetImportService.ProjectCacheUpdated += _contentProvider.RefreshProjectIndex;
-        AssetImportService.ProjectCacheUpdated += AssetCatalog.MarkDirty;
+        _sourcePathsUpdatedHandler = HandleProjectSourcePathsUpdated;
+        AssetImportService.ProjectSourcePathsUpdated += _sourcePathsUpdatedHandler;
         _assetsBakedHandler = HandleProjectAssetsBaked;
         AssetImportService.ProjectAssetsBaked += _assetsBakedHandler;
+
+        FileWatcher.BatchReady += HandleFileWatcherBatch;
+        FileWatcher.OverflowOccurred += HandleFileWatcherOverflow;
+        _projectLoadedHandler = () => FileWatcher.UpdateWatchedDirectories(ProjectService.AssetDirectories);
+        ProjectService.OnProjectLoaded += _projectLoadedHandler;
 
         if (!SceneSession.TryLoadDefaultSceneOnStartup(EditorWorld))
         {
@@ -307,10 +326,16 @@ public sealed class EditorEngineHost : IDisposable
 
         _disposed = true;
 
+        ProjectService.OnProjectLoaded -= _projectLoadedHandler;
+        FileWatcher.BatchReady -= HandleFileWatcherBatch;
+        FileWatcher.OverflowOccurred -= HandleFileWatcherOverflow;
+        FileWatcher.Dispose();
+
         AssetImportService.ProjectCacheUpdated -= _contentProvider.RefreshProjectIndex;
-        AssetImportService.ProjectCacheUpdated -= AssetCatalog.MarkDirty;
+        AssetImportService.ProjectSourcePathsUpdated -= _sourcePathsUpdatedHandler;
         AssetImportService.ProjectAssetsBaked -= _assetsBakedHandler;
         AssetImportService.Dispose();
+        AssetCatalog.SaveCacheSnapshot();
 
         SceneSerializer.UnloadCurrentScene(EditorWorld, EditorSyncBridge.Instance, EditorSelection.Instance, CommandHistory.Instance);
         EditorSyncBridge.Instance.ReleaseAllTrackedResources();
@@ -380,10 +405,22 @@ public sealed class EditorEngineHost : IDisposable
         return null;
     }
 
-    public void NotifyAssetsDeleted(IReadOnlyList<Guid> deletedGuids)
+    public void NotifyAssetsDeleted(IReadOnlyList<Guid> deletedGuids, IReadOnlyList<string>? deletedPaths = null)
     {
+        if (deletedPaths != null)
+        {
+            for (var i = 0; i < deletedPaths.Count; i++)
+            {
+                AssetCatalog.RemovePath(deletedPaths[i], Directory.Exists(deletedPaths[i]));
+            }
+        }
+        else
+        {
+            AssetCatalog.MarkDirty();
+        }
+
         _contentProvider.RefreshProjectIndex();
-        AssetCatalog.MarkDirty();
+        AssetCatalog.SaveCacheSnapshot();
 
         if (deletedGuids == null || deletedGuids.Count == 0)
         {
@@ -398,6 +435,165 @@ public sealed class EditorEngineHost : IDisposable
                 assetManager.InvalidateDeletedAssets(guidsCopy);
             }
         });
+    }
+
+    private void HandleProjectSourcePathsUpdated(IReadOnlyList<string> paths)
+    {
+        for (var i = 0; i < paths.Count; i++)
+        {
+            AssetCatalog.UpsertAsset(paths[i], persistCache: false);
+        }
+
+        AssetCatalog.SaveCacheSnapshot();
+    }
+
+    private void HandleFileWatcherOverflow()
+    {
+        AssetCatalog.MarkDirty();
+        _contentProvider.RefreshProjectIndex();
+        ExternalDirectoryChanged?.Invoke();
+    }
+
+    private void HandleFileWatcherBatch(IReadOnlyList<WatchedAssetChange> batch)
+    {
+        var reimportPaths = new List<string>();
+        var newExternalPaths = new List<string>();
+        var deletedGuids = new List<Guid>();
+        var deletedAny = false;
+        var directoryChanged = false;
+
+        for (var i = 0; i < batch.Count; i++)
+        {
+            var change = batch[i];
+            if (change.Kind == WatchedChangeKind.Deleted)
+            {
+                if (!change.IsMetaFile)
+                {
+                    if (AssetCatalog.TryGetBySourcePath(change.FullPath, out var existingEntry) && existingEntry.Guid != Guid.Empty)
+                    {
+                        deletedGuids.Add(existingEntry.Guid);
+                    }
+
+                    AssetCatalog.RemovePath(change.FullPath, change.IsDirectory);
+                    deletedAny = true;
+                    directoryChanged = true;
+                }
+                else
+                {
+                    AssetCatalog.UpsertAsset(change.FullPath[..^5]);
+                }
+
+                continue;
+            }
+
+            if (change.Kind == WatchedChangeKind.Renamed)
+            {
+                if (!change.IsMetaFile)
+                {
+                    if (!string.IsNullOrEmpty(change.OldFullPath))
+                    {
+                        AssetCatalog.RemovePath(change.OldFullPath, change.IsDirectory);
+                    }
+
+                    if (!change.IsDirectory && File.Exists(change.FullPath))
+                    {
+                        if (File.Exists(change.FullPath + ".meta"))
+                        {
+                            AssetCatalog.UpsertAsset(change.FullPath);
+                            if (ProjectService.BakerRegistry.HasBaker(Path.GetExtension(change.FullPath)))
+                            {
+                                reimportPaths.Add(change.FullPath);
+                            }
+                        }
+                        else if (ProjectService.BakerRegistry.HasBaker(Path.GetExtension(change.FullPath)))
+                        {
+                            newExternalPaths.Add(change.FullPath);
+                        }
+                    }
+
+                    directoryChanged = true;
+                }
+
+                continue;
+            }
+
+            if (change.IsDirectory)
+            {
+                directoryChanged = true;
+                continue;
+            }
+
+            if (change.IsMetaFile)
+            {
+                var owner = change.FullPath[..^5];
+                if (File.Exists(owner))
+                {
+                    AssetCatalog.UpsertAsset(owner);
+                    if (ProjectService.BakerRegistry.HasBaker(Path.GetExtension(owner)))
+                    {
+                        reimportPaths.Add(owner);
+                    }
+                }
+
+                continue;
+            }
+
+            var ext = Path.GetExtension(change.FullPath);
+            var hasBaker = ProjectService.BakerRegistry.HasBaker(ext);
+            var hasMeta = File.Exists(change.FullPath + ".meta");
+
+            if (hasMeta)
+            {
+                AssetCatalog.UpsertAsset(change.FullPath);
+                if (hasBaker)
+                {
+                    reimportPaths.Add(change.FullPath);
+                }
+
+                directoryChanged = true;
+            }
+            else if (hasBaker && change.Kind == WatchedChangeKind.Created)
+            {
+                newExternalPaths.Add(change.FullPath);
+                directoryChanged = true;
+            }
+            else
+            {
+                directoryChanged = true;
+            }
+        }
+
+        if (deletedAny)
+        {
+            _contentProvider.RefreshProjectIndex();
+            if (deletedGuids.Count > 0)
+            {
+                var guidsCopy = deletedGuids.ToArray();
+                EditorSyncBridge.Instance.EnqueueMainThreadAction(world =>
+                {
+                    if (world.TryGetService<AssetManager>(out var assetManager))
+                    {
+                        assetManager.InvalidateDeletedAssets(guidsCopy);
+                    }
+                });
+            }
+        }
+
+        if (reimportPaths.Count > 0)
+        {
+            AssetImportService.EnqueueReimport(reimportPaths, forceRebake: true);
+        }
+
+        if (newExternalPaths.Count > 0)
+        {
+            NewExternalAssetsDetected?.Invoke(newExternalPaths);
+        }
+
+        if (directoryChanged)
+        {
+            AssetCatalog.SaveCacheSnapshot();
+            ExternalDirectoryChanged?.Invoke();
+        }
     }
 
     private static void HandleProjectAssetsBaked(IReadOnlyList<Guid> bakedGuids)
