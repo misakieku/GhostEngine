@@ -263,6 +263,11 @@ public partial class MainWindow : ArcWindow
             }
             else
             {
+                if (isTextInput)
+                {
+                    FocusManager?.Focus(null);
+                }
+
                 var activeAssetTab = _dockFactory.GetActiveAssetDocumentTab();
                 if (activeAssetTab != null)
                 {

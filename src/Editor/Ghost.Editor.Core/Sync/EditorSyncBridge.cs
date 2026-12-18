@@ -1,3 +1,4 @@
+using Ghost.Editor.Core.Commands;
 using Ghost.Engine.Streaming;
 using Ghost.Entities;
 using Ghost.Graphics.Services;
@@ -248,6 +249,24 @@ public sealed class EditorSyncBridge
     public bool IsSceneDirty(ushort sceneId)
     {
         return _registeredScenes.TryGetValue(sceneId, out var existing) && existing.IsDirty;
+    }
+
+    /// <summary>
+    /// Marks every scene targeted by <paramref name="command"/> (recursing into <see cref="CompoundCommand"/>) as dirty.
+    /// </summary>
+    public void MarkCommandScenesDirty(IEditorCommand command)
+    {
+        if (command is CompoundCommand compound)
+        {
+            for (var i = 0; i < compound.Commands.Count; i++)
+            {
+                MarkCommandScenesDirty(compound.Commands[i]);
+            }
+
+            return;
+        }
+
+        SetSceneDirty(command.TargetSceneId ?? ActiveSceneId, true);
     }
 
     public bool TryGetScenePath(ushort sceneId, out string? scenePath)

@@ -103,32 +103,74 @@ T SampleTextureArrayLevel(TEXTURE2D_ARRAY texId, SAMPLER sampId, float3 uvw, flo
 }
 
 template<typename T>
-T SampleTexture2DGrad(TEXTURE2D texId, SAMPLER sampId, float2 uv, float2 ddx, float2 ddy, bool writeFeedback = true)
+T SampleTexture2DGrad(TEXTURE2D texId, SAMPLER sampId, float2 uv, float2 ddx, float2 ddy)
 {
-    Texture2D<T> tex = GET_TEXTURE2D(NonUniformResourceIndex(texId));
-    SamplerState samp = GET_SAMPLER(NonUniformResourceIndex(sampId));
+    Texture2D<T> tex = GET_TEXTURE2D(texId);
+    SamplerState samp = GET_SAMPLER(sampId);
+    return tex.SampleGrad(samp, uv, ddx, ddy);
+}
+
+bool TryLoadVirtualTextureInfo(TEXTURE2D texId, float2 uv, out uint4 vtData, out float minMip)
+{
+    vtData = 0u;
+    minMip = 0.0f;
 #ifdef GHOST_PROPERTIES_HLSL
     if (texId < g_FrameData.vtTableCount && IS_VALID_BUFFER(g_FrameData.vtTableBuffer))
     {
         ByteAddressBuffer vtTable = GET_BUFFER(g_FrameData.vtTableBuffer);
-        uint4 vtData = vtTable.Load<uint4>(texId * 16u);
+        vtData = vtTable.Load<uint4>(texId * 16u);
         if (vtData.x != 0u)
         {
             Texture2D<uint> minMipTex = GET_TEXTURE2D(NonUniformResourceIndex(vtData.x));
             uint2 regionCount = uint2(vtData.z & 0xFFFFu, vtData.z >> 16u);
             uint2 regionCoord = min((uint2)(frac(uv) * (float2)regionCount), regionCount - 1u);
-            float minMip = (float)minMipTex.Load(int3(regionCoord, 0));
-
-            if (writeFeedback && IS_VALID_TEXTURE(vtData.y))
-            {
-                FeedbackTexture2D<SAMPLER_FEEDBACK_MIN_MIP> feedbackTex = ResourceDescriptorHeap[NonUniformResourceIndex(vtData.y)];
-                feedbackTex.WriteSamplerFeedbackGrad(tex, samp, uv, ddx, ddy);
-            }
-
-            return tex.SampleGrad(samp, uv, ddx, ddy, int2(0, 0), minMip);
+            minMip = (float)minMipTex.Load(int3(regionCoord, 0));
+            return true;
         }
     }
 #endif
+    return false;
+}
+
+template<typename T>
+T SampleVirtualTexture2D(TEXTURE2D texId, SAMPLER sampId, float2 uv, bool writeFeedback = false)
+{
+    Texture2D<T> tex = GET_TEXTURE2D(NonUniformResourceIndex(texId));
+    SamplerState samp = GET_SAMPLER(NonUniformResourceIndex(sampId));
+    uint4 vtData;
+    float minMip;
+    if (TryLoadVirtualTextureInfo(texId, uv, vtData, minMip))
+    {
+        if (writeFeedback && IS_VALID_TEXTURE(vtData.y))
+        {
+            FeedbackTexture2D<SAMPLER_FEEDBACK_MIN_MIP> feedbackTex = ResourceDescriptorHeap[NonUniformResourceIndex(vtData.y)];
+            feedbackTex.WriteSamplerFeedback(tex, samp, uv);
+        }
+
+        return tex.Sample(samp, uv, int2(0, 0), minMip);
+    }
+
+    return tex.Sample(samp, uv);
+}
+
+template<typename T>
+T SampleVirtualTexture2DGrad(TEXTURE2D texId, SAMPLER sampId, float2 uv, float2 ddx, float2 ddy, bool writeFeedback = true)
+{
+    Texture2D<T> tex = GET_TEXTURE2D(NonUniformResourceIndex(texId));
+    SamplerState samp = GET_SAMPLER(NonUniformResourceIndex(sampId));
+    uint4 vtData;
+    float minMip;
+    if (TryLoadVirtualTextureInfo(texId, uv, vtData, minMip))
+    {
+        if (writeFeedback && IS_VALID_TEXTURE(vtData.y))
+        {
+            FeedbackTexture2D<SAMPLER_FEEDBACK_MIN_MIP> feedbackTex = ResourceDescriptorHeap[NonUniformResourceIndex(vtData.y)];
+            feedbackTex.WriteSamplerFeedbackGrad(tex, samp, uv, ddx, ddy);
+        }
+
+        return tex.SampleGrad(samp, uv, ddx, ddy, int2(0, 0), minMip);
+    }
+
     return tex.SampleGrad(samp, uv, ddx, ddy);
 }
 

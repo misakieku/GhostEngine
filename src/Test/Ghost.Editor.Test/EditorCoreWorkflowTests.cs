@@ -312,4 +312,47 @@ public class EditorCoreWorkflowTests
         Assert.IsTrue(em.HasComponent<LocalTransform>(entity));
         Assert.Contains(entity, dirtyTransforms);
     }
+
+    [TestMethod]
+    public void MarkCommandScenesDirty_MarksTargetSceneAndCompoundSubScenesDirty()
+    {
+        using var scheduler = new JobScheduler(new JobSchedulerDesc { ThreadCount = 1, ThreadPriority = ThreadPriority.Normal, DependencyChainCapacity = 64 });
+        using var world = World.Create(scheduler, 16);
+        var em = world.EntityManager;
+        var entityA = em.CreateEntity(LocalTransform.Identity);
+        var entityB = em.CreateEntity(LocalTransform.Identity);
+
+        var bridge = new EditorSyncBridge { World = world };
+        bridge.RegisterScene(0, "SceneA.gscene", isDirty: false);
+        bridge.RegisterScene(1, "SceneB.gscene", isDirty: false);
+
+        var placeholderA = new EntityNode(0, "A", Array.Empty<ComponentNode>()) { SceneId = 0 };
+        var compA = ComponentNodeFactory.CreateComponentNode(typeof(LocalTransform), placeholderA, LocalTransform.Identity, bridge);
+        var nodeA = new EntityNode(1, "A", new List<ComponentNode> { compA }) { SceneId = 0, EcsEntity = entityA };
+        compA.EntityNode = nodeA;
+
+        var placeholderB = new EntityNode(0, "B", Array.Empty<ComponentNode>()) { SceneId = 1 };
+        var compB = ComponentNodeFactory.CreateComponentNode(typeof(LocalTransform), placeholderB, LocalTransform.Identity, bridge);
+        var nodeB = new EntityNode(2, "B", new List<ComponentNode> { compB }) { SceneId = 1, EcsEntity = entityB };
+        compB.EntityNode = nodeB;
+
+        var history = new CommandHistory(50);
+        history.CommandApplied += bridge.MarkCommandScenesDirty;
+
+        var posA = compA.FindProperty(nameof(LocalTransform.position))!;
+        history.Execute(new ModifyPropertyCommand(posA, float3.zero, new float3(1.0f, 2.0f, 3.0f)));
+        Assert.IsTrue(bridge.IsSceneDirty(0));
+        Assert.IsFalse(bridge.IsSceneDirty(1));
+
+        bridge.SetSceneDirty(0, false);
+        var posB = compB.FindProperty(nameof(LocalTransform.position))!;
+        history.Execute(new CompoundCommand("Move Both", new IEditorCommand[]
+        {
+            new ModifyPropertyCommand(posA, new float3(1.0f, 2.0f, 3.0f), new float3(4.0f, 5.0f, 6.0f)),
+            new ModifyPropertyCommand(posB, float3.zero, new float3(7.0f, 8.0f, 9.0f))
+        }));
+
+        Assert.IsTrue(bridge.IsSceneDirty(0));
+        Assert.IsTrue(bridge.IsSceneDirty(1));
+    }
 }

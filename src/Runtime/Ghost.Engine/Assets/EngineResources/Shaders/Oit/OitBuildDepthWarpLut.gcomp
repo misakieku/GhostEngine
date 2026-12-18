@@ -180,7 +180,9 @@ compute "Oit/BuildDepthWarpLut"
                             slabStartRank = rank;
                         }
 
-                        float physStartF = min(float(rank) * physScale, float(targetPhys - 1u));
+                        float physStartF = (totalOccupied > targetPhys && rank + 1u == totalOccupied)
+                            ? float(targetPhys - 1u)
+                            : min(float(rank) * physScale, float(targetPhys - 1u));
                         uint physFixed88 = min((uint)(physStartF * 256.0f + 0.5f), (targetPhys - 1u) << 8u);
                         uint slabStartPhys = min((uint)floor(float(slabStartRank) * physScale), targetPhys - 1u);
 
@@ -189,7 +191,7 @@ compute "Oit/BuildDepthWarpLut"
                         if (!nextOcc) flags |= OIT_WARP_FLAG_RANGE_END;
 
                         entryVal = (physFixed88 & 0xFFFFu) | ((flags & 0xFFu) << 16u) | ((slabStartPhys & 0xFFu) << 24u);
-                        uint physBucket = min((uint)floor(physStartF), targetPhys - 1u);
+                        uint physBucket = min(physFixed88 >> 8u, targetPhys - 1u);
                         depthWarpLut.InterlockedMax((4u + maxVirt + physBucket) * 4u, v);
                     }
 
