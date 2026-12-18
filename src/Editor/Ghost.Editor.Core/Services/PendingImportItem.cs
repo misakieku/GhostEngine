@@ -21,6 +21,7 @@ public sealed class PendingImportItem
     public required string TargetDirectory { get; init; }
     public string DisplayRelativePath { get; init; } = string.Empty;
     public required bool IsNewImport { get; init; }
+    public bool IsAlreadyInAssets { get; init; }
     public required bool HasBaker { get; init; }
     public required bool AlreadyExists { get; init; }
 

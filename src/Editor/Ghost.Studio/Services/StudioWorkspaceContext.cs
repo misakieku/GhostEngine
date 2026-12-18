@@ -30,6 +30,7 @@ public sealed class StudioWorkspaceContext
     public EditorAssetCatalog? AssetCatalog => Host?.AssetCatalog;
     public EditorSceneSession? SceneSession => Host?.SceneSession;
     public AssetImportService? AssetImportService => Host?.AssetImportService;
+    public ProjectFileWatcherService? FileWatcher => Host?.FileWatcher;
 
     public event Action<EditorEngineHost>? HostReady;
     public event Action? SyncTick;

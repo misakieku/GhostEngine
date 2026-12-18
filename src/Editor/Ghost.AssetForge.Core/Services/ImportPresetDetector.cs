@@ -7,10 +7,11 @@ public enum TextureImportPreset : byte
 {
     DefaultSrgb = 0,
     NormalMap = 1,
-    LinearMask = 2,
-    SingleChannelLinear = 3,
-    OrmPacked = 4,
-    CubeMap = 5,
+    NormalMapOpenGL = 2,
+    LinearMask = 3,
+    SingleChannelLinear = 4,
+    OrmPacked = 5,
+    CubeMap = 6,
 }
 
 /// <summary>
@@ -22,7 +23,22 @@ public static class ImportPresetDetector
 
     private static readonly HashSet<string> s_normalTokens = new(StringComparer.OrdinalIgnoreCase)
     {
-        "n", "nrm", "norm", "normal", "normals", "normalmap", "normalgl", "normaldx", "bump", "ddn",
+        "n", "nrm", "norm", "normal", "normals", "normalmap", "normalgl", "normaldx", "normgl", "normdx", "bump", "ddn",
+    };
+
+    private static readonly HashSet<string> s_normalGlTokens = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "normalgl", "normgl",
+    };
+
+    private static readonly HashSet<string> s_glSuffixTokens = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "gl", "ogl", "opengl",
+    };
+
+    private static readonly HashSet<string> s_dxSuffixTokens = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "dx", "directx",
     };
 
     private static readonly HashSet<string> s_ormTokens = new(StringComparer.OrdinalIgnoreCase)
@@ -54,7 +70,8 @@ public static class ImportPresetDetector
         return preset switch
         {
             TextureImportPreset.DefaultSrgb => "Default (sRGB)",
-            TextureImportPreset.NormalMap => "Normal Map",
+            TextureImportPreset.NormalMap => "Normal Map (DirectX)",
+            TextureImportPreset.NormalMapOpenGL => "Normal Map (OpenGL -> Flip G)",
             TextureImportPreset.LinearMask => "Linear Mask (Non-sRGB)",
             TextureImportPreset.SingleChannelLinear => "Single Channel (Linear)",
             TextureImportPreset.OrmPacked => "ORM Packed (Linear)",
@@ -78,6 +95,24 @@ public static class ImportPresetDetector
         for (var i = tokens.Length - 1; i >= 0; i--)
         {
             var token = tokens[i];
+            if (s_normalGlTokens.Contains(token))
+            {
+                preset = TextureImportPreset.NormalMapOpenGL;
+                return true;
+            }
+
+            if (s_glSuffixTokens.Contains(token) && i > 0 && s_normalTokens.Contains(tokens[i - 1]))
+            {
+                preset = TextureImportPreset.NormalMapOpenGL;
+                return true;
+            }
+
+            if (s_dxSuffixTokens.Contains(token) && i > 0 && s_normalTokens.Contains(tokens[i - 1]))
+            {
+                preset = TextureImportPreset.NormalMap;
+                return true;
+            }
+
             if (s_normalTokens.Contains(token))
             {
                 preset = TextureImportPreset.NormalMap;
@@ -142,6 +177,14 @@ public static class ImportPresetDetector
             case TextureImportPreset.NormalMap:
                 tex.Basic.TextureType = TextureType.Normal;
                 tex.Basic.TextureShape = TextureShape.Texture2D;
+                tex.Basic.NormalFormat = NormalMapFormat.DirectX;
+                tex.Basic.IsSRGB = false;
+                return true;
+
+            case TextureImportPreset.NormalMapOpenGL:
+                tex.Basic.TextureType = TextureType.Normal;
+                tex.Basic.TextureShape = TextureShape.Texture2D;
+                tex.Basic.NormalFormat = NormalMapFormat.OpenGL;
                 tex.Basic.IsSRGB = false;
                 return true;
 
@@ -197,7 +240,7 @@ public static class ImportPresetDetector
 
             return tex.Basic.TextureType switch
             {
-                TextureType.Normal => "Normal",
+                TextureType.Normal => tex.Basic.NormalFormat == NormalMapFormat.OpenGL ? "Normal (GL)" : "Normal",
                 TextureType.SingleChannel => "1-Ch",
                 _ => tex.Basic.IsSRGB ? "sRGB" : "Linear",
             };
