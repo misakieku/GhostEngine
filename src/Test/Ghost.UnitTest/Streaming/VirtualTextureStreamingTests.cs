@@ -466,5 +466,76 @@ public unsafe class VirtualTextureStreamingTests
             System.Runtime.InteropServices.NativeMemory.Free((void*)pBase);
         }
     }
+
+    [TestMethod]
+    public void Test_SceneReload_QuarantinedPoolYieldsAndEvictsWithoutFailingTail()
+    {
+        // Pool has 4 slots total: 1 pinned tail + 3 resident tiles leaves 0 free slots.
+        using var harness = new VtTestHarness(tilePoolSlots: 4, maxTilesPerFrame: 8, frameBufferCount: 2);
+        var (vtA, _, _, pBaseA) = harness.RegisterSyntheticTexture(512, 512, "TexA_Reload");
+        try
+        {
+            var feedback = new byte[] { 0, 0, 1, 2 };
+            harness.Manager.ProcessResolvedFeedback(vtA, feedback);
+            harness.StepFrame(0);
+            harness.StepFrame(1);
+
+            Assert.AreEqual(0u, harness.Manager.TilePool.FreeCount);
+
+            // Advance past quarantine window (frameBufferCount=2): EnsureFreeSlotsForTail should evict cold unpinned tile and succeed.
+            harness.StepFrame(2);
+            harness.StepFrame(3);
+            harness.StepFrame(4);
+            Assert.IsTrue(harness.Manager.EnsureFreeSlotsForTail(1u), "Tail reservation should evict idle unpinned tiles when pool has 0 free slots.");
+
+            // Unregister vtA (scene unload): all active + tail slots move to quarantine for frameQuarantineDepth+1 frames.
+            harness.Manager.UnregisterVirtualTexture(vtA);
+            Assert.IsFalse(harness.Manager.EnsureFreeSlotsForTail(4u), "Tail reservation must defer cleanly while slots remain in GPU quarantine.");
+
+            // Step frames past quarantine depth so quarantined slots drain back to free pool.
+            harness.StepFrame(5);
+            harness.StepFrame(6);
+            harness.StepFrame(7);
+            harness.StepFrame(8);
+            Assert.IsTrue(harness.Manager.EnsureFreeSlotsForTail(4u), "Once GPU quarantine expires, deferred tail reservation must succeed.");
+        }
+        finally
+        {
+            System.Runtime.InteropServices.NativeMemory.Free((void*)pBaseA);
+        }
+    }
+
+    [TestMethod]
+    public void Test_UnregisterVirtualTexture_RejectsStaleInFlightAndFeedbackOnReusedId()
+    {
+        using var harness = new VtTestHarness(tilePoolSlots: 16, maxTilesPerFrame: 8, frameBufferCount: 2);
+        var (vtOld, _, _, pBaseOld) = harness.RegisterSyntheticTexture(512, 512, "TexOld");
+        nint pBaseNew = 0;
+        try
+        {
+            var feedback = new byte[] { 0, 1, 1, 1 };
+            harness.Manager.ProcessResolvedFeedback(vtOld, feedback);
+            harness.StepFrame(0); // CopyQueue batch is now in-flight for vtOld.
+
+            // Unregister vtOld before FinalizeInFlightBatch runs, then immediately reuse the same vtId slot for vtNew.
+            harness.Manager.UnregisterVirtualTexture(vtOld);
+            var (vtNew, _, _, rawNewPtr) = harness.RegisterSyntheticTexture(512, 512, "TexNew");
+            pBaseNew = (nint)rawNewPtr;
+            Assert.AreEqual(vtOld, vtNew, "Free vtId slot should be reused immediately.");
+
+            // Finalize in-flight CopyQueue batch: vtNew must ignore vtOld's stale upload completion.
+            harness.StepFrame(1);
+            Assert.AreEqual((byte)2, harness.Manager.GetMinMipValue(vtNew, 0, 0, 0), "Stale in-flight upload from unloaded texture must not touch reused vtId.");
+            Assert.IsFalse(harness.Manager.TryGetResidentSlot(vtNew, 0u, out _));
+        }
+        finally
+        {
+            System.Runtime.InteropServices.NativeMemory.Free((void*)pBaseOld);
+            if (pBaseNew != 0)
+            {
+                System.Runtime.InteropServices.NativeMemory.Free((void*)pBaseNew);
+            }
+        }
+    }
 }
 #endif

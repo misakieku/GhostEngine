@@ -255,6 +255,19 @@ internal unsafe class TextureAssetEntry : AssetEntry, ILoadableAssetEntry, IUplo
         return Result.Success();
     }
 
+    public bool CanRecordUploadCommands(scoped in RenderContext context)
+    {
+        if (!_isVirtualTexture)
+        {
+            return true;
+        }
+
+        var slices = Math.Max(1u, _vtHeader.arraySize);
+        var tailAndBorderMips = (_desc.MipLevels > _vtHeader.standardMipCount ? _desc.MipLevels - _vtHeader.standardMipCount : 0u) + 1u;
+        var estimatedSlots = slices * Math.Max(1u, tailAndBorderMips);
+        return Manager.VirtualTextureStreamingManager.EnsureFreeSlotsForTail(estimatedSlots);
+    }
+
     public Result OnRecordUploadCommands(scoped in RenderContext context, ICommandBuffer copyCommandBuffer)
     {
         if (_isVirtualTexture)

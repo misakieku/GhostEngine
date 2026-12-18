@@ -18,6 +18,7 @@ internal class ResourceStreamingProcessor
     private readonly ConcurrentQueue<IShaderCommitableAssetEntry> _pendingShaderCommit;
     private readonly ConcurrentQueue<IUploadableAssetEntry> _pendingFinalize;
     private readonly List<IUploadableAssetEntry> _recordedUploads;
+    private readonly List<IUploadableAssetEntry> _deferredUploads;
     private SubmissionHandle _pendingCopySubmission;
 
     public int MaxUploadsPerFrame { get; set; } = DEFAULT_MAX_UPLOADS_PER_FRAME;
@@ -29,6 +30,7 @@ internal class ResourceStreamingProcessor
         _pendingShaderCommit = new ConcurrentQueue<IShaderCommitableAssetEntry>();
         _pendingFinalize = new ConcurrentQueue<IUploadableAssetEntry>();
         _recordedUploads = new List<IUploadableAssetEntry>(DEFAULT_MAX_UPLOADS_PER_FRAME);
+        _deferredUploads = new List<IUploadableAssetEntry>(DEFAULT_MAX_UPLOADS_PER_FRAME);
     }
 
     public bool EnqueueForProcess(AssetEntry entry)
@@ -136,11 +138,19 @@ internal class ResourceStreamingProcessor
             copyCommandBuffer.Begin(context.CopyCommandAllocator);
 
             var maxUploads = Math.Max(1, MaxUploadsPerFrame);
-            while (_recordedUploads.Count < maxUploads && _pendingUpload.TryDequeue(out var entry))
+            var scanned = 0;
+            while (_recordedUploads.Count < maxUploads && scanned < maxUploads * 2 && _pendingUpload.TryDequeue(out var entry))
             {
+                scanned++;
                 if (entry.State != AssetState.Loaded)
                 {
                     Logger.Warning($"Asset {entry.AssetId} is in state {entry.State}, expected Loaded. Skipping upload.");
+                    continue;
+                }
+
+                if (!entry.CanRecordUploadCommands(context))
+                {
+                    _deferredUploads.Add(entry);
                     continue;
                 }
 
@@ -180,6 +190,12 @@ internal class ResourceStreamingProcessor
         }
         finally
         {
+            for (var i = 0; i < _deferredUploads.Count; i++)
+            {
+                _pendingUpload.Enqueue(_deferredUploads[i]);
+            }
+            _deferredUploads.Clear();
+
             if (!submitted)
             {
                 for (var i = 0; i < _recordedUploads.Count; i++)

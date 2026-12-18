@@ -374,6 +374,7 @@ internal interface IProcessableAssetEntry : IAssetEntry
 
 internal interface IUploadableAssetEntry : IAssetEntry
 {
+    bool CanRecordUploadCommands(scoped in RenderContext context) => true;
     Result OnRecordUploadCommands(scoped in RenderContext context, ICommandBuffer copyCommandBuffer);
     void OnUploadComplete(scoped in RenderContext context, ICommandBuffer commandBuffer);
 }

@@ -222,6 +222,8 @@ internal partial class LightingPipelineResource : IPipelineResource
 
     [ResolveAsset("EngineResources/Textures/STBN")]
     public Handle<GPUTexture> stbnTexture;
+
+    public bool IsConvolveSkyIrradianceShaderReady => _entry_convolveSkyIrradianceShader?.State == AssetState.Ready;
 }
 
 

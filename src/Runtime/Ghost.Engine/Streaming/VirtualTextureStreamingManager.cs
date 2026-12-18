@@ -9,6 +9,7 @@ using Misaki.HighPerformance.Jobs;
 using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.LowLevel.Collections;
 using Misaki.HighPerformance.LowLevel.Utilities;
+using System.Collections.Concurrent;
 using System.IO.Compression;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -42,6 +43,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
     private struct TileRequest : IComparable<TileRequest>
     {
         public uint vtId;
+        public uint vtGeneration;
         public uint flatTileIndex;
         public uint mip;
         public uint slice;
@@ -64,6 +66,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
     private struct TileDecodeTask
     {
         public uint vtId;
+        public uint vtGeneration;
         public uint flatTileIndex;
         public uint mip;
         public uint slice;
@@ -148,6 +151,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
     private struct InFlightTileUpload
     {
         public uint vtId;
+        public uint vtGeneration;
         public uint flatTileIndex;
         public uint mip;
         public uint slice;
@@ -174,6 +178,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
     private struct ResolvedFeedbackSpan
     {
         public uint vtId;
+        public uint vtGeneration;
         public uint byteOffset;
         public uint byteCount;
     }
@@ -187,6 +192,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
     internal struct RegisteredTexture : IDisposable
     {
         public uint vtId;
+        public uint generation;
         public Handle<GPUTexture> reservedTexture;
         public Handle<GPUTexture> minMipTexture;
         public Handle<GPUTexture> feedbackTexture;
@@ -257,6 +263,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
     private UnsafeList<RegisteredTexture> _textures;
     private UnsafeQueue<uint> _freeTextureIds;
     private UnsafeHashMap<uint, uint> _srvToVtId;
+    private readonly Lock _groupLock = new();
     private UnsafeList<uint> _materialGroupSrvs;
     private UnsafeList<MaterialGroupSpan> _materialGroupSpans;
     private UnsafeHashMap<UniformBlockKey, uint> _batchUniformSlots;
@@ -271,6 +278,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
 
     private SubmissionHandle _pendingCopySubmission;
     private ulong _currentFrame;
+    private uint _nextGeneration = 1u;
     private int _resolveCursor;
     private bool _disposed;
 
@@ -452,6 +460,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
                 }
             }
 
+            FlushTileMappings();
             _copyQueue.UpdateTileMappings(reservedTexture, updates.AsSpan());
             return true;
         }
@@ -464,11 +473,14 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         {
             if (!_tilePool.TryAllocateFreeSlot(VirtualTextureTilePool.INVALID_SLOT, VirtualTextureTilePool.INVALID_SLOT, _currentFrame, isPinned: true, out var slot))
             {
-                for (var k = 0u; k < idx; k++)
+                if (!TryEvictOneTileToFreeSlot() || !_tilePool.TryAllocateFreeSlot(VirtualTextureTilePool.INVALID_SLOT, VirtualTextureTilePool.INVALID_SLOT, _currentFrame, isPinned: true, out slot))
                 {
-                    _tilePool.ReleaseSlot(slots[(int)k], _currentFrame, immediateFree: true);
+                    for (var k = 0u; k < idx; k++)
+                    {
+                        _tilePool.ReleaseSlot(slots[(int)k], _currentFrame, immediateFree: true);
+                    }
+                    return false;
                 }
-                return false;
             }
 
             slots[(int)idx] = slot;
@@ -539,57 +551,87 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
 
         var tileStates = new UnsafeArray<byte>((int)vtHeader.totalTileCount, AllocationHandle.Persistent, AllocationOption.Clear);
 
-        _textures.AsSpan()[(int)vtId] = new RegisteredTexture
+        lock (_groupLock)
         {
-            vtId = vtId,
-            reservedTexture = reservedTexture,
-            minMipTexture = minMipTex,
-            feedbackTexture = feedbackTex,
-            srvIndex = srvIndex,
-            minMipSrvIndex = minMipSrv,
-            feedbackUavIndex = feedbackUav,
-            groupAnchorVtId = INVALID_VT_ID,
-            groupCompanions = new UnsafeList<uint>(4, AllocationHandle.Persistent),
-            width = texHeader.width,
-            height = texHeader.height,
-            mipLevels = texHeader.mipLevels,
-            arraySize = arraySize,
-            standardMipCount = vtHeader.standardMipCount,
-            regionWidth = regionW,
-            regionHeight = regionH,
-            tileWidthTexels = vtHeader.tileWidthInTexels,
-            tileHeightTexels = vtHeader.tileHeightInTexels,
-            bytesPerBlock = vtHeader.bytesPerBlock,
-            mappedBasePtr = mappedBasePtr,
-            mipInfos = mipInfos,
-            tileEntries = tileEntries,
-            packedTailSlots = packedTailSlots,
-            residentSlots = residentSlots,
-            tileStates = tileStates,
-            minMipCpuData = minMipCpuData,
-            minMipDirty = false,
-            isActive = true,
-        };
+            var vtGeneration = _nextGeneration++;
+            _textures.AsSpan()[(int)vtId] = new RegisteredTexture
+            {
+                vtId = vtId,
+                generation = vtGeneration,
+                reservedTexture = reservedTexture,
+                minMipTexture = minMipTex,
+                feedbackTexture = feedbackTex,
+                srvIndex = srvIndex,
+                minMipSrvIndex = minMipSrv,
+                feedbackUavIndex = feedbackUav,
+                groupAnchorVtId = INVALID_VT_ID,
+                groupCompanions = new UnsafeList<uint>(4, AllocationHandle.Persistent),
+                width = texHeader.width,
+                height = texHeader.height,
+                mipLevels = texHeader.mipLevels,
+                arraySize = arraySize,
+                standardMipCount = vtHeader.standardMipCount,
+                regionWidth = regionW,
+                regionHeight = regionH,
+                tileWidthTexels = vtHeader.tileWidthInTexels,
+                tileHeightTexels = vtHeader.tileHeightInTexels,
+                bytesPerBlock = vtHeader.bytesPerBlock,
+                mappedBasePtr = mappedBasePtr,
+                mipInfos = mipInfos,
+                tileEntries = tileEntries,
+                packedTailSlots = packedTailSlots,
+                residentSlots = residentSlots,
+                tileStates = tileStates,
+                minMipCpuData = minMipCpuData,
+                minMipDirty = false,
+                isActive = true,
+            };
 
-        _srvToVtId[srvIndex] = vtId;
+            _srvToVtId[srvIndex] = vtId;
 
-        EnsureTableCapacity(srvIndex);
-        _vtTableCpu[(int)srvIndex] = new VirtualTextureGpuRecord
-        {
-            minMipSrv = minMipSrv,
-            feedbackUav = feedbackUav,
-            packedRegionCount = (regionH << 16) | (regionW & 0xFFFFu),
-            flags = vtHeader.standardMipCount,
-        };
-        if (srvIndex + 1u > _vtTableCount)
-        {
-            _vtTableCount = srvIndex + 1u;
+            EnsureTableCapacity(srvIndex);
+            _vtTableCpu[(int)srvIndex] = new VirtualTextureGpuRecord
+            {
+                minMipSrv = minMipSrv,
+                feedbackUav = feedbackUav,
+                packedRegionCount = (regionH << 16) | (regionW & 0xFFFFu),
+                flags = vtHeader.standardMipCount,
+            };
+            if (srvIndex + 1u > _vtTableCount)
+            {
+                _vtTableCount = srvIndex + 1u;
+            }
+            _vtTableDirty = true;
+
+            ResolvePendingMaterialGroupsForSrvLocked(srvIndex);
         }
-        _vtTableDirty = true;
-
-        ResolvePendingMaterialGroupsForSrv(srvIndex);
 
         return vtId;
+    }
+
+    internal bool EnsureFreeSlotsForTail(uint requiredSlots)
+    {
+        if (_tilePool.FreeCount >= requiredSlots)
+        {
+            return true;
+        }
+
+        var evictedAny = false;
+        while (_tilePool.FreeCount < requiredSlots)
+        {
+            if (!TryEvictOneTileToFreeSlot())
+            {
+                break;
+            }
+            evictedAny = true;
+        }
+
+        if (evictedAny)
+        {
+            FlushTileMappings();
+        }
+
+        return _tilePool.FreeCount >= requiredSlots;
     }
 
     internal void RegisterFeedbackGroupBySrv(ReadOnlySpan<uint> textureSrvs)
@@ -630,38 +672,102 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
             return;
         }
 
-        var spanOffset = _materialGroupSrvs.Count;
-        for (var i = 0; i < count; i++)
+        lock (_groupLock)
         {
-            _materialGroupSrvs.Add(unique[i]);
-        }
+            var spanOffset = _materialGroupSrvs.Count;
+            for (var i = 0; i < count; i++)
+            {
+                _materialGroupSrvs.Add(unique[i]);
+            }
 
-        var groupSpan = new MaterialGroupSpan { offset = spanOffset, count = count };
-        _materialGroupSpans.Add(groupSpan);
-        ResolveGroupLinks(groupSpan);
+            var groupSpan = new MaterialGroupSpan { offset = spanOffset, count = count };
+            _materialGroupSpans.Add(groupSpan);
+            ResolveGroupLinksLocked(_materialGroupSrvs.AsSpan().Slice(groupSpan.offset, groupSpan.count));
+        }
     }
 
-    private void ResolvePendingMaterialGroupsForSrv(uint srvIndex)
+    private void ResolvePendingMaterialGroupsForSrvLocked(uint srvIndex)
     {
         var spans = _materialGroupSpans.AsSpan();
         var srvs = _materialGroupSrvs.AsSpan();
         for (var g = 0; g < spans.Length; g++)
         {
             var group = spans[g];
+            if (group.count < 2)
+            {
+                continue;
+            }
+
             for (var i = 0; i < group.count; i++)
             {
                 if (srvs[group.offset + i] == srvIndex)
                 {
-                    ResolveGroupLinks(group);
+                    ResolveGroupLinksLocked(srvs.Slice(group.offset, group.count));
                     break;
                 }
             }
         }
     }
 
-    private void ResolveGroupLinks(MaterialGroupSpan group)
+    private void UnregisterMaterialGroupsForSrvLocked(uint srvIndex)
     {
-        var srvs = _materialGroupSrvs.AsSpan().Slice(group.offset, group.count);
+        if (srvIndex == 0u || srvIndex == RHIUtility.INVALID_BINDLESS_INDEX)
+        {
+            return;
+        }
+
+        var spans = _materialGroupSpans.AsSpan();
+        var srvs = _materialGroupSrvs.AsSpan();
+        for (var g = 0; g < spans.Length; g++)
+        {
+            ref var group = ref spans[g];
+            if (group.count <= 0)
+            {
+                continue;
+            }
+
+            var alive = 0;
+            for (var i = 0; i < group.count; i++)
+            {
+                ref var entrySrv = ref srvs[group.offset + i];
+                if (entrySrv == srvIndex)
+                {
+                    entrySrv = 0u;
+                }
+                else if (entrySrv != 0u && entrySrv != RHIUtility.INVALID_BINDLESS_INDEX)
+                {
+                    alive++;
+                }
+            }
+
+            if (alive < 2)
+            {
+                group.count = 0;
+            }
+        }
+
+        if (_materialGroupSpans.Count > 1024)
+        {
+            var hasAnyAlive = false;
+            for (var g = 0; g < spans.Length; g++)
+            {
+                if (spans[g].count >= 2)
+                {
+                    hasAnyAlive = true;
+                    break;
+                }
+            }
+
+            if (!hasAnyAlive)
+            {
+                _materialGroupSpans.Clear();
+                _materialGroupSrvs.Clear();
+            }
+        }
+    }
+
+    private void ResolveGroupLinksLocked(ReadOnlySpan<uint> srvs)
+    {
         var textures = _textures.AsSpan();
 
         for (var i = 0; i < srvs.Length; i++)
@@ -763,82 +869,96 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
 
     internal void UnregisterVirtualTexture(uint vtId)
     {
-        if (vtId >= (uint)_textures.Count)
+        lock (_groupLock)
         {
-            return;
-        }
-
-        var textures = _textures.AsSpan();
-        ref var reg = ref textures[(int)vtId];
-        if (!reg.isActive)
-        {
-            return;
-        }
-
-        reg.isActive = false;
-
-        if (reg.groupAnchorVtId != INVALID_VT_ID && reg.groupAnchorVtId < (uint)textures.Length)
-        {
-            RemoveFromList(ref textures[(int)reg.groupAnchorVtId].groupCompanions, vtId);
-        }
-
-        for (var i = 0; i < reg.groupCompanions.Count; i++)
-        {
-            var compId = reg.groupCompanions[i];
-            if (compId < (uint)textures.Length)
+            if (vtId >= (uint)_textures.Count)
             {
-                ref var comp = ref textures[(int)compId];
-                if (comp.isActive)
+                return;
+            }
+
+            var textures = _textures.AsSpan();
+            ref var reg = ref textures[(int)vtId];
+            if (!reg.isActive)
+            {
+                return;
+            }
+
+            reg.isActive = false;
+
+            if (reg.groupAnchorVtId != INVALID_VT_ID && reg.groupAnchorVtId < (uint)textures.Length)
+            {
+                RemoveFromList(ref textures[(int)reg.groupAnchorVtId].groupCompanions, vtId);
+            }
+
+            for (var i = 0; i < reg.groupCompanions.Count; i++)
+            {
+                var compId = reg.groupCompanions[i];
+                if (compId < (uint)textures.Length)
                 {
-                    comp.groupAnchorVtId = INVALID_VT_ID;
-                    if (comp.srvIndex < (uint)_vtTableCpu.Length)
+                    ref var comp = ref textures[(int)compId];
+                    if (comp.isActive)
                     {
-                        _vtTableCpu[(int)comp.srvIndex].feedbackUav = comp.feedbackUavIndex;
-                        _vtTableDirty = true;
+                        comp.groupAnchorVtId = INVALID_VT_ID;
+                        if (comp.srvIndex < (uint)_vtTableCpu.Length)
+                        {
+                            _vtTableCpu[(int)comp.srvIndex].feedbackUav = comp.feedbackUavIndex;
+                            _vtTableDirty = true;
+                        }
                     }
                 }
             }
-        }
 
-        for (var i = 0; i < reg.residentSlots.Length; i++)
-        {
-            var slot = reg.residentSlots[i];
-            if (slot != VirtualTextureTilePool.INVALID_SLOT)
+            for (var i = 0; i < reg.residentSlots.Length; i++)
             {
-                _tilePool.ReleaseSlot(slot, _currentFrame, immediateFree: false);
-                reg.residentSlots[i] = VirtualTextureTilePool.INVALID_SLOT;
+                var slot = reg.residentSlots[i];
+                if (slot != VirtualTextureTilePool.INVALID_SLOT)
+                {
+                    _tilePool.ReleaseSlot(slot, _currentFrame, immediateFree: false);
+                    reg.residentSlots[i] = VirtualTextureTilePool.INVALID_SLOT;
+                }
             }
-        }
 
-        for (var i = 0; i < reg.packedTailSlots.Length; i++)
-        {
-            _tilePool.ReleaseSlot(reg.packedTailSlots[i], _currentFrame, immediateFree: false);
-        }
+            for (var i = 0; i < reg.packedTailSlots.Length; i++)
+            {
+                _tilePool.ReleaseSlot(reg.packedTailSlots[i], _currentFrame, immediateFree: false);
+            }
 
-        _srvToVtId.Remove(reg.srvIndex);
-        if (reg.srvIndex < (uint)_vtTableCpu.Length)
-        {
-            _vtTableCpu[(int)reg.srvIndex] = default;
-            _vtTableDirty = true;
-        }
+            _srvToVtId.Remove(reg.srvIndex);
+            UnregisterMaterialGroupsForSrvLocked(reg.srvIndex);
+            if (reg.srvIndex < (uint)_vtTableCpu.Length)
+            {
+                _vtTableCpu[(int)reg.srvIndex] = default;
+                _vtTableDirty = true;
+            }
 
-        while (_vtTableCount > 0 && _vtTableCpu[(int)(_vtTableCount - 1u)].minMipSrv == 0u)
-        {
-            _vtTableCount--;
-        }
+            for (var i = _tileRequests.Count - 1; i >= 0; i--)
+            {
+                var req = _tileRequests[i];
+                if (req.vtId == vtId && req.vtGeneration == reg.generation)
+                {
+                    _queuedRequestKeys.Remove(((ulong)req.vtId << 32) | req.flatTileIndex);
+                    _tileRequests.RemoveAtSwapBack(i);
+                }
+            }
 
-        if (reg.minMipTexture.IsValid)
-        {
-            _resourceDatabase.ReleaseResource(reg.minMipTexture.AsResource());
-        }
-        if (reg.feedbackTexture.IsValid)
-        {
-            _resourceDatabase.ReleaseResource(reg.feedbackTexture.AsResource());
-        }
+            while (_vtTableCount > 0 && _vtTableCpu[(int)(_vtTableCount - 1u)].minMipSrv == 0u)
+            {
+                _vtTableCount--;
+            }
 
-        reg.Dispose();
-        reg = default;
-        _freeTextureIds.Enqueue(vtId);
+            if (reg.minMipTexture.IsValid)
+            {
+                _resourceDatabase.ReleaseResource(reg.minMipTexture.AsResource());
+            }
+            if (reg.feedbackTexture.IsValid)
+            {
+                _resourceDatabase.ReleaseResource(reg.feedbackTexture.AsResource());
+            }
+
+            reg.Dispose();
+            reg = default;
+            _freeTextureIds.Enqueue(vtId);
+        }
     }
 
     internal void ProcessResolvedFeedback(uint vtId, ReadOnlySpan<byte> minMipFeedback)
@@ -848,9 +968,19 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
             return;
         }
 
+        ProcessResolvedFeedback(vtId, _textures.AsSpan()[(int)vtId].generation, minMipFeedback);
+    }
+
+    internal void ProcessResolvedFeedback(uint vtId, uint vtGeneration, ReadOnlySpan<byte> minMipFeedback)
+    {
+        if (vtId >= (uint)_textures.Count)
+        {
+            return;
+        }
+
         var textures = _textures.AsSpan();
         ref var reg = ref textures[(int)vtId];
-        if (!reg.isActive || reg.standardMipCount == 0u)
+        if (!reg.isActive || reg.generation != vtGeneration || reg.standardMipCount == 0u)
         {
             return;
         }
@@ -924,6 +1054,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
                     _tileRequests.Add(new TileRequest
                     {
                         vtId = reg.vtId,
+                        vtGeneration = reg.generation,
                         flatTileIndex = flatTileIndex,
                         mip = m,
                         slice = slice,
@@ -961,7 +1092,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
                     for (var i = 0; i < metaCount; i++)
                     {
                         var s = _readbackMetadataRing[ringBaseIdx + i];
-                        ProcessResolvedFeedback(s.vtId, new ReadOnlySpan<byte>(pReadback + s.byteOffset, (int)s.byteCount));
+                        ProcessResolvedFeedback(s.vtId, s.vtGeneration, new ReadOnlySpan<byte>(pReadback + s.byteOffset, (int)s.byteCount));
                     }
                     context.ResourceDatabase.UnmapResource(readbackBuf.AsResource(), 0, null);
                 }
@@ -988,11 +1119,12 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
             ref readonly var item = ref _inFlightBatch[i];
             if (item.vtId >= (uint)textures.Length)
             {
+                _tilePool.ReleaseSlot(item.physicalSlot, _currentFrame, immediateFree: false);
                 continue;
             }
 
             ref var reg = ref textures[(int)item.vtId];
-            if (!reg.isActive)
+            if (!reg.isActive || reg.generation != item.vtGeneration)
             {
                 _tilePool.ReleaseSlot(item.physicalSlot, _currentFrame, immediateFree: false);
                 continue;
@@ -1044,7 +1176,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
             }
 
             ref var reg = ref textures[(int)req.vtId];
-            if (!reg.isActive || reg.tileStates[(int)req.flatTileIndex] != TILE_STATE_QUEUED)
+            if (!reg.isActive || reg.generation != req.vtGeneration || reg.tileStates[(int)req.flatTileIndex] != TILE_STATE_QUEUED)
             {
                 continue;
             }
@@ -1071,6 +1203,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
                     _inFlightBatch.Add(new InFlightTileUpload
                     {
                         vtId = req.vtId,
+                        vtGeneration = req.vtGeneration,
                         flatTileIndex = req.flatTileIndex,
                         mip = req.mip,
                         slice = req.slice,
@@ -1094,6 +1227,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
                 _decodeTasks[decodeCount] = new TileDecodeTask
                 {
                     vtId = req.vtId,
+                    vtGeneration = req.vtGeneration,
                     flatTileIndex = req.flatTileIndex,
                     mip = req.mip,
                     slice = req.slice,
@@ -1127,6 +1261,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
             _decodeTasks[decodeCount] = new TileDecodeTask
             {
                 vtId = req.vtId,
+                vtGeneration = req.vtGeneration,
                 flatTileIndex = req.flatTileIndex,
                 mip = req.mip,
                 slice = req.slice,
@@ -1210,6 +1345,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
             _inFlightBatch.Add(new InFlightTileUpload
             {
                 vtId = task.vtId,
+                vtGeneration = task.vtGeneration,
                 flatTileIndex = task.flatTileIndex,
                 mip = task.mip,
                 slice = task.slice,
@@ -1237,6 +1373,28 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
             return true;
         }
 
+        if (!TryEvictUnusedTile(out physicalSlot))
+        {
+            return false;
+        }
+
+        _tilePool.ReassignEvictedSlot(physicalSlot, newVtId, newFlatTileIndex, _currentFrame);
+        return true;
+    }
+
+    private bool TryEvictOneTileToFreeSlot()
+    {
+        if (!TryEvictUnusedTile(out var physicalSlot))
+        {
+            return false;
+        }
+
+        _tilePool.ReleaseSlot(physicalSlot, _currentFrame, immediateFree: true);
+        return true;
+    }
+
+    private bool TryEvictUnusedTile(out uint physicalSlot)
+    {
         if (!_tilePool.TrySelectEvictionCandidate(_currentFrame, out physicalSlot, out var evictedVtId, out var evictedFlatTileIndex))
         {
             return false;
@@ -1257,7 +1415,6 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
             }
         }
 
-        _tilePool.ReassignEvictedSlot(physicalSlot, newVtId, newFlatTileIndex, _currentFrame);
         return true;
     }
 
@@ -1360,28 +1517,36 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
 
     private void FlushVtMetadataTable(ResourceManager resourceManager, ICommandBuffer graphicsCmd)
     {
-        if (!_vtTableDirty || _vtTableCount == 0)
+        uint uploadCount;
+        nuint byteCount;
+        Handle<GPUBuffer> uploadHandle;
+
+        lock (_groupLock)
         {
-            return;
+            if (!_vtTableDirty || _vtTableCount == 0)
+            {
+                return;
+            }
+
+            _vtTableDirty = false;
+            uploadCount = _vtTableCount;
+            byteCount = (nuint)(uploadCount * (uint)sizeof(VirtualTextureGpuRecord));
+            uploadHandle = resourceManager.CreateTransientUploadBuffer(new BufferDesc { Size = byteCount, Usage = BufferUsage.Upload, HeapType = HeapType.Upload }, out var srcOffset);
+            if (uploadHandle.IsInvalid)
+            {
+                _vtTableDirty = true;
+                return;
+            }
+
+            var pMapped = _resourceDatabase.MapResource(uploadHandle.AsResource(), 0, null);
+            MemoryUtility.MemCpy((byte*)pMapped + srcOffset, _vtTableCpu.GetUnsafePtr(), byteCount);
+            _resourceDatabase.UnmapResource(uploadHandle.AsResource(), 0, null);
+
+            graphicsCmd.Barrier(BarrierDesc.Buffer(_vtTableBuffer, BarrierSync.AllShading, BarrierSync.Copy, BarrierAccess.ShaderResource, BarrierAccess.CopyDest));
+            graphicsCmd.CopyBuffer(_vtTableBuffer, uploadHandle, 0ul, srcOffset, byteCount);
+            graphicsCmd.Barrier(BarrierDesc.Buffer(_vtTableBuffer, BarrierSync.Copy, BarrierSync.AllShading, BarrierAccess.CopyDest, BarrierAccess.ShaderResource));
+            _gpuVtTableCount = uploadCount;
         }
-
-        _vtTableDirty = false;
-        var uploadCount = _vtTableCount;
-        var byteCount = (nuint)(uploadCount * (uint)sizeof(VirtualTextureGpuRecord));
-        var uploadHandle = resourceManager.CreateTransientUploadBuffer(new BufferDesc { Size = byteCount, Usage = BufferUsage.Upload, HeapType = HeapType.Upload }, out var srcOffset);
-        if (uploadHandle.IsInvalid)
-        {
-            return;
-        }
-
-        var pMapped = _resourceDatabase.MapResource(uploadHandle.AsResource(), 0, null);
-        MemoryUtility.MemCpy((byte*)pMapped + srcOffset, _vtTableCpu.GetUnsafePtr(), byteCount);
-        _resourceDatabase.UnmapResource(uploadHandle.AsResource(), 0, null);
-
-        graphicsCmd.Barrier(BarrierDesc.Buffer(_vtTableBuffer, BarrierSync.AllShading, BarrierSync.Copy, BarrierAccess.ShaderResource, BarrierAccess.CopyDest));
-        graphicsCmd.CopyBuffer(_vtTableBuffer, uploadHandle, 0ul, srcOffset, byteCount);
-        graphicsCmd.Barrier(BarrierDesc.Buffer(_vtTableBuffer, BarrierSync.Copy, BarrierSync.AllShading, BarrierAccess.CopyDest, BarrierAccess.ShaderResource));
-        _gpuVtTableCount = uploadCount;
     }
 
     private void QueueTileMapping(ref RegisteredTexture reg, uint slice, uint mip, uint tileX, uint tileY, uint physicalSlot, bool isNullMapping)
@@ -1492,6 +1657,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
             _readbackMetadataRing[ringBaseIdx + resolvedCount] = new ResolvedFeedbackSpan
             {
                 vtId = reg.vtId,
+                vtGeneration = reg.generation,
                 byteOffset = currentStagingOffset,
                 byteCount = regionBytes,
             };
