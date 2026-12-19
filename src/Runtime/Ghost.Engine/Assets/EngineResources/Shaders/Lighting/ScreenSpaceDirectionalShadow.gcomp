@@ -34,12 +34,18 @@ compute "Lighting/ScreenSpaceDirectionalShadow"
         float contactShadowRelativeThickness;
         float contactShadowMaxThickness;
         uint _pad4;
+        float4 dirPcssParams0;
+        float4 dirPcssParams1;
+        uint pcssBlockerSampleCount;
+        uint pcssFilterSampleCount;
+        uint pcssJitterFrameIndex;
+        uint _pad5;
     }
 
     keywords
     {
         COLORED_SHADOW;
-        ShadowMode: _SHADOW_SHADOWMAP_LOW, _SHADOW_RAYTRACED;
+        ShadowMode: _SHADOW_SHADOWMAP_LOW, _SHADOW_SHADOWMAP_HIGH, _SHADOW_RAYTRACED;
     }
 
     includes
@@ -145,7 +151,7 @@ compute "Lighting/ScreenSpaceDirectionalShadow"
                 if (zView > blendStart && blendRange > 0.001f)
                 {
                     float alpha = saturate((zView - blendStart) / blendRange);
-                    if (InterleavedGradientNoise(float2(pixelCoord) + 0.5f, 0u) < alpha)
+                    if (InterleavedGradientNoise(float2(pixelCoord) + 0.5f, (int)g_Properties.pcssJitterFrameIndex) < alpha)
                     {
                         cascadeIdx += 1u;
                     }
@@ -160,14 +166,22 @@ compute "Lighting/ScreenSpaceDirectionalShadow"
             float slope = sqrt(saturate(1.0f - NdotL * NdotL)) / max(NdotL, 0.1f);
             float clampedSlope = min(slope, 2.0f);
 
+            DirectionalPcssParams pcssParams;
+            pcssParams.params0 = g_Properties.dirPcssParams0;
+            pcssParams.params1 = g_Properties.dirPcssParams1;
+            pcssParams.blockerSampleCount = g_Properties.pcssBlockerSampleCount;
+            pcssParams.filterSampleCount = g_Properties.pcssFilterSampleCount;
+            pcssParams.jitterFrameIndex = g_Properties.pcssJitterFrameIndex;
+            pcssParams.pixelCoord = float2(pixelCoord) + 0.5f;
+
 #if defined(COLORED_SHADOW)
             float3 shadow = SampleDirectionalCascade(
                 positionRWS, normalWS, clampedSlope, cascadeIdx,
                 dirViewsBuf, shadowAtlasTex, samp,
                 g_Properties.directionalTransmittanceAtlasSrv, g_Properties.directionalTransmittanceDepthAtlasSrv,
-                g_Properties.coloredShadowCascadeCount, g_Properties.coloredShadowAtlasTexelSize);
+                g_Properties.coloredShadowCascadeCount, g_Properties.coloredShadowAtlasTexelSize, pcssParams);
 #else
-            float shadowScalar = SampleDirectionalCascade(positionRWS, normalWS, clampedSlope, cascadeIdx, dirViewsBuf, shadowAtlasTex, samp);
+            float shadowScalar = SampleDirectionalCascade(positionRWS, normalWS, clampedSlope, cascadeIdx, dirViewsBuf, shadowAtlasTex, samp, pcssParams);
             float3 shadow = float3(shadowScalar, shadowScalar, shadowScalar);
 #endif
 

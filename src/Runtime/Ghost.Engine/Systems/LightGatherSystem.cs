@@ -257,7 +257,12 @@ internal class LightGatherSystem : ISystem
                 {
                     light = gpuLight,
                     shadowData = shadowData,
-                    shadowSize = light.shadowResolution
+                    shadowSize = light.shadowResolution,
+                    pcssBlockerSampleCount = math.clamp(light.pcssBlockerSampleCount, 1u, 64u),
+                    pcssFilterSampleCount = math.clamp(light.pcssFilterSampleCount, 1u, 64u),
+                    pcssMaxPenumbraSize = math.max(light.pcssMaxPenumbraSize, 0.0f),
+                    pcssMaxSamplingDistance = math.max(light.pcssMaxSamplingDistance, 0.0f),
+                    pcssMinFilterSizeTexels = math.max(light.pcssMinFilterSizeTexels, 0.0f)
                 };
 
                 var addedIndex = (int)payload.AddDirectionalLight(in dirRequest);

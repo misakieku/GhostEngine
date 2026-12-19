@@ -28,6 +28,10 @@ internal unsafe partial class GhostRenderPipeline
         new float4(0.5f, 0.5f, 0.5f, 0.5f)
     ];
 
+    private const float DIR_LIGHT_PCSS_MIN_FILTER_MAX_ANGULAR_DIAMETER = 10.0f * (MathF.PI / 180.0f);
+    private const float DIR_LIGHT_PCSS_BLOCKER_SEARCH_ANGULAR_DIAMETER = 12.0f * (MathF.PI / 180.0f);
+    private const float DIR_LIGHT_PCSS_BLOCKER_SAMPLING_CLUMP_EXPONENT = 2.0f;
+
     private struct DirectionalShadowSetupResult
     {
         public uint directionalShadowViewsBufferSrv;
@@ -38,6 +42,10 @@ internal unsafe partial class GhostRenderPipeline
         public float4 cascadeBlends;
         public float maxShadowDistance;
         public float shadowFadeRange;
+        public float4 dirPcssParams0;
+        public float4 dirPcssParams1;
+        public uint pcssBlockerSampleCount;
+        public uint pcssFilterSampleCount;
     }
 
     private struct ClearShadowOccludersPassData
@@ -1356,6 +1364,23 @@ internal unsafe partial class GhostRenderPipeline
 
         var directionalShadowViewsBufferSrv = ctx.ResourceDatabase.GetBindlessIndex(shadowViewsBuffer.AsResource());
 
+        // Precompute light-side HDRP directional PCSS parameters once per frame; cascade depth-to-radial scale is derived in HLSL.
+        var lightAngularDiameter = math.clamp(dirRequest.light.angularDiameter, 1e-4f, 0.5f * MathF.PI);
+        var halfAngularDiameterTan = math.max(math.tan(0.5f * lightAngularDiameter), 1e-5f);
+        var minFilterAngularDiameter = math.max(math.max(DIR_LIGHT_PCSS_BLOCKER_SEARCH_ANGULAR_DIAMETER, DIR_LIGHT_PCSS_MIN_FILTER_MAX_ANGULAR_DIAMETER), lightAngularDiameter);
+        var halfMinFilterAngularDiameterTan = math.max(math.tan(0.5f * minFilterAngularDiameter), 1e-5f);
+        var blockerSearchAngularDiameter = math.max(DIR_LIGHT_PCSS_BLOCKER_SEARCH_ANGULAR_DIAMETER, lightAngularDiameter);
+        var halfBlockerSearchAngularDiameterTan = math.max(math.tan(0.5f * blockerSearchAngularDiameter), 1e-5f);
+
+        var maxPenumbraSize = math.max(dirRequest.pcssMaxPenumbraSize, 0.0f);
+        var maxSamplingDistance = math.max(dirRequest.pcssMaxSamplingDistance, 0.0f);
+        var minFilterSizeTexels = math.max(dirRequest.pcssMinFilterSizeTexels, 0.0f);
+        var blockerSampleCount = dirRequest.pcssBlockerSampleCount > 0u ? math.clamp(dirRequest.pcssBlockerSampleCount, 1u, 64u) : 24u;
+        var filterSampleCount = dirRequest.pcssFilterSampleCount > 0u ? math.clamp(dirRequest.pcssFilterSampleCount, 1u, 64u) : 16u;
+
+        var dirPcssParams0 = new float4(halfAngularDiameterTan, 1.0f / halfAngularDiameterTan, maxPenumbraSize / (2.0f * halfAngularDiameterTan), maxSamplingDistance);
+        var dirPcssParams1 = new float4(minFilterSizeTexels, 1.0f / halfMinFilterAngularDiameterTan, 1.0f / halfBlockerSearchAngularDiameterTan, 0.5f * DIR_LIGHT_PCSS_BLOCKER_SAMPLING_CLUMP_EXPONENT);
+
         return new DirectionalShadowSetupResult
         {
             directionalShadowViewsBufferSrv = directionalShadowViewsBufferSrv,
@@ -1365,7 +1390,11 @@ internal unsafe partial class GhostRenderPipeline
             cascadeSplits = cascadeSplits,
             cascadeBlends = cascadeBlends,
             maxShadowDistance = maxDist,
-            shadowFadeRange = shadowFadeRange
+            shadowFadeRange = shadowFadeRange,
+            dirPcssParams0 = dirPcssParams0,
+            dirPcssParams1 = dirPcssParams1,
+            pcssBlockerSampleCount = blockerSampleCount,
+            pcssFilterSampleCount = filterSampleCount
         };
     }
 
@@ -2242,7 +2271,7 @@ internal unsafe partial class GhostRenderPipeline
 
     private readonly List<ShadowCacheKey> _dirtyShadowKeysScratch = new();
 
-    private void AddShadowPasses(RenderGraph renderGraph, scoped in ResourceContext ctx, in RenderRequest request, in Frustum frustum, in float4x4 projMatrix, GhostRenderPayload ghostPayload, ReadOnlyView<PunctualLightRequest> lights, in ShadowSettings shadowSettings, Identifier<RGTexture> depthTexture, uint2 renderSize, bool enableColoredShadow)
+    private void AddShadowPasses(RenderGraph renderGraph, scoped in ResourceContext ctx, in RenderRequest request, in Frustum frustum, in float4x4 projMatrix, GhostRenderPayload ghostPayload, ReadOnlyView<PunctualLightRequest> lights, in ShadowSettings shadowSettings, Identifier<RGTexture> depthTexture, uint2 renderSize, bool enableColoredShadow, uint pcssJitterFrameIndex)
     {
         var shadowAtlas = Identifier<RGTexture>.Invalid;
         var evsmShadowAtlas = Identifier<RGTexture>.Invalid;
@@ -2278,6 +2307,10 @@ internal unsafe partial class GhostRenderPipeline
         var cascadeBlends = default(float4);
         var maxShadowDistance = 0f;
         var shadowFadeRange = 0f;
+        var dirPcssParams0 = default(float4);
+        var dirPcssParams1 = default(float4);
+        var pcssBlockerSampleCount = 0u;
+        var pcssFilterSampleCount = 0u;
 
         if (ghostPayload.PrimaryDirectionalLightIndex >= 0 && shadowSettings.shadowMode == ShadowMode.ShadowMap)
         {
@@ -2291,6 +2324,10 @@ internal unsafe partial class GhostRenderPipeline
                 cascadeBlends = setupResult.cascadeBlends;
                 maxShadowDistance = setupResult.maxShadowDistance;
                 shadowFadeRange = setupResult.shadowFadeRange;
+                dirPcssParams0 = setupResult.dirPcssParams0;
+                dirPcssParams1 = setupResult.dirPcssParams1;
+                pcssBlockerSampleCount = setupResult.pcssBlockerSampleCount;
+                pcssFilterSampleCount = setupResult.pcssFilterSampleCount;
 
                 var maxColoredCascades = enableColoredShadow ? (uint)Math.Clamp(shadowSettings.coloredShadowMaxCascades.GetValueOrDefault(2), 1, 4) : 0u;
                 var occluderMap = AddCascadeOccluderMapPasses(renderGraph, depthTexture, directionalShadowViewsBufferSrv, renderSize, cascadeCount, cascadeSplits);
@@ -2319,7 +2356,12 @@ internal unsafe partial class GhostRenderPipeline
             cascadeSplits = cascadeSplits,
             cascadeBlends = cascadeBlends,
             maxShadowDistance = maxShadowDistance,
-            shadowFadeRange = shadowFadeRange
+            shadowFadeRange = shadowFadeRange,
+            dirPcssParams0 = dirPcssParams0,
+            dirPcssParams1 = dirPcssParams1,
+            pcssBlockerSampleCount = pcssBlockerSampleCount,
+            pcssFilterSampleCount = pcssFilterSampleCount,
+            pcssJitterFrameIndex = pcssJitterFrameIndex
         };
 
         renderGraph.Blackboard.Add(ref shadowMapData);

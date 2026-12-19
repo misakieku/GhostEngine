@@ -41,6 +41,7 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
         MaxVisibleMeshletsOnScreen = 2_097_152,
         MeshletLodErrorThreshold = 1.0f,
         InstanceCullingThreshold = 2.0f,
+        DirectionalShadowFilteringQuality = ShadowFilteringQuality.High,
         DebugMode = RenderPipelineDebugMode.None,
     };
 
@@ -218,7 +219,7 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
         //PrefabUtility.Instantiate(_world, _prefab);
 
         _world.EntityManager.CreateEntity(
-            new DirectionalLight
+            DirectionalLight.Default with
             {
                 color = new float3(1.0f, 0.95f, 0.85f),
                 sunDiskAngularDiameter = math.radians(0.53f),
@@ -229,7 +230,7 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
                 diffuseDimmer = 1.0f,
                 specularDimmer = 1.0f,
                 normalBias = 0.75f,
-                depthBias = 0.5f,
+                depthBias = 0.75f,
                 shadowLodErrorScale = 3.0f,
                 contactShadow = true,
                 renderingLayerMask = RenderingLayerMask.All,

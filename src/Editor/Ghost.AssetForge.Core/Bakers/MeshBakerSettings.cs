@@ -21,7 +21,7 @@ public enum VertexDataSource
 
 public class MeshBakeSettings : IBakeSettings
 {
-    public const int VERSION = 3;
+    public const int VERSION = 4;
 
     public int Version { get; set; } = VERSION;
 

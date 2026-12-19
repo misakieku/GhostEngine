@@ -135,4 +135,9 @@ public struct DirectionalLightRequest
     public GPUDirectionalLight light;
     public ShadowData shadowData;
     public uint shadowSize;
+    public uint pcssBlockerSampleCount;
+    public uint pcssFilterSampleCount;
+    public float pcssMaxPenumbraSize;
+    public float pcssMaxSamplingDistance;
+    public float pcssMinFilterSizeTexels;
 }

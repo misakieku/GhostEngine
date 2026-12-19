@@ -21,7 +21,7 @@ Solution file: `GhostEngine.slnx`
 ## Build &amp; Config
 
 > [!IMPORTANT]
-> When running `dotnet build`, always use `-v q --nologo /clp:WarningsOnly` instead of `/clp:ErrorsOnly`. `/clp:WarningsOnly` prints **both warnings and errors** without noisy build logs, ensuring built-in and custom analyzer diagnostics (performance, memory safety such as `CA2014`, etc.) are not hidden. Add `--no-incremental` if you need to re-surface analyzer warnings on already-built targets.
+> When running `dotnet build`, add `--no-incremental` if you need to re-surface analyzer warnings on already-built targets.
 
 ```shell
 # Build entire solution showing warnings and errors (x64, Debug). Use GHOST_BYPASS_EDITOR to bypass the build errors when compiling editor project without Debug_Editor configuration
@@ -31,10 +31,10 @@ dotnet build GhostEngine.slnx -c Debug -p:DefineConstants=GHOST_BYPASS_EDITOR -p
 dotnet build GhostEngine.slnx -c Release -p:DefineConstants=GHOST_BYPASS_EDITOR -p:Platform=x64 -v q --nologo
 
 #Build entire solution with Editor
-dotnet build GhostEngine.slnx -c Debug_Editor -p:Platform=x64 -v q --nologo /clp:WarningsOnly
+dotnet build GhostEngine.slnx -c Debug_Editor -p:Platform=x64 -v q --nologo
 
 # Build a single project (use --no-incremental to re-check analyzer warnings on cached outputs)
-dotnet build src/Runtime/Ghost.Entities/Ghost.Entities.csproj -c Release -v q --nologo /clp:WarningsOnly --no-incremental
+dotnet build src/Runtime/Ghost.Entities/Ghost.Entities.csproj -c Release -v q --nologo --no-incremental
 
 # Clean
 dotnet clean GhostEngine.slnx

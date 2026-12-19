@@ -23,7 +23,6 @@ struct PreLightData
 {
     float NdotV;
     float clampedNdotV;
-    float partLambdaV;
     float energyCompensation;
     float2 envBRDF;
     float3 specularFGD;
@@ -69,7 +68,6 @@ struct StandardLitDeferredLighting
         PreLightData data = (PreLightData)0;
         data.NdotV = dot(bsdf.normalWS, V);
         data.clampedNdotV = ClampNdotV(data.NdotV);
-        data.partLambdaV = GetSmithJointGGXPartLambdaV(data.clampedNdotV, bsdf.roughnessT);
 
         // Precompute multi-scattering energy compensation factor using the split-sum LUT
         float2 envBRDF = float2(0.0f, 0.0f);
@@ -133,8 +131,9 @@ struct StandardLitDeferredLighting
         float LdotV = dot(L, V);
 
         // Specular Term: Schlick Fresnel * Height-Correlated Smith-Joint GGX
+        float partLambdaV = GetSmithJointGGXPartLambdaV(preLightData.clampedNdotV, bsdf.roughnessT);
         float3 F = F_Schlick(bsdf.fresnel0, LdotH);
-        float DV = DV_SmithJointGGX(NdotH, clampedNdotL, preLightData.clampedNdotV, bsdf.roughnessT, preLightData.partLambdaV);
+        float DV = DV_SmithJointGGX(NdotH, clampedNdotL, preLightData.clampedNdotV, bsdf.roughnessT, partLambdaV);
         float3 specTerm = F * DV;
 
         // Diffuse Term: Disney Burley Diffuse

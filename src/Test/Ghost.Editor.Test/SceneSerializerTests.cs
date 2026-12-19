@@ -55,13 +55,14 @@ public unsafe class SceneSerializerTests
 
         var e0Header = new PrefabEntityHeader { parentIndex = -1, firstChildIndex = 1, nextSiblingIndex = -1, componentCount = 2 };
         ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref e0Header, 1)));
-        WriteStructComponent(ms, 0, LocalTransform.FromPosition(rootPos));
-        WriteStructComponent(ms, 1, new LocalToWorld { matrix = MathUtility.TRS(rootPos, quaternion.identity, float3.one) });
+        var writer = new PrefabFieldWriter();
+        WriteLocalTransformComponent(ms, writer, 0, LocalTransform.FromPosition(rootPos));
+        WriteLocalToWorldComponent(ms, writer, 1, MathUtility.TRS(rootPos, quaternion.identity, float3.one));
 
         var e1Header = new PrefabEntityHeader { parentIndex = 0, firstChildIndex = -1, nextSiblingIndex = -1, componentCount = 2 };
         ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref e1Header, 1)));
-        WriteStructComponent(ms, 0, LocalTransform.FromPosition(childPos));
-        WriteStructComponent(ms, 1, new LocalToWorld { matrix = MathUtility.TRS(childPos, quaternion.identity, float3.one) });
+        WriteLocalTransformComponent(ms, writer, 0, LocalTransform.FromPosition(childPos));
+        WriteLocalToWorldComponent(ms, writer, 1, MathUtility.TRS(childPos, quaternion.identity, float3.one));
 
         header.meshMaterialFixupsOffset = ms.Position;
         ms.Position = 0;
@@ -69,12 +70,27 @@ public unsafe class SceneSerializerTests
         return ms.ToArray();
     }
 
-    private static void WriteStructComponent<T>(Stream ms, int typeIndex, in T value)
-        where T : unmanaged
+    private static void WriteLocalTransformComponent(Stream ms, PrefabFieldWriter writer, int typeIndex, in LocalTransform value)
     {
-        var compHeader = new PrefabComponentHeader { componentTypeIndex = typeIndex, dataSize = sizeof(T) };
+        writer.Reset();
+        writer.Write((ushort)PrefabLocalTransformField.Position, in value.position);
+        writer.Write((ushort)PrefabLocalTransformField.Rotation, in value.rotation);
+        writer.Write((ushort)PrefabLocalTransformField.Scale, in value.scale);
+        WriteEncodedComponent(ms, typeIndex, writer.ToArray());
+    }
+
+    private static void WriteLocalToWorldComponent(Stream ms, PrefabFieldWriter writer, int typeIndex, in float4x4 matrix)
+    {
+        writer.Reset();
+        writer.Write((ushort)PrefabLocalToWorldField.Matrix, in matrix);
+        WriteEncodedComponent(ms, typeIndex, writer.ToArray());
+    }
+
+    private static void WriteEncodedComponent(Stream ms, int typeIndex, byte[] data)
+    {
+        var compHeader = new PrefabComponentHeader { componentTypeIndex = typeIndex, dataSize = data.Length };
         ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref compHeader, 1)));
-        ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref Unsafe.AsRef(in value), 1)));
+        ms.Write(data);
     }
 
     private static PrefabAssetEntry CreateLoadedPrefabEntry(Guid assetId, string name, byte[] bytes)
