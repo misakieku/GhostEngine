@@ -96,6 +96,12 @@ internal partial class GhostRenderPipeline
         public float ssrMaxRoughness;
         public float ssrEdgeFade;
         public uint _ssrTransPad0;
+        public float4 dirPcssParams0;
+        public float4 dirPcssParams1;
+        public uint pcssBlockerSampleCount;
+        public uint pcssFilterSampleCount;
+        public uint pcssJitterFrameIndex;
+        public uint _pcssPad0;
     }
 
     [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl")]

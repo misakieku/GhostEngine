@@ -184,31 +184,17 @@ public unsafe class MaterialAndPrefabStreamingTests
 
         header.entitiesOffset = ms.Position;
 
+        var writer = new PrefabFieldWriter();
         var e0Header = new PrefabEntityHeader { parentIndex = -1, firstChildIndex = 1, nextSiblingIndex = -1, componentCount = 2 };
         ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref e0Header, 1)));
-        var c0_0 = new PrefabComponentHeader { componentTypeIndex = 0, dataSize = sizeof(LocalTransform) };
-        ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref c0_0, 1)));
-        var lt0 = new LocalTransform { position = float3.zero, rotation = quaternion.identity, scale = new float3(1.0f) };
-        ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref lt0, 1)));
-        var c0_1 = new PrefabComponentHeader { componentTypeIndex = 1, dataSize = sizeof(LocalToWorld) };
-        ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref c0_1, 1)));
-        var ltw0 = new LocalToWorld { matrix = float4x4.identity };
-        ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref ltw0, 1)));
+        WriteLocalTransformComponent(ms, writer, 0, new LocalTransform { position = float3.zero, rotation = quaternion.identity, scale = new float3(1.0f) });
+        WriteLocalToWorldComponent(ms, writer, 1, float4x4.identity);
 
         var e1Header = new PrefabEntityHeader { parentIndex = 0, firstChildIndex = -1, nextSiblingIndex = -1, componentCount = 3 };
         ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref e1Header, 1)));
-        var c1_0 = new PrefabComponentHeader { componentTypeIndex = 0, dataSize = sizeof(LocalTransform) };
-        ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref c1_0, 1)));
-        var lt1 = new LocalTransform { position = new float3(0.0f, 2.0f, 0.0f), rotation = quaternion.identity, scale = new float3(1.0f) };
-        ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref lt1, 1)));
-        var c1_1 = new PrefabComponentHeader { componentTypeIndex = 1, dataSize = sizeof(LocalToWorld) };
-        ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref c1_1, 1)));
-        var ltw1 = new LocalToWorld { matrix = MathUtility.TRS(new float3(0.0f, 2.0f, 0.0f), quaternion.identity, new float3(1.0f)) };
-        ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref ltw1, 1)));
-        var c1_2 = new PrefabComponentHeader { componentTypeIndex = 2, dataSize = sizeof(MeshInstance) };
-        ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref c1_2, 1)));
-        var mi1 = new MeshInstance { mesh = Handle<Mesh>.Invalid, materialPalette = new Identifier<MaterialPalette>(-1) };
-        ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref mi1, 1)));
+        WriteLocalTransformComponent(ms, writer, 0, new LocalTransform { position = new float3(0.0f, 2.0f, 0.0f), rotation = quaternion.identity, scale = new float3(1.0f) });
+        WriteLocalToWorldComponent(ms, writer, 1, MathUtility.TRS(new float3(0.0f, 2.0f, 0.0f), quaternion.identity, new float3(1.0f)));
+        WriteMeshInstanceComponent(ms, writer, 2, 1u, (uint)Ghost.Engine.ShadowCastingMode.On);
 
         header.meshMaterialFixupsOffset = ms.Position;
         var fixups = new PrefabMeshMaterialFixup[]
@@ -352,39 +338,20 @@ public unsafe class MaterialAndPrefabStreamingTests
         }
 
         header.entitiesOffset = ms.Position;
+        var writer = new PrefabFieldWriter();
         var rootHeader = new PrefabEntityHeader { parentIndex = -1, firstChildIndex = 1, nextSiblingIndex = -1, componentCount = 2 };
         ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref rootHeader, 1)));
-        var rc0 = new PrefabComponentHeader { componentTypeIndex = 0, dataSize = sizeof(LocalTransform) };
-        ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref rc0, 1)));
-        var rlt = new LocalTransform { position = float3.zero, rotation = quaternion.identity, scale = new float3(1.0f) };
-        ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref rlt, 1)));
-        var rc1 = new PrefabComponentHeader { componentTypeIndex = 1, dataSize = sizeof(LocalToWorld) };
-        ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref rc1, 1)));
-        var rltw = new LocalToWorld { matrix = float4x4.identity };
-        ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref rltw, 1)));
+        WriteLocalTransformComponent(ms, writer, 0, new LocalTransform { position = float3.zero, rotation = quaternion.identity, scale = new float3(1.0f) });
+        WriteLocalToWorldComponent(ms, writer, 1, float4x4.identity);
 
         for (var e = 0; e < 2; e++)
         {
             var eHeader = new PrefabEntityHeader { parentIndex = 0, firstChildIndex = -1, nextSiblingIndex = e == 0 ? 2 : -1, componentCount = 3 };
             ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref eHeader, 1)));
-            var c0 = new PrefabComponentHeader { componentTypeIndex = 0, dataSize = sizeof(LocalTransform) };
-            ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref c0, 1)));
             var lt = new LocalTransform { position = new float3(e * 2.0f, 0.0f, 0.0f), rotation = quaternion.identity, scale = new float3(1.0f) };
-            ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref lt, 1)));
-            var c1 = new PrefabComponentHeader { componentTypeIndex = 1, dataSize = sizeof(LocalToWorld) };
-            ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref c1, 1)));
-            var ltw = new LocalToWorld { matrix = MathUtility.TRS(lt.position, quaternion.identity, new float3(1.0f)) };
-            ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref ltw, 1)));
-            var c2 = new PrefabComponentHeader { componentTypeIndex = 2, dataSize = sizeof(MeshInstance) };
-            ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref c2, 1)));
-            var mi = new MeshInstance
-            {
-                mesh = Handle<Mesh>.Invalid,
-                materialPalette = new Identifier<MaterialPalette>(-1),
-                renderingLayerMask = 0xCAFEBABEu,
-                shadowCastingMode = Ghost.Engine.ShadowCastingMode.On,
-            };
-            ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref mi, 1)));
+            WriteLocalTransformComponent(ms, writer, 0, in lt);
+            WriteLocalToWorldComponent(ms, writer, 1, MathUtility.TRS(lt.position, quaternion.identity, new float3(1.0f)));
+            WriteMeshInstanceComponent(ms, writer, 2, 0xCAFEBABEu, (uint)Ghost.Engine.ShadowCastingMode.On);
         }
 
         header.meshMaterialFixupsOffset = ms.Position;
@@ -485,16 +452,11 @@ public unsafe class MaterialAndPrefabStreamingTests
         }
 
         header.entitiesOffset = ms.Position;
+        var writer = new PrefabFieldWriter();
         var eHeader = new PrefabEntityHeader { parentIndex = -1, firstChildIndex = -1, nextSiblingIndex = -1, componentCount = 2 };
         ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref eHeader, 1)));
-        var c0 = new PrefabComponentHeader { componentTypeIndex = 0, dataSize = sizeof(LocalTransform) };
-        ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref c0, 1)));
-        var lt = new LocalTransform { position = new float3(1.0f, 2.0f, 3.0f), rotation = quaternion.identity, scale = new float3(1.0f) };
-        ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref lt, 1)));
-        var c1 = new PrefabComponentHeader { componentTypeIndex = 1, dataSize = sizeof(LocalToWorld) };
-        ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref c1, 1)));
-        var ltw = new LocalToWorld { matrix = float4x4.identity };
-        ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref ltw, 1)));
+        WriteLocalTransformComponent(ms, writer, 0, new LocalTransform { position = new float3(1.0f, 2.0f, 3.0f), rotation = quaternion.identity, scale = new float3(1.0f) });
+        WriteLocalToWorldComponent(ms, writer, 1, float4x4.identity);
 
         header.meshMaterialFixupsOffset = ms.Position;
         ms.Position = 0;
@@ -573,16 +535,11 @@ public unsafe class MaterialAndPrefabStreamingTests
         }
 
         header.entitiesOffset = ms.Position;
+        var writer = new PrefabFieldWriter();
         var eHeader = new PrefabEntityHeader { parentIndex = -1, firstChildIndex = -1, nextSiblingIndex = -1, componentCount = 2 };
         ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref eHeader, 1)));
-        var c0 = new PrefabComponentHeader { componentTypeIndex = 0, dataSize = sizeof(LocalTransform) };
-        ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref c0, 1)));
-        var lt = new LocalTransform { position = new float3(1.0f, 2.0f, 3.0f), rotation = quaternion.identity, scale = new float3(1.0f) };
-        ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref lt, 1)));
-        var c1 = new PrefabComponentHeader { componentTypeIndex = 1, dataSize = sizeof(LocalToWorld) };
-        ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref c1, 1)));
-        var ltw = new LocalToWorld { matrix = float4x4.identity };
-        ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref ltw, 1)));
+        WriteLocalTransformComponent(ms, writer, 0, new LocalTransform { position = new float3(1.0f, 2.0f, 3.0f), rotation = quaternion.identity, scale = new float3(1.0f) });
+        WriteLocalToWorldComponent(ms, writer, 1, float4x4.identity);
 
         header.meshMaterialFixupsOffset = ms.Position;
         ms.Position = 0;
@@ -908,5 +865,36 @@ public unsafe class MaterialAndPrefabStreamingTests
         }
         public override void ReadAssetData(Span<byte> dst) => MemoryMarshal.Write(dst, in _handle);
         public override void ReadAssetData<T>(ref T dst) => dst = System.Runtime.CompilerServices.Unsafe.BitCast<Handle<Material>, T>(_handle);
+    }
+
+    private static void WriteLocalTransformComponent(Stream ms, PrefabFieldWriter writer, int typeIndex, in LocalTransform value)
+    {
+        writer.Reset();
+        writer.Write((ushort)PrefabLocalTransformField.Position, in value.position);
+        writer.Write((ushort)PrefabLocalTransformField.Rotation, in value.rotation);
+        writer.Write((ushort)PrefabLocalTransformField.Scale, in value.scale);
+        WriteEncodedComponent(ms, typeIndex, writer.ToArray());
+    }
+
+    private static void WriteLocalToWorldComponent(Stream ms, PrefabFieldWriter writer, int typeIndex, in float4x4 matrix)
+    {
+        writer.Reset();
+        writer.Write((ushort)PrefabLocalToWorldField.Matrix, in matrix);
+        WriteEncodedComponent(ms, typeIndex, writer.ToArray());
+    }
+
+    private static void WriteMeshInstanceComponent(Stream ms, PrefabFieldWriter writer, int typeIndex, uint renderingLayerMask, uint shadowCastingMode)
+    {
+        writer.Reset();
+        writer.Write((ushort)PrefabMeshInstanceField.RenderingLayerMask, in renderingLayerMask);
+        writer.Write((ushort)PrefabMeshInstanceField.ShadowCastingMode, in shadowCastingMode);
+        WriteEncodedComponent(ms, typeIndex, writer.ToArray());
+    }
+
+    private static void WriteEncodedComponent(Stream ms, int typeIndex, byte[] data)
+    {
+        var compHeader = new PrefabComponentHeader { componentTypeIndex = typeIndex, dataSize = data.Length };
+        ms.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref compHeader, 1)));
+        ms.Write(data);
     }
 }

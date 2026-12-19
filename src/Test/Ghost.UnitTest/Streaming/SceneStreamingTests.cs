@@ -410,14 +410,17 @@ public unsafe class SceneStreamingTests
         var strBytes = strMs.ToArray();
 
         using var entMs = new MemoryStream();
-        WriteEntityHeaderAndComp(entMs, rootHier, 0, rootTransform);
-        WriteComp(entMs, 1, identityLtw);
-        WriteComp(entMs, 2, Hierarchy.Root);
+        var writer = new PrefabFieldWriter();
+        WriteEntityHeader(entMs, rootHier);
+        WriteLocalTransform(entMs, writer, 0, rootTransform);
+        WriteLocalToWorld(entMs, writer, 1, identityLtw.matrix);
+        WriteEmptyComponent(entMs, writer, 2);
 
-        WriteEntityHeaderAndComp(entMs, childHier, 0, childTransform);
-        WriteComp(entMs, 1, identityLtw);
-        WriteComp(entMs, 2, Hierarchy.Root);
-        WriteComp(entMs, 3, default(MeshInstance));
+        WriteEntityHeader(entMs, childHier);
+        WriteLocalTransform(entMs, writer, 0, childTransform);
+        WriteLocalToWorld(entMs, writer, 1, identityLtw.matrix);
+        WriteEmptyComponent(entMs, writer, 2);
+        WriteEmptyComponent(entMs, writer, 3);
         var entBytes = entMs.ToArray();
 
         var fixup = new PrefabMeshMaterialFixup
@@ -453,19 +456,38 @@ public unsafe class SceneStreamingTests
         dst.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref fixup, 1)));
         return dst.ToArray();
 
-        static void WriteEntityHeaderAndComp<T>(Stream s, PrefabEntityHeader eh, int compTypeIdx, T val)
-            where T : unmanaged
+        static void WriteEntityHeader(Stream s, PrefabEntityHeader eh)
         {
             s.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref eh, 1)));
-            WriteComp(s, compTypeIdx, val);
         }
 
-        static void WriteComp<T>(Stream s, int compTypeIdx, T val)
-            where T : unmanaged
+        static void WriteEncodedComp(Stream s, int compTypeIdx, byte[] data)
         {
-            var ch = new PrefabComponentHeader { componentTypeIndex = compTypeIdx, dataSize = sizeof(T) };
+            var ch = new PrefabComponentHeader { componentTypeIndex = compTypeIdx, dataSize = data.Length };
             s.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref ch, 1)));
-            s.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref val, 1)));
+            s.Write(data);
+        }
+
+        static void WriteLocalTransform(Stream s, PrefabFieldWriter w, int compTypeIdx, in LocalTransform lt)
+        {
+            w.Reset();
+            w.Write((ushort)PrefabLocalTransformField.Position, in lt.position);
+            w.Write((ushort)PrefabLocalTransformField.Rotation, in lt.rotation);
+            w.Write((ushort)PrefabLocalTransformField.Scale, in lt.scale);
+            WriteEncodedComp(s, compTypeIdx, w.ToArray());
+        }
+
+        static void WriteLocalToWorld(Stream s, PrefabFieldWriter w, int compTypeIdx, in float4x4 m)
+        {
+            w.Reset();
+            w.Write((ushort)PrefabLocalToWorldField.Matrix, in m);
+            WriteEncodedComp(s, compTypeIdx, w.ToArray());
+        }
+
+        static void WriteEmptyComponent(Stream s, PrefabFieldWriter w, int compTypeIdx)
+        {
+            w.Reset();
+            WriteEncodedComp(s, compTypeIdx, w.ToArray());
         }
     }
 

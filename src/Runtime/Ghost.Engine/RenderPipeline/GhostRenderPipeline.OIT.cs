@@ -194,6 +194,11 @@ internal partial class GhostRenderPipeline
         public float shadowFadeRange;
         public float4 cascadeSplits;
         public float4 cascadeBlends;
+        public float4 dirPcssParams0;
+        public float4 dirPcssParams1;
+        public uint pcssBlockerSampleCount;
+        public uint pcssFilterSampleCount;
+        public uint pcssJitterFrameIndex;
         public SkyContext skyContext;
         public Identifier<RGTexture> ltcLutTexture;
         public Identifier<RGBuffer> persistentViewStateBuffer;
@@ -917,6 +922,11 @@ internal partial class GhostRenderPipeline
             shadowFadeRange = hasShadowMap ? shadowMap.shadowFadeRange : 0.0f,
             cascadeSplits = hasShadowMap ? shadowMap.cascadeSplits : default,
             cascadeBlends = hasShadowMap ? shadowMap.cascadeBlends : default,
+            dirPcssParams0 = hasShadowMap ? shadowMap.dirPcssParams0 : default,
+            dirPcssParams1 = hasShadowMap ? shadowMap.dirPcssParams1 : default,
+            pcssBlockerSampleCount = hasShadowMap ? shadowMap.pcssBlockerSampleCount : 0u,
+            pcssFilterSampleCount = hasShadowMap ? shadowMap.pcssFilterSampleCount : 0u,
+            pcssJitterFrameIndex = hasShadowMap ? shadowMap.pcssJitterFrameIndex : 0u,
             skyContext = skyContext,
             ltcLutTexture = ltcLutTexture,
             persistentViewStateBuffer = persistentViewStateBuffer,
@@ -1047,7 +1057,12 @@ internal partial class GhostRenderPipeline
                 ssrDepthThickness = passData.ssrDepthThickness,
                 ssrRoughnessFadeStart = passData.ssrRoughnessFadeStart,
                 ssrMaxRoughness = passData.ssrMaxRoughness,
-                ssrEdgeFade = passData.ssrEdgeFade
+                ssrEdgeFade = passData.ssrEdgeFade,
+                dirPcssParams0 = passData.dirPcssParams0,
+                dirPcssParams1 = passData.dirPcssParams1,
+                pcssBlockerSampleCount = passData.pcssBlockerSampleCount,
+                pcssFilterSampleCount = passData.pcssFilterSampleCount,
+                pcssJitterFrameIndex = passData.pcssJitterFrameIndex
             };
             rasterCtx.SetPassProperties(in props);
 

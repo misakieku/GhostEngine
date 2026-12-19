@@ -63,6 +63,11 @@ internal partial class GhostRenderPipeline
         public float4 cascadeBlends;
         public float maxShadowDistance;
         public float shadowFadeRange;
+        public float4 dirPcssParams0;
+        public float4 dirPcssParams1;
+        public uint pcssBlockerSampleCount;
+        public uint pcssFilterSampleCount;
+        public uint pcssJitterFrameIndex;
     }
 
     private struct RisPassData

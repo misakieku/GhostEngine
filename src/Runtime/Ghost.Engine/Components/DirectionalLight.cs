@@ -104,6 +104,34 @@ public struct DirectionalLight : IComponentData
     /// </summary>
     public bool contactShadow;
 
+    /// <summary>
+    /// Number of blocker search samples used by directional PCSS shadows (1 to 64).
+    /// </summary>
+    public uint pcssBlockerSampleCount;
+
+    /// <summary>
+    /// Number of PCF filtering samples used by directional PCSS shadows (1 to 64).
+    /// </summary>
+    public uint pcssFilterSampleCount;
+
+    /// <summary>
+    /// Maximum world-space penumbra size in meters for directional PCSS shadows.
+    /// </summary>
+    [Min(0.0)]
+    public float pcssMaxPenumbraSize;
+
+    /// <summary>
+    /// Maximum world-space sampling cone Z distance in meters for directional PCSS shadows.
+    /// </summary>
+    [Min(0.0)]
+    public float pcssMaxSamplingDistance;
+
+    /// <summary>
+    /// Minimum filter radius in shadow map texels for directional PCSS shadows.
+    /// </summary>
+    [Min(0.0)]
+    public float pcssMinFilterSizeTexels;
+
     public static DirectionalLight Default => new()
     {
         color = new float3(1.0f, 1.0f, 1.0f),
@@ -117,10 +145,15 @@ public struct DirectionalLight : IComponentData
         affectAtmosphere = true,
         shadowResolution = 0,
         shadowLayerMask = RenderingLayerMask.All,
-        normalBias = 0.0f,
-        depthBias = 0.0f,
+        normalBias = 1.0f,
+        depthBias = 0.75f,
         shadowDimmer = 1.0f,
         shadowLodErrorScale = 1.0f,
         contactShadow = false,
+        pcssBlockerSampleCount = 24u,
+        pcssFilterSampleCount = 16u,
+        pcssMaxPenumbraSize = 0.56f,
+        pcssMaxSamplingDistance = 0.5f,
+        pcssMinFilterSizeTexels = 1.5f,
     };
 }

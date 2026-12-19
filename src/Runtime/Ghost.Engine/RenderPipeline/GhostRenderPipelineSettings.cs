@@ -39,6 +39,18 @@ public enum DirectLightingMode : uint
     Stochastic,
 }
 
+public enum ShadowFilteringQuality : uint
+{
+    /// <summary>
+    /// Standard PCF 5x5 shadow filtering.
+    /// </summary>
+    Low,
+    /// <summary>
+    /// High-quality PCSS directional shadow filtering with distance-dependent penumbra.
+    /// </summary>
+    High,
+}
+
 public class GhostRenderPipelineSettings : IRenderPipelineSettings
 {
     public RenderPipelineDebugMode DebugMode { get; set; } = RenderPipelineDebugMode.None;
@@ -167,6 +179,15 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
             field = value;
         }
     } = DirectLightingMode.Standard;
+
+    /// <summary>
+    /// Shadow filtering quality for directional shadow maps. Default is Low (PCF 5x5).
+    /// </summary>
+    public ShadowFilteringQuality DirectionalShadowFilteringQuality
+    {
+        get;
+        init;
+    } = ShadowFilteringQuality.Low;
 
     /// <summary>
     /// Enable Adaptive Volumetric Blended Order-Independent Transparency (AVBOIT).

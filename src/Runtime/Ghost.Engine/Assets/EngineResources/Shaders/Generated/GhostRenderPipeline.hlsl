@@ -85,6 +85,12 @@ struct DeferredLightingShaderProperties
     float ssrRoughnessFadeStart;
     float ssrMaxRoughness;
     uint _ssrPad0;
+    float4 dirPcssParams0;
+    float4 dirPcssParams1;
+    uint pcssBlockerSampleCount;
+    uint pcssFilterSampleCount;
+    uint pcssJitterFrameIndex;
+    uint _pcssPad0;
 };
 
 struct RisResolveShadingShaderProperties
@@ -201,6 +207,12 @@ struct TransparentForwardShaderProperties
     float ssrMaxRoughness;
     float ssrEdgeFade;
     uint _ssrTransPad0;
+    float4 dirPcssParams0;
+    float4 dirPcssParams1;
+    uint pcssBlockerSampleCount;
+    uint pcssFilterSampleCount;
+    uint pcssJitterFrameIndex;
+    uint _pcssPad0;
 };
 
 struct TransparentShadowShaderProperties

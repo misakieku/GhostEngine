@@ -159,7 +159,7 @@ internal unsafe partial class GhostRenderPipeline
         switch (shadowSettings.shadowMode)
         {
             case ShadowMode.ShadowMap:
-                viewKeywords = viewKeywords.Set(s_kwShadowShadowMapLow.Id);
+                viewKeywords = viewKeywords.Set(_settings.DirectionalShadowFilteringQuality == ShadowFilteringQuality.High ? s_kwShadowShadowMapHigh.Id : s_kwShadowShadowMapLow.Id);
                 if (enableColoredShadow)
                 {
                     viewKeywords = viewKeywords.Set(s_kwColoredShadow.Id);

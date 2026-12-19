@@ -4,11 +4,217 @@
 #include "EngineResources/Shaders/Common.hlsl"
 #include "EngineResources/Shaders/Generated/GPULightData.hlsl"
 #include "EngineResources/Shaders/Lighting/ScreenSpaceTracing.hlsl"
+#include "EngineResources/Shaders/Utilities/Math.hlsl"
+#include "EngineResources/Shaders/Utilities/Random.hlsl"
 
 #if defined(COLORED_SHADOW)
 typedef float3 ShadowType;
 #else
 typedef float ShadowType;
+#endif
+
+struct DirectionalPcssParams
+{
+    float4 params0; // x: tan(halfAngle), y: 1/tan(halfAngle), z: maxBlockerDistWorld, w: maxSamplingDistWorld
+    float4 params1; // x: minFilterSizeTexels, y: 1/tan(minFilterHalfAngle), z: 1/tan(blockerSearchHalfAngle), w: 0.5 * clumpExponent
+    uint blockerSampleCount;
+    uint filterSampleCount;
+    uint jitterFrameIndex;
+    float2 pixelCoord;
+};
+
+#if defined(_SHADOW_SHADOWMAP_HIGH)
+#define PCSS_DISK_SAMPLE_COUNT 64
+
+static const float2 s_pcssFibonacciSpiralDir[PCSS_DISK_SAMPLE_COUNT] =
+{
+    float2(1.0f, 0.0f),
+    float2(-0.737368878f, 0.675490294f),
+    float2(0.087425725f, -0.996171041f),
+    float2(0.608438861f, 0.793600751f),
+    float2(-0.984713485f, -0.174181950f),
+    float2(0.843755295f, -0.536728053f),
+    float2(-0.259604305f, 0.965715074f),
+    float2(-0.460907025f, -0.887448429f),
+    float2(0.939321296f, 0.343038631f),
+    float2(-0.924345556f, 0.381556408f),
+    float2(0.423845995f, -0.905734273f),
+    float2(0.299283864f, 0.954164120f),
+    float2(-0.865211210f, -0.501407581f),
+    float2(0.976675774f, -0.214719429f),
+    float2(-0.575129429f, 0.818062430f),
+    float2(-0.128510690f, -0.991708124f),
+    float2(0.764648995f, 0.644446983f),
+    float2(-0.999146054f, 0.041317826f),
+    float2(0.708829414f, -0.705379941f),
+    float2(-0.046191446f, 0.998932605f),
+    float2(-0.640709145f, -0.767783688f),
+    float2(0.991069413f, 0.133346988f),
+    float2(-0.820858337f, 0.571131850f),
+    float2(0.219481369f, -0.975616691f),
+    float2(0.497180875f, 0.867646920f),
+    float2(-0.952692777f, -0.303934980f),
+    float2(0.907791134f, -0.419422529f),
+    float2(-0.386061082f, 0.922473220f),
+    float2(-0.338452279f, -0.940983557f),
+    float2(0.885189437f, 0.465230760f),
+    float2(-0.966970005f, 0.254890190f),
+    float2(0.540837738f, -0.841126947f),
+    float2(0.169376173f, 0.985551476f),
+    float2(-0.790623175f, -0.612303026f),
+    float2(0.996585674f, -0.082565086f),
+    float2(-0.679079346f, 0.734064875f),
+    float2(0.004878277f, -0.999988101f),
+    float2(0.671885167f, 0.740655333f),
+    float2(-0.995732701f, -0.092284283f),
+    float2(0.796559442f, -0.604560217f),
+    float2(-0.178983583f, 0.983852061f),
+    float2(-0.532605594f, -0.846363563f),
+    float2(0.964437162f, 0.264312242f),
+    float2(-0.889686302f, 0.456572321f),
+    float2(0.347616819f, -0.937636682f),
+    float2(0.377042655f, 0.926195895f),
+    float2(-0.903655857f, -0.428259375f),
+    float2(0.955612756f, -0.294625626f),
+    float2(-0.505622355f, 0.862754910f),
+    float2(-0.209952379f, -0.977711613f),
+    float2(0.815247055f, 0.579113321f),
+    float2(-0.992323234f, 0.123671334f),
+    float2(0.648169484f, -0.761496106f),
+    float2(0.036443223f, 0.999335725f),
+    float2(-0.701913682f, -0.712262019f),
+    float2(0.998695385f, 0.051063966f),
+    float2(-0.770900109f, 0.636956060f),
+    float2(0.138180112f, -0.990407117f),
+    float2(0.567120680f, 0.823634709f),
+    float2(-0.974534392f, -0.224238086f),
+    float2(0.870061982f, -0.492942337f),
+    float2(-0.308578863f, 0.951198762f),
+    float2(-0.414989082f, -0.909826391f),
+    float2(0.920578930f, 0.390556569f)
+};
+
+float2 ComputePcssSpiralSampleClumped(uint sampleIndex, float sampleCountInv, float clumpExponent, out float sampleDistNorm)
+{
+    sampleDistNorm = pow(max((float)sampleIndex * sampleCountInv, 0.0f), clumpExponent);
+    return s_pcssFibonacciSpiralDir[sampleIndex] * sampleDistNorm;
+}
+
+float2 ComputePcssSpiralSampleUniform(uint sampleIndex, float sampleCountInv, float sampleBias, out float sampleDistNorm)
+{
+    sampleDistNorm = sqrt((float)sampleIndex * sampleCountInv + sampleBias);
+    return s_pcssFibonacciSpiralDir[sampleIndex] * sampleDistNorm;
+}
+
+bool BlockerSearch_Directional(inout float averageBlocker, float filterSize, float3 posTCAtlas, float2 tileOffset, float2 tileScale, float2 minCoord, float2 maxCoord,
+    float2 sampleJitter, Texture2D<float> shadowMap, SamplerState pointSampler, uint sampleCount, float radial2DepthScale, float minFilterRadius, float minFilterRadial2DepthScale, float blockerClumpSampleExponent)
+{
+    float sampleCountInv = rcp((float)sampleCount);
+    averageBlocker = 0.0f;
+    float sum = 0.0f;
+    float totalSamples = 0.0f;
+
+    for (uint i = 0u; i < sampleCount && i < PCSS_DISK_SAMPLE_COUNT; ++i)
+    {
+        float sampleDistNorm;
+        float2 offset = ComputePcssSpiralSampleClumped(i, sampleCountInv, blockerClumpSampleExponent, sampleDistNorm);
+        offset = float2(offset.x * sampleJitter.y + offset.y * sampleJitter.x, offset.x * -sampleJitter.x + offset.y * sampleJitter.y);
+        offset *= filterSize * tileScale;
+
+        float2 sampleCoord = posTCAtlas.xy + offset;
+        float radialOffset = filterSize * sampleDistNorm;
+        // Widen the cone up to the minimum filter radius to suppress self-shadowing on quantized depths.
+        float zOffset = radialOffset * (radialOffset < minFilterRadius ? minFilterRadial2DepthScale : radial2DepthScale);
+        float coordZ = posTCAtlas.z + zOffset;
+
+        if (!(any(sampleCoord < minCoord) || any(sampleCoord > maxCoord)))
+        {
+            float blocker = shadowMap.SampleLevel(pointSampler, sampleCoord, 0.0f);
+            if (blocker > coordZ)
+            {
+                sum += blocker;
+                totalSamples += 1.0f;
+            }
+        }
+    }
+
+    if (totalSamples > 0.0f)
+    {
+        averageBlocker = sum / totalSamples;
+        return true;
+    }
+
+    return false;
+}
+
+float PCSS_Directional(float3 posTCAtlas, float filterSize, float2 tileScale, float2 minCoord, float2 maxCoord, float2 sampleJitter,
+    Texture2D<float> shadowMap, SamplerComparisonState compSampler, uint sampleCount, float radial2DepthScale, float maxPCSSOffset, float samplingFilterSize)
+{
+    float sampleCountInv = rcp((float)sampleCount);
+    float sampleCountBias = 0.5f * sampleCountInv;
+    float sum = 0.0f;
+    float totalSamples = 0.0f;
+
+    for (uint i = 0u; i < sampleCount && i < PCSS_DISK_SAMPLE_COUNT; ++i)
+    {
+        float sampleDistNorm;
+        float2 offset = ComputePcssSpiralSampleUniform(i, sampleCountInv, sampleCountBias, sampleDistNorm);
+        offset = float2(offset.x * sampleJitter.y + offset.y * sampleJitter.x, offset.x * -sampleJitter.x + offset.y * sampleJitter.y);
+        offset *= samplingFilterSize * tileScale;
+
+        float2 sampleCoord = posTCAtlas.xy + offset;
+        float zOffset = filterSize * sampleDistNorm * radial2DepthScale;
+        float coordZ = posTCAtlas.z + min(zOffset, maxPCSSOffset);
+
+        if (!(any(sampleCoord < minCoord) || any(sampleCoord > maxCoord)))
+        {
+            sum += shadowMap.SampleCmpLevelZero(compSampler, sampleCoord, coordZ);
+            totalSamples += 1.0f;
+        }
+    }
+
+    return totalSamples > 0.0f ? (sum / totalSamples) : 1.0f;
+}
+
+float SampleShadow_PCSS_Directional(Texture2D<float> shadowAtlas, SamplerComparisonState compSampler, SamplerState pointSampler,
+    float4 tileOffsetScale, float4 shadowSize, float4 shadowProjection, float2 atlasUV, float receiverDepth, DirectionalPcssParams pcssParams)
+{
+    float projZ = max(abs(shadowProjection.z), 1e-6f);
+    // Multiply by 0.5 because shadowProjection.x maps world X to NDC [-1, 1] while tile offsets use UV [0, 1].
+    float shadowMapDepth2RadialScale = max(0.5f * abs(shadowProjection.x) / projZ, 1e-6f);
+    float depth2RadialScale = pcssParams.params0.x * shadowMapDepth2RadialScale;
+    float maxSampleZDistance = pcssParams.params0.z * projZ;
+    float maxPCSSOffset = pcssParams.params0.w * projZ;
+    float minFilterRadius = shadowSize.w * pcssParams.params1.x;
+    float minFilterRadial2DepthScale = pcssParams.params1.y / shadowMapDepth2RadialScale;
+    float blockerRadial2DepthScale = pcssParams.params1.z / shadowMapDepth2RadialScale;
+    float blockerClumpSampleExponent = pcssParams.params1.w;
+
+    float sampleJitterAngle = InterleavedGradientNoise(pcssParams.pixelCoord, (int)pcssParams.jitterFrameIndex) * TWO_PI;
+    float2 sampleJitter = float2(sin(sampleJitterAngle), cos(sampleJitterAngle));
+
+    float2 halfTexel = 0.5f * shadowSize.y;
+    float2 minCoord = tileOffsetScale.xy + halfTexel;
+    float2 maxCoord = tileOffsetScale.xy + tileOffsetScale.zw - halfTexel;
+
+    float3 posTCAtlas = float3(atlasUV, receiverDepth);
+    float blockSearchFilterSize = max(min(1.0f - posTCAtlas.z, maxSampleZDistance) * depth2RadialScale, minFilterRadius);
+    float blockerDepth = 0.0f;
+    bool blockerFound = BlockerSearch_Directional(blockerDepth, blockSearchFilterSize, posTCAtlas, tileOffsetScale.xy, tileOffsetScale.zw, minCoord, maxCoord,
+        sampleJitter, shadowAtlas, pointSampler, pcssParams.blockerSampleCount, blockerRadial2DepthScale, minFilterRadius, minFilterRadial2DepthScale, blockerClumpSampleExponent);
+
+    // Extend the sampling cone only up to 90% of the blocker distance so samples do not miss the blocker.
+    float blockerDistance = min(abs(blockerDepth - posTCAtlas.z) * 0.9f, maxSampleZDistance);
+    float filterSize = blockerDistance * depth2RadialScale;
+    float samplingFilterSize = max(filterSize, minFilterRadius);
+
+    // Cap the cone offset at 25% of the blocker distance to avoid light leaking across jagged depths.
+    maxPCSSOffset = min(maxPCSSOffset, blockerDistance * 0.25f);
+
+    return blockerFound
+        ? PCSS_Directional(posTCAtlas, filterSize, tileOffsetScale.zw, minCoord, maxCoord, sampleJitter, shadowAtlas, compSampler, pcssParams.filterSampleCount, minFilterRadial2DepthScale, maxPCSSOffset, samplingFilterSize)
+        : 1.0f;
+}
 #endif
 
 float SampleShadow_GetTriangleTexelArea(float triangleHeight)
@@ -161,10 +367,10 @@ ShadowType SamplePunctualShadowView(float3 positionRWS, float3 N, float4 distanc
 #if defined(COLORED_SHADOW)
 ShadowType SampleDirectionalCascade(float3 positionRWS, float3 N, float clampedSlope, uint cascadeIdx,
     ByteAddressBuffer directionalShadowViewsBuf, Texture2D<float> shadowAtlasTex, SamplerComparisonState samp,
-    TEXTURE2D transAtlasTexId, TEXTURE2D transDepthAtlasTexId, uint coloredShadowCascadeCount, float coloredShadowAtlasTexelSize)
+    TEXTURE2D transAtlasTexId, TEXTURE2D transDepthAtlasTexId, uint coloredShadowCascadeCount, float coloredShadowAtlasTexelSize, DirectionalPcssParams pcssParams)
 #else
 ShadowType SampleDirectionalCascade(float3 positionRWS, float3 N, float clampedSlope, uint cascadeIdx,
-    ByteAddressBuffer directionalShadowViewsBuf, Texture2D<float> shadowAtlasTex, SamplerComparisonState samp)
+    ByteAddressBuffer directionalShadowViewsBuf, Texture2D<float> shadowAtlasTex, SamplerComparisonState samp, DirectionalPcssParams pcssParams)
 #endif
 {
     uint sampOffset = sizeof(GPUShadowViewData) * cascadeIdx + sizeof(GPUShadowCullingData);
@@ -183,7 +389,12 @@ ShadowType SampleDirectionalCascade(float3 positionRWS, float3 N, float clampedS
     float receiverDepth = clipPos.z + (1.0f / 65536.0f) + (shadowSampling.slopeBias * clampedSlope);
 
     float2 atlasUV = tileOffsetScale.xy + uv * tileOffsetScale.zw;
+#if defined(_SHADOW_SHADOWMAP_HIGH)
+    float opaqueShadow = SampleShadow_PCSS_Directional(shadowAtlasTex, samp, GET_SAMPLER(POINT_CLAMP_SAMPLER),
+        tileOffsetScale, shadowSampling.size, shadowSampling.shadowProjection, atlasUV, receiverDepth, pcssParams);
+#else
     float opaqueShadow = SampleShadow_PCF5x5(shadowAtlasTex, samp, tileOffsetScale, atlasUV, receiverDepth, atlasSize.x, atlasSize.y);
+#endif
 #if defined(COLORED_SHADOW)
     float3 result = float3(opaqueShadow, opaqueShadow, opaqueShadow);
     if (opaqueShadow > 0.0f && cascadeIdx < coloredShadowCascadeCount && IS_VALID_TEXTURE(transAtlasTexId) && IS_VALID_TEXTURE(transDepthAtlasTexId) && coloredShadowAtlasTexelSize > 0.0f)
@@ -230,7 +441,7 @@ ShadowType GetPunctualShadowAttenuation(float3 positionRWS, float3 N, float3 L, 
     uint lightIndex, BYTE_ADDRESS_BUFFER shadowIndicesBuffer, BYTE_ADDRESS_BUFFER shadowViewsBuffer, TEXTURE2D shadowAtlas)
 {
     ShadowType shadow = (ShadowType)1.0f;
-#if defined(_SHADOW_SHADOWMAP_LOW)
+#if defined(_SHADOW_SHADOWMAP_LOW) || defined(_SHADOW_SHADOWMAP_HIGH)
     int shadowIndex = -1;
 
     if (IS_VALID_BUFFER(shadowIndicesBuffer))
@@ -302,7 +513,7 @@ float SampleShadow_EVSM_1tap(Texture2D<float2> evsmAtlasTex, SamplerState samp, 
 ShadowType GetAreaShadowAttenuation(float3 positionRWS, uint lightIndex, BYTE_ADDRESS_BUFFER shadowIndicesBuffer, BYTE_ADDRESS_BUFFER shadowViewsBuffer, TEXTURE2D evsmShadowAtlas)
 {
     ShadowType shadow = (ShadowType)1.0f;
-#if defined(_SHADOW_SHADOWMAP_LOW)
+#if defined(_SHADOW_SHADOWMAP_LOW) || defined(_SHADOW_SHADOWMAP_HIGH)
     int shadowIndex = -1;
     if (IS_VALID_BUFFER(shadowIndicesBuffer))
     {
@@ -346,15 +557,15 @@ ShadowType GetAreaShadowAttenuation(float3 positionRWS, uint lightIndex, BYTE_AD
 ShadowType GetDirectionalShadowAttenuation(float3 positionRWS, float3 N, float3 L,
     BYTE_ADDRESS_BUFFER directionalShadowViewsBuffer, TEXTURE2D directionalShadowAtlas,
     TEXTURE2D directionalTransmittanceAtlas, TEXTURE2D directionalTransmittanceDepthAtlas, uint coloredShadowCascadeCount, float coloredShadowAtlasTexelSize,
-    uint cascadeCount, float4 cascadeSplits, float4 cascadeBlends, float maxShadowDistance, float shadowFadeRange)
+    uint cascadeCount, float4 cascadeSplits, float4 cascadeBlends, float maxShadowDistance, float shadowFadeRange, DirectionalPcssParams pcssParams)
 #else
 ShadowType GetDirectionalShadowAttenuation(float3 positionRWS, float3 N, float3 L,
     BYTE_ADDRESS_BUFFER directionalShadowViewsBuffer, TEXTURE2D directionalShadowAtlas,
-    uint cascadeCount, float4 cascadeSplits, float4 cascadeBlends, float maxShadowDistance, float shadowFadeRange)
+    uint cascadeCount, float4 cascadeSplits, float4 cascadeBlends, float maxShadowDistance, float shadowFadeRange, DirectionalPcssParams pcssParams)
 #endif
 {
     ShadowType shadow = (ShadowType)1.0f;
-#if defined(_SHADOW_SHADOWMAP_LOW)
+#if defined(_SHADOW_SHADOWMAP_LOW) || defined(_SHADOW_SHADOWMAP_HIGH)
     if (!IS_VALID_TEXTURE(directionalShadowAtlas) || !IS_VALID_BUFFER(directionalShadowViewsBuffer) || cascadeCount == 0u)
     {
         return shadow;
@@ -390,9 +601,9 @@ ShadowType GetDirectionalShadowAttenuation(float3 positionRWS, float3 N, float3 
     float clampedSlope = min(slope, 2.0f);
 
 #if defined(COLORED_SHADOW)
-    shadow = SampleDirectionalCascade(positionRWS, N, clampedSlope, cascadeIdx, dirViewsBuf, shadowAtlasTex, samp, directionalTransmittanceAtlas, directionalTransmittanceDepthAtlas, coloredShadowCascadeCount, coloredShadowAtlasTexelSize);
+    shadow = SampleDirectionalCascade(positionRWS, N, clampedSlope, cascadeIdx, dirViewsBuf, shadowAtlasTex, samp, directionalTransmittanceAtlas, directionalTransmittanceDepthAtlas, coloredShadowCascadeCount, coloredShadowAtlasTexelSize, pcssParams);
 #else
-    shadow = SampleDirectionalCascade(positionRWS, N, clampedSlope, cascadeIdx, dirViewsBuf, shadowAtlasTex, samp);
+    shadow = SampleDirectionalCascade(positionRWS, N, clampedSlope, cascadeIdx, dirViewsBuf, shadowAtlasTex, samp, pcssParams);
 #endif
 
     if (cascadeIdx + 1u < cascadeCount)
@@ -407,9 +618,9 @@ ShadowType GetDirectionalShadowAttenuation(float3 positionRWS, float3 N, float3 
             float alpha = saturate((zView - blendStart) / blendRange);
             uint nextCascade = cascadeIdx + 1u;
 #if defined(COLORED_SHADOW)
-            ShadowType nextShadow = SampleDirectionalCascade(positionRWS, N, clampedSlope, nextCascade, dirViewsBuf, shadowAtlasTex, samp, directionalTransmittanceAtlas, directionalTransmittanceDepthAtlas, coloredShadowCascadeCount, coloredShadowAtlasTexelSize);
+            ShadowType nextShadow = SampleDirectionalCascade(positionRWS, N, clampedSlope, nextCascade, dirViewsBuf, shadowAtlasTex, samp, directionalTransmittanceAtlas, directionalTransmittanceDepthAtlas, coloredShadowCascadeCount, coloredShadowAtlasTexelSize, pcssParams);
 #else
-            ShadowType nextShadow = SampleDirectionalCascade(positionRWS, N, clampedSlope, nextCascade, dirViewsBuf, shadowAtlasTex, samp);
+            ShadowType nextShadow = SampleDirectionalCascade(positionRWS, N, clampedSlope, nextCascade, dirViewsBuf, shadowAtlasTex, samp, pcssParams);
 #endif
             shadow = lerp(shadow, nextShadow, alpha);
         }

@@ -296,18 +296,25 @@ LightLoopOutput ExecuteLightLoop(ShadingContext ctx, BSDFData bsdf, T strategy, 
                         }
                         else
                         {
+                            DirectionalPcssParams pcssParams;
+                            pcssParams.params0 = g_Properties.dirPcssParams0;
+                            pcssParams.params1 = g_Properties.dirPcssParams1;
+                            pcssParams.blockerSampleCount = g_Properties.pcssBlockerSampleCount;
+                            pcssParams.filterSampleCount = g_Properties.pcssFilterSampleCount;
+                            pcssParams.jitterFrameIndex = g_Properties.pcssJitterFrameIndex;
+                            pcssParams.pixelCoord = float2(ctx.positionSS) + 0.5f;
 #if defined(COLORED_SHADOW)
                             shadow = GetDirectionalShadowAttenuation(
                                 ctx.positionRWS, bsdf.normalWS, L,
                                 g_Properties.directionalShadowViewsBufferSrv, g_Properties.directionalShadowAtlasSrv,
                                 g_Properties.directionalTransmittanceAtlasSrv, g_Properties.directionalTransmittanceDepthAtlasSrv,
                                 g_Properties.coloredShadowCascadeCount, g_Properties.coloredShadowAtlasTexelSize,
-                                g_Properties.cascadeCount, g_Properties.cascadeSplits, g_Properties.cascadeBlends, g_Properties.maxShadowDistance, g_Properties.shadowFadeRange);
+                                g_Properties.cascadeCount, g_Properties.cascadeSplits, g_Properties.cascadeBlends, g_Properties.maxShadowDistance, g_Properties.shadowFadeRange, pcssParams);
 #else
                             shadow = GetDirectionalShadowAttenuation(
                                 ctx.positionRWS, bsdf.normalWS, L,
                                 g_Properties.directionalShadowViewsBufferSrv, g_Properties.directionalShadowAtlasSrv,
-                                g_Properties.cascadeCount, g_Properties.cascadeSplits, g_Properties.cascadeBlends, g_Properties.maxShadowDistance, g_Properties.shadowFadeRange);
+                                g_Properties.cascadeCount, g_Properties.cascadeSplits, g_Properties.cascadeBlends, g_Properties.maxShadowDistance, g_Properties.shadowFadeRange, pcssParams);
 #endif
                         }
 #endif
@@ -315,15 +322,16 @@ LightLoopOutput ExecuteLightLoop(ShadingContext ctx, BSDFData bsdf, T strategy, 
                         lightColor *= lerp((ShadowType)1.0f, shadow, dirLight.shadowDimmer);
                     }
 
+                    BSDFData dirBsdf = bsdf;
                     if (dirLight.angularDiameter > 0.0f)
                     {
-                        float minRough = saturate(dirLight.angularDiameter * 0.5f);
-                        strategy.ClampRoughness(bsdf, minRough * minRough);
+                        float minAlpha = saturate(tan(dirLight.angularDiameter * 0.5f));
+                        strategy.ClampRoughness(dirBsdf, minAlpha);
                     }
 
                     if (any(lightColor > 0.0f))
                     {
-                        DirectLighting dirDirect = strategy.EvaluateDirectLighting(bsdf, preLightData, V, L, lightColor);
+                        DirectLighting dirDirect = strategy.EvaluateDirectLighting(dirBsdf, preLightData, V, L, lightColor);
                         dirDirect.diffuse *= dirLight.diffuseDimmer;
                         dirDirect.specular *= dirLight.specularDimmer;
                         AccumulateDirectLighting(totalLighting, dirDirect);

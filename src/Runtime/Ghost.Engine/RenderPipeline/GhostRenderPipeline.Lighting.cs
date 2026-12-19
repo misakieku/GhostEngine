@@ -339,6 +339,12 @@ internal unsafe partial class GhostRenderPipeline
         public float ssrRoughnessFadeStart;
         public float ssrMaxRoughness;
         public uint _ssrPad0;
+        public float4 dirPcssParams0;
+        public float4 dirPcssParams1;
+        public uint pcssBlockerSampleCount;
+        public uint pcssFilterSampleCount;
+        public uint pcssJitterFrameIndex;
+        public uint _pcssPad0;
     }
 
     [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl")]
@@ -404,6 +410,11 @@ internal unsafe partial class GhostRenderPipeline
         public float shadowFadeRange;
         public float4 cascadeSplits;
         public float4 cascadeBlends;
+        public float4 dirPcssParams0;
+        public float4 dirPcssParams1;
+        public uint pcssBlockerSampleCount;
+        public uint pcssFilterSampleCount;
+        public uint pcssJitterFrameIndex;
         public uint tilesPerRow;
         public uint tilesY;
         public uint2 renderSize;
@@ -443,6 +454,11 @@ internal unsafe partial class GhostRenderPipeline
         public float shadowFadeRange;
         public float4 cascadeSplits;
         public float4 cascadeBlends;
+        public float4 dirPcssParams0;
+        public float4 dirPcssParams1;
+        public uint pcssBlockerSampleCount;
+        public uint pcssFilterSampleCount;
+        public uint pcssJitterFrameIndex;
         public uint2 renderSize;
         public bool enableColoredShadow;
         public bool enableContactShadows;
@@ -507,6 +523,11 @@ internal unsafe partial class GhostRenderPipeline
             shadowFadeRange = shadowMap.shadowFadeRange,
             cascadeSplits = shadowMap.cascadeSplits,
             cascadeBlends = shadowMap.cascadeBlends,
+            dirPcssParams0 = shadowMap.dirPcssParams0,
+            dirPcssParams1 = shadowMap.dirPcssParams1,
+            pcssBlockerSampleCount = shadowMap.pcssBlockerSampleCount,
+            pcssFilterSampleCount = shadowMap.pcssFilterSampleCount,
+            pcssJitterFrameIndex = shadowMap.pcssJitterFrameIndex,
             renderSize = renderSize,
             enableColoredShadow = useColored,
             enableContactShadows = contactShadowSettings.enabled.GetValueOrDefault(),
@@ -555,7 +576,12 @@ internal unsafe partial class GhostRenderPipeline
                 contactShadowNearThickness = passData.contactShadowNearThickness,
                 contactShadowNearThicknessDistance = passData.contactShadowNearThicknessDistance,
                 contactShadowRelativeThickness = passData.contactShadowRelativeThickness,
-                contactShadowMaxThickness = passData.contactShadowMaxThickness
+                contactShadowMaxThickness = passData.contactShadowMaxThickness,
+                dirPcssParams0 = passData.dirPcssParams0,
+                dirPcssParams1 = passData.dirPcssParams1,
+                pcssBlockerSampleCount = passData.pcssBlockerSampleCount,
+                pcssFilterSampleCount = passData.pcssFilterSampleCount,
+                pcssJitterFrameIndex = passData.pcssJitterFrameIndex
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);
@@ -594,6 +620,11 @@ internal unsafe partial class GhostRenderPipeline
         var shadowFadeRange = hasShadowMap ? shadowMap.shadowFadeRange : 0f;
         var cascadeSplits = hasShadowMap ? shadowMap.cascadeSplits : default;
         var cascadeBlends = hasShadowMap ? shadowMap.cascadeBlends : default;
+        var dirPcssParams0 = hasShadowMap ? shadowMap.dirPcssParams0 : default;
+        var dirPcssParams1 = hasShadowMap ? shadowMap.dirPcssParams1 : default;
+        var pcssBlockerSampleCount = hasShadowMap ? shadowMap.pcssBlockerSampleCount : 0u;
+        var pcssFilterSampleCount = hasShadowMap ? shadowMap.pcssFilterSampleCount : 0u;
+        var pcssJitterFrameIndex = hasShadowMap ? shadowMap.pcssJitterFrameIndex : 0u;
 
         var risResolvedDiffuse = hasRis ? ris.resolvedDiffuse : Identifier<RGTexture>.Invalid;
         var risResolvedSpecular = hasRis ? ris.resolvedSpecular : Identifier<RGTexture>.Invalid;
@@ -689,6 +720,11 @@ internal unsafe partial class GhostRenderPipeline
             shadowFadeRange = shadowFadeRange,
             cascadeSplits = cascadeSplits,
             cascadeBlends = cascadeBlends,
+            dirPcssParams0 = dirPcssParams0,
+            dirPcssParams1 = dirPcssParams1,
+            pcssBlockerSampleCount = pcssBlockerSampleCount,
+            pcssFilterSampleCount = pcssFilterSampleCount,
+            pcssJitterFrameIndex = pcssJitterFrameIndex,
             variantRegistry = _assetManager.ShaderVariants,
             tilesPerRow = tilesX,
             tilesY = tilesY,
@@ -806,7 +842,12 @@ internal unsafe partial class GhostRenderPipeline
                 aoSpecularOcclusionStrength = passData.aoSpecularOcclusionStrength,
                 ssrTextureSrv = ssrSrv,
                 ssrRoughnessFadeStart = passData.ssrRoughnessFadeStart,
-                ssrMaxRoughness = passData.ssrMaxRoughness
+                ssrMaxRoughness = passData.ssrMaxRoughness,
+                dirPcssParams0 = passData.dirPcssParams0,
+                dirPcssParams1 = passData.dirPcssParams1,
+                pcssBlockerSampleCount = passData.pcssBlockerSampleCount,
+                pcssFilterSampleCount = passData.pcssFilterSampleCount,
+                pcssJitterFrameIndex = passData.pcssJitterFrameIndex
             };
             computeCtx.SetPassProperties(in props);
 

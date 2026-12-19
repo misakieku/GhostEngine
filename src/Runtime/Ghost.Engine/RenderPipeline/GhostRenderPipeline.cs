@@ -77,6 +77,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
     private static readonly PipelineKeyword s_kwDirectLightingStandard = PipelineKeywordRegistry.GetOrRegister("_DIRECTLIGHTING_STANDARD");
     private static readonly PipelineKeyword s_kwDirectLightingStochastic = PipelineKeywordRegistry.GetOrRegister("_DIRECTLIGHTING_STOCHASTIC");
     private static readonly PipelineKeyword s_kwShadowShadowMapLow = PipelineKeywordRegistry.GetOrRegister("_SHADOW_SHADOWMAP_LOW");
+    private static readonly PipelineKeyword s_kwShadowShadowMapHigh = PipelineKeywordRegistry.GetOrRegister("_SHADOW_SHADOWMAP_HIGH");
     private static readonly PipelineKeyword s_kwShadowRayTraced = PipelineKeywordRegistry.GetOrRegister("_SHADOW_RAYTRACED");
     private static readonly PipelineKeyword s_kwColoredShadow = PipelineKeywordRegistry.GetOrRegister("COLORED_SHADOW");
 
@@ -414,6 +415,8 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
 
             // Upload ViewData (Reversed-Z: near=1.0, far=0.0)
             ref readonly var taaSettings = ref ghostPayload.GetViewVolumeData<TaaSettings>(request.viewId);
+            var taaEnabled = _postProcessPipelineResource.taaResolveShader.IsValid && taaSettings.enabled.GetValueOrDefault(TaaSettings.Default.enabled!.Value);
+            var pcssJitterFrameIndex = taaEnabled ? (uint)frameNumber : 0u;
             var jitterPixels = _postProcessPipelineResource.taaResolveShader.IsValid
                 ? ComputeTaaJitterPixels(frameNumber, in taaSettings)
                 : float2.zero;
@@ -514,7 +517,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             }
             else // FPTL
             {
-                AddShadowPasses(renderGraph, ctx, in request, in frustum, in projMatrix, ghostPayload, frameData.punctualLights, shadowSettings, depthTexture, viewPort.Size, enableColoredShadow);
+                AddShadowPasses(renderGraph, ctx, in request, in frustum, in projMatrix, ghostPayload, frameData.punctualLights, shadowSettings, depthTexture, viewPort.Size, enableColoredShadow, pcssJitterFrameIndex);
                 screenSpaceDirectionalShadow = AddScreenSpaceDirectionalShadowPass(renderGraph, ghostPayload, depthTexture, hzbContext, request.viewId, viewPort.Size, enableColoredShadow);
             }
 

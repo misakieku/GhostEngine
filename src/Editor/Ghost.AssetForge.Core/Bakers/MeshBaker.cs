@@ -154,6 +154,7 @@ public unsafe partial class MeshBaker : IAssetBaker
         }
 
         var referencedMeshes = new HashSet<int>();
+        var fieldWriter = new PrefabFieldWriter();
 
         for (var i = 0; i < nodeOrder.Count; i++)
         {
@@ -203,29 +204,28 @@ public unsafe partial class MeshBaker : IAssetBaker
             var r = node->local_transform.rotation;
             var s = node->local_transform.scale;
 
-            var localTransform = (i == 0)
-                ? new PrefabLocalTransform { position = float3.zero, rotation = quaternion.identity, scale = new float3(1.0f) }
-                : new PrefabLocalTransform { position = new float3(t.x, t.y, t.z), rotation = new quaternion(r.x, r.y, r.z, r.w), scale = new float3(s.x, s.y, s.z) };
+            var position = (i == 0) ? float3.zero : new float3(t.x, t.y, t.z);
+            var rotation = (i == 0) ? quaternion.identity : new quaternion(r.x, r.y, r.z, r.w);
+            var scale = (i == 0) ? new float3(1.0f) : new float3(s.x, s.y, s.z);
+            var ltwMatrix = ComputeTRS(position, rotation, scale);
 
-            var localToWorld = new PrefabLocalToWorld { matrix = ComputeTRS(localTransform.position, localTransform.rotation, localTransform.scale) };
-
-            record.components.Add((localTransformType, StructToBytes(localTransform)));
-            record.components.Add((localToWorldType, StructToBytes(localToWorld)));
+            record.components.Add((localTransformType, WriteLocalTransform(fieldWriter, position, rotation, scale)));
+            record.components.Add((localToWorldType, WriteLocalToWorld(fieldWriter, ltwMatrix)));
 
             if (node->mesh != null && modelScene.MeshPointerToIndex.TryGetValue((IntPtr)node->mesh, out var meshIdx))
             {
                 referencedMeshes.Add(meshIdx);
-                AddMeshComponents(node->mesh, i, meshIdx, assetId, meshSettings, ctx, meshDependencies, dependencies, materialState, meshInstanceType, record, meshMaterialFixups, materialDependencyIndices);
+                AddMeshComponents(node->mesh, i, meshIdx, assetId, meshSettings, ctx, meshDependencies, dependencies, materialState, meshInstanceType, record, meshMaterialFixups, materialDependencyIndices, fieldWriter);
             }
 
             if (node->light != null)
             {
-                AddLightComponent(node->light, dirLightType, punctualLightType, record);
+                AddLightComponent(node->light, dirLightType, punctualLightType, record, fieldWriter);
             }
 
             if (node->camera != null)
             {
-                AddCameraComponent(node->camera, cameraType, record);
+                AddCameraComponent(node->camera, cameraType, record, fieldWriter);
             }
 
             entities.Add(record);
@@ -247,15 +247,13 @@ public unsafe partial class MeshBaker : IAssetBaker
                 nextSiblingIndex = -1
             };
 
-            var localTransform = new PrefabLocalTransform { position = float3.zero, rotation = quaternion.identity, scale = new float3(1.0f) };
-            var localToWorld = new PrefabLocalToWorld { matrix = float4x4.identity };
-            childRecord.components.Add((localTransformType, StructToBytes(localTransform)));
-            childRecord.components.Add((localToWorldType, StructToBytes(localToWorld)));
+            childRecord.components.Add((localTransformType, WriteLocalTransform(fieldWriter, float3.zero, quaternion.identity, new float3(1.0f))));
+            childRecord.components.Add((localToWorldType, WriteLocalToWorld(fieldWriter, float4x4.identity)));
 
             var pMesh = scene != null && scene->meshes.count > (uint)m ? scene->meshes.data[m] : null;
             if (pMesh != null)
             {
-                AddMeshComponents(pMesh, childIndex, m, assetId, meshSettings, ctx, meshDependencies, dependencies, materialState, meshInstanceType, childRecord, meshMaterialFixups, materialDependencyIndices);
+                AddMeshComponents(pMesh, childIndex, m, assetId, meshSettings, ctx, meshDependencies, dependencies, materialState, meshInstanceType, childRecord, meshMaterialFixups, materialDependencyIndices, fieldWriter);
             }
 
             if (entities.Count > 0 && entities[0].firstChildIndex < 0)
@@ -267,7 +265,7 @@ public unsafe partial class MeshBaker : IAssetBaker
         }
     }
 
-    private static void AddMeshComponents(ufbx_mesh* pMesh, int entityIndex, int meshIdx, Guid assetId, MeshBakeSettings meshSettings, AssetBakerContext ctx, int[] meshDependencies, List<Guid> dependencies, MaterialResolutionState materialState, int meshInstanceType, SerializedEntityRecord record, List<PrefabMeshMaterialFixup> meshMaterialFixups, List<int> materialDependencyIndices)
+    private static void AddMeshComponents(ufbx_mesh* pMesh, int entityIndex, int meshIdx, Guid assetId, MeshBakeSettings meshSettings, AssetBakerContext ctx, int[] meshDependencies, List<Guid> dependencies, MaterialResolutionState materialState, int meshInstanceType, SerializedEntityRecord record, List<PrefabMeshMaterialFixup> meshMaterialFixups, List<int> materialDependencyIndices, PrefabFieldWriter fieldWriter)
     {
         var matCount = pMesh->materials.count > 0 ? (int)pMesh->materials.count : 1;
         var matStartDepIndex = materialDependencyIndices.Count;
@@ -302,69 +300,106 @@ public unsafe partial class MeshBaker : IAssetBaker
             materialDependencyStartIndex = matStartDepIndex
         });
 
-        var meshInstance = new PrefabMeshInstance
-        {
-            mesh = 0,
-            materialPalette = -1,
-            renderingLayerMask = uint.MaxValue,
-            shadowCastingMode = 0, // ShadowCastingMode.On
-            staticShadowCaster = true
-        };
-
-        record.components.Add((meshInstanceType, StructToBytes(meshInstance)));
+        fieldWriter.Reset();
+        var renderingLayerMask = 1u;
+        var shadowCastingMode = 0u; // ShadowCastingMode.On
+        fieldWriter.Write((ushort)PrefabMeshInstanceField.RenderingLayerMask, in renderingLayerMask);
+        fieldWriter.Write((ushort)PrefabMeshInstanceField.ShadowCastingMode, in shadowCastingMode);
+        record.components.Add((meshInstanceType, fieldWriter.ToArray()));
     }
 
-    private static void AddLightComponent(ufbx_light* light, int dirLightType, int punctualLightType, SerializedEntityRecord record)
+    private static void AddLightComponent(ufbx_light* light, int dirLightType, int punctualLightType, SerializedEntityRecord record, PrefabFieldWriter fieldWriter)
     {
+        var color = new float3(light->color.x, light->color.y, light->color.z);
+        var intensity = light->intensity;
+
         if (light->type == ufbx_light_type.UFBX_LIGHT_DIRECTIONAL)
         {
-            var dir = PrefabDirectionalLight.Default;
-            dir.color = new float3(light->color.x, light->color.y, light->color.z);
-            dir.intensity = light->intensity;
-            dir.castShadows = light->cast_shadows;
-            record.components.Add((dirLightType, StructToBytes(dir)));
+            fieldWriter.Reset();
+            fieldWriter.Write((ushort)PrefabDirectionalLightField.Color, in color);
+            fieldWriter.Write((ushort)PrefabDirectionalLightField.Intensity, in intensity);
+            record.components.Add((dirLightType, fieldWriter.ToArray()));
         }
         else if (light->type == ufbx_light_type.UFBX_LIGHT_SPOT)
         {
-            var spot = PrefabPunctualLight.CreateSpot(
-                new float3(light->color.x, light->color.y, light->color.z),
-                light->intensity,
-                10.0f,
-                math.radians(light->inner_angle),
-                math.radians(light->outer_angle));
-            record.components.Add((punctualLightType, StructToBytes(spot)));
+            var type = (byte)1;
+            var range = 10.0f;
+            var innerAngle = math.radians(light->inner_angle);
+            var outerAngle = math.radians(light->outer_angle);
+            fieldWriter.Reset();
+            fieldWriter.Write((ushort)PrefabPunctualLightField.Type, in type);
+            fieldWriter.Write((ushort)PrefabPunctualLightField.Color, in color);
+            fieldWriter.Write((ushort)PrefabPunctualLightField.Intensity, in intensity);
+            fieldWriter.Write((ushort)PrefabPunctualLightField.Range, in range);
+            fieldWriter.Write((ushort)PrefabPunctualLightField.InnerSpotAngle, in innerAngle);
+            fieldWriter.Write((ushort)PrefabPunctualLightField.OuterSpotAngle, in outerAngle);
+            record.components.Add((punctualLightType, fieldWriter.ToArray()));
         }
         else
         {
-            var point = PrefabPunctualLight.CreatePoint(
-                new float3(light->color.x, light->color.y, light->color.z),
-                light->intensity,
-                10.0f);
-            record.components.Add((punctualLightType, StructToBytes(point)));
+            var type = (byte)0;
+            var range = 10.0f;
+            fieldWriter.Reset();
+            fieldWriter.Write((ushort)PrefabPunctualLightField.Type, in type);
+            fieldWriter.Write((ushort)PrefabPunctualLightField.Color, in color);
+            fieldWriter.Write((ushort)PrefabPunctualLightField.Intensity, in intensity);
+            fieldWriter.Write((ushort)PrefabPunctualLightField.Range, in range);
+            record.components.Add((punctualLightType, fieldWriter.ToArray()));
         }
     }
 
-    private static void AddCameraComponent(ufbx_camera* camera, int cameraType, SerializedEntityRecord record)
+    private static void AddCameraComponent(ufbx_camera* camera, int cameraType, SerializedEntityRecord record, PrefabFieldWriter fieldWriter)
     {
-        var cam = PrefabCamera.Default;
-        if (camera->near_plane > 0) cam.nearClipPlane = camera->near_plane;
-        if (camera->far_plane > 0) cam.farClipPlane = camera->far_plane;
-        if (camera->focal_length_mm > 0) cam.focalLength = camera->focal_length_mm;
-        if (camera->film_size_inch.x > 0 && camera->film_size_inch.y > 0)
+        fieldWriter.Reset();
+        if (camera->near_plane > 0.0f)
         {
-            cam.sensorSize = new float2(camera->film_size_inch.x * 25.4f, camera->film_size_inch.y * 25.4f);
+            var nearClip = camera->near_plane;
+            fieldWriter.Write((ushort)PrefabCameraField.NearClipPlane, in nearClip);
         }
-        record.components.Add((cameraType, StructToBytes(cam)));
+        if (camera->far_plane > 0.0f)
+        {
+            var farClip = camera->far_plane;
+            fieldWriter.Write((ushort)PrefabCameraField.FarClipPlane, in farClip);
+        }
+        if (camera->focal_length_mm > 0.0f)
+        {
+            var focalLength = camera->focal_length_mm;
+            fieldWriter.Write((ushort)PrefabCameraField.FocalLength, in focalLength);
+        }
+        if (camera->film_size_inch.x > 0.0f && camera->film_size_inch.y > 0.0f)
+        {
+            var sensorSize = new float2(camera->film_size_inch.x * 25.4f, camera->film_size_inch.y * 25.4f);
+            fieldWriter.Write((ushort)PrefabCameraField.SensorSize, in sensorSize);
+        }
+        record.components.Add((cameraType, fieldWriter.ToArray()));
     }
 
-    private static byte[] StructToBytes<T>(scoped in T value) where T : unmanaged
+    private static byte[] WriteLocalTransform(PrefabFieldWriter fieldWriter, float3 position, quaternion rotation, float3 scale)
     {
-        var bytes = new byte[sizeof(T)];
-        fixed (byte* p = bytes)
+        fieldWriter.Reset();
+        if (!position.Equals(float3.zero))
         {
-            *(T*)p = value;
+            fieldWriter.Write((ushort)PrefabLocalTransformField.Position, in position);
         }
-        return bytes;
+        if (!rotation.Equals(quaternion.identity))
+        {
+            fieldWriter.Write((ushort)PrefabLocalTransformField.Rotation, in rotation);
+        }
+        if (!scale.Equals(new float3(1.0f)))
+        {
+            fieldWriter.Write((ushort)PrefabLocalTransformField.Scale, in scale);
+        }
+        return fieldWriter.ToArray();
+    }
+
+    private static byte[] WriteLocalToWorld(PrefabFieldWriter fieldWriter, float4x4 matrix)
+    {
+        fieldWriter.Reset();
+        if (!matrix.Equals(float4x4.identity))
+        {
+            fieldWriter.Write((ushort)PrefabLocalToWorldField.Matrix, in matrix);
+        }
+        return fieldWriter.ToArray();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
