@@ -19,8 +19,6 @@ internal class GGXMipTest : ITest
         AllocationManager.Dispose();
     }
 
-
-
     public unsafe void Run()
     {
         var inputPath = @"src/Test/TestGame/Assets/Textures/resting_place_4k.hdr";
@@ -107,7 +105,7 @@ internal class GGXMipTest : ITest
             };
 
             Console.WriteLine("Running GenerateMipHDRI...");
-            var mipLevels = TextureBaker.GenerateMipHDRI(textureInfo, baseCubeData, edge, Math.Min(4, maxCubeMips));
+            var mipLevels = TextureBaker.GenerateMipHDRIsync(textureInfo, baseCubeData, edge, Math.Min(4, maxCubeMips)).GetAwaiter().GetResult();
 
             for (var level = 0; level < Math.Min(4, maxCubeMips); level++)
             {

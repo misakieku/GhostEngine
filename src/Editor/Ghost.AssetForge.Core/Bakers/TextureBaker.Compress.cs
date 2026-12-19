@@ -36,7 +36,7 @@ internal partial class TextureBaker
                     ProjectEquirectangularToCubemap((float*)textureInfo.pixelData, textureInfo.width, textureInfo.height, (float*)baseCubeData.GetUnsafePtr(), edge, textureInfo.colorComponents);
                 }
 
-                mipLevels = GenerateMipHDRI(textureInfo, baseCubeData, edge, maxCubeMips);
+                mipLevels = await GenerateMipHDRIsync(textureInfo, baseCubeData, edge, maxCubeMips).ConfigureAwait(false);
                 baseCubeData.Dispose();
             }
 

@@ -45,10 +45,10 @@ internal partial class TextureBaker
     internal static unsafe void ProjectEquirectangularToCubemap(float* pEquirect, int srcW, int srcH, float* pCubeData, int edge, int channels = 4)
     {
         var faceSize = edge * edge * channels;
-        Parallel.For(0, 6, face =>
+        for (var face = 0; face < 6; face++)
         {
             var pDstFace = pCubeData + face * faceSize;
-            for (var y = 0; y < edge; y++)
+            Parallel.For(0, edge, y =>
             {
                 var v = (y + 0.5f) / edge;
                 for (var x = 0; x < edge; x++)
@@ -97,8 +97,8 @@ internal partial class TextureBaker
                         pDstFace[dstIdx + c] = top + (btm - top) * fy;
                     }
                 }
-            }
-        });
+            });
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
@@ -139,8 +139,8 @@ internal partial class TextureBaker
         var u = 0.5f * (sc / maxAxis + 1.0f);
         var v = 0.5f * (1.0f - tc / maxAxis);
 
-        var px = (u * (edge - 1.0f)).Cast<TInt, int>();
-        var py = (v * (edge - 1.0f)).Cast<TInt, int>();
+        var px = TInt.Clamp((u * edge).Cast<TInt, int>(), TInt.Zero, edge - 1);
+        var py = TInt.Clamp((v * edge).Cast<TInt, int>(), TInt.Zero, edge - 1);
 
         px = TInt.Clamp(px, TInt.Zero, edge - 1);
         py = TInt.Clamp(py, TInt.Zero, edge - 1);
@@ -259,7 +259,7 @@ internal partial class TextureBaker
         }
     }
 
-    internal static UnsafeArray<MipLevel> GenerateMipHDRI(TextureInfo textureInfo, UnsafeArray<float> baseCubeData, int edge, int totalMipLevels)
+    internal static async Task<UnsafeArray<MipLevel>> GenerateMipHDRIsync(TextureInfo textureInfo, UnsafeArray<float> baseCubeData, int edge, int totalMipLevels, int chunkCount = 24)
     {
         System.Diagnostics.Debug.Assert(textureInfo.isCube, "GenerateMipHDRI should only be called for cube maps.");
         System.Diagnostics.Debug.Assert(textureInfo.colorComponents >= 3, "Texture must have at least 3 color components for RGB.");
@@ -291,48 +291,51 @@ internal partial class TextureBaker
             totalPixel += w * w * 6;
         }
 
+        nint imagePtr;
+        nint mipPtr;
+        nint lutPtr;
         unsafe
         {
-            var pImage = (float*)baseCubeData.GetUnsafePtr();
-            var pMipLevels = (MipLevel*)mipLevels.GetUnsafePtr();
-            var pRadicalInverse_VdCLut = (float*)radicalInverse_VdCLut.GetUnsafePtr();
-            var imageWidth = edge;
-            var imageHeight = edge;
-            var numMipLevels = totalMipLevels;
-            var channelCount = textureInfo.colorComponents;
-
-            if (WideLane.IsSupported)
-            {
-                Parallel.For(0, totalPixel, loopIndex =>
-                {
-                    ProcessGGXMipPixel<WideLane<float>, WideLane<int>>(
-                        loopIndex,
-                        pImage,
-                        pMipLevels,
-                        pRadicalInverse_VdCLut,
-                        imageWidth,
-                        imageHeight,
-                        numMipLevels,
-                        channelCount);
-                });
-            }
-            else
-            {
-                Parallel.For(0, totalPixel, loopIndex =>
-                {
-                    ProcessGGXMipPixel<ScalarLane<float>, ScalarLane<int>>(
-                        loopIndex,
-                        pImage,
-                        pMipLevels,
-                        pRadicalInverse_VdCLut,
-                        imageWidth,
-                        imageHeight,
-                        numMipLevels,
-                        channelCount);
-                });
-            }
+            imagePtr = (nint)baseCubeData.GetUnsafePtr();
+            mipPtr = (nint)mipLevels.GetUnsafePtr();
+            lutPtr = (nint)radicalInverse_VdCLut.GetUnsafePtr();
         }
 
+        int chunks = Math.Min(chunkCount, totalPixel);
+        int chunkSize = (totalPixel + chunks - 1) / chunks;
+        var tasks = new Task[chunks]; // Sometimes this is even faster than Parallel.For
+
+        for (int c = 0; c < chunks; c++)
+        {
+            int start = c * chunkSize;
+            int end = Math.Min(start + chunkSize, totalPixel);
+
+            tasks[c] = Task.Run(() =>
+            {
+                unsafe
+                {
+                    var pImage = (float*)imagePtr;
+                    var pMipLevels = (MipLevel*)mipPtr;
+                    var pLut = (float*)lutPtr;
+
+                    for (int i = start; i < end; i++)
+                    {
+                        if (WideLane.IsSupported)
+                        {
+                            ProcessGGXMipPixel<WideLane<float>, WideLane<int>>(
+                                i, pImage, pMipLevels, pLut, edge, edge, totalMipLevels, textureInfo.colorComponents);
+                        }
+                        else
+                        {
+                            ProcessGGXMipPixel<ScalarLane<float>, ScalarLane<int>>(
+                                i, pImage, pMipLevels, pLut, edge, edge, totalMipLevels, textureInfo.colorComponents);
+                        }
+                    }
+                }
+            });
+        }
+
+        await Task.WhenAll(tasks).ConfigureAwait(false);
         return mipLevels;
     }
 }
