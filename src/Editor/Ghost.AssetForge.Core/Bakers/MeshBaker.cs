@@ -307,7 +307,7 @@ public unsafe partial class MeshBaker : IAssetBaker
             mesh = 0,
             materialPalette = -1,
             renderingLayerMask = uint.MaxValue,
-            shadowCastingMode = 1,
+            shadowCastingMode = 0, // ShadowCastingMode.On
             staticShadowCaster = true
         };
 
