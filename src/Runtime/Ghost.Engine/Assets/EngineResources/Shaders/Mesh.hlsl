@@ -298,10 +298,18 @@ float4 DeriveImplicitTangent(float3 p0, float3 p1, float3 p2, float2 uv0, float2
     float3 dp10 = p1 - p0;
     float3 dp20 = p2 - p0;
 
-    float3 perp2 = cross(normalWS, dp20);
-    float3 perp1 = cross(dp10, normalWS);
+    float3 geoNormal = cross(dp10, dp20);
+    float nDotG = dot(normalWS, geoNormal);
+
+    float3 perp2 = cross(dp20, normalWS);
+    float3 perp1 = cross(normalWS, dp10);
 
     float3 tangent = perp2 * uv10.x + perp1 * uv20.x;
+    if (nDotG < 0.0f)
+    {
+        tangent = -tangent;
+    }
+
     float lenSq = dot(tangent, tangent);
     if (lenSq > 1e-12f)
     {
@@ -313,9 +321,8 @@ float4 DeriveImplicitTangent(float3 p0, float3 p1, float3 p2, float2 uv0, float2
         tangent = normalize(tangent);
     }
 
-    float3 geoNormal = cross(dp10, dp20);
     float uvSign = uv10.x * uv20.y - uv20.x * uv10.y;
-    float sign = (uvSign * dot(normalWS, geoNormal) < 0.0f) ? -1.0f : 1.0f;
+    float sign = (uvSign * nDotG < 0.0f) ? -1.0f : 1.0f;
 
     return float4(tangent, sign);
 }

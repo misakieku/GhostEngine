@@ -691,6 +691,7 @@ public sealed class AssetImportService : IDisposable
 
         var bakeContext = BuildBakeContext(baseContext);
         var bakeService = new BakeService(bakeContext, _projectService.BakerRegistry);
+        bakeService.OnMetadataWriting += sourceFile => _fileWatcher?.SuppressPath(sourceFile);
         bakeService.OnProgress += (done, total) => SetProgress(true, done, total, total == 1 ? $"Baking {Path.GetFileName(bakeTargets[0].relativePath)}" : $"Baking assets ({done}/{total})");
 
         var bakeConfig = new BakeConfig

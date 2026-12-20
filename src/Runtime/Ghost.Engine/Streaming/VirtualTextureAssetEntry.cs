@@ -18,34 +18,53 @@ internal unsafe class VirtualTextureAssetEntry : AssetEntry, ILoadableAssetEntry
     private Handle<GPUTexture> _actualHandle;
     private Handle<GPUTexture> _tempHandle;
 
-    private readonly TextureDesc _desc;
-    private readonly TextureContentHeader _texHeader;
-    private readonly VirtualTextureHeader _vtHeader;
-    private readonly bool _hasValidHeader;
-
     private AssetPayload _payload;
-    private ResourceTilingInfo _tilingInfo;
-    private UnsafeArray<VirtualTextureMipInfo> _mipInfos;
-    private UnsafeArray<VirtualTextureTileEntry> _tileEntries;
-    private UnsafeArray<byte> _tailBuffer;
-    private UnsafeArray<uint> _packedTailSlots;
     private uint _vtId = VirtualTextureStreamingManager.INVALID_VT_ID;
+
+    private TextureDesc _pendingDesc;
+    private TextureContentHeader _pendingTexHeader;
+    private VirtualTextureHeader _pendingVtHeader;
+    private AssetPayload _pendingPayload;
+    private ResourceTilingInfo _pendingTilingInfo;
+    private UnsafeArray<VirtualTextureMipInfo> _pendingMipInfos;
+    private UnsafeArray<VirtualTextureTileEntry> _pendingTileEntries;
+    private UnsafeArray<byte> _pendingTailBuffer;
+    private UnsafeArray<uint> _pendingPackedTailSlots;
 
     internal uint VirtualTextureId => _vtId;
 
     public VirtualTextureAssetEntry(AssetManager manager, IResourceDatabase resourceDatabase, ResourceManager resourceManager, Guid assetId, Guid[] dependencies, string assetName, ReadOnlySpan<byte> header)
         : base(manager, resourceDatabase, resourceManager, assetId, AssetType.VirtualTexture, dependencies, assetName)
     {
+        if (TryParseHeaders(header, out _, out var vtHeader, out _))
+        {
+            var emptySrvDesc = EmptySrvDesc.FromTextureHeader(vtHeader.dxgiFormat, ReadTexDimension(header), ReadMipLevels(header), vtHeader.arraySize, useReservedRange: true);
+            _actualHandle = resourceDatabase.CreateEmpty(emptySrvDesc, assetName).AsTexture();
+            return;
+        }
+
+        _actualHandle = resourceDatabase.CreateEmpty(EmptySrvDesc.DefaultTexture2D(useReservedRange: true), assetName).AsTexture();
+    }
+
+    private static TextureDimension ReadTexDimension(ReadOnlySpan<byte> header)
+    {
+        return MemoryMarshal.Read<TextureContentHeader>(header).dimension;
+    }
+
+    private static uint ReadMipLevels(ReadOnlySpan<byte> header)
+    {
+        return MemoryMarshal.Read<TextureContentHeader>(header).mipLevels;
+    }
+
+    private static bool TryParseHeaders(ReadOnlySpan<byte> header, out TextureContentHeader texHeader, out VirtualTextureHeader vtHeader, out TextureDesc desc)
+    {
         if (header.Length >= sizeof(TextureContentHeader) + sizeof(VirtualTextureHeader))
         {
-            var texHeader = MemoryMarshal.Read<TextureContentHeader>(header);
-            var vtHeader = MemoryMarshal.Read<VirtualTextureHeader>(header[sizeof(TextureContentHeader)..]);
+            texHeader = MemoryMarshal.Read<TextureContentHeader>(header);
+            vtHeader = MemoryMarshal.Read<VirtualTextureHeader>(header[sizeof(TextureContentHeader)..]);
             if (texHeader.magic == TextureContentHeader.MAGIC && texHeader.version == TextureContentHeader.TILED_VERSION)
             {
-                _texHeader = texHeader;
-                _vtHeader = vtHeader;
-                _hasValidHeader = true;
-                _desc = new TextureDesc
+                desc = new TextureDesc
                 {
                     Width = texHeader.width,
                     Height = texHeader.height,
@@ -55,14 +74,41 @@ internal unsafe class VirtualTextureAssetEntry : AssetEntry, ILoadableAssetEntry
                     Dimension = texHeader.dimension,
                     Usage = TextureUsage.ShaderResource,
                 };
-
-                var emptySrvDesc = EmptySrvDesc.FromTextureHeader(vtHeader.dxgiFormat, texHeader.dimension, texHeader.mipLevels, vtHeader.arraySize, useReservedRange: true);
-                _actualHandle = resourceDatabase.CreateEmpty(emptySrvDesc, assetName).AsTexture();
-                return;
+                return true;
             }
         }
 
-        _actualHandle = resourceDatabase.CreateEmpty(EmptySrvDesc.DefaultTexture2D(useReservedRange: true), assetName).AsTexture();
+        texHeader = default;
+        vtHeader = default;
+        desc = default;
+        return false;
+    }
+
+    private void DisposePendingCpuResources()
+    {
+        _pendingMipInfos.Dispose();
+        _pendingTileEntries.Dispose();
+        _pendingTailBuffer.Dispose();
+        _pendingPayload.Dispose();
+    }
+
+    private void DisposePendingGpuResources()
+    {
+        if (_pendingPackedTailSlots.IsCreated)
+        {
+            var vtManager = Manager.VirtualTextureStreamingManager;
+            for (var i = 0; i < _pendingPackedTailSlots.Length; i++)
+            {
+                vtManager.TilePool.ReleaseSlot(_pendingPackedTailSlots[i], vtManager.CurrentFrame, immediateFree: false);
+            }
+        }
+        _pendingPackedTailSlots.Dispose();
+
+        if (_tempHandle.IsValid)
+        {
+            ResourceDatabase.ReleaseResource(_tempHandle.AsResource());
+            _tempHandle = Handle<GPUTexture>.Invalid;
+        }
     }
 
     public override void ReadAssetData(Span<byte> dst)
@@ -90,24 +136,9 @@ internal unsafe class VirtualTextureAssetEntry : AssetEntry, ILoadableAssetEntry
             _vtId = VirtualTextureStreamingManager.INVALID_VT_ID;
         }
 
-        if (_packedTailSlots.IsCreated)
-        {
-            var vtManager = Manager.VirtualTextureStreamingManager;
-            for (var i = 0; i < _packedTailSlots.Length; i++)
-            {
-                vtManager.TilePool.ReleaseSlot(_packedTailSlots[i], vtManager.CurrentFrame, immediateFree: false);
-            }
-        }
-        _packedTailSlots.Dispose();
-        _mipInfos.Dispose();
-        _tileEntries.Dispose();
-        _tailBuffer.Dispose();
-
+        DisposePendingGpuResources();
+        DisposePendingCpuResources();
         ResourceDatabase.ReleaseResource(_actualHandle.AsResource());
-        if (_tempHandle.IsValid)
-        {
-            ResourceDatabase.ReleaseResource(_tempHandle.AsResource());
-        }
         _payload.Dispose();
     }
 
@@ -115,60 +146,70 @@ internal unsafe class VirtualTextureAssetEntry : AssetEntry, ILoadableAssetEntry
     {
         try
         {
-            if (!_hasValidHeader)
+            // Only CPU buffers are released here; GPU pending resources are cleaned up on the render thread.
+            DisposePendingCpuResources();
+
+            // Re-read the header on every load so reimports never parse the new payload with stale offsets.
+            var header = Manager.ContentProvider.GetAssetHeader(AssetId);
+            if (!TryParseHeaders(header, out var texHeader, out var vtHeader, out var desc))
             {
                 payload.Dispose();
-                return Result.Failure($"Virtual texture '{AssetName}' is missing a valid header.");
+                return Result.Failure($"Virtual texture '{AssetName}' is missing a valid tiled header.");
             }
 
-            var mipInfoBytes = (ulong)_vtHeader.standardMipCount * (ulong)sizeof(VirtualTextureMipInfo);
-            var tileDirBytes = (ulong)_vtHeader.totalTileCount * (ulong)sizeof(VirtualTextureTileEntry);
+            var mipInfoBytes = (ulong)vtHeader.standardMipCount * (ulong)sizeof(VirtualTextureMipInfo);
+            var tileDirBytes = (ulong)vtHeader.totalTileCount * (ulong)sizeof(VirtualTextureTileEntry);
 
-            if ((long)(_vtHeader.mipInfoOffset + mipInfoBytes) > payload.Size || (long)(_vtHeader.tileDirectoryOffset + tileDirBytes) > payload.Size || (long)(_vtHeader.tailDataOffset + _vtHeader.tailCompressedSize) > payload.Size)
+            if ((long)(vtHeader.mipInfoOffset + mipInfoBytes) > payload.Size || (long)(vtHeader.tileDirectoryOffset + tileDirBytes) > payload.Size || (long)(vtHeader.tailDataOffset + vtHeader.tailCompressedSize) > payload.Size)
             {
                 payload.Dispose();
                 return Result.Failure("Tiled virtual texture header offsets exceed payload size.");
             }
 
-            var mipInfos = _vtHeader.standardMipCount > 0 ? new UnsafeArray<VirtualTextureMipInfo>((int)_vtHeader.standardMipCount, AllocationHandle.Persistent) : default;
+            var mipInfos = vtHeader.standardMipCount > 0 ? new UnsafeArray<VirtualTextureMipInfo>((int)vtHeader.standardMipCount, AllocationHandle.Persistent) : default;
             if (mipInfos.IsCreated)
             {
-                new ReadOnlySpan<byte>(payload.Pointer + _vtHeader.mipInfoOffset, (int)mipInfoBytes).CopyTo(MemoryMarshal.AsBytes(mipInfos.AsSpan()));
+                new ReadOnlySpan<byte>(payload.Pointer + vtHeader.mipInfoOffset, (int)mipInfoBytes).CopyTo(MemoryMarshal.AsBytes(mipInfos.AsSpan()));
             }
 
-            var tileEntries = _vtHeader.totalTileCount > 0 ? new UnsafeArray<VirtualTextureTileEntry>((int)_vtHeader.totalTileCount, AllocationHandle.Persistent) : default;
+            var tileEntries = vtHeader.totalTileCount > 0 ? new UnsafeArray<VirtualTextureTileEntry>((int)vtHeader.totalTileCount, AllocationHandle.Persistent) : default;
             if (tileEntries.IsCreated)
             {
-                new ReadOnlySpan<byte>(payload.Pointer + _vtHeader.tileDirectoryOffset, (int)tileDirBytes).CopyTo(MemoryMarshal.AsBytes(tileEntries.AsSpan()));
+                new ReadOnlySpan<byte>(payload.Pointer + vtHeader.tileDirectoryOffset, (int)tileDirBytes).CopyTo(MemoryMarshal.AsBytes(tileEntries.AsSpan()));
             }
 
-            if (_vtHeader.tailUncompressedSize > 0)
+            UnsafeArray<byte> tailBuffer = default;
+            if (vtHeader.tailUncompressedSize > 0)
             {
-                if (_vtHeader.tailCompressionMethod == VirtualTextureCompressionMethod.Zstd)
+                if (vtHeader.tailCompressionMethod == VirtualTextureCompressionMethod.Zstd)
                 {
-                    _tailBuffer = new UnsafeArray<byte>((int)_vtHeader.tailUncompressedSize, AllocationHandle.Persistent);
-                    var srcTail = payload.Slice((long)_vtHeader.tailDataOffset, (int)_vtHeader.tailCompressedSize);
-                    if (!ZstandardDecoder.TryDecompress(srcTail, _tailBuffer.AsSpan(), out var written) || written != (int)_vtHeader.tailUncompressedSize)
+                    tailBuffer = new UnsafeArray<byte>((int)vtHeader.tailUncompressedSize, AllocationHandle.Persistent);
+                    var srcTail = payload.Slice((long)vtHeader.tailDataOffset, (int)vtHeader.tailCompressedSize);
+                    if (!ZstandardDecoder.TryDecompress(srcTail, tailBuffer.AsSpan(), out var written) || written != (int)vtHeader.tailUncompressedSize)
                     {
-                        _tailBuffer.Dispose();
+                        tailBuffer.Dispose();
                         mipInfos.Dispose();
                         tileEntries.Dispose();
                         payload.Dispose();
                         return Result.Failure("Failed to decompress tiled virtual texture mip tail.");
                     }
                 }
-                else if (_vtHeader.tailCompressionMethod != VirtualTextureCompressionMethod.None)
+                else if (vtHeader.tailCompressionMethod != VirtualTextureCompressionMethod.None)
                 {
                     mipInfos.Dispose();
                     tileEntries.Dispose();
                     payload.Dispose();
-                    return Result.Failure($"Unsupported tail compression method {_vtHeader.tailCompressionMethod}.");
+                    return Result.Failure($"Unsupported tail compression method {vtHeader.tailCompressionMethod}.");
                 }
             }
 
-            _mipInfos = mipInfos;
-            _tileEntries = tileEntries;
-            _payload = payload;
+            _pendingTexHeader = texHeader;
+            _pendingVtHeader = vtHeader;
+            _pendingDesc = desc;
+            _pendingMipInfos = mipInfos;
+            _pendingTileEntries = tileEntries;
+            _pendingTailBuffer = tailBuffer;
+            _pendingPayload = payload;
 
             return Result.Success();
         }
@@ -181,33 +222,36 @@ internal unsafe class VirtualTextureAssetEntry : AssetEntry, ILoadableAssetEntry
 
     public bool CanRecordUploadCommands(scoped in RenderContext context)
     {
-        var slices = Math.Max(1u, _vtHeader.arraySize);
-        var tailAndBorderMips = (_desc.MipLevels > _vtHeader.standardMipCount ? _desc.MipLevels - _vtHeader.standardMipCount : 0u) + 1u;
+        var slices = Math.Max(1u, _pendingVtHeader.arraySize);
+        var tailAndBorderMips = (_pendingDesc.MipLevels > _pendingVtHeader.standardMipCount ? _pendingDesc.MipLevels - _pendingVtHeader.standardMipCount : 0u) + 1u;
         var estimatedSlots = slices * Math.Max(1u, tailAndBorderMips);
         return Manager.VirtualTextureStreamingManager.EnsureFreeSlotsForTail(estimatedSlots);
     }
 
     public Result OnRecordUploadCommands(scoped in RenderContext context, ICommandBuffer copyCommandBuffer)
     {
-        var reservedHandle = context.ResourceAllocator.CreateReservedTexture(in _desc, out _tilingInfo, AssetName);
+        DisposePendingGpuResources();
+
+        var reservedHandle = context.ResourceAllocator.CreateReservedTexture(in _pendingDesc, out _pendingTilingInfo, AssetName);
         if (reservedHandle.IsInvalid)
         {
             return Result.Failure("Failed to create GPU reserved virtual texture.");
         }
 
-        if (!Manager.VirtualTextureStreamingManager.TryMapPackedMipTail(reservedHandle, in _tilingInfo, _vtHeader.standardMipCount, _vtHeader.arraySize, out _packedTailSlots))
+        if (!Manager.VirtualTextureStreamingManager.TryMapPackedMipTail(reservedHandle, in _pendingTilingInfo, _pendingVtHeader.standardMipCount, _pendingVtHeader.arraySize, out _pendingPackedTailSlots))
         {
             context.ResourceDatabase.ReleaseResource(reservedHandle.AsResource());
             return Result.Failure("Failed to allocate tile pool slots for packed virtual texture mip tail.");
         }
 
-        if (_vtHeader.tailMipCount > 0 && _vtHeader.tailUncompressedSize > 0)
+        if (_pendingVtHeader.tailMipCount > 0 && _pendingVtHeader.tailUncompressedSize > 0)
         {
-            var pTail = _tailBuffer.IsCreated ? (void*)_tailBuffer.GetUnsafePtr() : _payload.Pointer + _vtHeader.tailDataOffset;
-            var err = ResourceUtility.UploadTextureMipRange(context.ResourceManager, context.ResourceDatabase, copyCommandBuffer, reservedHandle, _vtHeader.standardMipCount, _vtHeader.tailMipCount, pTail, _vtHeader.tailUncompressedSize);
+            var pTail = _pendingTailBuffer.IsCreated ? (void*)_pendingTailBuffer.GetUnsafePtr() : _pendingPayload.Pointer + _pendingVtHeader.tailDataOffset;
+            var err = ResourceUtility.UploadTextureMipRange(context.ResourceManager, context.ResourceDatabase, copyCommandBuffer, reservedHandle, _pendingVtHeader.standardMipCount, _pendingVtHeader.tailMipCount, pTail, _pendingVtHeader.tailUncompressedSize);
             if (err.IsFailure)
             {
                 _tempHandle = reservedHandle;
+                DisposePendingGpuResources();
                 return Result.Failure($"Failed to upload virtual texture mip tail: {err}");
             }
         }
@@ -218,19 +262,30 @@ internal unsafe class VirtualTextureAssetEntry : AssetEntry, ILoadableAssetEntry
 
     public void OnUploadComplete(scoped in RenderContext context, ICommandBuffer commandBuffer)
     {
+        // Unregister the previous registration before replacing the underlying GPU resource or freeing its payload.
+        if (_vtId != VirtualTextureStreamingManager.INVALID_VT_ID)
+        {
+            Manager.VirtualTextureStreamingManager.UnregisterVirtualTexture(_vtId);
+            _vtId = VirtualTextureStreamingManager.INVALID_VT_ID;
+        }
+
         var actualHandle = context.ResourceDatabase.Replace(_actualHandle.AsResource(), _tempHandle.AsResource());
         Logger.DebugAssert(actualHandle.IsValid);
 
         commandBuffer.Barrier(BarrierDesc.Texture(actualHandle.AsTexture(), BarrierSync.None, BarrierSync.AllShading, BarrierAccess.Common, BarrierAccess.ShaderResource, BarrierLayout.Common, BarrierLayout.ShaderResource));
 
+        _payload.Dispose();
+        _payload = _pendingPayload;
+        _pendingPayload = default;
+
         _actualHandle = actualHandle.AsTexture();
         _tempHandle = Handle<GPUTexture>.Invalid;
 
-        _tailBuffer.Dispose();
+        _pendingTailBuffer.Dispose();
 
-        _vtId = Manager.VirtualTextureStreamingManager.RegisterVirtualTexture(context.ResourceManager, _actualHandle, in _texHeader, in _vtHeader, _payload.Pointer, _mipInfos, _tileEntries, _packedTailSlots, commandBuffer, AssetName);
-        _mipInfos = default;
-        _tileEntries = default;
-        _packedTailSlots = default;
+        _vtId = Manager.VirtualTextureStreamingManager.RegisterVirtualTexture(context.ResourceManager, _actualHandle, in _pendingTexHeader, in _pendingVtHeader, _payload.Pointer, _pendingMipInfos, _pendingTileEntries, _pendingPackedTailSlots, commandBuffer, AssetName);
+        _pendingMipInfos = default;
+        _pendingTileEntries = default;
+        _pendingPackedTailSlots = default;
     }
 }

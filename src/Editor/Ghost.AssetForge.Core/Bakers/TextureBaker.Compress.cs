@@ -75,7 +75,8 @@ internal partial class TextureBaker
                 : NvttInputFormat.NVTT_InputFormat_BGRA_8UB; // we'll swizzle RB below
 
         var isNormal = settings.Basic.TextureType == TextureType.Normal;
-        if (!pSurface.Get()->SetImageData(inputFormat, textureInfo.width, textureInfo.height, textureInfo.depth, (void*)textureInfo.pixelData, isNormal, null))
+        var isSignedNormalSurface = isNormal && inputFormat == NvttInputFormat.NVTT_InputFormat_BGRA_8UB;
+        if (!pSurface.Get()->SetImageData(inputFormat, textureInfo.width, textureInfo.height, textureInfo.depth, (void*)textureInfo.pixelData, isSignedNormalSurface, null))
         {
             throw new Exception("Failed to set image data for NVTT compression.");
         }
@@ -181,6 +182,11 @@ internal partial class TextureBaker
             if (settings.Basic.IsSRGB)
             {
                 compressMip.Get()->ToSrgb(null);
+            }
+
+            if (isSignedNormalSurface)
+            {
+                compressMip.Get()->PackNormals(0.5f, 0.5f, null);
             }
 
             if (!pCtx.Get()->Compress(compressMip.Get(), 0, level, pCompOpts.Get(), pOutOpts.Get()))

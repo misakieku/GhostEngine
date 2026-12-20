@@ -16,8 +16,8 @@ internal unsafe class TextureAssetEntry : AssetEntry, ILoadableAssetEntry, IUplo
     private Handle<GPUTexture> _tempHandle;
 
     private TextureDesc _desc;
-    private readonly TextureContentHeader _texHeader;
-    private readonly bool _hasValidHeader;
+    private TextureContentHeader _texHeader;
+    private bool _hasValidHeader;
     private AssetPayload _payload;
     private uint _dataOffset;
 
@@ -101,6 +101,19 @@ internal unsafe class TextureAssetEntry : AssetEntry, ILoadableAssetEntry, IUplo
     {
         try
         {
+            _payload.Dispose();
+
+            var header = Manager.ContentProvider.GetAssetHeader(AssetId);
+            if (header.Length >= sizeof(TextureContentHeader))
+            {
+                var texHeader = MemoryMarshal.Read<TextureContentHeader>(header);
+                if (texHeader.magic == TextureContentHeader.MAGIC && texHeader.version == TextureContentHeader.VERSION)
+                {
+                    _texHeader = texHeader;
+                    _hasValidHeader = true;
+                }
+            }
+
             if (!_hasValidHeader)
             {
                 payload.Dispose();

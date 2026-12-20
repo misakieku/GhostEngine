@@ -1398,9 +1398,9 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         for (var i = 0; i < decodeCount; i++)
         {
             ref readonly var task = ref pTasks[i];
-            if (task.vtId >= (uint)textures.Length || !task.succeeded || !textures[(int)task.vtId].isActive)
+            if (task.vtId >= (uint)textures.Length || !task.succeeded || !textures[(int)task.vtId].isActive || textures[(int)task.vtId].generation != task.vtGeneration)
             {
-                if (task.vtId < (uint)textures.Length)
+                if (task.vtId < (uint)textures.Length && textures[(int)task.vtId].isActive && textures[(int)task.vtId].generation == task.vtGeneration && task.flatTileIndex < (uint)textures[(int)task.vtId].tileStates.Length)
                 {
                     textures[(int)task.vtId].tileStates[(int)task.flatTileIndex] = TILE_STATE_NOT_RESIDENT;
                 }

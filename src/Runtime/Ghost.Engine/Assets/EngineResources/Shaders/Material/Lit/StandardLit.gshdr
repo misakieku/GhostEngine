@@ -104,8 +104,10 @@ shader "Ghost/StandardLit" : "Lit"
 
                 if (IS_VALID_TEXTURE(props.normalMap))
                 {
-                    float3 normalTS = SampleVirtualTexture2DGrad<float3>(props.normalMap, props.normalMap_sampler, ctx.uv, ctx.ddx_uv, ctx.ddy_uv, ctx.writeFeedback);
-                    surface.normalWS = NormalStrength(TransformTangentToWorldDoubleSided(normalTS, ctx, props.doubleSidedConstants), props.normalsScale);
+                    float2 normalXY = SampleVirtualTexture2DGrad<float2>(props.normalMap, props.normalMap_sampler, ctx.uv, ctx.ddx_uv, ctx.ddy_uv, ctx.writeFeedback) * 2.0f - 1.0f;
+                    float3 normalTS = float3(normalXY, sqrt(saturate(1.0f - dot(normalXY, normalXY))));
+                    normalTS = NormalStrength(normalTS, props.normalsScale);
+                    surface.normalWS = TransformTangentToWorldDoubleSided(normalTS, ctx, props.doubleSidedConstants);
                 }
                 else
                 {

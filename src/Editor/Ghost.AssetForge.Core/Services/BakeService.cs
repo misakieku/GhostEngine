@@ -43,6 +43,11 @@ public class BakeService
     public event Action<int, int>? OnProgress;
 
     /// <summary>
+    /// Raised immediately before the baker creates or updates an asset's <c>.meta</c> file, passing the source asset path.
+    /// </summary>
+    public event Action<string>? OnMetadataWriting;
+
+    /// <summary>
     /// Bakes every asset in the project's asset directories into the cache directory.
     /// Assets are baked in parallel (up to one task per CPU core); shader bakes are
     /// serialized internally by <see cref="ShaderBaker"/> because DXC is not
@@ -390,6 +395,7 @@ public class BakeService
                     Type = resolvedOutputType,
                     Settings = metadata.Settings,
                 };
+                OnMetadataWriting?.Invoke(sourceFile);
                 ProjectContext.SaveMetadata(metaFile, metadata);
                 Logger.Info($"Created default metadata for {relativePath}.");
             }
@@ -401,6 +407,7 @@ public class BakeService
                     Type = resolvedOutputType,
                     Settings = metadata.Settings,
                 };
+                OnMetadataWriting?.Invoke(sourceFile);
                 ProjectContext.SaveMetadata(metaFile, metadata);
                 Logger.Info($"Updated asset type metadata for {relativePath} to {resolvedOutputType}.");
             }
