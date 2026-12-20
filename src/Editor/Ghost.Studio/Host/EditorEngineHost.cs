@@ -37,6 +37,7 @@ public sealed class EditorEngineHost : IDisposable
         MaxVisibleMeshletsOnScreen = 524_288,
         MeshletLodErrorThreshold = 1.0f,
         InstanceCullingThreshold = 2.0f,
+        VirtualTexturePoolSizeMB = 1024u,
         DebugMode = RenderPipelineDebugMode.None,
     };
 

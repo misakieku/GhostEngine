@@ -60,15 +60,19 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
     private UnsafeList<uint> _freeSlots;
     private UnsafeList<QuarantineSlot> _quarantineSlots;
     private UnsafeHashMap<UniformBlockKey, uint> _uniformSlotMap;
+    private uint _activeSlotCount;
+    private uint _allocatedHeapCount;
     private uint _allocatedCount;
     private bool _disposed;
 
     public uint SlotCount => _slotCount;
+    public uint ActiveSlotCount => _activeSlotCount;
+    public uint AllocatedHeapCount => _allocatedHeapCount;
     public uint AllocatedCount => _allocatedCount;
     public uint FreeCount => (uint)_freeSlots.Count;
     public uint QuarantinedCount => (uint)_quarantineSlots.Count;
     public uint FrameQuarantineDepth => _frameQuarantineDepth;
-    public ulong TotalSizeBytes => (ulong)_slotCount * VirtualTextureConstants.TILE_SIZE_BYTES;
+    public ulong TotalSizeBytes => (ulong)_activeSlotCount * VirtualTextureConstants.TILE_SIZE_BYTES;
 
     public VirtualTextureTilePool(IResourceAllocator resourceAllocator, IResourceDatabase resourceDatabase, uint slotCount, uint frameBufferCount = 2u)
     {
@@ -80,22 +84,6 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
         var heapCount = (_slotCount + SLOTS_PER_HEAP - 1u) / SLOTS_PER_HEAP;
         _heaps = new UnsafeArray<Handle<GPUResource>>((int)heapCount, AllocationHandle.Persistent, AllocationOption.Clear);
 
-        for (var h = 0u; h < heapCount; h++)
-        {
-            var remaining = _slotCount - h * SLOTS_PER_HEAP;
-            var tilesInHeap = Math.Min(SLOTS_PER_HEAP, remaining);
-            var allocDesc = new AllocationDesc
-            {
-                Size = (ulong)tilesInHeap * VirtualTextureConstants.TILE_SIZE_BYTES,
-                Alignment = (ulong)VirtualTextureConstants.TILE_SIZE_BYTES,
-                HeapType = HeapType.Default,
-                HeapFlags = HeapFlags.AllowOnlyTextures,
-            };
-
-            _heaps[h] = _resourceAllocator.Allocate(in allocDesc, $"VT_TilePool_Heap_{h}");
-            Logger.DebugAssert(_heaps[h].IsValid, $"Failed to allocate VirtualTextureTilePool heap {h}.");
-        }
-
         _slotInfos = new UnsafeArray<VirtualTileSlotInfo>((int)_slotCount, AllocationHandle.Persistent, AllocationOption.Clear);
         for (var i = 0; i < (int)_slotCount; i++)
         {
@@ -104,19 +92,68 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
         }
 
         _freeSlots = new UnsafeList<uint>((int)_slotCount, AllocationHandle.Persistent);
-        for (var i = (int)_slotCount - 1; i >= 0; i--)
-        {
-            _freeSlots.Add((uint)i);
-        }
-
         _quarantineSlots = new UnsafeList<QuarantineSlot>(64, AllocationHandle.Persistent);
         _uniformSlotMap = new UnsafeHashMap<UniformBlockKey, uint>(64, AllocationHandle.Persistent);
+
+        // Allocate only the first heap up front (up to 64 MB) and grow lazily as streaming demands more slots.
+        var grown = TryGrowOneHeap();
+        Logger.DebugAssert(grown, "Failed to allocate initial VirtualTextureTilePool heap.");
+    }
+
+    internal bool TryEnsureFreeSlots(uint requiredSlots)
+    {
+        while ((uint)_freeSlots.Count < requiredSlots)
+        {
+            if (!TryGrowOneHeap())
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private bool TryGrowOneHeap()
+    {
+        if (_allocatedHeapCount >= (uint)_heaps.Length)
+        {
+            return false;
+        }
+
+        var heapIndex = _allocatedHeapCount;
+        var baseSlot = heapIndex * SLOTS_PER_HEAP;
+        var tilesInHeap = Math.Min(SLOTS_PER_HEAP, _slotCount - baseSlot);
+        var allocDesc = new AllocationDesc
+        {
+            Size = (ulong)tilesInHeap * VirtualTextureConstants.TILE_SIZE_BYTES,
+            Alignment = (ulong)VirtualTextureConstants.TILE_SIZE_BYTES,
+            HeapType = HeapType.Default,
+            HeapFlags = HeapFlags.AllowOnlyTextures,
+        };
+
+        var heap = _resourceAllocator.Allocate(in allocDesc, $"VT_TilePool_Heap_{heapIndex}");
+        if (!heap.IsValid)
+        {
+            Logger.Warning($"Failed to grow VirtualTextureTilePool with heap {heapIndex} ({tilesInHeap} tiles).");
+            return false;
+        }
+
+        _heaps[(int)heapIndex] = heap;
+        _allocatedHeapCount++;
+        _activeSlotCount += tilesInHeap;
+
+        for (var i = (int)tilesInHeap - 1; i >= 0; i--)
+        {
+            _freeSlots.Add(baseSlot + (uint)i);
+        }
+
+        return true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void ResolveHeapLocation(uint physicalSlot, out Handle<GPUResource> heap, out uint heapTileOffset)
     {
-        Logger.DebugAssert(physicalSlot < _slotCount);
+        Logger.DebugAssert(physicalSlot < _activeSlotCount);
         var heapIdx = physicalSlot / SLOTS_PER_HEAP;
         heap = _heaps[heapIdx];
         heapTileOffset = physicalSlot % SLOTS_PER_HEAP;
@@ -140,7 +177,7 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
 
     internal bool TryAllocateFreeSlot(uint virtualTextureId, uint flatTileIndex, ulong currentFrame, bool isPinned, out uint physicalSlot, byte mip = 0)
     {
-        if (_freeSlots.Count == 0)
+        if (_freeSlots.Count == 0 && !TryGrowOneHeap())
         {
             physicalSlot = INVALID_SLOT;
             return false;
@@ -201,7 +238,7 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
         var oldestFrame = ulong.MaxValue;
         victimSlot = INVALID_SLOT;
 
-        for (var i = 0u; i < _slotCount; i++)
+        for (var i = 0u; i < _activeSlotCount; i++)
         {
             ref readonly var info = ref _slotInfos[(int)i];
             if (info.isPinned || info.isUniform || !info.isResident)
@@ -243,13 +280,13 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
     /// Selects the finest-mip (tie-broken by oldest frame) unpinned resident tile strictly finer than <paramref name="maxMipExclusive"/>.
     /// Callers must quarantine the returned slot via <see cref="ReleaseSlot"/> with <c>immediateFree: false</c> because it may still be referenced by in-flight GPU work.
     /// </summary>
-    internal bool TrySelectPressureEvictionCandidate(byte maxMipExclusive, out uint victimSlot, out uint evictedVtId, out uint evictedTileIndex)
+    internal bool TrySelectPressureEvictionCandidate(byte maxMipExclusive, out uint victimSlot, out uint evictedVtId, out uint evictedTileIndex, ulong currentFrame = 0, bool allowSameMipOldest = false)
     {
         var bestMip = byte.MaxValue;
         var oldestFrame = ulong.MaxValue;
         victimSlot = INVALID_SLOT;
 
-        for (var i = 0u; i < _slotCount; i++)
+        for (var i = 0u; i < _activeSlotCount; i++)
         {
             ref readonly var info = ref _slotInfos[(int)i];
             if (info.isPinned || info.isUniform || !info.isResident)
@@ -257,9 +294,17 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
                 continue;
             }
 
-            if (info.virtualTextureId == INVALID_SLOT || info.mip >= maxMipExclusive)
+            if (info.virtualTextureId == INVALID_SLOT)
             {
                 continue;
+            }
+
+            if (info.mip >= maxMipExclusive)
+            {
+                if (!allowSameMipOldest || info.mip != maxMipExclusive || info.lastUsedFrame >= currentFrame)
+                {
+                    continue;
+                }
             }
 
             if (info.mip < bestMip || (info.mip == bestMip && info.lastUsedFrame < oldestFrame))

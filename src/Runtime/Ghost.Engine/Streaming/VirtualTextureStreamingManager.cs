@@ -622,6 +622,11 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
 
     internal bool EnsureFreeSlotsForTail(uint requiredSlots)
     {
+        if (_tilePool.FreeCount < requiredSlots)
+        {
+            _tilePool.TryEnsureFreeSlots(requiredSlots);
+        }
+
         if (_tilePool.FreeCount >= requiredSlots)
         {
             return true;
@@ -640,6 +645,11 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         if (evictedAny)
         {
             FlushTileMappings();
+        }
+
+        if (_tilePool.FreeCount < requiredSlots)
+        {
+            _tilePool.TryEnsureFreeSlots(requiredSlots);
         }
 
         if (_tilePool.FreeCount >= requiredSlots)
@@ -1058,10 +1068,20 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         for (var i = 0; i < reg.groupCompanions.Count; i++)
         {
             var compId = reg.groupCompanions[i];
-            if (compId < (uint)textures.Length && textures[(int)compId].isActive)
+            if (compId >= (uint)textures.Length)
             {
-                RequestRegionMips(ref textures[(int)compId], slice, rx, ry, desiredMip);
+                continue;
             }
+
+            ref var comp = ref textures[(int)compId];
+            if (!comp.isActive || comp.standardMipCount == 0u || slice >= comp.arraySize || desiredMip >= comp.standardMipCount)
+            {
+                continue;
+            }
+
+            var compRx = comp.regionWidth > 0u ? Math.Min(comp.regionWidth - 1u, (uint)(((ulong)rx * comp.regionWidth) / Math.Max(1u, reg.regionWidth))) : 0u;
+            var compRy = comp.regionHeight > 0u ? Math.Min(comp.regionHeight - 1u, (uint)(((ulong)ry * comp.regionHeight) / Math.Max(1u, reg.regionHeight))) : 0u;
+            RequestRegionMips(ref comp, slice, compRx, compRy, desiredMip);
         }
     }
 
@@ -1349,9 +1369,9 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         if (blockedByPool)
         {
             _consecutivePoolBlockedFrames++;
-            if (_consecutivePoolBlockedFrames >= _tilePool.FrameQuarantineDepth && _reservedTailSlots == 0u && blockedMip > 0u && _tilePool.QuarantinedCount < (uint)_maxTilesPerFrame)
+            if (_consecutivePoolBlockedFrames >= _tilePool.FrameQuarantineDepth && _reservedTailSlots == 0u && _tilePool.QuarantinedCount < (uint)_maxTilesPerFrame)
             {
-                TryQuarantineEvictFinestTile((byte)blockedMip);
+                TryQuarantineEvictFinestTile((byte)blockedMip, allowSameMipOldest: blockedMip == 0u);
             }
         }
         else
@@ -1473,9 +1493,9 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         return true;
     }
 
-    private bool TryQuarantineEvictFinestTile(byte maxMipExclusive)
+    private bool TryQuarantineEvictFinestTile(byte maxMipExclusive, bool allowSameMipOldest = false)
     {
-        if (!_tilePool.TrySelectPressureEvictionCandidate(maxMipExclusive, out var physicalSlot, out var evictedVtId, out var evictedFlatTileIndex))
+        if (!_tilePool.TrySelectPressureEvictionCandidate(maxMipExclusive, out var physicalSlot, out var evictedVtId, out var evictedFlatTileIndex, _currentFrame, allowSameMipOldest))
         {
             return false;
         }
