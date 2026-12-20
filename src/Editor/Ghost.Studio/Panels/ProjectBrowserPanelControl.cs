@@ -268,12 +268,15 @@ public sealed partial class ProjectBrowserPanelControl : UserControl
             ItemsSource = _rootFolderNodes,
             ChildrenSelector = static item => ((FolderNode)item).Children,
             HeaderSelector = static item => ((FolderNode)item).Name,
-            ItemTemplate = new FuncDataTemplate<FolderNode>((node, _) => new TextBlock
+            ItemTemplate = new FuncDataTemplate<FolderNode>((_, _) =>
             {
-                Text = node?.Name ?? string.Empty,
-                FontSize = 12,
-                VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis,
+                var tb = new TextBlock { FontSize = 12, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+                tb.DataContextChanged += static (s, _) =>
+                {
+                    var textBlock = (TextBlock)s!;
+                    textBlock.Text = (textBlock.DataContext as FolderNode)?.Name ?? string.Empty;
+                };
+                return tb;
             }, supportsRecycling: true),
             RowHeight = 24,
             ShowIndentGuides = true,
