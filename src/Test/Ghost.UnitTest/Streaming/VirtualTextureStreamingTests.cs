@@ -537,5 +537,52 @@ public unsafe class VirtualTextureStreamingTests
             }
         }
     }
+
+    [TestMethod]
+    public void Test_HotPoolOversubscription_TailReservationEvictsFinestMipWithoutStarving()
+    {
+        // Pool has 4 slots: 1 pinned tail + 3 resident tiles of vtA (mip1[4], mip0[0], mip0[1]).
+        using var harness = new VtTestHarness(tilePoolSlots: 4, maxTilesPerFrame: 8, frameBufferCount: 2);
+        var (vtA, _, _, pBaseA) = harness.RegisterSyntheticTexture(512, 512, "TexA_HotPool");
+        try
+        {
+            var hotFeedback = new byte[] { 0, 0, 2, 2 };
+            harness.Manager.ProcessResolvedFeedback(vtA, hotFeedback);
+            harness.StepFrame(0);
+            harness.StepFrame(1);
+
+            Assert.AreEqual(0u, harness.Manager.TilePool.FreeCount);
+            Assert.IsTrue(harness.Manager.TryGetResidentSlot(vtA, 4u, out _));
+            Assert.IsTrue(harness.Manager.TryGetResidentSlot(vtA, 0u, out _));
+            Assert.IsTrue(harness.Manager.TryGetResidentSlot(vtA, 1u, out _));
+
+            // Keep refreshing hot tiles every frame so LRU never ages out; request 2 tail slots for a new VT.
+            harness.Manager.ProcessResolvedFeedback(vtA, hotFeedback);
+            Assert.IsFalse(harness.Manager.EnsureFreeSlotsForTail(2u), "Pressure eviction must quarantine slots first before granting tail reservation.");
+            Assert.AreEqual(2u, harness.Manager.TilePool.QuarantinedCount);
+            Assert.IsTrue(harness.Manager.TryGetResidentSlot(vtA, 4u, out _), "Pressure eviction must spare coarser mip 1 when finer mip 0 tiles are available.");
+            Assert.IsFalse(harness.Manager.TryGetResidentSlot(vtA, 0u, out _));
+            Assert.IsFalse(harness.Manager.TryGetResidentSlot(vtA, 1u, out _));
+            Assert.AreEqual((byte)1, harness.Manager.GetMinMipValue(vtA, 0, 0, 0), "Evicted mip 0 regions must immediately clamp MinMip to 1.");
+
+            var acquiredTailSlots = false;
+            for (var frame = 2; frame <= 8; frame++)
+            {
+                harness.Manager.ProcessResolvedFeedback(vtA, hotFeedback);
+                harness.StepFrame(frame);
+                if (harness.Manager.EnsureFreeSlotsForTail(2u))
+                {
+                    acquiredTailSlots = true;
+                    break;
+                }
+            }
+
+            Assert.IsTrue(acquiredTailSlots, "Reserved tail slots must survive per-frame feedback streaming and unblock once quarantine expires.");
+        }
+        finally
+        {
+            System.Runtime.InteropServices.NativeMemory.Free((void*)pBaseA);
+        }
+    }
 }
 #endif

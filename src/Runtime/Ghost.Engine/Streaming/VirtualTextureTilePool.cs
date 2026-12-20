@@ -31,6 +31,8 @@ internal struct VirtualTileSlotInfo
     public uint refCount;
     public bool isPinned;
     public bool isUniform;
+    public bool isResident;
+    public byte mip;
     public UniformBlockKey uniformKey;
 }
 
@@ -64,6 +66,8 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
     public uint SlotCount => _slotCount;
     public uint AllocatedCount => _allocatedCount;
     public uint FreeCount => (uint)_freeSlots.Count;
+    public uint QuarantinedCount => (uint)_quarantineSlots.Count;
+    public uint FrameQuarantineDepth => _frameQuarantineDepth;
     public ulong TotalSizeBytes => (ulong)_slotCount * VirtualTextureConstants.TILE_SIZE_BYTES;
 
     public VirtualTextureTilePool(IResourceAllocator resourceAllocator, IResourceDatabase resourceDatabase, uint slotCount, uint frameBufferCount = 2u)
@@ -134,7 +138,7 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
         }
     }
 
-    internal bool TryAllocateFreeSlot(uint virtualTextureId, uint flatTileIndex, ulong currentFrame, bool isPinned, out uint physicalSlot)
+    internal bool TryAllocateFreeSlot(uint virtualTextureId, uint flatTileIndex, ulong currentFrame, bool isPinned, out uint physicalSlot, byte mip = 0)
     {
         if (_freeSlots.Count == 0)
         {
@@ -154,6 +158,8 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
             refCount = 1u,
             isPinned = isPinned,
             isUniform = false,
+            isResident = false,
+            mip = mip,
             uniformKey = default,
         };
 
@@ -198,7 +204,7 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
         for (var i = 0u; i < _slotCount; i++)
         {
             ref readonly var info = ref _slotInfos[(int)i];
-            if (info.isPinned || info.isUniform)
+            if (info.isPinned || info.isUniform || !info.isResident)
             {
                 continue;
             }
@@ -234,9 +240,53 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
     }
 
     /// <summary>
+    /// Selects the finest-mip (tie-broken by oldest frame) unpinned resident tile strictly finer than <paramref name="maxMipExclusive"/>.
+    /// Callers must quarantine the returned slot via <see cref="ReleaseSlot"/> with <c>immediateFree: false</c> because it may still be referenced by in-flight GPU work.
+    /// </summary>
+    internal bool TrySelectPressureEvictionCandidate(byte maxMipExclusive, out uint victimSlot, out uint evictedVtId, out uint evictedTileIndex)
+    {
+        var bestMip = byte.MaxValue;
+        var oldestFrame = ulong.MaxValue;
+        victimSlot = INVALID_SLOT;
+
+        for (var i = 0u; i < _slotCount; i++)
+        {
+            ref readonly var info = ref _slotInfos[(int)i];
+            if (info.isPinned || info.isUniform || !info.isResident)
+            {
+                continue;
+            }
+
+            if (info.virtualTextureId == INVALID_SLOT || info.mip >= maxMipExclusive)
+            {
+                continue;
+            }
+
+            if (info.mip < bestMip || (info.mip == bestMip && info.lastUsedFrame < oldestFrame))
+            {
+                bestMip = info.mip;
+                oldestFrame = info.lastUsedFrame;
+                victimSlot = i;
+            }
+        }
+
+        if (victimSlot == INVALID_SLOT)
+        {
+            evictedVtId = INVALID_SLOT;
+            evictedTileIndex = INVALID_SLOT;
+            return false;
+        }
+
+        ref readonly var victim = ref _slotInfos[(int)victimSlot];
+        evictedVtId = victim.virtualTextureId;
+        evictedTileIndex = victim.flatTileIndex;
+        return true;
+    }
+
+    /// <summary>
     /// Reassigns an already-idle evicted slot directly to a new virtual tile.
     /// </summary>
-    internal void ReassignEvictedSlot(uint physicalSlot, uint newVtId, uint newTileIndex, ulong currentFrame)
+    internal void ReassignEvictedSlot(uint physicalSlot, uint newVtId, uint newTileIndex, ulong currentFrame, byte mip = 0)
     {
         ref var info = ref _slotInfos[(int)physicalSlot];
         if (info.isUniform)
@@ -252,6 +302,8 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
             refCount = 1u,
             isPinned = false,
             isUniform = false,
+            isResident = false,
+            mip = mip,
             uniformKey = default,
         };
     }

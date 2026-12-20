@@ -278,6 +278,9 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
 
     private SubmissionHandle _pendingCopySubmission;
     private ulong _currentFrame;
+    private uint _reservedTailSlots;
+    private ulong _reservedTailExpireFrame;
+    private uint _consecutivePoolBlockedFrames;
     private uint _nextGeneration = 1u;
     private int _resolveCursor;
     private bool _disposed;
@@ -462,6 +465,14 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
 
             FlushTileMappings();
             _copyQueue.UpdateTileMappings(reservedTexture, updates.AsSpan());
+            if (_reservedTailSlots > 0u)
+            {
+                _reservedTailSlots = _reservedTailSlots > allocated ? _reservedTailSlots - allocated : 0u;
+                if (_reservedTailSlots == 0u)
+                {
+                    _reservedTailExpireFrame = 0ul;
+                }
+            }
             return true;
         }
         finally
@@ -631,7 +642,36 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
             FlushTileMappings();
         }
 
-        return _tilePool.FreeCount >= requiredSlots;
+        if (_tilePool.FreeCount >= requiredSlots)
+        {
+            return true;
+        }
+
+        // Reserve tail slots across quarantine drain so per-frame tile streaming cannot immediately steal them back.
+        _reservedTailSlots = Math.Max(_reservedTailSlots, requiredSlots);
+        _reservedTailExpireFrame = _currentFrame + _tilePool.FrameQuarantineDepth + 4ul;
+
+        var availableOrPending = _tilePool.FreeCount + _tilePool.QuarantinedCount;
+        if (availableOrPending < requiredSlots)
+        {
+            var toEvict = requiredSlots - availableOrPending;
+            var evictedPressure = false;
+            for (var i = 0u; i < toEvict; i++)
+            {
+                if (!TryQuarantineEvictFinestTile(byte.MaxValue))
+                {
+                    break;
+                }
+                evictedPressure = true;
+            }
+
+            if (evictedPressure)
+            {
+                FlushTileMappings();
+            }
+        }
+
+        return false;
     }
 
     internal void RegisterFeedbackGroupBySrv(ReadOnlySpan<uint> textureSrvs)
@@ -1071,6 +1111,12 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         _currentFrame++;
         _tilePool.AdvanceFrame(_currentFrame);
 
+        if (_reservedTailSlots > 0u && _currentFrame > _reservedTailExpireFrame)
+        {
+            _reservedTailSlots = 0u;
+            _reservedTailExpireFrame = 0ul;
+        }
+
         if (_pendingCopySubmission.IsValid && context.FrameScheduler.IsComplete(_pendingCopySubmission))
         {
             FinalizeInFlightBatch();
@@ -1140,6 +1186,10 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
                 slotInfo.refCount++;
                 slotInfo.lastUsedFrame = _currentFrame;
             }
+            else
+            {
+                _tilePool.GetSlotInfo(item.physicalSlot).isResident = true;
+            }
 
             reg.residentSlots[(int)item.flatTileIndex] = item.physicalSlot;
             reg.tileStates[(int)item.flatTileIndex] = TILE_STATE_RESIDENT;
@@ -1158,6 +1208,8 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         var textures = _textures.AsSpan();
         var decodeCount = 0;
         var consumedCount = 0;
+        var blockedByPool = false;
+        var blockedMip = 0u;
         var currentUploadSlot = _uploadRingCursor % _uploadRingSlotCount;
         var ringBaseOffsetBytes = (ulong)currentUploadSlot * (ulong)_maxTilesPerFrame * (ulong)VirtualTextureConstants.TILE_SIZE_BYTES;
 
@@ -1216,9 +1268,11 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
                     continue;
                 }
 
-                if (!TryAllocateOrEvictTileSlot(req.vtId, req.flatTileIndex, out var newUniformSlot))
+                if (!TryAllocateOrEvictTileSlot(req.vtId, req.flatTileIndex, (byte)req.mip, out var newUniformSlot))
                 {
                     reg.tileStates[(int)req.flatTileIndex] = TILE_STATE_NOT_RESIDENT;
+                    blockedByPool = true;
+                    blockedMip = req.mip;
                     break;
                 }
 
@@ -1251,9 +1305,11 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
                 continue;
             }
 
-            if (!TryAllocateOrEvictTileSlot(req.vtId, req.flatTileIndex, out var physicalSlot))
+            if (!TryAllocateOrEvictTileSlot(req.vtId, req.flatTileIndex, (byte)req.mip, out var physicalSlot))
             {
                 reg.tileStates[(int)req.flatTileIndex] = TILE_STATE_NOT_RESIDENT;
+                blockedByPool = true;
+                blockedMip = req.mip;
                 break;
             }
 
@@ -1288,6 +1344,19 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
                 span.Slice(consumedCount, remaining).CopyTo(span);
             }
             _tileRequests.UnsafeSetCount(remaining);
+        }
+
+        if (blockedByPool)
+        {
+            _consecutivePoolBlockedFrames++;
+            if (_consecutivePoolBlockedFrames >= _tilePool.FrameQuarantineDepth && _reservedTailSlots == 0u && blockedMip > 0u && _tilePool.QuarantinedCount < (uint)_maxTilesPerFrame)
+            {
+                TryQuarantineEvictFinestTile((byte)blockedMip);
+            }
+        }
+        else
+        {
+            _consecutivePoolBlockedFrames = 0u;
         }
 
         // Apply all pending tile mappings (evictions + new mappings) on CopyQueue before CopyTiles runs.
@@ -1366,9 +1435,9 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         _uploadRingCursor++;
     }
 
-    private bool TryAllocateOrEvictTileSlot(uint newVtId, uint newFlatTileIndex, out uint physicalSlot)
+    private bool TryAllocateOrEvictTileSlot(uint newVtId, uint newFlatTileIndex, byte mip, out uint physicalSlot)
     {
-        if (_tilePool.TryAllocateFreeSlot(newVtId, newFlatTileIndex, _currentFrame, isPinned: false, out physicalSlot))
+        if (_tilePool.FreeCount > _reservedTailSlots && _tilePool.TryAllocateFreeSlot(newVtId, newFlatTileIndex, _currentFrame, isPinned: false, out physicalSlot, mip))
         {
             return true;
         }
@@ -1378,7 +1447,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
             return false;
         }
 
-        _tilePool.ReassignEvictedSlot(physicalSlot, newVtId, newFlatTileIndex, _currentFrame);
+        _tilePool.ReassignEvictedSlot(physicalSlot, newVtId, newFlatTileIndex, _currentFrame, mip);
         return true;
     }
 
@@ -1400,6 +1469,24 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
             return false;
         }
 
+        EvictResidentTile(physicalSlot, evictedVtId, evictedFlatTileIndex);
+        return true;
+    }
+
+    private bool TryQuarantineEvictFinestTile(byte maxMipExclusive)
+    {
+        if (!_tilePool.TrySelectPressureEvictionCandidate(maxMipExclusive, out var physicalSlot, out var evictedVtId, out var evictedFlatTileIndex))
+        {
+            return false;
+        }
+
+        EvictResidentTile(physicalSlot, evictedVtId, evictedFlatTileIndex);
+        _tilePool.ReleaseSlot(physicalSlot, _currentFrame, immediateFree: false);
+        return true;
+    }
+
+    private void EvictResidentTile(uint physicalSlot, uint evictedVtId, uint evictedFlatTileIndex)
+    {
         var textures = _textures.AsSpan();
         if (evictedVtId < (uint)textures.Length)
         {
@@ -1414,8 +1501,6 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
                 QueueTileMapping(ref evictedReg, evSlice, evMip, evTx, evTy, 0u, isNullMapping: true);
             }
         }
-
-        return true;
     }
 
     private static void FindTileLocation(in RegisteredTexture reg, uint flatTileIndex, out uint slice, out uint mip, out uint tileX, out uint tileY)
