@@ -69,7 +69,7 @@ internal partial class TextureBaker
         };
     }
 
-    internal static unsafe void WriteTiledVirtualTextureFromDds(ReadOnlySpan<byte> ddsBytes, Stream dst, TextureDimension dimension, uint bpc, uint colorComponents)
+    internal static unsafe void WriteTiledVirtualTextureFromDds(ReadOnlySpan<byte> ddsBytes, Stream dst, TextureDimension dimension, uint bpc, uint colorComponents, out TextureContentHeader texHeader, out VirtualTextureHeader vtHeader)
     {
         if (!DDSUtility.TryParseDdsHeader(ddsBytes, out var ddsHeader, out var dxt10, out var dataOffset))
         {
@@ -191,7 +191,7 @@ internal partial class TextureBaker
         var targetStream = dst.CanSeek ? dst : fallbackBuffer!;
         var assetStartPos = targetStream.Position;
 
-        var texHeader = new TextureContentHeader
+        texHeader = new TextureContentHeader
         {
             version = TextureContentHeader.TILED_VERSION,
             width = width,
@@ -200,9 +200,11 @@ internal partial class TextureBaker
             colorComponents = colorComponents,
             mipLevels = mipLevels,
             dimension = dimension,
+            dxgiFormat = dxgiFormat,
+            arraySize = arraySize,
         };
 
-        var vtHeader = new VirtualTextureHeader
+        vtHeader = new VirtualTextureHeader
         {
             dxgiFormat = dxgiFormat,
             arraySize = arraySize,
@@ -219,11 +221,7 @@ internal partial class TextureBaker
 
         var tileEntries = totalTileCount > 0 ? new VirtualTextureTileEntry[totalTileCount] : Array.Empty<VirtualTextureTileEntry>();
 
-        // Write placeholder headers + tables.
-        targetStream.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref texHeader, 1)));
-        var vtHeaderPos = targetStream.Position;
-        targetStream.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref vtHeader, 1)));
-
+        // Write pure bulk payload tables starting at offset 0 (headers are stored separately via ctx.SetAssetHeader).
         vtHeader.mipInfoOffset = (ulong)(targetStream.Position - assetStartPos);
         if (mipInfos.Length > 0)
         {
@@ -316,11 +314,8 @@ internal partial class TextureBaker
             }
         }
 
-        // Backpatch VirtualTextureHeader and VirtualTextureTileEntry[] with real offsets.
+        // Backpatch VirtualTextureTileEntry[] with real 0-based bulk offsets.
         var endPos = targetStream.Position;
-
-        targetStream.Position = vtHeaderPos;
-        targetStream.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref vtHeader, 1)));
 
         if (tileEntries.Length > 0)
         {

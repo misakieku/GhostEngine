@@ -2,6 +2,8 @@ using Ghost.AssetForge.Core.Models;
 using Ghost.AssetForge.Core.Services;
 using Ghost.Core;
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 
 namespace Ghost.AssetForge.Core.Bakers;
@@ -39,6 +41,7 @@ public class AssetBakerContext
     private readonly HashSet<string> _dependencies = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<EmittedAssetEntry> _emittedAssets = new();
     private readonly Lock _emittedAssetsLock = new();
+    private byte[]? _assetHeader;
 
     public Guid AssetId
     {
@@ -73,6 +76,38 @@ public class AssetBakerContext
     {
         get; set;
     } = true;
+
+    /// <summary>
+    /// Controls the baked runtime <see cref="AssetType"/> recorded in <c>CacheFileHeader</c> and the pack manifest.
+    /// Initialized from the baker's registered <see cref="AssetBakerAttribute.Type"/> and may be overridden per asset during baking
+    /// without mutating the source <c>.meta</c> file.
+    /// </summary>
+    public AssetType OutputAssetType
+    {
+        get; set;
+    } = AssetType.Unknown;
+
+    /// <summary>
+    /// Gets the optional uncompressed asset header bytes set via <see cref="SetAssetHeader{T}"/>.
+    /// Stored in a <c>.header</c> sidecar next to the cache file and concatenated into <c>headers.bin</c> during packing.
+    /// </summary>
+    public ReadOnlyMemory<byte> AssetHeader => _assetHeader ?? ReadOnlyMemory<byte>.Empty;
+
+    public void SetAssetHeader<T>(in T header) where T : unmanaged
+    {
+        var bytes = new byte[Unsafe.SizeOf<T>()];
+        MemoryMarshal.Write(bytes, in header);
+        _assetHeader = bytes;
+    }
+
+    public void SetAssetHeader<T1, T2>(in T1 first, in T2 second) where T1 : unmanaged where T2 : unmanaged
+    {
+        var size1 = Unsafe.SizeOf<T1>();
+        var bytes = new byte[size1 + Unsafe.SizeOf<T2>()];
+        MemoryMarshal.Write(bytes.AsSpan(0, size1), in first);
+        MemoryMarshal.Write(bytes.AsSpan(size1), in second);
+        _assetHeader = bytes;
+    }
 
     internal BakerRegistry? BakerRegistry
     {

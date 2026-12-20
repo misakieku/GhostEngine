@@ -13,6 +13,7 @@ public class RuntimeContentProvider : IContentProvider
     private readonly Dictionary<Guid, AssetInfo> _guidToInfo;
     private readonly Dictionary<Guid, string> _guidToVirtualPath;
     private readonly ConcurrentDictionary<string, PackFileMapping> _packFiles;
+    private readonly PackFileMapping? _headerFileMapping;
     private readonly string _packDirectory;
 
     public IReadOnlyList<ShaderCatalogEntry> ShaderCatalog => _manifest.Shaders;
@@ -32,6 +33,19 @@ public class RuntimeContentProvider : IContentProvider
             _guidToInfo[location.AssetId] = location;
             _guidToVirtualPath[location.AssetId] = path;
         }
+
+        if (!string.IsNullOrEmpty(_manifest.HeaderFileName))
+        {
+            var headerPath = ResolvePackPath(_manifest.HeaderFileName);
+            if (File.Exists(headerPath))
+            {
+                _headerFileMapping = new PackFileMapping(headerPath, validateHeader: false);
+            }
+            else
+            {
+                Logger.Warning($"Header pack file '{headerPath}' referenced by manifest was not found.");
+            }
+        }
     }
 
     public Guid VirtualPathToGuid(string path)
@@ -47,6 +61,16 @@ public class RuntimeContentProvider : IContentProvider
     public AssetType GetAssetType(Guid guid)
     {
         return _guidToInfo.GetValueOrDefault(guid).AssetType;
+    }
+
+    public ReadOnlySpan<byte> GetAssetHeader(Guid guid)
+    {
+        if (_headerFileMapping == null || !_guidToInfo.TryGetValue(guid, out var info) || info.HeaderSize == 0)
+        {
+            return ReadOnlySpan<byte>.Empty;
+        }
+
+        return _headerFileMapping.GetSpan(info.HeaderOffset, (int)info.HeaderSize);
     }
 
     public Guid[] GetDependencies(Guid guid)
@@ -146,6 +170,8 @@ public class RuntimeContentProvider : IContentProvider
 
     public void Dispose()
     {
+        _headerFileMapping?.Dispose();
+
         foreach (var packFile in _packFiles.Values)
         {
             packFile?.Dispose();

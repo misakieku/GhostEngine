@@ -333,7 +333,8 @@ public class BakeService
             AssetDirectories = _context.AssetDirectories,
             BakeConfig = config,
             BakerRegistry = _bakerRegistry,
-            CompressOutput = baker.CompressOutput
+            CompressOutput = baker.CompressOutput,
+            OutputAssetType = detectedAssetType
         };
 
         var tempCacheFile = cacheFile + ".tmp";
@@ -363,16 +364,19 @@ public class BakeService
                 var cacheHeader = new CacheFileHeader
                 {
                     bakerVersion = CacheFileHeader.ComputeBakerVersion(baker.GetType(), settingsType!),
-                    flags = baker.CompressOutput ? CacheFileFlags.None : CacheFileFlags.SkipPackCompression
+                    flags = baker.CompressOutput ? CacheFileFlags.None : CacheFileFlags.SkipPackCompression,
+                    outputAssetType = detectedAssetType
                 };
                 cacheHeader.WriteTo(fs);
 
                 await baker.BakeAssetAsync(sourceFile, fs, metadata.Settings, ctx, cancellationToken).ConfigureAwait(false);
 
                 var finalFlags = ctx.CompressOutput ? CacheFileFlags.None : CacheFileFlags.SkipPackCompression;
-                if (finalFlags != cacheHeader.flags)
+                var finalOutputType = ctx.OutputAssetType != AssetType.Unknown ? ctx.OutputAssetType : detectedAssetType;
+                if (finalFlags != cacheHeader.flags || finalOutputType != cacheHeader.outputAssetType)
                 {
                     cacheHeader.flags = finalFlags;
+                    cacheHeader.outputAssetType = finalOutputType;
                     fs.Seek(0, SeekOrigin.Begin);
                     cacheHeader.WriteTo(fs);
                 }
@@ -390,6 +394,21 @@ public class BakeService
             }
 
             File.Move(tempCacheFile, cacheFile, overwrite: true);
+
+            var headerFile = cacheFile + ".header";
+            var tempHeaderFile = headerFile + ".tmp";
+            if (!ctx.AssetHeader.IsEmpty)
+            {
+                await using (var hdrFs = new FileStream(tempHeaderFile, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    await hdrFs.WriteAsync(ctx.AssetHeader, cancellationToken).ConfigureAwait(false);
+                }
+                File.Move(tempHeaderFile, headerFile, overwrite: true);
+            }
+            else if (File.Exists(headerFile))
+            {
+                File.Delete(headerFile);
+            }
 
             if (ctx.SubAssets.Count > 0 || ctx.AssetDependencies.Count > 0)
             {
@@ -455,6 +474,18 @@ public class BakeService
             if (File.Exists(cacheFile))
             {
                 File.Delete(cacheFile);
+            }
+
+            var headerFile = cacheFile + ".header";
+            if (File.Exists(headerFile))
+            {
+                File.Delete(headerFile);
+            }
+
+            var tempHeaderFile = headerFile + ".tmp";
+            if (File.Exists(tempHeaderFile))
+            {
+                File.Delete(tempHeaderFile);
             }
 
             var subJson = cacheFile + ".sub.json";

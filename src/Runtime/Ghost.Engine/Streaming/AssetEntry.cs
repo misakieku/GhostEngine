@@ -21,11 +21,12 @@ public enum AssetState
 
 internal static class AssetEntryFactory
 {
-    public static AssetEntry CreateNewEntry(AssetManager manager, IResourceDatabase resourceDatabase, ResourceManager resourceManager, Guid assetId, AssetType assetType, Guid[] dependencies, string assetName)
+    public static AssetEntry CreateNewEntry(AssetManager manager, IResourceDatabase resourceDatabase, ResourceManager resourceManager, Guid assetId, AssetType assetType, Guid[] dependencies, string assetName, ReadOnlySpan<byte> header = default)
     {
         return assetType switch
         {
-            AssetType.Texture => new TextureAssetEntry(manager, resourceDatabase, resourceManager, assetId, dependencies, assetName),
+            AssetType.Texture => new TextureAssetEntry(manager, resourceDatabase, resourceManager, assetId, dependencies, assetName, header),
+            AssetType.VirtualTexture => new VirtualTextureAssetEntry(manager, resourceDatabase, resourceManager, assetId, dependencies, assetName, header),
             AssetType.Mesh => new MeshAssetEntry(manager, resourceDatabase, resourceManager, assetId, dependencies, assetName),
             AssetType.Material => new MaterialAssetEntry(manager, resourceDatabase, resourceManager, assetId, dependencies, assetName),
             AssetType.EntityPrefab => new PrefabAssetEntry(manager, resourceDatabase, resourceManager, assetId, dependencies, assetName),

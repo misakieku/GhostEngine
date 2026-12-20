@@ -5,6 +5,7 @@ using Ghost.Core;
 using Ghost.Core.Graphics;
 using Ghost.Core.Utilities;
 using System.IO.Compression;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace Ghost.Editor.Test;
@@ -139,18 +140,18 @@ public class TextureBakerVirtualTests
         }
 
         using var outStream = new MemoryStream();
-        TextureBaker.WriteTiledVirtualTextureFromDds(ddsBytes, outStream, TextureDimension.Texture2D, 8, 4);
+        TextureBaker.WriteTiledVirtualTextureFromDds(ddsBytes, outStream, TextureDimension.Texture2D, 8, 4, out var texHeader, out var vtHeader);
         var packed = outStream.ToArray();
         var packedSpan = packed.AsSpan();
 
-        var texHeader = MemoryMarshal.Read<TextureContentHeader>(packedSpan);
         Assert.AreEqual(TextureContentHeader.MAGIC, texHeader.magic);
         Assert.AreEqual(TextureContentHeader.TILED_VERSION, texHeader.version);
         Assert.AreEqual(width, texHeader.width);
         Assert.AreEqual(height, texHeader.height);
         Assert.AreEqual(mipLevels, texHeader.mipLevels);
+        Assert.AreEqual(dxgiBc7, texHeader.dxgiFormat);
+        Assert.AreEqual(1u, texHeader.arraySize);
 
-        var vtHeader = MemoryMarshal.Read<VirtualTextureHeader>(packedSpan[sizeof(TextureContentHeader)..]);
         Assert.AreEqual(dxgiBc7, vtHeader.dxgiFormat);
         Assert.AreEqual(256u, vtHeader.tileWidthInTexels);
         Assert.AreEqual(256u, vtHeader.tileHeightInTexels);
@@ -314,8 +315,37 @@ public class TextureBakerVirtualTests
         await packService.PackProjectAsync();
 
         var manifest = await Manifest.LoadFromDiskAsync(Path.Combine(projectService.BuildDirectory, "manifest.json"));
-        Assert.AreEqual(CompressionMethod.Zstd, manifest.Assets["Textures/small"].Compression);
-        Assert.AreEqual(CompressionMethod.None, manifest.Assets["Textures/large"].Compression);
+        Assert.AreEqual(HeaderPackConstants.FILE_NAME, manifest.HeaderFileName);
+        var headersPath = Path.Combine(projectService.BuildDirectory, manifest.HeaderFileName);
+        Assert.IsTrue(File.Exists(headersPath));
+        var headersBytes = await File.ReadAllBytesAsync(headersPath);
+
+        var smallInfo = manifest.Assets["Textures/small"];
+        var largeInfo = manifest.Assets["Textures/large"];
+        Assert.AreEqual(AssetType.Texture, smallInfo.AssetType);
+        Assert.AreEqual(CompressionMethod.Zstd, smallInfo.Compression);
+        Assert.AreEqual((uint)Unsafe.SizeOf<TextureContentHeader>(), smallInfo.HeaderSize);
+
+        Assert.AreEqual(AssetType.VirtualTexture, largeInfo.AssetType);
+        Assert.AreEqual(CompressionMethod.None, largeInfo.Compression);
+        Assert.AreEqual((uint)(Unsafe.SizeOf<TextureContentHeader>() + Unsafe.SizeOf<VirtualTextureHeader>()), largeInfo.HeaderSize);
+
+        var smallTexHeader = MemoryMarshal.Read<TextureContentHeader>(headersBytes.AsSpan((int)smallInfo.HeaderOffset, (int)smallInfo.HeaderSize));
+        Assert.AreEqual(TextureContentHeader.MAGIC, smallTexHeader.magic);
+        Assert.AreEqual(TextureContentHeader.VERSION, smallTexHeader.version);
+        Assert.AreNotEqual(0u, smallTexHeader.dxgiFormat);
+        Assert.AreEqual(1u, smallTexHeader.arraySize);
+
+        var largeHeaderSpan = headersBytes.AsSpan((int)largeInfo.HeaderOffset, (int)largeInfo.HeaderSize);
+        var largeTexHeader = MemoryMarshal.Read<TextureContentHeader>(largeHeaderSpan);
+        var largeVtHeader = MemoryMarshal.Read<VirtualTextureHeader>(largeHeaderSpan[Unsafe.SizeOf<TextureContentHeader>()..]);
+        Assert.AreEqual(TextureContentHeader.TILED_VERSION, largeTexHeader.version);
+        Assert.AreEqual(largeVtHeader.dxgiFormat, largeTexHeader.dxgiFormat);
+        Assert.AreEqual(largeVtHeader.arraySize, largeTexHeader.arraySize);
+
+        // Source .meta files remain AssetType.Texture.
+        Assert.AreEqual(AssetType.Texture, ProjectContext.LoadMetadata(smallPath + ".meta")!.Type);
+        Assert.AreEqual(AssetType.Texture, ProjectContext.LoadMetadata(largePath + ".meta")!.Type);
     }
 
     private static void WriteSolidTga(string path, ushort width, ushort height, byte r, byte g, byte b, byte a)

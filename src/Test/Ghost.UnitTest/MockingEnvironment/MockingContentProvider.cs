@@ -14,6 +14,7 @@ internal class MockingContentProvider : IContentProvider
     public class MockAssetData
     {
         public AssetType type;
+        public byte[] header = Array.Empty<byte>();
         public byte[] data = Array.Empty<byte>();
         public Guid[] dependencies = Array.Empty<Guid>();
 
@@ -58,19 +59,19 @@ internal class MockingContentProvider : IContentProvider
 
         // Header size is strictly 64 bytes due to [StructLayout(LayoutKind.Sequential, Size = 64)]
         var headerSize = 64;
-        var pixelDataSize = width * height * 4;
-
-        var buffer = new byte[headerSize + pixelDataSize];
-
-        fixed (byte* pBuffer = buffer)
+        var headerBuffer = new byte[headerSize];
+        fixed (byte* pHeader = headerBuffer)
         {
-            *(TextureContentHeader*)pBuffer = header;
-            // The rest of the array remains 0 (black/transparent pixels) which is fine for tests
+            *(TextureContentHeader*)pHeader = header;
         }
+
+        var pixelDataSize = width * height * 4;
+        var buffer = new byte[pixelDataSize];
 
         AddMockAsset(guid, new MockAssetData
         {
             type = AssetType.Texture,
+            header = headerBuffer,
             data = buffer,
             readDelayMs = readDelayMs
         });
@@ -298,6 +299,11 @@ internal class MockingContentProvider : IContentProvider
     public AssetType GetAssetType(Guid guid)
     {
         return _assets.TryGetValue(guid, out var asset) ? asset.type : AssetType.Unknown;
+    }
+
+    public ReadOnlySpan<byte> GetAssetHeader(Guid guid)
+    {
+        return _assets.TryGetValue(guid, out var asset) ? asset.header : ReadOnlySpan<byte>.Empty;
     }
 
     public Guid[] GetDependencies(Guid guid)

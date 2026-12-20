@@ -97,7 +97,7 @@ public unsafe class VirtualTextureStreamingTests
                 Usage = TextureUsage.ShaderResource,
             };
 
-            var emptyHandle = Engine.ResourceDatabase.CreateEmpty(true, name);
+            var emptyHandle = Engine.ResourceDatabase.CreateEmpty(EmptySrvDesc.DefaultTexture2D(useReservedRange: true), name);
             var tempHandle = Engine.ResourceAllocator.CreateReservedTexture(in texDesc, out var tilingInfo, $"{name}_Reserved");
             var finalHandle = Engine.ResourceDatabase.Replace(emptyHandle, tempHandle.AsResource()).AsTexture();
 

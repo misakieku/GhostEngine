@@ -31,6 +31,7 @@ public interface IContentProvider : IDisposable
     bool HasAsset(Guid guid);
     Guid[] GetDependencies(Guid guid);
     AssetType GetAssetType(Guid guid);
+    ReadOnlySpan<byte> GetAssetHeader(Guid guid);
     Result<AssetPayload> OpenReadAsync(Guid guid, CancellationToken token = default);
 }
 
@@ -285,8 +286,9 @@ public partial class AssetManager : IDisposable
 
             var deps = _contentProvider.GetDependencies(guid);
             var name = _contentProvider.VirtualPathFromGuid(guid);
+            var header = _contentProvider.GetAssetHeader(guid);
 
-            var newEntry = AssetEntryFactory.CreateNewEntry(this, _resourceDatabase, _resourceManager, guid, type, deps, name);
+            var newEntry = AssetEntryFactory.CreateNewEntry(this, _resourceDatabase, _resourceManager, guid, type, deps, name, header);
             entry = _entries.GetOrAdd(guid, newEntry);
         }
 

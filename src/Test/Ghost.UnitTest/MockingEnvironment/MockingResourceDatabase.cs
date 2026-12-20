@@ -67,7 +67,7 @@ internal unsafe class MockingResourceDatabase : IResourceDatabase
         return Handle<GPUResource>.Invalid;
     }
 
-    public Handle<GPUResource> CreateEmpty(bool needEmptySrv = false, string? name = null)
+    public Handle<GPUResource> CreateEmpty(EmptySrvDesc? srvDesc = null, string? name = null)
     {
         var id = Interlocked.Increment(ref _nextToken);
         var generation = 1;

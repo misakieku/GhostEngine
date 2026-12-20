@@ -466,6 +466,8 @@ public class PackService
         var currentPackPath = Path.Combine(buildDir, currentPackName);
 
         FileStream? currentPackStream = null;
+        FileStream? headerStream = null;
+        var headerFilePath = Path.Combine(buildDir, HeaderPackConstants.FILE_NAME);
 
         try
         {
@@ -531,12 +533,17 @@ public class PackService
                 Stream assetPayloadStream;
                 long uncompressedSize;
                 var shouldCompress = baker == null || baker.CompressOutput;
+                var outputAssetType = metadata.Type;
                 if (isShader && TryCreateStrippedShaderStream(cacheFile, uniqueBytecodes, out var strippedStream))
                 {
                     using var headerFs = new FileStream(cacheFile, FileMode.Open, FileAccess.Read, FileShare.Read);
                     if (CacheFileHeader.TryReadFrom(headerFs, out var cacheHeader))
                     {
                         shouldCompress = !cacheHeader.flags.HasFlag(CacheFileFlags.SkipPackCompression);
+                        if (cacheHeader.outputAssetType != AssetType.Unknown)
+                        {
+                            outputAssetType = cacheHeader.outputAssetType;
+                        }
                     }
 
                     assetPayloadStream = strippedStream;
@@ -548,6 +555,10 @@ public class PackService
                     if (CacheFileHeader.TryReadFrom(fs, out var cacheHeader))
                     {
                         shouldCompress = !cacheHeader.flags.HasFlag(CacheFileFlags.SkipPackCompression);
+                        if (cacheHeader.outputAssetType != AssetType.Unknown)
+                        {
+                            outputAssetType = cacheHeader.outputAssetType;
+                        }
                     }
                     else
                     {
@@ -556,6 +567,18 @@ public class PackService
 
                     assetPayloadStream = fs;
                     uncompressedSize = cacheFileInfo.Length - CacheFileHeader.SIZE;
+                }
+
+                var headerOffset = 0L;
+                var headerSize = 0u;
+                var sidecarHeaderPath = cacheFile + ".header";
+                if (File.Exists(sidecarHeaderPath))
+                {
+                    headerStream ??= new FileStream(headerFilePath, FileMode.Create, FileAccess.Write, FileShare.None);
+                    headerOffset = headerStream.Position;
+                    using var hdrIn = new FileStream(sidecarHeaderPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    headerSize = checked((uint)hdrIn.Length);
+                    await hdrIn.CopyToAsync(headerStream, cancellationToken).ConfigureAwait(false);
                 }
 
                 try
@@ -594,12 +617,14 @@ public class PackService
                     manifest.AddAsset(key, new AssetInfo
                     {
                         AssetId = metadata.Id,
-                        AssetType = metadata.Type,
+                        AssetType = outputAssetType,
                         Compression = compression,
                         PackFileName = currentPackName,
                         Offset = offset,
                         Size = size,
                         UncompressedSize = uncompressedSize,
+                        HeaderOffset = headerOffset,
+                        HeaderSize = headerSize,
                         Dependencies = primaryDeps,
                     });
 
@@ -726,6 +751,14 @@ public class PackService
                 Logger.Info($"Packed {ShaderBytecodePoolConstants.POOL_ASSET_KEY} into {currentPackName} ({uniqueBytecodes.Count} unique bytecodes, Offset: {poolOffset}, Size: {poolSize})");
             }
 
+            if (headerStream != null)
+            {
+                await headerStream.DisposeAsync();
+                headerStream = null;
+                manifest.HeaderFileName = HeaderPackConstants.FILE_NAME;
+                Logger.Info($"Wrote {HeaderPackConstants.FILE_NAME}");
+            }
+
             // Write Manifest
             var manifestPath = Path.Combine(buildDir, "manifest.json");
             await manifest.SaveToDiskAsync(manifestPath, cancellationToken);
@@ -735,6 +768,11 @@ public class PackService
         }
         finally
         {
+            if (headerStream != null)
+            {
+                await headerStream.DisposeAsync();
+            }
+
             if (currentPackStream != null)
             {
                 await currentPackStream.DisposeAsync();

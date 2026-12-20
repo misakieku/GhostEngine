@@ -31,8 +31,10 @@ public unsafe class D3D12TiledResourceTests
         var allocator = engine.ResourceAllocator;
         var database = engine.ResourceDatabase;
 
-        // Persistent empty SRV allocates from reserved low range (< 16385), buffers from general range (>= 16385).
-        var emptyTex = database.CreateEmpty(needEmptySrv: true, name: "VT_EmptySlot");
+        // Persistent VT empty SRV allocates from reserved low range (< 16385), resident texture empty SRV and buffers from general range (> 16384).
+        var emptyTex = database.CreateEmpty(EmptySrvDesc.DefaultTexture2D(useReservedRange: true), "VT_EmptySlot");
+        var residentEmptyTex = database.CreateEmpty(EmptySrvDesc.DefaultTexture2D(useReservedRange: false), "Resident_EmptySlot");
+        var cubeEmptyTex = database.CreateEmpty(new EmptySrvDesc { Format = TextureFormat.R16G16B16A16_Float, Dimension = TextureDimension.TextureCube, MipLevels = 1, ArraySize = 6, UseReservedRange = false }, "Cube_EmptySlot");
         var generalBuffer = allocator.CreateBuffer(new BufferDesc
         {
             Size = 256,
@@ -42,10 +44,16 @@ public unsafe class D3D12TiledResourceTests
         }, "VT_GeneralBuffer");
 
         var emptySrv = database.GetBindlessIndex(emptyTex);
+        var residentEmptySrv = database.GetBindlessIndex(residentEmptyTex);
+        var cubeEmptySrv = database.GetBindlessIndex(cubeEmptyTex);
         var bufferSrv = database.GetBindlessIndex(generalBuffer.AsResource());
         Assert.IsGreaterThan(0u, emptySrv);
         Assert.IsLessThanOrEqualTo(16384u, emptySrv);
+        Assert.IsGreaterThan(16384u, residentEmptySrv);
+        Assert.IsGreaterThan(16384u, cubeEmptySrv);
         Assert.IsGreaterThan(16384u, bufferSrv);
+        database.ReleaseResource(residentEmptyTex);
+        database.ReleaseResource(cubeEmptyTex);
 
         // Allocate physical 64 KB tile pool heap (4 tiles = 256 KB)
         var heap = allocator.Allocate(new AllocationDesc

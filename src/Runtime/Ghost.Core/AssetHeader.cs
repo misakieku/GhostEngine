@@ -23,7 +23,8 @@ public enum AssetType
     Json,
     EntityPrefab,
     ComputeShader,
-    WorkGraph
+    WorkGraph,
+    VirtualTexture
 }
 
 public enum CompressionMethod
@@ -79,6 +80,8 @@ public readonly struct AssetInfo()
     public long Offset { get; init; }
     public long Size { get; init; }
     public long UncompressedSize { get; init; }
+    public long HeaderOffset { get; init; }
+    public uint HeaderSize { get; init; }
     public Guid[] Dependencies { get; init; } = Array.Empty<Guid>();
 }
 
@@ -108,6 +111,8 @@ public struct TextureContentHeader()
 
     public TextureDimension dimension;
     public uint colorComponents;
+    public uint dxgiFormat;
+    public uint arraySize;
 }
 
 /// <summary>
@@ -175,7 +180,7 @@ public struct ShaderContentHeader()
 }
 
 [Flags]
-public enum CacheFileFlags : ulong
+public enum CacheFileFlags : uint
 {
     None = 0,
     SkipPackCompression = 1 << 0,
@@ -187,7 +192,11 @@ public enum CacheFileFlags : ulong
 /// <remarks>
 /// The layout of the cache file in binary will be:
 /// [CacheFileHeader]
-/// [Baker payload (e.g. TextureContentHeader + TextureData)]
+/// [Baker bulk payload]
+///
+/// Any uncompressed asset header written via <c>AssetBakerContext.SetAssetHeader</c> is stored
+/// alongside the cache file in a <c>.header</c> sidecar and concatenated into <c>headers.bin</c>
+/// during packing.
 ///
 /// The <see cref="bakerVersion"/> is a stable FNV-1a hash of the baker class name and
 /// settings type name, so cache files produced by an older baker version or a different
@@ -202,6 +211,7 @@ public struct CacheFileHeader()
     public uint magic = MAGIC;
     public uint bakerVersion;
     public CacheFileFlags flags = CacheFileFlags.None;
+    public AssetType outputAssetType = AssetType.Unknown;
 
     /// <summary>
     /// Computes a stable content-format version for a baker/settings type pair.
@@ -213,7 +223,7 @@ public struct CacheFileHeader()
     /// </returns>
     public static uint ComputeBakerVersion(Type bakerType, Type settingsType)
     {
-        return Fnv1a($"v5:{bakerType.FullName}:{settingsType.FullName}");
+        return Fnv1a($"v6:{bakerType.FullName}:{settingsType.FullName}");
     }
 
     /// <summary>
@@ -377,9 +387,18 @@ public sealed class ShaderCatalogEntry
     public ShaderCatalogPass[] Passes { get; init; } = Array.Empty<ShaderCatalogPass>();
 }
 
+/// <summary>
+/// Constants for the contiguous uncompressed asset header blob emitted during packing.
+/// </summary>
+public static class HeaderPackConstants
+{
+    public const string FILE_NAME = "headers.bin";
+}
+
 public class Manifest
 {
     public CompressionMethod CompressionMethod { get; init; } = CompressionMethod.LZ4;
+    public string HeaderFileName { get; set; } = string.Empty;
     public Dictionary<string, AssetInfo> Assets { get; init; } = new();
     public List<ShaderCatalogEntry> Shaders { get; init; } = new();
 

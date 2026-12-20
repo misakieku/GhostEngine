@@ -14,7 +14,7 @@ public sealed unsafe class PackFileMapping : IDisposable
     public byte* BasePointer => _basePointer;
     public long Length => _length;
 
-    public PackFileMapping(string filePath)
+    public PackFileMapping(string filePath, bool validateHeader = true)
     {
         var fileInfo = new FileInfo(filePath);
         if (!fileInfo.Exists)
@@ -23,9 +23,14 @@ public sealed unsafe class PackFileMapping : IDisposable
         }
 
         var length = fileInfo.Length;
-        if (length < PackFileHeader.SIZE)
+        if (validateHeader && length < PackFileHeader.SIZE)
         {
             throw new InvalidDataException($"Pack file '{filePath}' is too small to contain a valid header ({length} bytes).");
+        }
+
+        if (length == 0)
+        {
+            throw new InvalidDataException($"Mapped file '{filePath}' is empty.");
         }
 
         _length = length;
@@ -33,11 +38,15 @@ public sealed unsafe class PackFileMapping : IDisposable
         _accessor = _mmf.CreateViewAccessor(0, length, MemoryMappedFileAccess.Read);
         _accessor.SafeMemoryMappedViewHandle.AcquirePointer(ref _basePointer);
 
-        ref readonly var header = ref Unsafe.AsRef<PackFileHeader>(_basePointer);
-        if (header.magic != PackFileHeader.MAGIC || header.version != PackFileHeader.VERSION)
+        if (validateHeader)
         {
-            Dispose();
-            throw new InvalidDataException($"Pack file '{filePath}' has an invalid header (magic 0x{header.magic:X8}, version {header.version}).");
+            // Copy header values before Dispose() unmaps the view backing _basePointer.
+            var header = Unsafe.ReadUnaligned<PackFileHeader>(_basePointer);
+            if (header.magic != PackFileHeader.MAGIC || header.version != PackFileHeader.VERSION)
+            {
+                Dispose();
+                throw new InvalidDataException($"Pack file '{filePath}' has an invalid header (magic 0x{header.magic:X8}, version {header.version}).");
+            }
         }
     }
 

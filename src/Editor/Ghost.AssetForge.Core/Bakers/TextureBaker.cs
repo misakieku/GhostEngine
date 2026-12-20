@@ -317,9 +317,15 @@ internal partial class TextureBaker : IAssetBaker
                 using var ddsStream = new FileStream(tempFilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
 
                 var bakeAsVirtual = false;
+                uint dxgiFormat = 0;
+                uint arraySize = dimension == TextureDimension.TextureCube ? 6u : 1u;
                 if (DDSUtility.TryParseDdsHeader(ddsStream, ddsStream.Length, out var ddsHeader, out var dxt10, out _))
                 {
-                    var dxgiFormat = ResolveDxgiFormatFromDds(in ddsHeader, in dxt10);
+                    dxgiFormat = ResolveDxgiFormatFromDds(in ddsHeader, in dxt10);
+                    if (dxt10.HasValue && dxt10.Value.arraySize > 0)
+                    {
+                        arraySize = dimension == TextureDimension.TextureCube ? dxt10.Value.arraySize * 6u : dxt10.Value.arraySize;
+                    }
                     bakeAsVirtual = ShouldBakeAsVirtualTexture(textureSettings, (uint)finalWidth, (uint)finalHeight, dimension, dxgiFormat);
                 }
 
@@ -327,13 +333,16 @@ internal partial class TextureBaker : IAssetBaker
 
                 if (bakeAsVirtual)
                 {
+                    ctx.OutputAssetType = AssetType.VirtualTexture;
                     ctx.CompressOutput = false;
                     var ddsBytes = new byte[ddsStream.Length];
                     await ddsStream.ReadExactlyAsync(ddsBytes, cancellationToken).ConfigureAwait(false);
-                    WriteTiledVirtualTextureFromDds(ddsBytes, dst, dimension, (uint)info.bitsPerChannel, (uint)info.colorComponents);
+                    WriteTiledVirtualTextureFromDds(ddsBytes, dst, dimension, (uint)info.bitsPerChannel, (uint)info.colorComponents, out var texHeader, out var vtHeader);
+                    ctx.SetAssetHeader(in texHeader, in vtHeader);
                 }
                 else
                 {
+                    ctx.OutputAssetType = AssetType.Texture;
                     ctx.CompressOutput = true;
                     var header = new TextureContentHeader
                     {
@@ -342,13 +351,14 @@ internal partial class TextureBaker : IAssetBaker
                         bpc = (uint)info.bitsPerChannel,
                         colorComponents = (uint)info.colorComponents,
                         mipLevels = (uint)mipCount,
-                        dimension = dimension
+                        dimension = dimension,
+                        dxgiFormat = dxgiFormat,
+                        arraySize = arraySize
                     };
 
-                    // Write header
-                    dst.Write(MemoryMarshal.AsBytes(new Span<TextureContentHeader>(ref header)));
+                    ctx.SetAssetHeader(in header);
 
-                    // Write DDS payload
+                    // Write pure DDS bulk payload
                     await ddsStream.CopyToAsync(dst, cancellationToken).ConfigureAwait(false);
                 }
             }

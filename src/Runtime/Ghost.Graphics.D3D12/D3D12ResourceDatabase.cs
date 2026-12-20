@@ -702,24 +702,18 @@ internal unsafe class D3D12ResourceDatabase : IResourceDatabase
         }
     }
 
-    public Handle<GPUResource> CreateEmpty(bool needEmptySrv = false, string? name = null)
+    public Handle<GPUResource> CreateEmpty(EmptySrvDesc? srvDesc = null, string? name = null)
     {
         lock (_writeLock)
         {
             Identifier<CbvSrvUavDescriptor> emptySrv = default;
-            if (needEmptySrv)
+            if (srvDesc.HasValue)
             {
-                var srvDesc = new D3D12_SHADER_RESOURCE_VIEW_DESC
-                {
-                    Format = DXGI_FORMAT_R8G8B8A8_UNORM,
-                    ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
-                    Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                };
-
-                srvDesc.Texture2D.MipLevels = 1;
-                emptySrv = _descriptorAllocator.AllocateReservedCbvSrvUav();
+                var desc = srvDesc.Value;
+                var d3dSrvDesc = CreateEmptySrvDesc(in desc);
+                emptySrv = desc.UseReservedRange ? _descriptorAllocator.AllocateReservedCbvSrvUav() : _descriptorAllocator.AllocateCbvSrvUav();
                 var cpuHandle = _descriptorAllocator.GetCpuHandle(emptySrv);
-                _device.NativeObject.Get()->CreateShaderResourceView(null, &srvDesc, cpuHandle);
+                _device.NativeObject.Get()->CreateShaderResourceView(null, &d3dSrvDesc, cpuHandle);
             }
 
             var record = new ResourceRecord
@@ -727,7 +721,7 @@ internal unsafe class D3D12ResourceDatabase : IResourceDatabase
                 viewGroup = new ResourceViewGroup
                 {
                     srv = emptySrv,
-                    srvCount = (ushort)(needEmptySrv ? 1 : 0),
+                    srvCount = (ushort)(srvDesc.HasValue ? 1 : 0),
                 },
                 isExternal = true,
             };
@@ -743,6 +737,65 @@ internal unsafe class D3D12ResourceDatabase : IResourceDatabase
 #endif
             return handle;
         }
+    }
+
+    private static D3D12_SHADER_RESOURCE_VIEW_DESC CreateEmptySrvDesc(in EmptySrvDesc desc)
+    {
+        var format = desc.Format != TextureFormat.Unknown ? desc.Format.ToDXGIFormat() : DXGI_FORMAT_R8G8B8A8_UNORM;
+        var mipLevels = Math.Max(1u, desc.MipLevels);
+        var arraySize = Math.Max(1u, desc.ArraySize);
+
+        var srvDesc = new D3D12_SHADER_RESOURCE_VIEW_DESC
+        {
+            Format = format,
+            Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        };
+
+        switch (desc.Dimension)
+        {
+            case TextureDimension.Texture1D:
+                if (arraySize > 1u)
+                {
+                    srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE1DARRAY;
+                    srvDesc.Texture1DArray.MipLevels = mipLevels;
+                    srvDesc.Texture1DArray.ArraySize = arraySize;
+                }
+                else
+                {
+                    srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE1D;
+                    srvDesc.Texture1D.MipLevels = mipLevels;
+                }
+                break;
+
+            case TextureDimension.Texture3D:
+                srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
+                srvDesc.Texture3D.MipLevels = mipLevels;
+                break;
+
+            case TextureDimension.TextureCube:
+                srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+                srvDesc.TextureCube.MipLevels = mipLevels;
+                break;
+
+            case TextureDimension.TextureCubeArray:
+                srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;
+                srvDesc.TextureCubeArray.MipLevels = mipLevels;
+                srvDesc.TextureCubeArray.NumCubes = Math.Max(1u, arraySize / 6u);
+                break;
+
+            case TextureDimension.Texture2DArray:
+                srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+                srvDesc.Texture2DArray.MipLevels = mipLevels;
+                srvDesc.Texture2DArray.ArraySize = arraySize;
+                break;
+
+            default:
+                srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+                srvDesc.Texture2D.MipLevels = mipLevels;
+                break;
+        }
+
+        return srvDesc;
     }
 
     public void* MapResource(Handle<GPUResource> handle, uint subResource, ResourceRange? readRange)

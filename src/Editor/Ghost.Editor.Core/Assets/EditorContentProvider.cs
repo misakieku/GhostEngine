@@ -15,13 +15,14 @@ namespace Ghost.Editor.Core.Assets;
 /// </summary>
 public sealed class EditorContentProvider : IContentProvider
 {
-    private readonly record struct ProjectCacheEntry(Guid AssetId, string VirtualPath, AssetType AssetType, string CacheFilePath, int HeaderOffset, Guid[] Dependencies);
+    private readonly record struct ProjectCacheEntry(Guid AssetId, string VirtualPath, AssetType AssetType, string CacheFilePath, int PayloadOffset, int AssetHeaderOffset, int AssetHeaderSize, Guid[] Dependencies);
 
     private sealed class ProjectIndex
     {
         public readonly Dictionary<string, ProjectCacheEntry> PathToEntry = new(StringComparer.OrdinalIgnoreCase);
         public readonly Dictionary<Guid, ProjectCacheEntry> GuidToEntry = new();
         public readonly List<ShaderCatalogEntry> Shaders = new();
+        public byte[] AssetHeaders = Array.Empty<byte>();
     }
 
     private readonly ProjectService _projectService;
@@ -121,12 +122,23 @@ public sealed class EditorContentProvider : IContentProvider
         return _builtInProvider.HasAsset(guid) ? _builtInProvider.GetAssetType(guid) : AssetType.Unknown;
     }
 
+    public ReadOnlySpan<byte> GetAssetHeader(Guid guid)
+    {
+        var index = Volatile.Read(ref _projectIndex);
+        if (index.GuidToEntry.TryGetValue(guid, out var entry))
+        {
+            return entry.AssetHeaderSize > 0 ? index.AssetHeaders.AsSpan(entry.AssetHeaderOffset, entry.AssetHeaderSize) : ReadOnlySpan<byte>.Empty;
+        }
+
+        return _builtInProvider.HasAsset(guid) ? _builtInProvider.GetAssetHeader(guid) : ReadOnlySpan<byte>.Empty;
+    }
+
     public unsafe Result<AssetPayload> OpenReadAsync(Guid guid, CancellationToken token = default)
     {
         var index = Volatile.Read(ref _projectIndex);
         if (index.GuidToEntry.TryGetValue(guid, out var entry))
         {
-            return ReadLooseCachePayload(entry.CacheFilePath, entry.HeaderOffset);
+            return ReadLooseCachePayload(entry.CacheFilePath, entry.PayloadOffset);
         }
 
         return _builtInProvider.OpenReadAsync(guid, token);
@@ -155,6 +167,7 @@ public sealed class EditorContentProvider : IContentProvider
         }
 
         var seenShaders = new HashSet<Guid>(_builtInShaderIds);
+        using var headerBuffer = new MemoryStream();
 
         for (var d = 0; d < assetDirs.Count; d++)
         {
@@ -203,14 +216,34 @@ public sealed class EditorContentProvider : IContentProvider
                     continue;
                 }
 
+                var runtimeAssetType = metadata.Type;
+                using (var cacheHeaderFs = new FileStream(cacheFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    if (CacheFileHeader.TryReadFrom(cacheHeaderFs, out var cacheHeader) && cacheHeader.outputAssetType != AssetType.Unknown)
+                    {
+                        runtimeAssetType = cacheHeader.outputAssetType;
+                    }
+                }
+
+                var assetHeaderOffset = 0;
+                var assetHeaderSize = 0;
+                var headerSidecarPath = cacheFile + ".header";
+                if (File.Exists(headerSidecarPath))
+                {
+                    assetHeaderOffset = (int)headerBuffer.Position;
+                    using var hdrFs = new FileStream(headerSidecarPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    assetHeaderSize = checked((int)hdrFs.Length);
+                    hdrFs.CopyTo(headerBuffer);
+                }
+
                 var subManifest = SubAssetManifest.Load(cacheFile + ".sub.json");
                 var primaryDeps = subManifest != null && subManifest.Dependencies.Count > 0 ? subManifest.Dependencies.ToArray() : Array.Empty<Guid>();
 
-                var primaryEntry = new ProjectCacheEntry(metadata.Id, key, metadata.Type, cacheFile, CacheFileHeader.SIZE, primaryDeps);
+                var primaryEntry = new ProjectCacheEntry(metadata.Id, key, runtimeAssetType, cacheFile, CacheFileHeader.SIZE, assetHeaderOffset, assetHeaderSize, primaryDeps);
                 index.PathToEntry[key] = primaryEntry;
                 index.GuidToEntry[metadata.Id] = primaryEntry;
 
-                if (metadata.Type == AssetType.Shader && seenShaders.Add(metadata.Id))
+                if (runtimeAssetType == AssetType.Shader && seenShaders.Add(metadata.Id))
                 {
                     TryAddShaderCatalogEntry(cacheFile, metadata.Id, CacheFileHeader.SIZE, index.Shaders);
                 }
@@ -234,7 +267,7 @@ public sealed class EditorContentProvider : IContentProvider
                     var subGuid = GuidUtility.DeriveSubAssetGuid(metadata.Id, sub.SubPath);
                     var subDeps = sub.Dependencies != null && sub.Dependencies.Count > 0 ? sub.Dependencies.ToArray() : Array.Empty<Guid>();
 
-                    var subEntry = new ProjectCacheEntry(subGuid, subKey, sub.Type, subCachePath, 0, subDeps);
+                    var subEntry = new ProjectCacheEntry(subGuid, subKey, sub.Type, subCachePath, 0, 0, 0, subDeps);
                     index.PathToEntry[subKey] = subEntry;
                     index.GuidToEntry[subGuid] = subEntry;
 
@@ -246,6 +279,7 @@ public sealed class EditorContentProvider : IContentProvider
             }
         }
 
+        index.AssetHeaders = headerBuffer.Length > 0 ? headerBuffer.ToArray() : Array.Empty<byte>();
         return index;
     }
 

@@ -1490,7 +1490,7 @@ public partial class RenderGraphTest
     [TestMethod]
     public void TestUnallocatedExternalTextureImport()
     {
-        var unallocatedHandle = _resourceDatabase.CreateEmpty(needEmptySrv: false).AsTexture();
+        var unallocatedHandle = _resourceDatabase.CreateEmpty().AsTexture();
         Assert.IsFalse(_resourceDatabase.IsAllocated(unallocatedHandle.AsResource()));
 
         var importedTex = _renderGraph.ImportTexture(unallocatedHandle, ResourceBarrierData.Common, ResourceBarrierData.Common);
@@ -1519,7 +1519,7 @@ public partial class RenderGraphTest
     [TestMethod]
     public void TestInPlaceExtractionReuse_BetweenFrames()
     {
-        var persistentSlot = _resourceDatabase.CreateEmpty(needEmptySrv: false).AsTexture();
+        var persistentSlot = _resourceDatabase.CreateEmpty().AsTexture();
         var texDesc = RGTextureDesc.Absolute(960, 540, TextureFormat.R32_Float, usage: TextureUsage.UnorderedAccess | TextureUsage.ShaderResource);
 
         void BuildFramePasses(Identifier<RGTexture> historyTex)
