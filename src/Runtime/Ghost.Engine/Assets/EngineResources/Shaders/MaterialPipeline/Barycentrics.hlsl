@@ -129,8 +129,8 @@ InterpolatedAttributes EvaluateBarycentricsAndDerivatives(uint2 pixelCoord, floa
     attrs.motionVectors = motionVectors;
     attrs.cbufferIndex = UnpackMaterialByteOffset(packedMaterial);
     attrs.variantIndex = UnpackMaterialVariantIndex(packedMaterial);
-    // Winding check in clip space (CCW is front-facing)
-    attrs.isFrontFacing = (det > 0.0f);
+    // Winding check in clip space (CW is front-facing, matching D3D12 FrontCounterClockwise = false and IsTriangleFrontFacing)
+    attrs.isFrontFacing = (det < 0.0f);
 
     return attrs;
 }

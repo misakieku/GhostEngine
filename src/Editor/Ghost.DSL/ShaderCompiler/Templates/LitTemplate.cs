@@ -25,7 +25,7 @@ internal sealed class LitTemplate : IShaderTemplate
             {
                 zTest = ZTest.Disabled,
                 zWrite = ZWrite.Off,
-                cull = Cull.Back,
+                cull = Cull.Off,
                 blend = Blend.Opaque,
                 colorMask = ColorWriteMask.None
             },
@@ -154,7 +154,7 @@ internal sealed class LitTemplate : IShaderTemplate
             {
                 zTest = ZTest.GreaterEqual,
                 zWrite = ZWrite.Off,
-                cull = Cull.Back,
+                cull = Cull.Off,
                 blend = Blend.Opaque,
                 colorMask = ColorWriteMask.None
             },
@@ -211,7 +211,7 @@ internal sealed class LitTemplate : IShaderTemplate
             {
                 zTest = ZTest.GreaterEqual,
                 zWrite = ZWrite.Off,
-                cull = Cull.Back,
+                cull = Cull.Off,
                 blend = Blend.PureAdditive,
                 colorMask = ColorWriteMask.All
             },

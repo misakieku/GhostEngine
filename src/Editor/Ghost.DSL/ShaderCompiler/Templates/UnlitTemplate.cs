@@ -25,7 +25,7 @@ internal sealed class UnlitTemplate : IShaderTemplate
             {
                 zTest = ZTest.Disabled,
                 zWrite = ZWrite.Off,
-                cull = Cull.Back,
+                cull = Cull.Off,
                 blend = Blend.Opaque,
                 colorMask = ColorWriteMask.None
             },
@@ -100,7 +100,7 @@ internal sealed class UnlitTemplate : IShaderTemplate
             {
                 zTest = ZTest.GreaterEqual,
                 zWrite = ZWrite.Off,
-                cull = Cull.Back,
+                cull = Cull.Off,
                 blend = Blend.Opaque,
                 colorMask = ColorWriteMask.None
             },
@@ -157,7 +157,7 @@ internal sealed class UnlitTemplate : IShaderTemplate
             {
                 zTest = ZTest.GreaterEqual,
                 zWrite = ZWrite.Off,
-                cull = Cull.Back,
+                cull = Cull.Off,
                 blend = Blend.PureAdditive,
                 colorMask = ColorWriteMask.All
             },
