@@ -199,9 +199,9 @@ public sealed partial class AssetImportStagingControl : UserControl, IAssetDocum
         var assetType = item.Metadata?.Type ?? AssetType.Unknown;
         return _activeFilter switch
         {
-            TypeFilterKind.Textures => assetType == AssetType.Texture,
+            TypeFilterKind.Textures => assetType is AssetType.Texture or AssetType.VirtualTexture,
             TypeFilterKind.Meshes => assetType == AssetType.Mesh,
-            TypeFilterKind.Other => assetType != AssetType.Texture && assetType != AssetType.Mesh,
+            TypeFilterKind.Other => assetType is not (AssetType.Texture or AssetType.VirtualTexture or AssetType.Mesh),
             _ => true,
         };
     }

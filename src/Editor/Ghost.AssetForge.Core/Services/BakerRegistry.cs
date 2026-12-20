@@ -7,7 +7,6 @@ namespace Ghost.AssetForge.Core.Services;
 public class BakerRegistry : IDisposable
 {
     private readonly List<IAssetBaker> _bakers = new();
-    private readonly Dictionary<string, AssetType> _extToType = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (Type type, int version)> _extToSettings = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int> _extToBaker = new(StringComparer.OrdinalIgnoreCase);
 
@@ -46,28 +45,26 @@ public class BakerRegistry : IDisposable
             if (attr != null)
             {
                 var bakerInstance = (IAssetBaker)Activator.CreateInstance(type, true)!;
-                Register(bakerInstance, attr.Type, attr.SettingsType, attr.SettingsVersion, attr.Extensions);
+                Register(bakerInstance, attr.SettingsType, attr.SettingsVersion, attr.Extensions);
             }
         }
     }
 
     /// <summary>
-    /// Instantiates <typeparamref name="TBaker"/> and registers it for the given asset type,
-    /// settings type, and file extensions.
+    /// Instantiates <typeparamref name="TBaker"/> and registers it for the given settings type and file extensions.
     /// </summary>
-    /// <param name="type">The asset type produced by the baker.</param>
     /// <param name="settingsType">The <see cref="IBakeSettings"/> type consumed by the baker.</param>
     /// <param name="settingsVersion">The version of the settings type.</param>
     /// <param name="extensions">The source file extensions claimed by the baker (e.g. <c>".png"</c>).</param>
     /// <exception cref="InvalidOperationException">An extension is already claimed by another baker.</exception>
-    public void Register<TBaker>(AssetType type, Type settingsType, int settingsVersion, params string[] extensions)
+    public void Register<TBaker>(Type settingsType, int settingsVersion, params string[] extensions)
         where TBaker : IAssetBaker
     {
         var bakerInstance = (TBaker)Activator.CreateInstance(typeof(TBaker), true)!;
-        Register(bakerInstance, type, settingsType, settingsVersion, extensions);
+        Register(bakerInstance, settingsType, settingsVersion, extensions);
     }
 
-    private void Register(IAssetBaker baker, AssetType type, Type settingsType, int settingsVersion, IReadOnlyList<string> extensions)
+    private void Register(IAssetBaker baker, Type settingsType, int settingsVersion, IReadOnlyList<string> extensions)
     {
         foreach (var ext in extensions)
         {
@@ -86,18 +83,7 @@ public class BakerRegistry : IDisposable
         {
             _extToBaker[ext] = index;
             _extToSettings[ext] = (settingsType, settingsVersion);
-            _extToType[ext] = type;
         }
-    }
-
-    public AssetType DetectAssetType(string extension)
-    {
-        if (string.IsNullOrEmpty(extension))
-        {
-            return AssetType.Unknown;
-        }
-
-        return _extToType.TryGetValue(extension, out var type) ? type : AssetType.Unknown;
     }
 
     public IBakeSettings? CreateDefaultSettings(string ext)

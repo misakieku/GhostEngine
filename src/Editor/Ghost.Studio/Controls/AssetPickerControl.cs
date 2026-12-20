@@ -401,7 +401,7 @@ public sealed class AssetPickerControl : UserControl
             return false;
         }
 
-        if (catalog.TryGetBySourcePath(droppedPath, out var entry) && entry.AssetType == _expectedAssetType)
+        if (catalog.TryGetBySourcePath(droppedPath, out var entry) && (entry.AssetType == _expectedAssetType || (_expectedAssetType == AssetType.Texture && entry.AssetType == AssetType.VirtualTexture)))
         {
             guid = entry.Guid;
             return true;

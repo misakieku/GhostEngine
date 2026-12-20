@@ -343,9 +343,9 @@ public class TextureBakerVirtualTests
         Assert.AreEqual(largeVtHeader.dxgiFormat, largeTexHeader.dxgiFormat);
         Assert.AreEqual(largeVtHeader.arraySize, largeTexHeader.arraySize);
 
-        // Source .meta files remain AssetType.Texture.
+        // Source .meta files are updated from the baker's OutputAssetType.
         Assert.AreEqual(AssetType.Texture, ProjectContext.LoadMetadata(smallPath + ".meta")!.Type);
-        Assert.AreEqual(AssetType.Texture, ProjectContext.LoadMetadata(largePath + ".meta")!.Type);
+        Assert.AreEqual(AssetType.VirtualTexture, ProjectContext.LoadMetadata(largePath + ".meta")!.Type);
     }
 
     private static void WriteSolidTga(string path, ushort width, ushort height, byte r, byte g, byte b, byte a)

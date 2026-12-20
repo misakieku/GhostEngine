@@ -11,7 +11,6 @@ namespace Ghost.AssetForge.Core.Bakers;
 public sealed class AssetBakerAttribute : Attribute
 {
     public required string[] Extensions { get; set; }
-    public required AssetType Type { get; set; }
     public required Type SettingsType { get; set; }
     public required int SettingsVersion { get; set; }
 }
@@ -78,9 +77,8 @@ public class AssetBakerContext
     } = true;
 
     /// <summary>
-    /// Controls the baked runtime <see cref="AssetType"/> recorded in <c>CacheFileHeader</c> and the pack manifest.
-    /// Initialized from the baker's registered <see cref="AssetBakerAttribute.Type"/> and may be overridden per asset during baking
-    /// without mutating the source <c>.meta</c> file.
+    /// Controls the baked runtime <see cref="AssetType"/> recorded in <c>CacheFileHeader</c>, <c>.meta</c>, and the pack manifest.
+    /// Must be set by the baker during <see cref="IAssetBaker.BakeAssetAsync"/>.
     /// </summary>
     public AssetType OutputAssetType
     {
@@ -93,20 +91,32 @@ public class AssetBakerContext
     /// </summary>
     public ReadOnlyMemory<byte> AssetHeader => _assetHeader ?? ReadOnlyMemory<byte>.Empty;
 
-    public void SetAssetHeader<T>(in T header) where T : unmanaged
+    public void SetAssetHeader<T>(in T header)
+        where T : unmanaged
     {
         var bytes = new byte[Unsafe.SizeOf<T>()];
         MemoryMarshal.Write(bytes, in header);
         _assetHeader = bytes;
     }
 
-    public void SetAssetHeader<T1, T2>(in T1 first, in T2 second) where T1 : unmanaged where T2 : unmanaged
+    public void SetAssetHeader<T1, T2>(in T1 first, in T2 second)
+        where T1 : unmanaged where T2 : unmanaged
     {
         var size1 = Unsafe.SizeOf<T1>();
         var bytes = new byte[size1 + Unsafe.SizeOf<T2>()];
         MemoryMarshal.Write(bytes.AsSpan(0, size1), in first);
         MemoryMarshal.Write(bytes.AsSpan(size1), in second);
         _assetHeader = bytes;
+    }
+
+    public void SetAssetHeader(ReadOnlySpan<byte> headerBytes)
+    {
+        _assetHeader = headerBytes.ToArray();
+    }
+
+    public void ClearAssetHeader(byte[] headerBytes)
+    {
+        _assetHeader = null;
     }
 
     internal BakerRegistry? BakerRegistry
@@ -269,7 +279,7 @@ public class AssetBakerContext
         var metadata = new AssetMetadata
         {
             Id = Guid.NewGuid(),
-            Type = registry.DetectAssetType(ext),
+            Type = AssetType.Unknown,
             Settings = registry.CreateDefaultSettings(ext)
         };
 

@@ -295,7 +295,7 @@ public class Program
         metadata = new AssetMetadata
         {
             Id = Guid.NewGuid(),
-            Type = registry.DetectAssetType(ext),
+            Type = AssetType.Unknown,
             Settings = registry.CreateDefaultSettings(ext)
         };
 

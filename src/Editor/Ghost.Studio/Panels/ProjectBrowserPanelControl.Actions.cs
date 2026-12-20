@@ -493,7 +493,7 @@ public sealed partial class ProjectBrowserPanelControl : UserControl
                     if (_workspace?.ProjectService.BakerRegistry.HasBaker(entry.Extension) == true)
                     {
                         bakeablePaths.Add(entry.FullPath);
-                        if (_workspace.ProjectService.BakerRegistry.DetectAssetType(entry.Extension) == AssetType.Texture)
+                        if (_workspace?.AssetCatalog != null && _workspace.AssetCatalog.TryGetBySourcePath(entry.FullPath, out var catalogEntry) && catalogEntry.AssetType is AssetType.Texture or AssetType.VirtualTexture)
                         {
                             texturePaths.Add(entry.FullPath);
                         }

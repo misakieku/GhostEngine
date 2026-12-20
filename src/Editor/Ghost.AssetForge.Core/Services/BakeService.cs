@@ -294,29 +294,16 @@ public class BakeService
 
         Logger.Info($"Baking {relativePath}...");
 
-        var detectedAssetType = _bakerRegistry.DetectAssetType(ext);
+        var createdMetadata = false;
         if (metadata == null)
         {
             metadata = new AssetMetadata
             {
                 Id = Guid.NewGuid(),
-                Type = detectedAssetType,
+                Type = AssetType.Unknown,
                 Settings = _bakerRegistry.CreateDefaultSettings(ext)
             };
-
-            ProjectContext.SaveMetadata(metaFile, metadata);
-            Logger.Info($"Created default metadata for {relativePath}.");
-        }
-        else if (metadata.Type != detectedAssetType)
-        {
-            metadata = new AssetMetadata
-            {
-                Id = metadata.Id,
-                Type = detectedAssetType,
-                Settings = metadata.Settings,
-            };
-            ProjectContext.SaveMetadata(metaFile, metadata);
-            Logger.Info($"Updated asset type metadata for {relativePath} to {detectedAssetType}.");
+            createdMetadata = true;
         }
 
         if (metadata.Settings == null)
@@ -334,7 +321,7 @@ public class BakeService
             BakeConfig = config,
             BakerRegistry = _bakerRegistry,
             CompressOutput = baker.CompressOutput,
-            OutputAssetType = detectedAssetType
+            OutputAssetType = AssetType.Unknown
         };
 
         var tempCacheFile = cacheFile + ".tmp";
@@ -365,14 +352,14 @@ public class BakeService
                 {
                     bakerVersion = CacheFileHeader.ComputeBakerVersion(baker.GetType(), settingsType!),
                     flags = baker.CompressOutput ? CacheFileFlags.None : CacheFileFlags.SkipPackCompression,
-                    outputAssetType = detectedAssetType
+                    outputAssetType = AssetType.Unknown
                 };
                 cacheHeader.WriteTo(fs);
 
                 await baker.BakeAssetAsync(sourceFile, fs, metadata.Settings, ctx, cancellationToken).ConfigureAwait(false);
 
                 var finalFlags = ctx.CompressOutput ? CacheFileFlags.None : CacheFileFlags.SkipPackCompression;
-                var finalOutputType = ctx.OutputAssetType != AssetType.Unknown ? ctx.OutputAssetType : detectedAssetType;
+                var finalOutputType = ctx.OutputAssetType;
                 if (finalFlags != cacheHeader.flags || finalOutputType != cacheHeader.outputAssetType)
                 {
                     cacheHeader.flags = finalFlags;
@@ -391,6 +378,31 @@ public class BakeService
                 }
 
                 subAssetStreams.Clear();
+            }
+
+            // Persist metadata before moving cacheFile so cacheTime >= metaTime for incremental builds.
+            var resolvedOutputType = ctx.OutputAssetType;
+            if (createdMetadata)
+            {
+                metadata = new AssetMetadata
+                {
+                    Id = metadata.Id,
+                    Type = resolvedOutputType,
+                    Settings = metadata.Settings,
+                };
+                ProjectContext.SaveMetadata(metaFile, metadata);
+                Logger.Info($"Created default metadata for {relativePath}.");
+            }
+            else if (resolvedOutputType != AssetType.Unknown && metadata.Type != resolvedOutputType)
+            {
+                metadata = new AssetMetadata
+                {
+                    Id = metadata.Id,
+                    Type = resolvedOutputType,
+                    Settings = metadata.Settings,
+                };
+                ProjectContext.SaveMetadata(metaFile, metadata);
+                Logger.Info($"Updated asset type metadata for {relativePath} to {resolvedOutputType}.");
             }
 
             File.Move(tempCacheFile, cacheFile, overwrite: true);

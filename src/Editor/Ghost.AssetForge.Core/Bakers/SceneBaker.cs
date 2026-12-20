@@ -6,11 +6,12 @@ using System.Text.Json;
 
 namespace Ghost.AssetForge.Core.Bakers;
 
-[AssetBaker(Extensions = [".gscene"], Type = AssetType.Scene, SettingsType = typeof(SceneBakeSettings), SettingsVersion = SceneBakeSettings.VERSION)]
+[AssetBaker(Extensions = [".gscene"], SettingsType = typeof(SceneBakeSettings), SettingsVersion = SceneBakeSettings.VERSION)]
 public sealed class SceneBaker : IAssetBaker
 {
     public async Task BakeAssetAsync(string src, Stream dst, IBakeSettings settings, AssetBakerContext ctx, CancellationToken cancellationToken)
     {
+        ctx.OutputAssetType = AssetType.Scene;
         var jsonText = await File.ReadAllTextAsync(src, cancellationToken).ConfigureAwait(false);
         var doc = JsonSerializer.Deserialize(jsonText, SceneAssetDocumentContext.Default.SceneAssetDocument)
             ?? throw new InvalidDataException($"Failed to deserialize scene document '{src}'.");

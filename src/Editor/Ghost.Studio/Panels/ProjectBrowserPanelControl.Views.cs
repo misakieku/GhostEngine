@@ -300,10 +300,6 @@ public sealed partial class ProjectBrowserPanelControl : UserControl
         {
             assetType = catalogEntry.AssetType;
         }
-        else if (_workspace?.ProjectService != null && !string.IsNullOrEmpty(extension))
-        {
-            assetType = _workspace.ProjectService.BakerRegistry.DetectAssetType(extension);
-        }
 
         switch (extension.ToLowerInvariant())
         {
@@ -393,6 +389,11 @@ public sealed partial class ProjectBrowserPanelControl : UserControl
                 iconGeometry = ArcIcons.FileImage;
                 iconToken = ArcDesignTokenKind.Success;
                 typeLabel = "Texture";
+                return;
+            case AssetType.VirtualTexture:
+                iconGeometry = ArcIcons.FileImage;
+                iconToken = ArcDesignTokenKind.Success;
+                typeLabel = "Virtual Texture";
                 return;
             case AssetType.Audio:
                 iconGeometry = ArcIcons.Volume2;

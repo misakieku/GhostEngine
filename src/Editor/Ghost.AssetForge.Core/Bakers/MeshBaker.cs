@@ -13,7 +13,7 @@ using System.Text;
 
 namespace Ghost.AssetForge.Core.Bakers;
 
-[AssetBaker(Extensions = [".fbx", ".obj"], Type = AssetType.EntityPrefab, SettingsType = typeof(MeshBakeSettings), SettingsVersion = MeshBakeSettings.VERSION)]
+[AssetBaker(Extensions = [".fbx", ".obj"], SettingsType = typeof(MeshBakeSettings), SettingsVersion = MeshBakeSettings.VERSION)]
 public unsafe partial class MeshBaker : IAssetBaker
 {
     public bool CompressOutput => false;
@@ -28,6 +28,7 @@ public unsafe partial class MeshBaker : IAssetBaker
 
     public Task BakeAssetAsync(string src, Stream dst, IBakeSettings settings, AssetBakerContext ctx, CancellationToken cancellationToken)
     {
+        ctx.OutputAssetType = AssetType.EntityPrefab;
         if (settings is not MeshBakeSettings meshSettings)
         {
             throw new ArgumentException("Invalid settings type. Expected MeshBakeSettings.", nameof(settings));

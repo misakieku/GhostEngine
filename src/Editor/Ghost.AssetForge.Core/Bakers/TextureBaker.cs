@@ -146,7 +146,7 @@ internal struct TextureInfo
     public bool isCube;
 }
 
-[AssetBaker(Extensions = [".png", ".jpg", ".jpeg", ".tga", ".bmp", ".hdr"], Type = AssetType.Texture, SettingsType = typeof(TextureBakeSettings), SettingsVersion = TextureBakeSettings.VERSION)]
+[AssetBaker(Extensions = [".png", ".jpg", ".jpeg", ".tga", ".bmp", ".hdr"], SettingsType = typeof(TextureBakeSettings), SettingsVersion = TextureBakeSettings.VERSION)]
 internal partial class TextureBaker : IAssetBaker
 {
     private static TextureDimension GetTextureDimension(TextureBakeSettings settings)

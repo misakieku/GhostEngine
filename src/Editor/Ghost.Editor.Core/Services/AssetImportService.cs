@@ -89,7 +89,7 @@ public sealed class AssetImportService : IDisposable
             var destFilePath = Path.GetFullPath(Path.Combine(destDir, Path.GetFileName(sourceFile)));
             var ext = Path.GetExtension(sourceFile);
             var hasBaker = _projectService.BakerRegistry.HasBaker(ext);
-            var assetType = hasBaker ? _projectService.BakerRegistry.DetectAssetType(ext) : AssetType.Unknown;
+            var assetType = AssetType.Unknown;
             var alreadyExists = File.Exists(destFilePath);
 
             AssetMetadata? draftMeta = null;
@@ -192,7 +192,7 @@ public sealed class AssetImportService : IDisposable
             var fullPath = Path.GetFullPath(raw);
             var ext = Path.GetExtension(fullPath);
             var hasBaker = _projectService.BakerRegistry.HasBaker(ext);
-            var assetType = hasBaker ? _projectService.BakerRegistry.DetectAssetType(ext) : AssetType.Unknown;
+            var assetType = AssetType.Unknown;
 
             var dir = Path.GetDirectoryName(fullPath) ?? fullPrimaryDir;
             var virtualSubDir = Path.GetRelativePath(fullPrimaryDir, dir);

@@ -92,7 +92,7 @@ public sealed class EditorAssetCatalog
             for (var i = 0; i < _allEntries.Count; i++)
             {
                 var entry = _allEntries[i];
-                if (filterType == AssetType.Unknown || entry.AssetType == filterType)
+                if (filterType == AssetType.Unknown || entry.AssetType == filterType || (filterType == AssetType.Texture && entry.AssetType == AssetType.VirtualTexture))
                 {
                     destination.Add(entry);
                 }
@@ -324,6 +324,7 @@ public sealed class EditorAssetCatalog
             AssetType.Material => "[MAT]",
             AssetType.Mesh => "[MSH]",
             AssetType.Texture => "[TEX]",
+            AssetType.VirtualTexture => "[VT]",
             AssetType.Shader or AssetType.ComputeShader or AssetType.WorkGraph => "[SHD]",
             AssetType.EntityPrefab => "[PFB]",
             AssetType.Scene => "[SCN]",

@@ -210,7 +210,7 @@ public sealed class AssetPropertyNode : PropertyNode
             return;
         }
 
-        if (ExpectedAssetType != AssetType.Unknown && entry.AssetType != ExpectedAssetType)
+        if (ExpectedAssetType != AssetType.Unknown && entry.AssetType != ExpectedAssetType && !(ExpectedAssetType == AssetType.Texture && entry.AssetType == AssetType.VirtualTexture))
         {
             Logger.Warning($"AssetPropertyNode '{Name}': asset '{newGuid}' has type {entry.AssetType}, expected {ExpectedAssetType}.");
             _entriesToRelease.Add(entry);

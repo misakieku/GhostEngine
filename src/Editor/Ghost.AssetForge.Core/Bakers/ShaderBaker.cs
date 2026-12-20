@@ -46,7 +46,7 @@ public class ShaderBakeSettings : IBakeSettings
     } = new Dictionary<string, string[]>();
 }
 
-[AssetBaker(Extensions = [".gshdr"], Type = AssetType.Shader, SettingsType = typeof(ShaderBakeSettings), SettingsVersion = ShaderBakeSettings.VERSION)]
+[AssetBaker(Extensions = [".gshdr"], SettingsType = typeof(ShaderBakeSettings), SettingsVersion = ShaderBakeSettings.VERSION)]
 internal partial class ShaderBaker : IAssetBaker, IAssetDependencyScanner
 {
     private static readonly DXCShaderCompiler s_compiler = new DXCShaderCompiler();
@@ -371,6 +371,7 @@ internal partial class ShaderBaker : IAssetBaker, IAssetDependencyScanner
 
     internal static async Task BakeAssetCoreAsync(string src, AssetType assetType, Stream dst, IBakeSettings settings, AssetBakerContext ctx, CancellationToken cancellationToken)
     {
+        ctx.OutputAssetType = assetType;
         if (settings is not ShaderBakeSettings shaderSettings)
         {
             throw new ArgumentException("Invalid settings type. Expected ShaderBakeSettings.", nameof(settings));
@@ -632,7 +633,7 @@ internal partial class ShaderBaker : IAssetBaker, IAssetDependencyScanner
     }
 }
 
-[AssetBaker(Extensions = [".gcomp"], Type = AssetType.ComputeShader, SettingsType = typeof(ShaderBakeSettings), SettingsVersion = ShaderBakeSettings.VERSION)]
+[AssetBaker(Extensions = [".gcomp"], SettingsType = typeof(ShaderBakeSettings), SettingsVersion = ShaderBakeSettings.VERSION)]
 internal class ComputeShaderBaker : IAssetBaker, IAssetDependencyScanner
 {
     public async Task BakeAssetAsync(string src, Stream dst, IBakeSettings settings, AssetBakerContext ctx, CancellationToken cancellationToken)
@@ -654,7 +655,7 @@ internal class ComputeShaderBaker : IAssetBaker, IAssetDependencyScanner
     }
 }
 
-[AssetBaker(Extensions = [".ggraph"], Type = AssetType.WorkGraph, SettingsType = typeof(ShaderBakeSettings), SettingsVersion = ShaderBakeSettings.VERSION)]
+[AssetBaker(Extensions = [".ggraph"], SettingsType = typeof(ShaderBakeSettings), SettingsVersion = ShaderBakeSettings.VERSION)]
 internal class WorkGraphBaker : IAssetBaker, IAssetDependencyScanner
 {
     public async Task BakeAssetAsync(string src, Stream dst, IBakeSettings settings, AssetBakerContext ctx, CancellationToken cancellationToken)

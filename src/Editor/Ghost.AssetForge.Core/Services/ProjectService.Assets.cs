@@ -105,18 +105,17 @@ public partial class ProjectService
                 var metaToWrite = preconfiguredMetadata with
                 {
                     Id = finalId,
-                    Type = preconfiguredMetadata.Type != AssetType.Unknown ? preconfiguredMetadata.Type : _bakerRegistry.DetectAssetType(extension),
+                    Type = preconfiguredMetadata.Type,
                 };
 
                 File.WriteAllText(metaFilePath, JsonSerializer.Serialize(metaToWrite, _jsonOptions));
             }
             else if (!File.Exists(metaFilePath))
             {
-                var type = _bakerRegistry.DetectAssetType(extension);
                 var meta = new AssetMetadata
                 {
                     Id = Guid.NewGuid(),
-                    Type = type,
+                    Type = AssetType.Unknown,
                     Settings = _bakerRegistry.CreateDefaultSettings(extension)
                 };
 
@@ -502,7 +501,7 @@ public partial class ProjectService
         return new AssetMetadata
         {
             Id = existing?.Id ?? Guid.NewGuid(),
-            Type = _bakerRegistry.DetectAssetType(ext),
+            Type = AssetType.Unknown,
             Settings = _bakerRegistry.CreateDefaultSettings(ext)
         };
     }

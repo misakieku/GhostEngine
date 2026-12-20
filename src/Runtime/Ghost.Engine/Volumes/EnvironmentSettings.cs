@@ -46,6 +46,7 @@ public partial struct HDRISettings
     /// <summary>
     /// Direct skybox exposure/intensity multiplier. Null if not overridden.
     /// </summary>
+    // TODO: Change this to ev instead.
     public float? intensity;
 
     /// <summary>

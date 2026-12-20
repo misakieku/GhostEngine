@@ -49,9 +49,8 @@ public class MeshBakerTests
         Assert.IsNotNull(fbxBaker);
         Assert.IsInstanceOfType(fbxBaker, typeof(MeshBaker));
 
-        Assert.AreEqual(AssetType.EntityPrefab, registry.DetectAssetType(".obj"));
-        Assert.AreEqual(AssetType.EntityPrefab, registry.DetectAssetType(".fbx"));
         Assert.AreEqual(typeof(MeshBakeSettings), registry.GetSettingsType(".obj"));
+        Assert.AreEqual(typeof(MeshBakeSettings), registry.GetSettingsType(".fbx"));
     }
 
     [TestMethod]

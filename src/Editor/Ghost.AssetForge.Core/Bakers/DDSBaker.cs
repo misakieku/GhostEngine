@@ -10,11 +10,12 @@ internal class DDSBakeSettings : IBakeSettings
     public const int VERSION = 1;
 }
 
-[AssetBaker(Extensions = [".dds"], Type = AssetType.Texture, SettingsType = typeof(DDSBakeSettings), SettingsVersion = DDSBakeSettings.VERSION)]
+[AssetBaker(Extensions = [".dds"], SettingsType = typeof(DDSBakeSettings), SettingsVersion = DDSBakeSettings.VERSION)]
 internal class DDSBaker : IAssetBaker
 {
     public async Task BakeAssetAsync(string src, Stream dst, IBakeSettings settings, AssetBakerContext ctx, CancellationToken cancellationToken)
     {
+        ctx.OutputAssetType = AssetType.Texture;
         using var fs = File.OpenRead(src);
         if (DDSUtility.TryParseDdsHeader(fs, fs.Length, out var ddsHeader, out var dxt10, out _))
         {

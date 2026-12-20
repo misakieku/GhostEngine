@@ -42,7 +42,7 @@ public class SceneBakerTests
     public void BakerRegistry_RegistersSceneBakerExtensionAndSettings()
     {
         using var registry = new BakerRegistry();
-        Assert.AreEqual(AssetType.Scene, registry.DetectAssetType(".gscene"));
+        Assert.IsTrue(registry.HasBaker(".gscene"));
 
         var baker = registry.GetBaker(".gscene");
         Assert.IsInstanceOfType<SceneBaker>(baker);

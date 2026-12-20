@@ -9,9 +9,9 @@ namespace Ghost.Engine.RenderPipeline;
 
 public enum RenderPipelineDebugMode : uint
 {
-    None = 0,
-    Meshlet = 1 << 0,
-    TileLightHeatmap = 1 << 1,
+    None,
+    Meshlet,
+    TileLightHeatmap,
 }
 
 public enum DirectLightingMode : uint
@@ -67,15 +67,6 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
         get;
         init => field = Math.Clamp(value, 1024u, 8_388_608u);
     } = 2_097_152;
-
-    /// <summary>
-    /// Resolution of the shadow atlas for punctual lights (point and spot lights). Default is 4096. Acceptable range is 512 to 8192.
-    /// </summary>
-    public uint ShadowAtlasResolution
-    {
-        get;
-        init => field = Math.Clamp(BitOperations.RoundUpToPowerOf2(value), 512u, 8192u); // Clamp between 512 and 8192
-    } = 4096;
 
     /// <summary>
     /// Size of the GPU Page Pool in Megabytes. Default is 512 MB. Acceptable range is 128 MB to 2048 MB.
@@ -134,7 +125,29 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     /// <summary>
     /// Enables or disables ray tracing support in the render pipeline. Default is false.
     /// </summary>
-    public bool EnableRayTracing { get; init; } = false;
+    public bool EnableRayTracing
+    {
+        get;
+        init;
+    } = false;
+
+    /// <summary>
+    /// Enables or disables HDR output support in the render pipeline. Default is false.
+    /// </summary>
+    public bool EnableHDROutput
+    {
+        get;
+        init;
+    } = false;
+
+    /// <summary>
+    /// Resolution of the shadow atlas for punctual lights (point and spot lights). Default is 4096. Acceptable range is 512 to 8192.
+    /// </summary>
+    public uint ShadowAtlasResolution
+    {
+        get;
+        set => field = Math.Clamp(BitOperations.RoundUpToPowerOf2(value), 512u, 8192u); // Clamp between 512 and 8192
+    } = 4096;
 
     /// <summary>
     /// Target screen-space pixel error threshold for meshlet DAG LOD refinement. Default is 2.0f. Acceptable range is 0.5f to 10.0f.
@@ -186,7 +199,7 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     public ShadowFilteringQuality DirectionalShadowFilteringQuality
     {
         get;
-        init;
+        set;
     } = ShadowFilteringQuality.Low;
 
     /// <summary>
@@ -195,7 +208,7 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     public bool EnableOit
     {
         get;
-        init;
+        set;
     } = true;
 
     /// <summary>

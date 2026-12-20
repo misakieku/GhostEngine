@@ -345,7 +345,7 @@ public class AssetBakerTests
     public async Task TestPerAssetAndSubAssetCompressionOverride()
     {
         var registry = new BakerRegistry(autoDiscover: false);
-        registry.Register<PerAssetCompressionTestBaker>(AssetType.Texture, typeof(TextureBakeSettings), TextureBakeSettings.VERSION, ".vttest");
+        registry.Register<PerAssetCompressionTestBaker>(typeof(TextureBakeSettings), TextureBakeSettings.VERSION, ".vttest");
 
         var projectService = new ProjectService(registry);
         var projectDir = Path.Combine(_tempDir, "PerAssetCompressionProject");

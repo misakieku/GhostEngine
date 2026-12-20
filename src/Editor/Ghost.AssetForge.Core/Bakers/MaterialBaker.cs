@@ -5,11 +5,12 @@ using System.Text.Json;
 
 namespace Ghost.AssetForge.Core.Bakers;
 
-[AssetBaker(Extensions = [".gmat"], Type = AssetType.Material, SettingsType = typeof(MaterialBakeSettings), SettingsVersion = MaterialBakeSettings.VERSION)]
+[AssetBaker(Extensions = [".gmat"], SettingsType = typeof(MaterialBakeSettings), SettingsVersion = MaterialBakeSettings.VERSION)]
 public class MaterialBaker : IAssetBaker
 {
     public async Task BakeAssetAsync(string src, Stream dst, IBakeSettings settings, AssetBakerContext ctx, CancellationToken cancellationToken)
     {
+        ctx.OutputAssetType = AssetType.Material;
         var jsonText = await File.ReadAllTextAsync(src, cancellationToken).ConfigureAwait(false);
         var doc = JsonSerializer.Deserialize(jsonText, MaterialAssetDocumentContext.Default.MaterialAssetDocument) ?? new MaterialAssetDocument();
 
