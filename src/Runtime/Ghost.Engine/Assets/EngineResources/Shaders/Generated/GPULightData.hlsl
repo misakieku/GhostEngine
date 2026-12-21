@@ -28,6 +28,8 @@ struct GPUPunctualLight
     float shadowDimmer;
     float minRoughness;
     float fadeDistance;
+    float volumetricScattering;
+    float3 padding;
 };
 
 struct GPUDirectionalLight
@@ -42,7 +44,8 @@ struct GPUDirectionalLight
     float specularDimmer;
     uint contactShadow;
     uint renderingLayerMask;
-    float2 padding;
+    float volumetricScattering;
+    float padding;
 };
 
 struct GPUShadowCullingData

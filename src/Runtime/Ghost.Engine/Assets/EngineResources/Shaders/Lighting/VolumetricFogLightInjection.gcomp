@@ -410,11 +410,11 @@ compute "Lighting/VolumetricFogLightInjection"
                             dirLight = LoadData<GPUDirectionalLight>(g_FrameData.directionalLightBuffer, dirIdx);
                         }
 
-                        if (dirLight.lightDimmer > 0.0f && any(dirLight.color > 0.0f))
+                        if (dirLight.lightDimmer > 0.0f && dirLight.volumetricScattering > 0.0f && any(dirLight.color > 0.0f))
                         {
                             float3 L = -normalize(dirLight.directionWS);
                             float dirTransmittance = ComputeHeightFogDirectionalTransmittance(samplePosWS, L);
-                            float3 lightColor = dirLight.color * (dirLight.lightDimmer * dirLight.diffuseDimmer * dirTransmittance);
+                            float3 lightColor = dirLight.color * (dirLight.lightDimmer * dirLight.diffuseDimmer * dirLight.volumetricScattering * dirTransmittance);
 
                             if ((int)dirIdx == g_FrameData.primaryDirectionalLightIndex && dirLight.castShadows != 0u && dirLight.shadowDimmer > 0.0f)
                             {
@@ -452,7 +452,7 @@ compute "Lighting/VolumetricFogLightInjection"
                     {
                         uint lightIndex = FetchClusterLightIndex(clusterIndices, lightRange.offset, lightOffset);
                         GPUPunctualLight light = LoadData<GPUPunctualLight>(g_FrameData.punctualLightsBuffer, lightIndex);
-                        if (light.range <= 0.0f || light.lightDimmer <= 0.0f)
+                        if (light.range <= 0.0f || light.lightDimmer <= 0.0f || light.volumetricScattering <= 0.0f)
                         {
                             continue;
                         }
@@ -539,7 +539,7 @@ compute "Lighting/VolumetricFogLightInjection"
                         }
 
                         float punctualTransmittance = ComputeHeightFogSegmentTransmittance(samplePosWS, light.positionWS);
-                        float3 lightColor = light.color * (attenuation * light.lightDimmer * light.diffuseDimmer * punctualTransmittance);
+                        float3 lightColor = light.color * (attenuation * light.lightDimmer * light.diffuseDimmer * light.volumetricScattering * punctualTransmittance);
                         if (lightType != GPULIGHT_TYPE_TUBE && light.shadowDimmer > 0.0f && sampleViewZ <= punctualShadowMaxDist && max(lightColor.r, max(lightColor.g, lightColor.b)) * maxSigmaS > 1e-4f)
                         {
                             float shadow = VolumetricSamplePunctualShadow(samplePosRWS, L, lightType, lightIndex,

@@ -143,6 +143,7 @@ internal class LightGatherSystem : ISystem
                     specularDimmer = specularDimmer,
                     shadowDimmer = effectiveShadowRes > 0 ? math.saturate(light.shadowDimmer) : 0.0f,
                     fadeDistance = light.fadeDistance,
+                    volumetricScattering = math.max(light.volumetricScattering, 0.0f),
                 };
 
                 var coneAngle = light.areaLightShadowCone > 0.0f ? math.clamp(light.areaLightShadowCone, math.radians(10.0f), math.radians(179.0f)) : math.radians(120.0f);
@@ -241,6 +242,7 @@ internal class LightGatherSystem : ISystem
                     specularDimmer = specularDimmer,
                     contactShadow = light.contactShadow ? 1u : 0u,
                     renderingLayerMask = light.renderingLayerMask,
+                    volumetricScattering = math.max(light.volumetricScattering, 0.0f),
                 };
 
                 var shadowData = new ShadowData

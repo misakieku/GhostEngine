@@ -45,6 +45,9 @@ public struct GPUPunctualLight
     public float shadowDimmer;      // Shadow intensity scale;
     public float minRoughness;      // This is use to give a small "area" to punctual light, as if we have a light with a radius.
     public float fadeDistance;      // Distance at which the light starts fading out
+
+    public float volumetricScattering;
+    public float3 padding;
 }
 
 [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GPULightData.hlsl")]
@@ -64,7 +67,8 @@ public struct GPUDirectionalLight
 
     public uint contactShadow;
     public uint renderingLayerMask;  // bitmask of rendering layers this light belongs to
-    public float2 padding;
+    public float volumetricScattering;
+    public float padding;
 }
 
 [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GPULightData.hlsl")]
