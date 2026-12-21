@@ -24,6 +24,8 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
     private MeshContentHeader _header;
     private PageDirectoryEntry[] _pageDirectory = null!;
     private uint _globalPageTableOffset = uint.MaxValue;
+    private uint _meshletBufferOffset;
+    private uint[]?[]? _pageParentIndices;
 
     internal Handle<Mesh> MeshHandle => _actualHandle;
 
@@ -148,13 +150,16 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
             {
                 ref readonly var dir = ref _pageDirectory[p];
                 if (!ValidateRange((long)dir.fileOffset, dir.compressedSize, contentSize) ||
-                    dir.uncompressedSize > MeshletPageConstants.PAGE_SIZE)
+                    dir.uncompressedSize > MeshletPageConstants.PAGE_SIZE ||
+                    dir.memoryPageSize > MeshletPageConstants.PAGE_SIZE)
                 {
                     _payload = default;
                     payload.Dispose();
                     return Result.Failure($"Mesh content contains an invalid page directory entry at index {p}.");
                 }
             }
+
+            _pageParentIndices = new uint[]?[_pageDirectory.Length];
 
             return Result.Success();
         }
@@ -165,7 +170,75 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
         }
     }
 
-    internal bool TryGetPageReadDesc(uint pageIndex, out byte* pSrc, out int compressedSize, out int uncompressedSize, out PageCompressionMethod compressionMethod)
+    internal bool IsPageDeduplicated(uint pageIndex)
+    {
+        return _pageDirectory != null && pageIndex < (uint)_pageDirectory.Length && (_pageDirectory[pageIndex].flags & PageFlags.Deduplicated) != 0;
+    }
+
+    internal uint GetPageMemorySize(uint pageIndex)
+    {
+        if (_pageDirectory == null || pageIndex >= (uint)_pageDirectory.Length)
+        {
+            return 0u;
+        }
+
+        ref readonly var dir = ref _pageDirectory[pageIndex];
+        return dir.memoryPageSize > 0u ? dir.memoryPageSize : dir.uncompressedSize;
+    }
+
+    internal uint GetPageMeshletStart(uint pageIndex)
+    {
+        return (_pageDirectory != null && pageIndex < (uint)_pageDirectory.Length) ? _pageDirectory[pageIndex].meshletStartIndex : 0u;
+    }
+
+    internal ushort GetPageMeshletCount(uint pageIndex)
+    {
+        return (_pageDirectory != null && pageIndex < (uint)_pageDirectory.Length) ? _pageDirectory[pageIndex].meshletCount : (ushort)0;
+    }
+
+    internal ushort GetPageParentCount(uint pageIndex)
+    {
+        return (_pageDirectory != null && pageIndex < (uint)_pageDirectory.Length) ? _pageDirectory[pageIndex].parentPageCount : (ushort)0;
+    }
+
+    internal uint MeshletBufferOffset => _meshletBufferOffset;
+
+    internal uint[]? GetCachedPageParentIndices(uint pageIndex)
+    {
+        return (_pageParentIndices != null && pageIndex < (uint)_pageParentIndices.Length) ? _pageParentIndices[pageIndex] : null;
+    }
+
+    internal void CachePageParentIndices(uint pageIndex, ReadOnlySpan<uint> parentIndices)
+    {
+        if (_pageParentIndices == null || pageIndex >= (uint)_pageParentIndices.Length || _pageParentIndices[pageIndex] != null)
+        {
+            return;
+        }
+
+        _pageParentIndices[pageIndex] = parentIndices.Length == 0 ? Array.Empty<uint>() : parentIndices.ToArray();
+    }
+
+    internal bool TryGetMeshRawBufferBindlessIndex(ResourceManager resourceManager, IResourceDatabase resourceDatabase, out uint bindlessIndex)
+    {
+        var (meshRef, err) = resourceManager.GetMeshReference(_actualHandle);
+        if (err.IsFailure)
+        {
+            bindlessIndex = RHIUtility.INVALID_BINDLESS_INDEX;
+            return false;
+        }
+
+        ref readonly var mesh = ref meshRef.Get();
+        if (!mesh.MeshBuffer.IsValid)
+        {
+            bindlessIndex = RHIUtility.INVALID_BINDLESS_INDEX;
+            return false;
+        }
+
+        bindlessIndex = resourceDatabase.GetBindlessIndex(mesh.MeshBuffer.AsResource());
+        return bindlessIndex != RHIUtility.INVALID_BINDLESS_INDEX;
+    }
+
+    internal bool TryGetPageReadDesc(uint pageIndex, out byte* pSrc, out int compressedSize, out int uncompressedSize, out PageCompressionMethod compressionMethod, out bool isDeduplicated)
     {
         if (!_payload.IsValid || _pageDirectory == null || pageIndex >= (uint)_pageDirectory.Length)
         {
@@ -173,6 +246,7 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
             compressedSize = 0;
             uncompressedSize = 0;
             compressionMethod = PageCompressionMethod.None;
+            isDeduplicated = false;
             return false;
         }
 
@@ -183,6 +257,7 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
             compressedSize = 0;
             uncompressedSize = 0;
             compressionMethod = PageCompressionMethod.None;
+            isDeduplicated = false;
             return false;
         }
 
@@ -190,7 +265,13 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
         compressedSize = (int)dir.compressedSize;
         uncompressedSize = (int)dir.uncompressedSize;
         compressionMethod = dir.compressionMethod;
+        isDeduplicated = (dir.flags & PageFlags.Deduplicated) != 0;
         return true;
+    }
+
+    internal bool TryGetPageReadDesc(uint pageIndex, out byte* pSrc, out int compressedSize, out int uncompressedSize, out PageCompressionMethod compressionMethod)
+    {
+        return TryGetPageReadDesc(pageIndex, out pSrc, out compressedSize, out uncompressedSize, out compressionMethod, out _);
     }
 
     internal byte GetPageLodLevel(uint pageIndex)
@@ -200,36 +281,80 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
 
     public int ReadPage(uint pageIndex, Span<byte> dst)
     {
-        if (!TryGetPageReadDesc(pageIndex, out var pSrc, out var compressedSize, out var uncompressedSize, out var compressionMethod))
-        {
-            return 0;
-        }
+        return ReadPageInternal(pageIndex, default, dst);
+    }
 
-        if (dst.Length < uncompressedSize)
+    private int ReadPageInternal(uint pageIndex, ReadOnlySpan<Meshlet> meshlets, Span<byte> dst)
+    {
+        if (!TryGetPageReadDesc(pageIndex, out var pSrc, out var compressedSize, out var uncompressedSize, out var compressionMethod, out var isDeduplicated))
         {
             return 0;
         }
 
         var srcSpan = new ReadOnlySpan<byte>(pSrc, compressedSize);
-        if (compressionMethod == PageCompressionMethod.None)
+        if (!isDeduplicated)
         {
-            srcSpan.CopyTo(dst);
-            return uncompressedSize;
-        }
-
-        if (compressionMethod == PageCompressionMethod.Zstd)
-        {
-            if (ZstandardDecoder.TryDecompress(srcSpan, dst[..uncompressedSize], out var bytesWritten) && bytesWritten == uncompressedSize)
+            if (dst.Length < uncompressedSize)
             {
-                return bytesWritten;
+                return 0;
             }
 
-            Logger.Error($"Failed to Zstd-decompress page {pageIndex} for mesh '{AssetName}'.");
+            if (compressionMethod == PageCompressionMethod.None)
+            {
+                srcSpan.CopyTo(dst);
+                return uncompressedSize;
+            }
+
+            if (compressionMethod == PageCompressionMethod.Zstd)
+            {
+                if (ZstandardDecoder.TryDecompress(srcSpan, dst[..uncompressedSize], out var bytesWritten) && bytesWritten == uncompressedSize)
+                {
+                    return bytesWritten;
+                }
+
+                Logger.Error($"Failed to Zstd-decompress page {pageIndex} for mesh '{AssetName}'.");
+                return 0;
+            }
+
+            Logger.Error($"Unsupported page compression method {compressionMethod} for mesh '{AssetName}'.");
             return 0;
         }
 
-        Logger.Error($"Unsupported page compression method {compressionMethod} for mesh '{AssetName}'.");
-        return 0;
+        // Deduplicated disk page: decompress disk payload then decode to memory page (Root Page 0 has 0 parents).
+        var pDisk = (byte*)NativeMemory.Alloc((nuint)uncompressedSize);
+        try
+        {
+            var diskSpan = new Span<byte>(pDisk, uncompressedSize);
+            if (compressionMethod == PageCompressionMethod.None)
+            {
+                srcSpan.CopyTo(diskSpan);
+            }
+            else if (compressionMethod == PageCompressionMethod.Zstd)
+            {
+                if (!ZstandardDecoder.TryDecompress(srcSpan, diskSpan, out var diskBytes) || diskBytes != uncompressedSize)
+                {
+                    Logger.Error($"Failed to Zstd-decompress deduplicated page {pageIndex} for mesh '{AssetName}'.");
+                    return 0;
+                }
+            }
+            else
+            {
+                Logger.Error($"Unsupported page compression method {compressionMethod} for mesh '{AssetName}'.");
+                return 0;
+            }
+
+            if (DiskPageCodec.TryDecodeToMemoryPage(diskSpan, meshlets, GetPageMeshletStart(pageIndex), default, default, dst, out var decodedBytes))
+            {
+                return decodedBytes;
+            }
+
+            Logger.Error($"Failed to decode deduplicated page {pageIndex} for mesh '{AssetName}'.");
+            return 0;
+        }
+        finally
+        {
+            NativeMemory.Free(pDisk);
+        }
     }
 
     private Result DecompressSection(long offset, long compressedSize, long uncompressedSize, bool isCompressed, Span<byte> dst)
@@ -268,7 +393,7 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
         var alignedMetaBytes = (metaBytes + 15u) & ~15u;
 
         var pageBufferBase = alignedMetaBytes;
-        var rootPageBytes = _pageDirectory.Length > 0 ? _pageDirectory[0].uncompressedSize : 0u;
+        var rootPageBytes = _pageDirectory.Length > 0 ? GetPageMemorySize(0) : 0u;
         var rootEndOffset = pageBufferBase + (ulong)rootPageBytes;
 
         var proxyBytes = (uint)_header.rayTracingProxyUncompressedSize;
@@ -308,12 +433,15 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
 
             if (rootPageBytes > 0)
             {
-                var rootRead = ReadPage(0, new Span<byte>(pStaging + pageBufferBase, (int)rootPageBytes));
+                var meshletSpan = new ReadOnlySpan<Meshlet>((Meshlet*)(pStaging + hierarchyBytes + groupBytes), _header.meshletCount);
+                var rootRead = ReadPageInternal(0, meshletSpan, new Span<byte>(pStaging + pageBufferBase, (int)rootPageBytes));
                 if (rootRead != (int)rootPageBytes)
                 {
                     return Result.Failure($"Failed to decode Root Page 0 for mesh '{AssetName}'.");
                 }
             }
+
+            _meshletBufferOffset = hierarchyBytes + groupBytes;
 
             if (proxyBytes > 0)
             {

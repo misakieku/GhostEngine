@@ -104,7 +104,7 @@ public struct MeshletMeshData : IDisposable
 public struct MeshContentHeader
 {
     public const uint MAGIC = 0x48534D47; // GMSH
-    public const uint VERSION = 6;
+    public const uint VERSION = 7;
 
     public const byte METADATA_MASK_HIERARCHY = 1 << 0;
     public const byte METADATA_MASK_GROUP = 1 << 1;

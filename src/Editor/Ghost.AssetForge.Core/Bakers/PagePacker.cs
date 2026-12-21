@@ -62,6 +62,7 @@ public static unsafe class PagePacker
         var reorderedMeshlets = new UnsafeList<Meshlet>(totalMeshletCount, handle);
         var pageDirectory = new UnsafeList<PageDirectoryEntry>(16, handle);
         var pageBuffers = new List<byte[]>();
+        var packedPageIndices = new List<PackedPageVertexIndex>();
 
         // Determine how many coarse LOD levels fit into Root Page 0 (128 KB)
         var rootLod = Math.Max(0, levelCount - 1);
@@ -129,6 +130,7 @@ public static unsafe class PagePacker
             reorderedMeshlets: ref reorderedMeshlets,
             pageDirectory: ref pageDirectory,
             pageBuffers: pageBuffers,
+            packedPageIndices: packedPageIndices,
             handle: handle);
 
         // Pack Bulk Pages 1..N (Streamable fine LODs sorted coarse-to-fine, spatially clustered via 3D Morton code)
@@ -165,6 +167,7 @@ public static unsafe class PagePacker
                         reorderedMeshlets: ref reorderedMeshlets,
                         pageDirectory: ref pageDirectory,
                         pageBuffers: pageBuffers,
+                        packedPageIndices: packedPageIndices,
                         handle: handle);
 
                     currentGroupBatch.Clear();
@@ -201,6 +204,7 @@ public static unsafe class PagePacker
                     reorderedMeshlets: ref reorderedMeshlets,
                     pageDirectory: ref pageDirectory,
                     pageBuffers: pageBuffers,
+                    packedPageIndices: packedPageIndices,
                     handle: handle);
             }
         }
@@ -466,7 +470,410 @@ public static unsafe class PagePacker
         }
     }
 
-    private static void PackSinglePage(uint pageIndex, bool isRootPage, ReadOnlySpan<int> groupIndices, byte predominantLod, MeshletMeshData* meshletData, ReadOnlyView<MeshletEncodingInfo> encodingInfos, float3 boundsMin, float quantStep, uint maxGrid, ref UnsafeList<Meshlet> reorderedMeshlets, ref UnsafeList<PageDirectoryEntry> pageDirectory, List<byte[]> pageBuffers, AllocationHandle handle)
+    private readonly struct DedupeVertexKey : IEquatable<DedupeVertexKey>
+    {
+        public readonly uint qPos0;
+        public readonly uint qPos1;
+        public readonly uint packedNormal;
+        public readonly uint uv;
+        public readonly uint color;
+
+        public DedupeVertexKey(uint qx, uint qy, uint qz, uint packedNormal, uint uv, uint color)
+        {
+            PackedVertex.PackQuantOrigin(qx, qy, qz, out qPos0, out qPos1);
+            this.packedNormal = packedNormal;
+            this.uv = uv;
+            this.color = color;
+        }
+
+        public bool Equals(DedupeVertexKey other)
+        {
+            return qPos0 == other.qPos0 &&
+                   qPos1 == other.qPos1 &&
+                   packedNormal == other.packedNormal &&
+                   uv == other.uv &&
+                   color == other.color;
+        }
+
+        public override bool Equals(object? obj) => obj is DedupeVertexKey other && Equals(other);
+        public override int GetHashCode() => HashCode.Combine(qPos0, qPos1, packedNormal, uv, color);
+    }
+
+    private readonly struct ParentVertexLocation
+    {
+        public readonly ushort localMeshletIndex;
+        public readonly byte localVertexIndex;
+
+        public ParentVertexLocation(ushort localMeshletIndex, byte localVertexIndex)
+        {
+            this.localMeshletIndex = localMeshletIndex;
+            this.localVertexIndex = localVertexIndex;
+        }
+    }
+
+    private sealed class PackedPageVertexIndex
+    {
+        public uint pageIndex;
+        public byte lodLevel;
+        public bool isRootPage;
+        public SphereBounds bounds;
+        public Dictionary<DedupeVertexKey, ParentVertexLocation> vertices = new();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint PackColor32ToUint(Color32 color)
+    {
+        return color.r | ((uint)color.g << 8) | ((uint)color.b << 16) | ((uint)color.a << 24);
+    }
+
+    private static SphereBounds ComputePageBounds(MeshletMeshData* meshletData, ReadOnlySpan<int> groupIndices)
+    {
+        var min = new float3(float.MaxValue);
+        var max = new float3(float.MinValue);
+        var hasAny = false;
+
+        for (var i = 0; i < groupIndices.Length; i++)
+        {
+            ref readonly var grp = ref meshletData->groups[groupIndices[i]];
+            min = math.min(min, grp.boundingBox.Min);
+            max = math.max(max, grp.boundingBox.Max);
+            hasAny = true;
+        }
+
+        if (!hasAny)
+        {
+            return new SphereBounds(float3.zero, 0.0f);
+        }
+
+        var center = (min + max) * 0.5f;
+        var radius = math.length(max - center);
+        return new SphereBounds(center, radius);
+    }
+
+    private static bool SpheresOverlap(in SphereBounds a, in SphereBounds b)
+    {
+        var distSq = math.lengthsq(a.Center - b.Center);
+        var rSum = a.Radius + b.Radius;
+        return distSq <= rSum * rSum;
+    }
+
+    private static byte[]? TryBuildDeduplicatedDiskPage(
+        uint pageIndex,
+        bool isRootPage,
+        byte predominantLod,
+        SphereBounds pageBounds,
+        uint memoryPageSize,
+        MeshletMeshData* meshletData,
+        ReadOnlySpan<int> pageOrigMeshletIndices,
+        ReadOnlyView<MeshletEncodingInfo> encodingInfos,
+        float3 boundsMin,
+        float quantStep,
+        uint maxGrid,
+        List<PackedPageVertexIndex> packedPageIndices,
+        out ushort parentPageCount,
+        out PackedPageVertexIndex pageVertexIndex)
+    {
+        pageVertexIndex = new PackedPageVertexIndex
+        {
+            pageIndex = pageIndex,
+            lodLevel = predominantLod,
+            isRootPage = isRootPage,
+            bounds = pageBounds,
+        };
+
+        var mlCount = pageOrigMeshletIndices.Length;
+        var candidateParents = new List<PackedPageVertexIndex>();
+        if (!isRootPage)
+        {
+            for (var p = 0; p < packedPageIndices.Count; p++)
+            {
+                var cand = packedPageIndices[p];
+                if (cand.vertices.Count == 0)
+                {
+                    continue;
+                }
+
+                if ((cand.isRootPage || cand.lodLevel > predominantLod) && SpheresOverlap(in cand.bounds, in pageBounds))
+                {
+                    candidateParents.Add(cand);
+                }
+            }
+        }
+
+        var parentPageList = new List<uint>();
+        var parentPageToDepIdx = new Dictionary<uint, uint>();
+
+        var samePageMap = new Dictionary<DedupeVertexKey, uint>();
+        var uniqueQx = new List<uint>();
+        var uniqueQy = new List<uint>();
+        var uniqueQz = new List<uint>();
+        var uniqueNormals = new List<uint>();
+        var uniqueUvs = new List<uint>();
+        var uniqueColors = new List<uint>();
+        var samePageRefs = new List<ushort>();
+        var parentRefs = new List<uint>();
+        var meshletHeaders = new DiskMeshletHeader[mlCount];
+        var ctrlWords = new List<uint>();
+        var triBytesList = new List<byte>();
+
+        var hasAnyColor = false;
+        var totalVertexRefs = 0u;
+        var pageMinX = uint.MaxValue;
+        var pageMinY = uint.MaxValue;
+        var pageMinZ = uint.MaxValue;
+        var pageMaxX = 0u;
+        var pageMaxY = 0u;
+        var pageMaxZ = 0u;
+
+        for (var m = 0; m < mlCount; m++)
+        {
+            var origIdx = pageOrigMeshletIndices[m];
+            ref readonly var srcMl = ref meshletData->meshlets[origIdx];
+            ref readonly var info = ref encodingInfos[origIdx];
+
+            if (info.hasVertexColor)
+            {
+                hasAnyColor = true;
+            }
+
+            var ctrlWordCount = (srcMl.vertexCount * 2 + 31) >> 5;
+            var ctrlByteOffset = (uint)(ctrlWords.Count * sizeof(uint));
+            var ctrlStartWord = ctrlWords.Count;
+            for (var w = 0; w < ctrlWordCount; w++)
+            {
+                ctrlWords.Add(0u);
+            }
+
+            meshletHeaders[m] = new DiskMeshletHeader
+            {
+                uniqueVertexStart = (uint)uniqueQx.Count,
+                samePageRefStart = (uint)samePageRefs.Count,
+                parentRefStart = (uint)parentRefs.Count,
+                ctrlByteOffset = ctrlByteOffset,
+            };
+
+            for (var v = 0; v < srcMl.vertexCount; v++)
+            {
+                ref readonly var vert = ref meshletData->meshletVertices[(int)srcMl.vertexOffset + v];
+                PackedVertex.QuantizePosition(vert.position, boundsMin, quantStep, maxGrid, out var qx, out var qy, out var qz);
+                var uvBits = Unsafe.BitCast<half2, uint>(vert.uv);
+                var colorBits = info.hasVertexColor ? PackColor32ToUint(vert.color) : 0xFFFFFFFFu;
+                var key = new DedupeVertexKey(qx, qy, qz, vert.packedNormal, uvBits, colorBits);
+
+                if (m < DiskPageCodec.MAX_LOCAL_MESHLETS && v < DiskPageCodec.MAX_LOCAL_VERTICES && !pageVertexIndex.vertices.ContainsKey(key))
+                {
+                    pageVertexIndex.vertices.Add(key, new ParentVertexLocation((ushort)m, (byte)v));
+                }
+
+                var code = DiskPageCodec.REF_CODE_NEW_UNIQUE;
+                var matchedParent = false;
+
+                for (var c = 0; c < candidateParents.Count; c++)
+                {
+                    var cand = candidateParents[c];
+                    if (cand.vertices.TryGetValue(key, out var pLoc))
+                    {
+                        if (!parentPageToDepIdx.TryGetValue(cand.pageIndex, out var depIdx))
+                        {
+                            if (parentPageList.Count >= DiskPageCodec.MAX_PARENT_PAGES)
+                            {
+                                continue;
+                            }
+
+                            depIdx = (uint)parentPageList.Count;
+                            parentPageList.Add(cand.pageIndex);
+                            parentPageToDepIdx.Add(cand.pageIndex, depIdx);
+                        }
+
+                        parentRefs.Add(DiskPageCodec.PackParentRef(depIdx, pLoc.localMeshletIndex, pLoc.localVertexIndex));
+                        code = DiskPageCodec.REF_CODE_PARENT_PAGE;
+                        matchedParent = true;
+                        break;
+                    }
+                }
+
+                if (!matchedParent)
+                {
+                    if (samePageMap.TryGetValue(key, out var existingUnique) && existingUnique <= ushort.MaxValue)
+                    {
+                        samePageRefs.Add((ushort)existingUnique);
+                        code = DiskPageCodec.REF_CODE_SAME_PAGE;
+                    }
+                    else
+                    {
+                        var newUnique = (uint)uniqueQx.Count;
+                        samePageMap.TryAdd(key, newUnique);
+                        uniqueQx.Add(qx);
+                        uniqueQy.Add(qy);
+                        uniqueQz.Add(qz);
+                        uniqueNormals.Add(vert.packedNormal);
+                        uniqueUvs.Add(uvBits);
+                        uniqueColors.Add(colorBits);
+
+                        if (qx < pageMinX) pageMinX = qx;
+                        if (qy < pageMinY) pageMinY = qy;
+                        if (qz < pageMinZ) pageMinZ = qz;
+                        if (qx > pageMaxX) pageMaxX = qx;
+                        if (qy > pageMaxY) pageMaxY = qy;
+                        if (qz > pageMaxZ) pageMaxZ = qz;
+
+                        code = DiskPageCodec.REF_CODE_NEW_UNIQUE;
+                    }
+                }
+
+                var wordIdx = ctrlStartWord + (v >> 4);
+                ctrlWords[wordIdx] |= code << ((v & 15) * 2);
+                totalVertexRefs++;
+            }
+
+            var triBits = srcMl.triangleCount * 18;
+            var triWords = triBits > 0 ? ((triBits + 31) >> 5) : 0;
+            if (triWords > 0)
+            {
+                var startByte = triBytesList.Count;
+                for (var b = 0; b < triWords * 4; b++)
+                {
+                    triBytesList.Add(0);
+                }
+
+                fixed (byte* pTri = CollectionsMarshal.AsSpan(triBytesList))
+                {
+                    var pTriDst = (uint*)(pTri + startByte);
+                    for (var t = 0; t < srcMl.triangleCount; t++)
+                    {
+                        var packedTri = meshletData->meshletTriangles[(int)srcMl.triangleOffset + t];
+                        var i0 = packedTri & 0xFFu;
+                        var i1 = (packedTri >> 8) & 0xFFu;
+                        var i2 = (packedTri >> 16) & 0xFFu;
+                        WriteBits(pTriDst, t * 18, i0 | (i1 << 6) | (i2 << 12), 18);
+                    }
+                }
+            }
+        }
+
+        if (uniqueQx.Count == 0)
+        {
+            pageMinX = 0;
+            pageMinY = 0;
+            pageMinZ = 0;
+        }
+
+        var bytesX = DiskPageCodec.ByteWidth(pageMaxX - pageMinX);
+        var bytesY = DiskPageCodec.ByteWidth(pageMaxY - pageMinY);
+        var bytesZ = DiskPageCodec.ByteWidth(pageMaxZ - pageMinZ);
+        var uniqueCount = uniqueQx.Count;
+
+        var headerBytes = sizeof(DiskPageHeader);
+        var meshletTableBytes = mlCount * sizeof(DiskMeshletHeader);
+        var parentTableOffset = DiskPageCodec.Align4(headerBytes + meshletTableBytes);
+        var parentTableBytes = parentPageList.Count * sizeof(uint);
+        var ctrlOffset = DiskPageCodec.Align4(parentTableOffset + parentTableBytes);
+        var ctrlBytes = ctrlWords.Count * sizeof(uint);
+        var samePageRefOffset = DiskPageCodec.Align4(ctrlOffset + ctrlBytes);
+        var samePageRefBytes = DiskPageCodec.Align4(samePageRefs.Count * sizeof(ushort));
+        var parentRefOffset = samePageRefOffset + samePageRefBytes;
+        var parentRefBytes = parentRefs.Count * sizeof(uint);
+        var uniquePosOffset = parentRefOffset + parentRefBytes;
+        var dxBytes = DiskPageCodec.Align4(uniqueCount * bytesX);
+        var dyBytes = DiskPageCodec.Align4(uniqueCount * bytesY);
+        var dzBytes = DiskPageCodec.Align4(uniqueCount * bytesZ);
+        var uniqueAttrOffset = uniquePosOffset + dxBytes + dyBytes + dzBytes;
+        var uniqueAttrBytes = uniqueCount * (hasAnyColor ? 12 : 8);
+        var triangleOffset = uniqueAttrOffset + uniqueAttrBytes;
+        var totalDiskBytes = triangleOffset + triBytesList.Count;
+
+        if (totalDiskBytes >= (int)memoryPageSize)
+        {
+            parentPageCount = 0;
+            return null;
+        }
+
+        for (var m = 0; m < mlCount; m++)
+        {
+            meshletHeaders[m].ctrlByteOffset += (uint)ctrlOffset;
+        }
+
+        var diskBuffer = new byte[totalDiskBytes];
+        fixed (byte* pDisk = diskBuffer)
+        {
+            var pHeader = (DiskPageHeader*)pDisk;
+            pHeader->magic = DiskPageHeader.MAGIC;
+            pHeader->meshletCount = (ushort)mlCount;
+            pHeader->parentPageCount = (ushort)parentPageList.Count;
+            pHeader->uniqueVertexCount = (uint)uniqueCount;
+            pHeader->totalVertexRefCount = totalVertexRefs;
+            pHeader->memoryPageSize = memoryPageSize;
+            pHeader->pageMinX = pageMinX;
+            pHeader->pageMinY = pageMinY;
+            pHeader->pageMinZ = pageMinZ;
+            pHeader->packedPosFormat = DiskPageCodec.PackPosFormat(bytesX, bytesY, bytesZ, hasAnyColor);
+            pHeader->parentTableOffset = (uint)parentTableOffset;
+            pHeader->ctrlOffset = (uint)ctrlOffset;
+            pHeader->samePageRefOffset = (uint)samePageRefOffset;
+            pHeader->parentRefOffset = (uint)parentRefOffset;
+            pHeader->uniquePosOffset = (uint)uniquePosOffset;
+            pHeader->uniqueAttrOffset = (uint)uniqueAttrOffset;
+            pHeader->triangleOffset = (uint)triangleOffset;
+
+            if (mlCount > 0)
+            {
+                MemoryMarshal.AsBytes(meshletHeaders.AsSpan()).CopyTo(new Span<byte>(pDisk + headerBytes, meshletTableBytes));
+            }
+
+            if (parentPageList.Count > 0)
+            {
+                MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(parentPageList)).CopyTo(new Span<byte>(pDisk + parentTableOffset, parentTableBytes));
+            }
+
+            if (ctrlBytes > 0)
+            {
+                MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(ctrlWords)).CopyTo(new Span<byte>(pDisk + ctrlOffset, ctrlBytes));
+            }
+
+            if (samePageRefs.Count > 0)
+            {
+                MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(samePageRefs)).CopyTo(new Span<byte>(pDisk + samePageRefOffset, samePageRefs.Count * sizeof(ushort)));
+            }
+
+            if (parentRefs.Count > 0)
+            {
+                MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(parentRefs)).CopyTo(new Span<byte>(pDisk + parentRefOffset, parentRefBytes));
+            }
+
+            var pDx = pDisk + uniquePosOffset;
+            var pDy = pDx + dxBytes;
+            var pDz = pDy + dyBytes;
+            for (var i = 0; i < uniqueCount; i++)
+            {
+                DiskPageCodec.WritePackedDelta(pDx, i, bytesX, uniqueQx[i] - pageMinX);
+                DiskPageCodec.WritePackedDelta(pDy, i, bytesY, uniqueQy[i] - pageMinY);
+                DiskPageCodec.WritePackedDelta(pDz, i, bytesZ, uniqueQz[i] - pageMinZ);
+            }
+
+            if (uniqueCount > 0)
+            {
+                var pNormals = (uint*)(pDisk + uniqueAttrOffset);
+                var pUvs = pNormals + uniqueCount;
+                MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(uniqueNormals)).CopyTo(new Span<byte>(pNormals, uniqueCount * sizeof(uint)));
+                MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(uniqueUvs)).CopyTo(new Span<byte>(pUvs, uniqueCount * sizeof(uint)));
+                if (hasAnyColor)
+                {
+                    var pColors = pUvs + uniqueCount;
+                    MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(uniqueColors)).CopyTo(new Span<byte>(pColors, uniqueCount * sizeof(uint)));
+                }
+            }
+
+            if (triBytesList.Count > 0)
+            {
+                CollectionsMarshal.AsSpan(triBytesList).CopyTo(new Span<byte>(pDisk + triangleOffset, triBytesList.Count));
+            }
+        }
+
+        parentPageCount = (ushort)parentPageList.Count;
+        return diskBuffer;
+    }
+
+    private static void PackSinglePage(uint pageIndex, bool isRootPage, ReadOnlySpan<int> groupIndices, byte predominantLod, MeshletMeshData* meshletData, ReadOnlyView<MeshletEncodingInfo> encodingInfos, float3 boundsMin, float quantStep, uint maxGrid, ref UnsafeList<Meshlet> reorderedMeshlets, ref UnsafeList<PageDirectoryEntry> pageDirectory, List<byte[]> pageBuffers, List<PackedPageVertexIndex> packedPageIndices, AllocationHandle handle)
     {
         var pageMeshletGlobalStart = (uint)reorderedMeshlets.Count;
 
@@ -601,22 +1008,32 @@ public static unsafe class PagePacker
             }
         }
 
+        var pageBounds = ComputePageBounds(meshletData, groupIndices);
+        var diskBuffer = TryBuildDeduplicatedDiskPage(
+            pageIndex, isRootPage, predominantLod, pageBounds, totalPayloadBytes,
+            meshletData, pageOrigMeshletIndices.AsSpan(), encodingInfos, boundsMin, quantStep, maxGrid,
+            packedPageIndices, out var parentPageCount, out var pageVertexIndex);
+        packedPageIndices.Add(pageVertexIndex);
+
+        var finalPayload = diskBuffer ?? pageBuffer;
+        var flags = diskBuffer != null ? PageFlags.Deduplicated : PageFlags.None;
+
         var dirEntry = new PageDirectoryEntry
         {
             fileOffset = 0,
-            compressedSize = totalPayloadBytes,
-            uncompressedSize = totalPayloadBytes,
+            compressedSize = (uint)finalPayload.Length,
+            uncompressedSize = (uint)finalPayload.Length,
             meshletStartIndex = pageMeshletGlobalStart,
             meshletCount = (ushort)pageMeshlets.Count,
             lodLevel = predominantLod,
             isRootPage = (byte)(isRootPage ? 1 : 0),
             compressionMethod = PageCompressionMethod.None,
-            reserved0 = 0,
-            reserved1 = 0,
-            reserved2 = 0,
+            flags = flags,
+            parentPageCount = parentPageCount,
+            memoryPageSize = totalPayloadBytes,
         };
 
         pageDirectory.Add(dirEntry);
-        pageBuffers.Add(pageBuffer);
+        pageBuffers.Add(finalPayload);
     }
 }

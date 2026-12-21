@@ -11,6 +11,13 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <AdditionalFiles Remove="Assets\Shaders\**" />
+    <Compile Remove="Assets\Shaders\**" />
+    <EmbeddedResource Remove="Assets\Shaders\**" />
+    <None Remove="Assets\Shaders\**" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\Runtime\Ghost.Engine\Ghost.Engine.csproj" />
     <ProjectReference Include="..\..\Runtime\Ghost.Graphics.D3D12\Ghost.Graphics.D3D12.csproj" />
     <ProjectReference Include="..\..\Runtime\Ghost.Generator\Ghost.Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
@@ -19,10 +26,6 @@
   <ItemGroup>
     <RuntimeHostConfigurationOption Include="DOTNET_DbgEnableMiniDump" Value="1" />
     <RuntimeHostConfigurationOption Include="DOTNET_DbgMiniDumpType" Value="3" />
-  </ItemGroup>
-  
-  <ItemGroup>
-    <Folder Include="Assets\Shaders\" />
   </ItemGroup>
 
   <Import Project="..\..\GhostEngine.targets" />

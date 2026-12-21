@@ -1,0 +1,10 @@
+{
+  "Id": "8f2c4a1d-7e39-4b5e-9a14-3c6d8e0f5b21",
+  "Type": "ComputeShader",
+  "SettingsType": "Ghost.AssetForge.Core.Bakers.ShaderBakeSettings",
+  "Settings": {
+    "OptimizeLevel": "O3",
+    "Options": "None",
+    "Defines": []
+  }
+}

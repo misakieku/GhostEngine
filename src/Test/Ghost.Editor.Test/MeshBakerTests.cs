@@ -891,9 +891,17 @@ dist + childNode.bounds.Radius, $"Parent bounding sphere does not enclose child 
 
             Assert.IsTrue(expectedPage.SequenceEqual(decoded), $"Decoded page {p} mismatch.");
 
-            var pageHeader = MemoryMarshal.Read<PageHeader>(decoded);
-            Assert.AreEqual(PageHeader.MAGIC, pageHeader.magic);
-            Assert.AreEqual(0u, pageHeader.meshletOffset);
+            if ((zstdPageDir[p].flags & PageFlags.Deduplicated) != 0)
+            {
+                var diskHeader = MemoryMarshal.Read<DiskPageHeader>(decoded);
+                Assert.AreEqual(DiskPageHeader.MAGIC, diskHeader.magic);
+            }
+            else
+            {
+                var pageHeader = MemoryMarshal.Read<PageHeader>(decoded);
+                Assert.AreEqual(PageHeader.MAGIC, pageHeader.magic);
+                Assert.AreEqual(0u, pageHeader.meshletOffset);
+            }
         }
     }
 
@@ -940,10 +948,18 @@ dist + childNode.bounds.Radius, $"Parent bounding sphere does not enclose child 
             using var packed = PagePacker.PackPages(meshletData, bounds, 21, Misaki.HighPerformance.LowLevel.Buffer.AllocationHandle.Persistent);
             Assert.HasCount(1, packed.pageBuffers);
 
-            var page = packed.pageBuffers[0];
+            var rawPage = packed.pageBuffers[0];
 #pragma warning disable MSTEST0037 // Use proper 'Assert' methods
-            Assert.AreEqual(packed.pageDirectory[0].uncompressedSize, (uint)page.Length);
+            Assert.AreEqual(packed.pageDirectory[0].uncompressedSize, (uint)rawPage.Length);
 #pragma warning restore MSTEST0037 // Use proper 'Assert' methods
+
+            var page = rawPage;
+            if ((packed.pageDirectory[0].flags & PageFlags.Deduplicated) != 0)
+            {
+                page = new byte[packed.pageDirectory[0].memoryPageSize];
+                Assert.IsTrue(DiskPageCodec.TryDecodeToMemoryPage(rawPage, packed.reorderedMeshlets.AsSpan(), packed.pageDirectory[0].meshletStartIndex, default, default, page, out var decodedBytes));
+                Assert.AreEqual((int)packed.pageDirectory[0].memoryPageSize, decodedBytes);
+            }
 
             static uint ExtractBits(byte[] buf, uint byteBase, int bitOffset, int bitCount)
             {
@@ -1104,6 +1120,160 @@ dist + childNode.bounds.Radius, $"Parent bounding sphere does not enclose child 
                     Assert.IsTrue(grp.childPageCount >= 1 && grp.childPageCount <= 3, $"Expected compact childPageCount for group {g}, got {grp.childPageCount}.");
                 }
             }
+        }
+        finally
+        {
+            meshletData->Dispose();
+            NativeMemory.Free(meshletData);
+        }
+    }
+
+    [TestMethod]
+    public unsafe void PagePacker_DeduplicatesSamePageAndCrossLodVertices_AndRoundTripsBitExact()
+    {
+        var bounds = new Misaki.HighPerformance.Mathematics.Geometry.AABB(new(-50, -50, -50), new(50, 50, 50));
+        var meshletData = (MeshletMeshData*)NativeMemory.AllocZeroed((nuint)sizeof(MeshletMeshData));
+        try
+        {
+            meshletData->groups = new Misaki.HighPerformance.LowLevel.Collections.UnsafeList<MeshletGroup>(16, Misaki.HighPerformance.LowLevel.Buffer.AllocationHandle.Persistent);
+            meshletData->meshlets = new Misaki.HighPerformance.LowLevel.Collections.UnsafeList<Meshlet>(256, Misaki.HighPerformance.LowLevel.Buffer.AllocationHandle.Persistent);
+            meshletData->meshletVertices = new Misaki.HighPerformance.LowLevel.Collections.UnsafeList<PackedVertex>(32768, Misaki.HighPerformance.LowLevel.Buffer.AllocationHandle.Persistent);
+            meshletData->meshletTriangles = new Misaki.HighPerformance.LowLevel.Collections.UnsafeList<uint>(32768, Misaki.HighPerformance.LowLevel.Buffer.AllocationHandle.Persistent);
+            meshletData->lodLevelCount = 2;
+
+            var sharedVerts = new PackedVertex[64];
+            for (var v = 0; v < 64; v++)
+            {
+                sharedVerts[v] = PackedVertex.Pack(new Vertex
+                {
+                    position = new Misaki.HighPerformance.Mathematics.float3((v % 8) * 2.0f - 7.0f, (v / 8) * 2.0f - 7.0f, (v & 1) * 0.5f),
+                    normal = new Misaki.HighPerformance.Mathematics.float3(0.0f, 0.0f, 1.0f),
+                    uv = new Misaki.HighPerformance.Mathematics.float2((v % 8) / 7.0f, (v / 8) / 7.0f),
+                    color = new Color128(1.0f, 1.0f, 1.0f, 1.0f),
+                });
+            }
+
+            void AddGroup(uint lod, int meshletsInGroup, int vertOffsetSeed)
+            {
+                var startMl = (uint)meshletData->meshlets.Count;
+                for (var m = 0; m < meshletsInGroup; m++)
+                {
+                    var vOff = (uint)meshletData->meshletVertices.Count;
+                    for (var v = 0; v < 64; v++)
+                    {
+                        // First 48 vertices are identical across LODs and meshlets; last 16 vary per meshlet/LOD.
+                        var vert = (v < 48)
+                            ? sharedVerts[v]
+                            : PackedVertex.Pack(new Vertex
+                            {
+                                position = new Misaki.HighPerformance.Mathematics.float3(v * 0.5f + vertOffsetSeed * 0.01f, m * 0.25f, lod * 0.1f),
+                                normal = new Misaki.HighPerformance.Mathematics.float3(0.0f, 1.0f, 0.0f),
+                                uv = new Misaki.HighPerformance.Mathematics.float2(v / 63.0f, (m & 15) / 15.0f),
+                                color = new Color128(1.0f, 1.0f, 1.0f, 1.0f),
+                            });
+                        meshletData->meshletVertices.Add(vert);
+                    }
+
+                    var tOff = (uint)meshletData->meshletTriangles.Count;
+                    for (var t = 0; t < 60; t++)
+                    {
+                        meshletData->meshletTriangles.Add((uint)(t % 64) | ((uint)((t + 1) % 64) << 8) | ((uint)((t + 2) % 64) << 16));
+                    }
+
+                    meshletData->meshlets.Add(new Meshlet
+                    {
+                        boundingSphere = new Misaki.HighPerformance.Mathematics.Geometry.SphereBounds(Misaki.HighPerformance.Mathematics.float3.zero, 20.0f),
+                        boundingBox = bounds,
+                        vertexOffset = vOff,
+                        triangleOffset = tOff,
+                        vertexCount = 64,
+                        triangleCount = 60,
+                        lodLevel = (byte)lod,
+                    });
+                }
+
+                meshletData->groups.Add(new MeshletGroup
+                {
+                    boundingSphere = new Misaki.HighPerformance.Mathematics.Geometry.SphereBounds(Misaki.HighPerformance.Mathematics.float3.zero, 20.0f),
+                    boundingBox = bounds,
+                    meshletStartIndex = startMl,
+                    meshletCount = (uint)meshletsInGroup,
+                    lodLevel = lod,
+                });
+            }
+
+            // Coarse LOD 1 fits in Root Page 0; fine LOD 0 overflows into bulk page(s) referencing Root Page 0.
+            AddGroup(1, 20, 0);
+            AddGroup(0, 140, 1);
+
+            using var packed = PagePacker.PackPages(meshletData, bounds, 21, Misaki.HighPerformance.LowLevel.Buffer.AllocationHandle.Persistent);
+            Assert.IsGreaterThan(1, packed.pageBuffers.Length, "Expected Root Page 0 plus at least one bulk page.");
+
+            var decodedPages = new byte[packed.pageBuffers.Length][];
+            var foundDedup = false;
+            var foundParentRefs = false;
+            var totalDiskBytes = 0L;
+            var totalMemBytes = 0L;
+            var parentStack = new uint[DiskPageCodec.MAX_PARENT_PAGES];
+
+            for (var p = 0; p < packed.pageBuffers.Length; p++)
+            {
+                var dir = packed.pageDirectory[p];
+                var diskBytes = packed.pageBuffers[p];
+                totalDiskBytes += dir.uncompressedSize;
+                totalMemBytes += dir.memoryPageSize;
+
+                if ((dir.flags & PageFlags.Deduplicated) != 0)
+                {
+                    foundDedup = true;
+                    Assert.IsLessThan(dir.memoryPageSize, dir.uncompressedSize);
+                    Assert.IsTrue(DiskPageCodec.TryReadParentPageIndices(diskBytes, parentStack, out var parentCount));
+                    Assert.AreEqual(dir.parentPageCount, (ushort)parentCount);
+
+                    if (p > 0 && parentCount > 0)
+                    {
+                        foundParentRefs = true;
+                    }
+
+                    var parentPtrs = new nint[parentCount];
+                    var parentStarts = new uint[parentCount];
+                    var pins = new GCHandle[parentCount];
+                    try
+                    {
+                        for (var i = 0; i < parentCount; i++)
+                        {
+                            var parentIdx = parentStack[i];
+                            Assert.IsLessThan((uint)p, parentIdx, "Parent page must precede child page in DAG order.");
+                            pins[i] = GCHandle.Alloc(decodedPages[parentIdx], GCHandleType.Pinned);
+                            parentPtrs[i] = pins[i].AddrOfPinnedObject();
+                            parentStarts[i] = packed.pageDirectory[(int)parentIdx].meshletStartIndex;
+                        }
+
+                        var memPage = new byte[dir.memoryPageSize];
+                        Assert.IsTrue(DiskPageCodec.TryDecodeToMemoryPage(diskBytes, packed.reorderedMeshlets.AsSpan(), dir.meshletStartIndex, parentPtrs, parentStarts, memPage, out var written));
+                        Assert.AreEqual((int)dir.memoryPageSize, written);
+                        var ph = MemoryMarshal.Read<PageHeader>(memPage);
+                        Assert.AreEqual(PageHeader.MAGIC, ph.magic);
+                        Assert.AreEqual((ushort)dir.meshletCount, ph.meshletCount);
+                        decodedPages[p] = memPage;
+                    }
+                    finally
+                    {
+                        for (var i = 0; i < parentCount; i++)
+                        {
+                            if (pins[i].IsAllocated) pins[i].Free();
+                        }
+                    }
+                }
+                else
+                {
+                    decodedPages[p] = diskBytes;
+                }
+            }
+
+            Assert.IsTrue(foundDedup, "Expected at least one deduplicated disk page.");
+            Assert.IsTrue(foundParentRefs, "Expected bulk page to reference parent page vertices.");
+            Assert.IsLessThan(totalMemBytes, totalDiskBytes, "Deduplicated disk size should be strictly smaller than memory size.");
         }
         finally
         {

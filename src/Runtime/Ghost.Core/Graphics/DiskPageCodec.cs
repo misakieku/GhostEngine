@@ -1,0 +1,374 @@
+using System.Runtime.CompilerServices;
+
+namespace Ghost.Core.Graphics;
+
+/// <summary>
+/// Shared constants, packing helpers, and CPU reference transcoder for deduplicated meshlet disk pages.
+/// </summary>
+public static unsafe class DiskPageCodec
+{
+    public const uint REF_CODE_NEW_UNIQUE = 0u;
+    public const uint REF_CODE_SAME_PAGE = 1u;
+    public const uint REF_CODE_PARENT_PAGE = 2u;
+
+    public const int MAX_PARENT_PAGES = 255;
+    public const int MAX_LOCAL_MESHLETS = 1024;
+    public const int MAX_LOCAL_VERTICES = 64;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int Align4(int value) => (value + 3) & ~3;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static uint Align4(uint value) => (value + 3u) & ~3u;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int ByteWidth(uint maxDelta)
+    {
+        if (maxDelta == 0) return 0;
+        if (maxDelta <= 0xFFu) return 1;
+        if (maxDelta <= 0xFFFFu) return 2;
+        return 3;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static uint PackPosFormat(int bytesX, int bytesY, int bytesZ, bool hasAnyVertexColor)
+    {
+        return ((uint)bytesX & 0xFFu)
+            | (((uint)bytesY & 0xFFu) << 8)
+            | (((uint)bytesZ & 0xFFu) << 16)
+            | (hasAnyVertexColor ? (1u << 24) : 0u);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static uint PackParentRef(uint depIndex, uint parentLocalMeshletIndex, uint parentLocalVertexIndex)
+    {
+        return (parentLocalVertexIndex & 0x3Fu)
+            | ((parentLocalMeshletIndex & 0x3FFu) << 6)
+            | ((depIndex & 0xFFu) << 16);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void UnpackParentRef(uint packed, out uint depIndex, out uint parentLocalMeshletIndex, out uint parentLocalVertexIndex)
+    {
+        parentLocalVertexIndex = packed & 0x3Fu;
+        parentLocalMeshletIndex = (packed >> 6) & 0x3FFu;
+        depIndex = (packed >> 16) & 0xFFu;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void UnpackQuantOrigin(uint packed0, uint packed1, out uint minX, out uint minY, out uint minZ)
+    {
+        minX = packed0 & 0x1FFFFFu;
+        minY = (packed0 >> 21) | ((packed1 & 0x3FFu) << 11);
+        minZ = (packed1 >> 10) & 0x1FFFFFu;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static uint ReadBits(uint* pSrc, int bitOffset, int bitCount)
+    {
+        if (bitCount <= 0)
+        {
+            return 0u;
+        }
+
+        var wordIndex = bitOffset >> 5;
+        var bitInWord = bitOffset & 31;
+        var val = pSrc[wordIndex] >> bitInWord;
+        if (bitInWord + bitCount > 32)
+        {
+            val |= pSrc[wordIndex + 1] << (32 - bitInWord);
+        }
+
+        return val & ((1u << bitCount) - 1u);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void WriteBits(uint* pDst, int bitOffset, uint value, int bitCount)
+    {
+        if (bitCount <= 0)
+        {
+            return;
+        }
+
+        var wordIndex = bitOffset >> 5;
+        var bitInWord = bitOffset & 31;
+        var masked = value & ((1u << bitCount) - 1u);
+        pDst[wordIndex] |= masked << bitInWord;
+        if (bitInWord + bitCount > 32)
+        {
+            pDst[wordIndex + 1] |= masked >> (32 - bitInWord);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static uint ReadPackedDelta(byte* pArray, int index, int byteWidth)
+    {
+        var ptr = pArray + index * byteWidth;
+        return byteWidth switch
+        {
+            1 => ptr[0],
+            2 => (uint)ptr[0] | ((uint)ptr[1] << 8),
+            3 => (uint)ptr[0] | ((uint)ptr[1] << 8) | ((uint)ptr[2] << 16),
+            _ => 0u,
+        };
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void WritePackedDelta(byte* pArray, int index, int byteWidth, uint value)
+    {
+        var ptr = pArray + index * byteWidth;
+        switch (byteWidth)
+        {
+            case 1:
+                ptr[0] = (byte)value;
+                break;
+            case 2:
+                ptr[0] = (byte)value;
+                ptr[1] = (byte)(value >> 8);
+                break;
+            case 3:
+                ptr[0] = (byte)value;
+                ptr[1] = (byte)(value >> 8);
+                ptr[2] = (byte)(value >> 16);
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Reads the parent page indices listed inside a decompressed deduplicated disk page.
+    /// </summary>
+    public static bool TryReadParentPageIndices(ReadOnlySpan<byte> diskPage, Span<uint> dstParents, out int parentCount)
+    {
+        parentCount = 0;
+        if (diskPage.Length < sizeof(DiskPageHeader))
+        {
+            return false;
+        }
+
+        fixed (byte* pDisk = diskPage)
+        {
+            var header = (DiskPageHeader*)pDisk;
+            if (header->magic != DiskPageHeader.MAGIC)
+            {
+                return false;
+            }
+
+            parentCount = header->parentPageCount;
+            if (parentCount == 0)
+            {
+                return true;
+            }
+
+            if (dstParents.Length < parentCount)
+            {
+                return false;
+            }
+
+            var tableEnd = (long)header->parentTableOffset + (long)parentCount * sizeof(uint);
+            if (tableEnd > diskPage.Length)
+            {
+                return false;
+            }
+
+            var pParents = (uint*)(pDisk + header->parentTableOffset);
+            for (var i = 0; i < parentCount; i++)
+            {
+                dstParents[i] = pParents[i];
+            }
+
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Decodes a deduplicated disk page back into the exact self-contained runtime memory page layout.
+    /// Parent pages must already be decoded in memory format when <paramref name="parentPageCount"/> &gt; 0.
+    /// </summary>
+    public static bool TryDecodeToMemoryPage(
+        ReadOnlySpan<byte> diskPage,
+        ReadOnlySpan<Meshlet> meshlets,
+        uint pageMeshletStart,
+        ReadOnlySpan<nint> parentMemoryPages,
+        ReadOnlySpan<uint> parentMeshletStarts,
+        Span<byte> dstMemoryPage,
+        out int bytesWritten)
+    {
+        bytesWritten = 0;
+        if (diskPage.Length < sizeof(DiskPageHeader))
+        {
+            return false;
+        }
+
+        fixed (byte* pDisk = diskPage)
+        fixed (byte* pDst = dstMemoryPage)
+        fixed (Meshlet* pMeshlets = meshlets)
+        {
+            var header = (DiskPageHeader*)pDisk;
+            if (header->magic != DiskPageHeader.MAGIC)
+            {
+                return false;
+            }
+
+            if (dstMemoryPage.Length < (int)header->memoryPageSize || header->memoryPageSize < (uint)sizeof(PageHeader))
+            {
+                return false;
+            }
+
+            var mlCount = (int)header->meshletCount;
+            if (pageMeshletStart + (uint)mlCount > (uint)meshlets.Length)
+            {
+                return false;
+            }
+
+            dstMemoryPage[..(int)header->memoryPageSize].Clear();
+
+            var bytesX = (int)(header->packedPosFormat & 0xFFu);
+            var bytesY = (int)((header->packedPosFormat >> 8) & 0xFFu);
+            var bytesZ = (int)((header->packedPosFormat >> 16) & 0xFFu);
+            var hasAnyColor = (header->packedPosFormat & (1u << 24)) != 0u;
+            var uniqueCount = (int)header->uniqueVertexCount;
+
+            var pMlHeaders = (DiskMeshletHeader*)(pDisk + sizeof(DiskPageHeader));
+            var pSameRefs = (ushort*)(pDisk + header->samePageRefOffset);
+            var pParentRefs = (uint*)(pDisk + header->parentRefOffset);
+
+            var pDx = pDisk + header->uniquePosOffset;
+            var pDy = pDx + Align4(uniqueCount * bytesX);
+            var pDz = pDy + Align4(uniqueCount * bytesY);
+
+            var pNormals = (uint*)(pDisk + header->uniqueAttrOffset);
+            var pUvs = pNormals + uniqueCount;
+            var pColors = hasAnyColor ? (pUvs + uniqueCount) : null;
+
+            var srcTriCursor = pDisk + header->triangleOffset;
+            var totalTriangles = 0u;
+
+            for (var m = 0; m < mlCount; m++)
+            {
+                ref readonly var ml = ref pMeshlets[pageMeshletStart + (uint)m];
+                ref readonly var dm = ref pMlHeaders[m];
+
+                var bitsX = (int)(ml.packedFormat & 0x1Fu);
+                var bitsY = (int)((ml.packedFormat >> 5) & 0x1Fu);
+                var bitsZ = (int)((ml.packedFormat >> 10) & 0x1Fu);
+                var totalPosBits = bitsX + bitsY + bitsZ;
+                var hasColor = (ml.packedFormat & (1u << 15)) != 0u;
+                var attrBase = ((ml.packedFormat >> 16) & 0x7FFFu) << 2;
+                var attrStride = hasColor ? 12 : 8;
+
+                UnpackQuantOrigin(ml.packedQuantOrigin0, ml.packedQuantOrigin1, out var mlMinX, out var mlMinY, out var mlMinZ);
+
+                var pPosDst = (uint*)(pDst + ml.vertexOffset);
+                var pAttrDst = pDst + attrBase;
+                var pCtrl = (uint*)(pDisk + dm.ctrlByteOffset);
+
+                var localUnique = 0u;
+                var localSame = 0u;
+                var localParent = 0u;
+
+                for (var v = 0; v < ml.vertexCount; v++)
+                {
+                    var code = (pCtrl[v >> 4] >> ((v & 15) * 2)) & 0x3u;
+                    uint qx, qy, qz, normal, uv, color;
+
+                    if (code == REF_CODE_NEW_UNIQUE || code == REF_CODE_SAME_PAGE)
+                    {
+                        var uIdx = code == REF_CODE_NEW_UNIQUE
+                            ? (int)(dm.uniqueVertexStart + localUnique++)
+                            : pSameRefs[dm.samePageRefStart + localSame++];
+
+                        if ((uint)uIdx >= (uint)uniqueCount)
+                        {
+                            return false;
+                        }
+
+                        qx = header->pageMinX + ReadPackedDelta(pDx, uIdx, bytesX);
+                        qy = header->pageMinY + ReadPackedDelta(pDy, uIdx, bytesY);
+                        qz = header->pageMinZ + ReadPackedDelta(pDz, uIdx, bytesZ);
+                        normal = pNormals[uIdx];
+                        uv = pUvs[uIdx];
+                        color = pColors != null ? pColors[uIdx] : 0xFFFFFFFFu;
+                    }
+                    else
+                    {
+                        var packedRef = pParentRefs[dm.parentRefStart + localParent++];
+                        UnpackParentRef(packedRef, out var depIdx, out var parentLocalMl, out var parentLocalVert);
+                        if ((int)depIdx >= parentMemoryPages.Length || (int)depIdx >= parentMeshletStarts.Length)
+                        {
+                            return false;
+                        }
+
+                        var pParentPage = (byte*)parentMemoryPages[(int)depIdx];
+                        var parentGlobalMl = parentMeshletStarts[(int)depIdx] + parentLocalMl;
+                        if (pParentPage == null || parentGlobalMl >= (uint)meshlets.Length)
+                        {
+                            return false;
+                        }
+
+                        ref readonly var pMl = ref pMeshlets[parentGlobalMl];
+                        var pBitsX = (int)(pMl.packedFormat & 0x1Fu);
+                        var pBitsY = (int)((pMl.packedFormat >> 5) & 0x1Fu);
+                        var pBitsZ = (int)((pMl.packedFormat >> 10) & 0x1Fu);
+                        var pTotalPosBits = pBitsX + pBitsY + pBitsZ;
+                        var pHasColor = (pMl.packedFormat & (1u << 15)) != 0u;
+                        var pAttrBase = ((pMl.packedFormat >> 16) & 0x7FFFu) << 2;
+                        var pAttrStride = pHasColor ? 12 : 8;
+
+                        UnpackQuantOrigin(pMl.packedQuantOrigin0, pMl.packedQuantOrigin1, out var pMinX, out var pMinY, out var pMinZ);
+
+                        var pPosSrc = (uint*)(pParentPage + pMl.vertexOffset);
+                        var pBitOff = (int)parentLocalVert * pTotalPosBits;
+                        qx = pMinX + ReadBits(pPosSrc, pBitOff, pBitsX);
+                        qy = pMinY + ReadBits(pPosSrc, pBitOff + pBitsX, pBitsY);
+                        qz = pMinZ + ReadBits(pPosSrc, pBitOff + pBitsX + pBitsY, pBitsZ);
+
+                        var pAttrSrc = (uint*)(pParentPage + pAttrBase + parentLocalVert * (uint)pAttrStride);
+                        normal = pAttrSrc[0];
+                        uv = pAttrSrc[1];
+                        color = pHasColor ? pAttrSrc[2] : 0xFFFFFFFFu;
+                    }
+
+                    if (totalPosBits > 0)
+                    {
+                        var baseBit = v * totalPosBits;
+                        WriteBits(pPosDst, baseBit, qx - mlMinX, bitsX);
+                        WriteBits(pPosDst, baseBit + bitsX, qy - mlMinY, bitsY);
+                        WriteBits(pPosDst, baseBit + bitsX + bitsY, qz - mlMinZ, bitsZ);
+                    }
+
+                    var pOutAttr = (uint*)(pAttrDst + v * attrStride);
+                    pOutAttr[0] = normal;
+                    pOutAttr[1] = uv;
+                    if (hasColor)
+                    {
+                        pOutAttr[2] = color;
+                    }
+                }
+
+                var triBits = ml.triangleCount * 18;
+                var triBytes = triBits > 0 ? ((triBits + 31) >> 5) * 4 : 0;
+                if (triBytes > 0)
+                {
+                    Buffer.MemoryCopy(srcTriCursor, pDst + ml.triangleOffset, triBytes, triBytes);
+                    srcTriCursor += triBytes;
+                }
+
+                totalTriangles += ml.triangleCount;
+            }
+
+            var pHeader = (PageHeader*)pDst;
+            pHeader->magic = PageHeader.MAGIC;
+            pHeader->meshletCount = header->meshletCount;
+            pHeader->vertexCount = (ushort)header->totalVertexRefCount;
+            pHeader->triangleCount = totalTriangles;
+            pHeader->meshletOffset = 0;
+            pHeader->vertexOffset = (uint)sizeof(PageHeader);
+            pHeader->triangleOffset = mlCount > 0 ? pMeshlets[pageMeshletStart].triangleOffset : (uint)sizeof(PageHeader);
+            pHeader->pageIndex = mlCount > 0 ? pMeshlets[pageMeshletStart].pageIndex : 0u;
+            pHeader->reserved = mlCount > 0 ? (((pMeshlets[pageMeshletStart].packedFormat >> 16) & 0x7FFFu) << 2) : (uint)sizeof(PageHeader);
+
+            bytesWritten = (int)header->memoryPageSize;
+            return true;
+        }
+    }
+}

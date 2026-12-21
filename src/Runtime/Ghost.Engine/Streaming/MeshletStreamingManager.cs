@@ -9,6 +9,7 @@ using Misaki.HighPerformance.Jobs;
 using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.LowLevel.Collections;
 using Misaki.HighPerformance.LowLevel.Utilities;
+using Misaki.HighPerformance.Mathematics;
 using System.IO.Compression;
 using System.Numerics;
 using System.Runtime.InteropServices;
@@ -44,17 +45,49 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         }
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TranscodePageDesc
+    {
+        public uint diskPageByteOffset;
+        public uint dstPoolByteOffset;
+        public uint meshletBufferOffset;
+        public uint meshRawBufferSrv;
+        public uint pageMeshletStart;
+        public uint meshletCount;
+        public uint parentTableOffset;
+        public uint parentPageCount;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TranscodeParentEntry
+    {
+        public uint physicalSlot;
+        public uint meshletStartIndex;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MeshletPageTranscodeProperties
+    {
+        public uint diskPagesBufferSrv;
+        public uint pagePoolBufferUav;
+        public uint transcodeJobsBufferSrv;
+        public uint transcodeParentsBufferSrv;
+        public uint jobCount;
+    }
+
     private struct PageDecodeTask
     {
         public uint globalPageID;
         public uint physicalSlot;
         public Handle<Mesh> meshHandle;
+        public uint localPageIndex;
         public ulong uploadBufferOffsetBytes;
         public byte* pSrc;
         public int compressedSize;
         public int uncompressedSize;
         public PageCompressionMethod compressionMethod;
         public int bytesDecoded;
+        public bool isDeduplicated;
     }
 
     private struct InFlightPageUpload
@@ -107,10 +140,12 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
     internal const uint DEFAULT_PAGE_TABLE_CAPACITY = 65536; // 65536 virtual pages
     internal const uint DEFAULT_MAX_REQUESTS_PER_FRAME = 16_384; // Max page requests reported by GPU
     internal const int DEFAULT_MAX_PAGES_PER_FRAME = 64; // 8 MB per frame upload budget
+    private const string TRANSCODE_SHADER_PATH = "EngineResources/Shaders/MeshPipeline/MeshletPageTranscode";
 
     private readonly IResourceAllocator _resourceAllocator;
     private readonly IResourceDatabase _resourceDatabase;
     private readonly JobScheduler? _jobScheduler;
+    private readonly AssetManager? _assetManager;
     private readonly GPUPagePool _pagePool;
     private readonly GPUPageTable _pageTable;
     private readonly Handle<GPUBuffer> _streamingRequestsGpuBuffer;
@@ -128,6 +163,9 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
     private readonly uint _frameQuarantineDepth;
 
     private readonly Handle<GPUBuffer> _uploadRingBuffer;
+    private Handle<ComputeShader> _transcodeShader;
+    private Guid _transcodeShaderAssetId;
+    private IAssetEntry? _transcodeShaderEntry;
     private uint _uploadRingCursor;
     private SubmissionHandle _pendingCopySubmission;
 
@@ -141,8 +179,12 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
     private ulong _currentFrame;
     private ulong _requestSequence;
     private UnsafeArray<PageDecodeTask> _decodeTasks;
+    private readonly MeshAssetEntry?[] _decodeTaskMeshes;
     private UnsafeList<InFlightPageUpload> _inFlightBatch;
     private UnsafeList<Handle<Mesh>> _uploadedMeshesThisFrame;
+    private UnsafeList<TranscodePageDesc> _transcodeJobsScratch;
+    private UnsafeList<TranscodeParentEntry> _transcodeParentsScratch;
+    private UnsafeList<uint> _deferredParentRequestsScratch;
     private bool _pagePoolInShaderResource;
     private bool _needPoolCacheInvalidate;
     private bool _streamingRequestsInUav;
@@ -163,11 +205,12 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
     public int PendingRequestCount => _pendingRequests.Count;
     internal int InFlightBatchCount => _inFlightBatch.Count;
 
-    internal MeshletStreamingManager(IResourceAllocator resourceAllocator, IResourceDatabase resourceDatabase, uint frameBufferCount, uint pagePoolSlots = DEFAULT_PAGE_POOL_SLOTS, uint pageTableCapacity = DEFAULT_PAGE_TABLE_CAPACITY, uint maxRequestsPerFrame = DEFAULT_MAX_REQUESTS_PER_FRAME, int maxPagesPerFrame = DEFAULT_MAX_PAGES_PER_FRAME, JobScheduler? jobScheduler = null)
+    internal MeshletStreamingManager(IResourceAllocator resourceAllocator, IResourceDatabase resourceDatabase, uint frameBufferCount, uint pagePoolSlots = DEFAULT_PAGE_POOL_SLOTS, uint pageTableCapacity = DEFAULT_PAGE_TABLE_CAPACITY, uint maxRequestsPerFrame = DEFAULT_MAX_REQUESTS_PER_FRAME, int maxPagesPerFrame = DEFAULT_MAX_PAGES_PER_FRAME, JobScheduler? jobScheduler = null, AssetManager? assetManager = null)
     {
         _resourceAllocator = resourceAllocator;
         _resourceDatabase = resourceDatabase;
         _jobScheduler = jobScheduler;
+        _assetManager = assetManager;
         _maxRequestsPerFrame = Math.Max(64u, maxRequestsPerFrame);
         _maxPagesPerFrame = Math.Max(1, maxPagesPerFrame);
         _uploadRingSlotCount = Math.Max(2u, frameBufferCount);
@@ -176,13 +219,13 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         _pagePool = new GPUPagePool(resourceAllocator, resourceDatabase, pagePoolSlots);
         _pageTable = new GPUPageTable(resourceAllocator, resourceDatabase, pageTableCapacity);
 
-        // Persistent Upload Ring for zero-copy parallel decode straight to HeapType.Upload.
+        // Persistent Upload Ring for zero-copy parallel decode straight to HeapType.Upload (CopyBuffer + GPU transcode SRV).
         var uploadRingBytes = (ulong)_uploadRingSlotCount * (ulong)_maxPagesPerFrame * (ulong)MeshletPageConstants.PAGE_SIZE;
         _uploadRingBuffer = resourceAllocator.CreateBuffer(new BufferDesc
         {
             Size = uploadRingBytes,
             Stride = 4,
-            Usage = BufferUsage.Upload,
+            Usage = BufferUsage.Upload | BufferUsage.Raw | BufferUsage.ShaderResource,
             HeapType = HeapType.Upload,
         }, "Meshlet_UploadRing");
 
@@ -267,8 +310,60 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         _pendingRootUploads = new UnsafeList<PendingRootUpload>(16, AllocationHandle.Persistent);
 
         _decodeTasks = new UnsafeArray<PageDecodeTask>(_maxPagesPerFrame, AllocationHandle.Persistent, AllocationOption.Clear);
+        _decodeTaskMeshes = new MeshAssetEntry?[_maxPagesPerFrame];
         _inFlightBatch = new UnsafeList<InFlightPageUpload>(_maxPagesPerFrame, AllocationHandle.Persistent);
         _uploadedMeshesThisFrame = new UnsafeList<Handle<Mesh>>(16, AllocationHandle.Persistent);
+        _transcodeJobsScratch = new UnsafeList<TranscodePageDesc>(_maxPagesPerFrame, AllocationHandle.Persistent);
+        _transcodeParentsScratch = new UnsafeList<TranscodeParentEntry>(_maxPagesPerFrame * 8, AllocationHandle.Persistent);
+        _deferredParentRequestsScratch = new UnsafeList<uint>(64, AllocationHandle.Persistent);
+    }
+
+    internal void SetTranscodeShaderForTesting(Handle<ComputeShader> transcodeShader)
+    {
+        _transcodeShader = transcodeShader;
+    }
+
+    internal void ReleaseTranscodeShaderAsset()
+    {
+        if (_transcodeShaderAssetId != Guid.Empty && _assetManager != null)
+        {
+            _assetManager.ReleaseAsset(_transcodeShaderAssetId);
+            _transcodeShaderAssetId = Guid.Empty;
+            _transcodeShaderEntry = null;
+            _transcodeShader = Handle<ComputeShader>.Invalid;
+        }
+    }
+
+    private bool EnsureTranscodeShader()
+    {
+        if (_transcodeShader.IsValid)
+        {
+            return true;
+        }
+
+        if (_assetManager == null)
+        {
+            return false;
+        }
+
+        if (_transcodeShaderEntry == null)
+        {
+            if (!_assetManager.TryResolveAsset(TRANSCODE_SHADER_PATH, out var entry))
+            {
+                return false;
+            }
+
+            _transcodeShaderAssetId = entry.AssetId;
+            _transcodeShaderEntry = entry;
+        }
+
+        if (_transcodeShaderEntry.State == AssetState.Ready)
+        {
+            _transcodeShaderEntry.ReadAssetData(ref _transcodeShader);
+            return _transcodeShader.IsValid;
+        }
+
+        return false;
     }
 
     internal uint RegisterMesh(MeshAssetEntry mesh, uint pageCount, ReadOnlySpan<byte> rootPage0Data, ResourceManager? resourceManager = null, ICommandBuffer? copyCommandBuffer = null)
@@ -499,10 +594,10 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
             _needPoolCacheInvalidate = false;
         }
 
-        // Schedule next streaming page batch on CopyQueue if idle and requests are queued.
+        // Schedule next streaming page batch (GPU transcode for deduplicated disk pages, CopyQueue for raw/legacy pages).
         if (!_pendingCopySubmission.IsValid && _pendingRequests.Count > 0)
         {
-            SchedulePageUploadBatch(context);
+            SchedulePageUploadBatch(context, commandBuffer);
         }
 
         // Ensure GraphicsQueue caches see any newly completed CopyQueue writes before _pageTable points to them.
@@ -561,7 +656,7 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         _needPoolCacheInvalidate = true;
     }
 
-    private void SchedulePageUploadBatch(scoped in RenderContext context)
+    private void SchedulePageUploadBatch(scoped in RenderContext context, ICommandBuffer graphicsCommandBuffer)
     {
         var selectedCount = SelectTopPendingRequests();
         if (selectedCount == 0)
@@ -572,7 +667,9 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         var currentUploadSlot = _uploadRingCursor % _uploadRingSlotCount;
         var ringBaseOffsetBytes = (ulong)currentUploadSlot * (ulong)_maxPagesPerFrame * (ulong)MeshletPageConstants.PAGE_SIZE;
 
+        _deferredParentRequestsScratch.Clear();
         var taskCount = 0;
+
         for (var i = 0; i < selectedCount; i++)
         {
             var pageID = _topCandidates[i].globalPageID;
@@ -589,44 +686,55 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
                 continue;
             }
 
-            if (!mesh.TryGetPageReadDesc(localPageIndex, out var pSrc, out var compressedSize, out var uncompressedSize, out var compressionMethod))
+            if (!mesh.TryGetPageReadDesc(localPageIndex, out var pSrc, out var compressedSize, out var uncompressedSize, out var compressionMethod, out var isDeduplicated))
             {
                 RemovePendingRequest(pageID);
                 continue;
             }
 
-            if (!TryAllocateOrEvictSlot(pageID, out var slot))
+            if (isDeduplicated)
             {
-                break;
+                if (!EnsureTranscodeShader())
+                {
+                    continue;
+                }
+
+                // If parent dependencies are already cached, defer until all parents are resident before decompressing again.
+                var cachedParents = mesh.GetCachedPageParentIndices(localPageIndex);
+                if (cachedParents != null)
+                {
+                    var baseGlobal = pageID - localPageIndex;
+                    if (!CheckAndTouchParents(baseGlobal, cachedParents))
+                    {
+                        continue;
+                    }
+                }
             }
 
-            RemovePendingRequest(pageID);
-
-            _slotInfos[slot] = new SlotInfo
-            {
-                globalPageID = pageID,
-                lastUsedFrame = _currentFrame,
-                isPinned = false,
-                inFlight = true,
-            };
-
+            _decodeTaskMeshes[taskCount] = mesh;
             _decodeTasks[taskCount] = new PageDecodeTask
             {
                 globalPageID = pageID,
-                physicalSlot = slot,
+                physicalSlot = GPUPageTable.PAGE_NOT_RESIDENT,
                 meshHandle = mesh.MeshHandle,
+                localPageIndex = localPageIndex,
                 uploadBufferOffsetBytes = ringBaseOffsetBytes + (ulong)taskCount * (ulong)MeshletPageConstants.PAGE_SIZE,
                 pSrc = pSrc,
                 compressedSize = compressedSize,
                 uncompressedSize = uncompressedSize,
                 compressionMethod = compressionMethod,
                 bytesDecoded = 0,
+                isDeduplicated = isDeduplicated,
             };
             taskCount++;
         }
 
         if (taskCount == 0)
         {
+            if (_deferredParentRequestsScratch.Count > 0)
+            {
+                EnqueueRequests(_deferredParentRequestsScratch.AsSpan());
+            }
             return;
         }
 
@@ -634,7 +742,6 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         var pUploadRing = (byte*)_resourceDatabase.MapResource(_uploadRingBuffer.AsResource(), 0, null);
         if (pUploadRing == null)
         {
-            ReleaseFailedBatch(pTasks, taskCount);
             return;
         }
 
@@ -658,43 +765,286 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
             }
         }
 
-        _resourceDatabase.UnmapResource(_uploadRingBuffer.AsResource(), 0, null);
+        _transcodeJobsScratch.Clear();
+        _transcodeParentsScratch.Clear();
+        var maxMeshletsInBatch = 0u;
+        var hasCopyQueueTasks = false;
+        var parentStack = stackalloc uint[DiskPageCodec.MAX_PARENT_PAGES];
 
-        var copyCmd = context.FrameScheduler.GetPooledCommandBuffer(CommandBufferType.Copy);
-        copyCmd.Begin(context.CopyCommandAllocator);
-        var recordedCopies = 0;
-
+        // First pass: resolve & touch all resident parents so LRU eviction cannot reclaim any parent needed by this batch.
         for (var i = 0; i < taskCount; i++)
         {
-            ref readonly var task = ref pTasks[i];
+            ref var task = ref pTasks[i];
             if (task.bytesDecoded <= 0)
             {
-                _slotInfos[task.physicalSlot].inFlight = false;
-                _slotInfos[task.physicalSlot].globalPageID = GPUPageTable.PAGE_NOT_RESIDENT;
-                _pagePool.FreeSlot(task.physicalSlot);
+                RemovePendingRequest(task.globalPageID);
                 continue;
             }
 
-            var dstOffset = task.physicalSlot * (ulong)MeshletPageConstants.PAGE_SIZE;
-            copyCmd.CopyBuffer(_pagePool.Buffer, _uploadRingBuffer, dstOffset, task.uploadBufferOffsetBytes, (ulong)task.bytesDecoded);
-            recordedCopies++;
+            if (!task.isDeduplicated)
+            {
+                hasCopyQueueTasks = true;
+                continue;
+            }
 
-            _inFlightBatch.Add(new InFlightPageUpload
+            var mesh = _decodeTaskMeshes[i]!;
+            var diskSpan = new ReadOnlySpan<byte>(pUploadRing + task.uploadBufferOffsetBytes, task.bytesDecoded);
+            if (!DiskPageCodec.TryReadParentPageIndices(diskSpan, new Span<uint>(parentStack, DiskPageCodec.MAX_PARENT_PAGES), out var parentCount))
+            {
+                task.bytesDecoded = 0;
+                RemovePendingRequest(task.globalPageID);
+                continue;
+            }
+
+            var parentSpan = new ReadOnlySpan<uint>(parentStack, parentCount);
+            mesh.CachePageParentIndices(task.localPageIndex, parentSpan);
+
+            var baseGlobal = task.globalPageID - task.localPageIndex;
+            if (!CheckAndTouchParents(baseGlobal, parentSpan))
+            {
+                // Defer child until parent pages are resident; keep pending request alive.
+                task.bytesDecoded = 0;
+            }
+        }
+
+        _resourceDatabase.UnmapResource(_uploadRingBuffer.AsResource(), 0, null);
+
+        // Second pass: allocate physical pool slots and build GPU transcode jobs (for dedup pages).
+        for (var i = 0; i < taskCount; i++)
+        {
+            ref var task = ref pTasks[i];
+            if (task.bytesDecoded <= 0)
+            {
+                continue;
+            }
+
+            if (!task.isDeduplicated)
+            {
+                if (_transcodeJobsScratch.Count > 0)
+                {
+                    // Avoid concurrent GraphicsQueue UAV + CopyQueue CopyDest on _pagePool in the same frame.
+                    continue;
+                }
+
+                if (!TryAllocateOrEvictSlot(task.globalPageID, out var copySlot))
+                {
+                    task.bytesDecoded = 0;
+                    continue;
+                }
+
+                RemovePendingRequest(task.globalPageID);
+                task.physicalSlot = copySlot;
+                _slotInfos[copySlot] = new SlotInfo
+                {
+                    globalPageID = task.globalPageID,
+                    lastUsedFrame = _currentFrame,
+                    isPinned = false,
+                    inFlight = true,
+                };
+                continue;
+            }
+
+            var mesh = _decodeTaskMeshes[i]!;
+            if (!mesh.TryGetMeshRawBufferBindlessIndex(context.ResourceManager, _resourceDatabase, out var rawMeshSrv))
+            {
+                continue;
+            }
+
+            if (!TryAllocateOrEvictSlot(task.globalPageID, out var dstSlot))
+            {
+                break;
+            }
+
+            var parents = mesh.GetCachedPageParentIndices(task.localPageIndex) ?? Array.Empty<uint>();
+            var baseGlobal = task.globalPageID - task.localPageIndex;
+            var parentTableOffset = (uint)_transcodeParentsScratch.Count;
+
+            for (var p = 0; p < parents.Length; p++)
+            {
+                var parentLocal = parents[p];
+                var parentSlot = _pageTable.GetPhysicalSlot(baseGlobal + parentLocal);
+                _transcodeParentsScratch.Add(new TranscodeParentEntry
+                {
+                    physicalSlot = parentSlot,
+                    meshletStartIndex = mesh.GetPageMeshletStart(parentLocal),
+                });
+            }
+
+            var mlCount = mesh.GetPageMeshletCount(task.localPageIndex);
+            if (mlCount > maxMeshletsInBatch)
+            {
+                maxMeshletsInBatch = mlCount;
+            }
+
+            _transcodeJobsScratch.Add(new TranscodePageDesc
+            {
+                diskPageByteOffset = (uint)task.uploadBufferOffsetBytes,
+                dstPoolByteOffset = dstSlot * (uint)MeshletPageConstants.PAGE_SIZE,
+                meshletBufferOffset = mesh.MeshletBufferOffset,
+                meshRawBufferSrv = rawMeshSrv,
+                pageMeshletStart = mesh.GetPageMeshletStart(task.localPageIndex),
+                meshletCount = mlCount,
+                parentTableOffset = parentTableOffset,
+                parentPageCount = (uint)parents.Length,
+            });
+
+            RemovePendingRequest(task.globalPageID);
+            task.physicalSlot = dstSlot;
+            _slotInfos[dstSlot] = new SlotInfo
             {
                 globalPageID = task.globalPageID,
-                physicalSlot = task.physicalSlot,
-                meshHandle = task.meshHandle,
-            });
+                lastUsedFrame = _currentFrame,
+                isPinned = false,
+                inFlight = false,
+            };
         }
 
-        if (copyCmd.End().IsFailure || recordedCopies == 0)
+        if (_deferredParentRequestsScratch.Count > 0)
         {
-            _inFlightBatch.Clear();
-            return;
+            EnqueueRequests(_deferredParentRequestsScratch.AsSpan());
         }
 
-        _pendingCopySubmission = context.FrameScheduler.Submit(copyCmd);
-        _uploadRingCursor++;
+        var dispatchedAny = false;
+        if (_transcodeJobsScratch.Count > 0 && maxMeshletsInBatch > 0u)
+        {
+            var jobsBytes = (nuint)(_transcodeJobsScratch.Count * sizeof(TranscodePageDesc));
+            var jobsBuf = context.ResourceManager.CreateTransientBuffer(new BufferDesc
+            {
+                Size = jobsBytes,
+                Stride = 4,
+                Usage = BufferUsage.Raw | BufferUsage.ShaderResource,
+                HeapType = HeapType.Upload,
+            }, "MeshletTranscode_Jobs");
+            var pJobs = context.ResourceDatabase.MapResource(jobsBuf.AsResource(), 0, null);
+            MemoryUtility.MemCpy(pJobs, _transcodeJobsScratch.GetUnsafePtr(), jobsBytes);
+            context.ResourceDatabase.UnmapResource(jobsBuf.AsResource(), 0, null);
+
+            var parentEntryCount = Math.Max(1, _transcodeParentsScratch.Count);
+            var parentsBytes = (nuint)(parentEntryCount * sizeof(TranscodeParentEntry));
+            var parentsBuf = context.ResourceManager.CreateTransientBuffer(new BufferDesc
+            {
+                Size = parentsBytes,
+                Stride = 4,
+                Usage = BufferUsage.Raw | BufferUsage.ShaderResource,
+                HeapType = HeapType.Upload,
+            }, "MeshletTranscode_Parents");
+            var pParents = context.ResourceDatabase.MapResource(parentsBuf.AsResource(), 0, null);
+            if (_transcodeParentsScratch.Count > 0)
+            {
+                MemoryUtility.MemCpy(pParents, _transcodeParentsScratch.GetUnsafePtr(), (nuint)(_transcodeParentsScratch.Count * sizeof(TranscodeParentEntry)));
+            }
+            else
+            {
+                MemoryUtility.MemSet(pParents, 0, parentsBytes);
+            }
+            context.ResourceDatabase.UnmapResource(parentsBuf.AsResource(), 0, null);
+
+            if (_pagePoolInShaderResource)
+            {
+                graphicsCommandBuffer.Barrier(BarrierDesc.Buffer(
+                    _pagePool.Buffer,
+                    syncBefore: BarrierSync.AllShading,
+                    syncAfter: BarrierSync.ComputeShading,
+                    accessBefore: BarrierAccess.ShaderResource,
+                    accessAfter: BarrierAccess.UnorderedAccess));
+                _pagePoolInShaderResource = false;
+            }
+
+            var props = new MeshletPageTranscodeProperties
+            {
+                diskPagesBufferSrv = _resourceDatabase.GetBindlessIndex(_uploadRingBuffer.AsResource()),
+                pagePoolBufferUav = _resourceDatabase.GetBindlessIndex(_pagePool.Buffer.AsResource(), BindlessAccess.UnorderedAccess),
+                transcodeJobsBufferSrv = _resourceDatabase.GetBindlessIndex(jobsBuf.AsResource()),
+                transcodeParentsBufferSrv = _resourceDatabase.GetBindlessIndex(parentsBuf.AsResource()),
+                jobCount = (uint)_transcodeJobsScratch.Count,
+            };
+
+            context.DispatchCompute(graphicsCommandBuffer, _transcodeShader, 0, in props, new uint3(maxMeshletsInBatch, (uint)_transcodeJobsScratch.Count, 1u));
+
+            graphicsCommandBuffer.Barrier(BarrierDesc.Buffer(
+                _pagePool.Buffer,
+                syncBefore: BarrierSync.ComputeShading,
+                syncAfter: BarrierSync.AllShading,
+                accessBefore: BarrierAccess.UnorderedAccess,
+                accessAfter: BarrierAccess.ShaderResource));
+            _pagePoolInShaderResource = true;
+            _needPoolCacheInvalidate = false;
+
+            for (var i = 0; i < taskCount; i++)
+            {
+                ref readonly var task = ref pTasks[i];
+                if (task.isDeduplicated && task.physicalSlot != GPUPageTable.PAGE_NOT_RESIDENT)
+                {
+                    _pageTable.SetPageResidency(task.globalPageID, task.physicalSlot);
+                    RecordUploadedMesh(task.meshHandle);
+                }
+            }
+
+            dispatchedAny = true;
+        }
+
+        if (hasCopyQueueTasks && !dispatchedAny)
+        {
+            var copyCmd = context.FrameScheduler.GetPooledCommandBuffer(CommandBufferType.Copy);
+            copyCmd.Begin(context.CopyCommandAllocator);
+            var recordedCopies = 0;
+
+            for (var i = 0; i < taskCount; i++)
+            {
+                ref readonly var task = ref pTasks[i];
+                if (task.isDeduplicated || task.bytesDecoded <= 0 || task.physicalSlot == GPUPageTable.PAGE_NOT_RESIDENT)
+                {
+                    continue;
+                }
+
+                var dstOffset = task.physicalSlot * (ulong)MeshletPageConstants.PAGE_SIZE;
+                copyCmd.CopyBuffer(_pagePool.Buffer, _uploadRingBuffer, dstOffset, task.uploadBufferOffsetBytes, (ulong)task.bytesDecoded);
+                recordedCopies++;
+
+                _inFlightBatch.Add(new InFlightPageUpload
+                {
+                    globalPageID = task.globalPageID,
+                    physicalSlot = task.physicalSlot,
+                    meshHandle = task.meshHandle,
+                });
+            }
+
+            if (copyCmd.End().IsSuccess && recordedCopies > 0)
+            {
+                _pendingCopySubmission = context.FrameScheduler.Submit(copyCmd);
+                dispatchedAny = true;
+            }
+            else
+            {
+                _inFlightBatch.Clear();
+            }
+        }
+
+        if (dispatchedAny)
+        {
+            _uploadRingCursor++;
+        }
+    }
+
+    private bool CheckAndTouchParents(uint baseGlobalPageOffset, ReadOnlySpan<uint> parentLocalPages)
+    {
+        var allResident = true;
+        for (var p = 0; p < parentLocalPages.Length; p++)
+        {
+            var parentGlobal = baseGlobalPageOffset + parentLocalPages[p];
+            var parentSlot = _pageTable.GetPhysicalSlot(parentGlobal);
+            if (parentSlot == GPUPageTable.PAGE_NOT_RESIDENT)
+            {
+                allResident = false;
+                _deferredParentRequestsScratch.Add(parentGlobal);
+            }
+            else if (parentSlot < (uint)_slotInfos.Length && !_slotInfos[parentSlot].isPinned)
+            {
+                _slotInfos[parentSlot].lastUsedFrame = _currentFrame;
+            }
+        }
+
+        return allResident;
     }
 
     private void ReleaseFailedBatch(PageDecodeTask* pTasks, int taskCount)
@@ -1036,6 +1386,8 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         }
         _disposed = true;
 
+        ReleaseTranscodeShaderAsset();
+
         for (var i = 0; i < _pendingRootUploads.Count; i++)
         {
             _pendingRootUploads[i].Dispose();
@@ -1096,6 +1448,9 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         _decodeTasks.Dispose();
         _inFlightBatch.Dispose();
         _uploadedMeshesThisFrame.Dispose();
+        _transcodeJobsScratch.Dispose();
+        _transcodeParentsScratch.Dispose();
+        _deferredParentRequestsScratch.Dispose();
         _zeroBitmaskBuffer.Dispose();
         _zeroTouchBitmaskBuffer.Dispose();
         _streamingRequestsReadbackBuffers.Dispose();

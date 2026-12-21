@@ -33,7 +33,11 @@ public unsafe class MeshletStreamingTests
         }
 
         public uint GetPagePoolSlotCount() => _slots;
+        public uint MaxStreamingRequestsPerFrame => 1024;
         public int MaxStreamingPagesPerFrame => _maxPages;
+        public uint GetVirtualTextureTilePoolSlotCount() => 64;
+        public int MaxVirtualTextureTilesPerFrame => 16;
+        public int MaxVirtualTextureResolvesPerFrame => 16;
         public IRenderPipeline CreatePipeline(RenderEngine renderEngine, AssetManager assetManager, JobScheduler jobScheduler) => throw new NotSupportedException();
     }
 
@@ -416,6 +420,125 @@ public unsafe class MeshletStreamingTests
         }
         finally
         {
+            harness.Manager.UnregisterMesh(baseOffset);
+            harness.ResourceManager.ReleaseMesh(meshEntry.MeshHandle);
+            NativeMemory.Free((void*)pMem);
+        }
+    }
+
+    [TestMethod]
+    public void Test_DeduplicatedPage_DefersUntilParentResidentAndEnqueuesMissingParent()
+    {
+        using var mockEngine = new MockingGraphicsEngine();
+        using var harness = new MeshletHarness(mockEngine, pagePoolSlots: 8, maxPagesPerFrame: 2, frameBufferCount: 2);
+
+        // Build a synthetic 3-page mesh where page 2 is a deduplicated disk page depending on parent page 1.
+        const int pageCount = 3;
+        var pageDirBytes = pageCount * sizeof(PageDirectoryEntry);
+        var totalPageBytes = pageCount * MeshletPageConstants.PAGE_SIZE;
+        var totalBytes = sizeof(MeshContentHeader) + pageDirBytes + totalPageBytes;
+
+        var pMem = (byte*)NativeMemory.AllocZeroed((nuint)totalBytes);
+        var header = (MeshContentHeader*)pMem;
+        header->magic = MeshContentHeader.MAGIC;
+        header->version = MeshContentHeader.VERSION;
+        header->meshletCount = 3;
+        header->meshletGroupCount = 3;
+        header->meshletHierarchyNodeCount = 1;
+        header->pageCount = pageCount;
+        header->rootPageCount = 1;
+        header->rootMeshletCount = 1;
+        header->pageDirectoryOffset = sizeof(MeshContentHeader);
+        header->pageDirectorySize = pageDirBytes;
+        header->rootPageOffset = sizeof(MeshContentHeader) + pageDirBytes;
+        header->rootPageSize = MeshletPageConstants.PAGE_SIZE;
+        header->bulkPagesOffset = header->rootPageOffset + MeshletPageConstants.PAGE_SIZE;
+        header->bulkPagesSize = (pageCount - 1L) * MeshletPageConstants.PAGE_SIZE;
+
+        var pDirs = (PageDirectoryEntry*)(pMem + header->pageDirectoryOffset);
+        // Page 0: root (raw)
+        pDirs[0] = new PageDirectoryEntry
+        {
+            fileOffset = (ulong)header->rootPageOffset,
+            compressedSize = MeshletPageConstants.PAGE_SIZE,
+            uncompressedSize = MeshletPageConstants.PAGE_SIZE,
+            memoryPageSize = MeshletPageConstants.PAGE_SIZE,
+            lodLevel = 2,
+            isRootPage = 1,
+            compressionMethod = PageCompressionMethod.None,
+            flags = PageFlags.None,
+        };
+        // Page 1: parent bulk page (raw)
+        pDirs[1] = new PageDirectoryEntry
+        {
+            fileOffset = (ulong)(header->rootPageOffset + MeshletPageConstants.PAGE_SIZE),
+            compressedSize = MeshletPageConstants.PAGE_SIZE,
+            uncompressedSize = MeshletPageConstants.PAGE_SIZE,
+            memoryPageSize = MeshletPageConstants.PAGE_SIZE,
+            lodLevel = 1,
+            compressionMethod = PageCompressionMethod.None,
+            flags = PageFlags.None,
+        };
+        // Page 2: deduplicated child disk page referencing parent page 1
+        var pDisk = pMem + header->rootPageOffset + 2L * MeshletPageConstants.PAGE_SIZE;
+        var diskHeader = new DiskPageHeader
+        {
+            magic = DiskPageHeader.MAGIC,
+            meshletCount = 1,
+            parentPageCount = 1,
+            memoryPageSize = MeshletPageConstants.PAGE_SIZE,
+            parentTableOffset = (uint)(sizeof(DiskPageHeader) + sizeof(DiskMeshletHeader)),
+            ctrlOffset = (uint)(sizeof(DiskPageHeader) + sizeof(DiskMeshletHeader) + sizeof(uint)),
+        };
+        *(DiskPageHeader*)pDisk = diskHeader;
+        *(uint*)(pDisk + diskHeader.parentTableOffset) = 1u;
+        var diskSize = (uint)(diskHeader.ctrlOffset + 4u);
+
+        pDirs[2] = new PageDirectoryEntry
+        {
+            fileOffset = (ulong)(header->rootPageOffset + 2L * MeshletPageConstants.PAGE_SIZE),
+            compressedSize = diskSize,
+            uncompressedSize = diskSize,
+            memoryPageSize = MeshletPageConstants.PAGE_SIZE,
+            meshletStartIndex = 2,
+            meshletCount = 1,
+            lodLevel = 0,
+            compressionMethod = PageCompressionMethod.None,
+            flags = PageFlags.Deduplicated,
+            parentPageCount = 1,
+        };
+
+        var meshEntry = new MeshAssetEntry(harness.AssetManager, mockEngine.ResourceDatabase, harness.ResourceManager, Guid.NewGuid(), Array.Empty<Guid>(), "DedupDepMesh");
+        var payload = AssetPayload.FromMappedMemory(pMem, totalBytes);
+        Assert.IsTrue(meshEntry.OnLoadContent(ref payload).IsSuccess);
+        var baseOffset = harness.Manager.RegisterMesh(meshEntry, pageCount, new ReadOnlySpan<byte>(pMem + header->rootPageOffset, MeshletPageConstants.PAGE_SIZE));
+
+        // Give streaming manager a valid dummy compute shader handle so dedup path executes parent checks.
+        var shaderHandle = harness.ResourceManager.CreateComputeShader(null);
+        harness.Manager.SetTranscodeShaderForTesting(shaderHandle);
+
+        try
+        {
+            harness.StepFrame(0);
+            Assert.IsTrue(harness.Manager.PageTable.IsPageResident(baseOffset));
+
+            // Request ONLY child page 2 while parent page 1 is NOT resident.
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 2 });
+            harness.StepFrame(1);
+
+            // Child page 2 MUST stay non-resident and parent page 1 MUST have been auto-enqueued (and cached).
+            Assert.IsFalse(harness.Manager.PageTable.IsPageResident(baseOffset + 2), "Child page must wait for missing parent page.");
+            var cachedParents = meshEntry.GetCachedPageParentIndices(2);
+            Assert.IsNotNull(cachedParents);
+            CollectionAssert.AreEqual(new uint[] { 1u }, cachedParents);
+
+            // Next frame picks up auto-enqueued parent page 1 on CopyQueue.
+            harness.StepFrame(2);
+            Assert.IsGreaterThanOrEqualTo(1, harness.Manager.InFlightBatchCount, "Missing parent page 1 should be scheduled automatically.");
+        }
+        finally
+        {
+            harness.ResourceManager.ReleaseComputeShader(shaderHandle);
             harness.Manager.UnregisterMesh(baseOffset);
             harness.ResourceManager.ReleaseMesh(meshEntry.MeshHandle);
             NativeMemory.Free((void*)pMem);

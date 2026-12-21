@@ -39,20 +39,69 @@ public enum PageCompressionMethod : byte
 }
 
 /// <summary>
-/// Directory entry stored in .gmsh v5 assets describing the location and payload size of each 128KB page.
+/// Flags describing the disk payload encoding of a meshlet page.
+/// </summary>
+[Flags]
+public enum PageFlags : byte
+{
+    None = 0,
+    Deduplicated = 1 << 0,
+}
+
+/// <summary>
+/// Directory entry stored in .gmsh assets describing the location and payload size of each 128KB page.
 /// </summary>
 [StructLayout(LayoutKind.Sequential, Size = 32)]
 public struct PageDirectoryEntry
 {
     public ulong fileOffset;            // 8 bytes (byte offset within .gmsh file)
     public uint compressedSize;         // 4 bytes (size on disk)
-    public uint uncompressedSize;       // 4 bytes (actual payload size in bytes, <= 131072)
+    public uint uncompressedSize;       // 4 bytes (decompressed disk payload size in bytes, <= 131072)
     public uint meshletStartIndex;      // 4 bytes (first global meshlet index in this page)
     public ushort meshletCount;         // 2 bytes (number of meshlets in this page)
     public byte lodLevel;               // 1 byte (predominant LOD level)
     public byte isRootPage;             // 1 byte (1 if Root Page 0, 0 for bulk streaming pages)
     public PageCompressionMethod compressionMethod; // 1 byte
-    public byte reserved0;              // 1 byte
-    public ushort reserved1;            // 2 bytes
-    public uint reserved2;              // 4 bytes
+    public PageFlags flags;             // 1 byte
+    public ushort parentPageCount;      // 2 bytes (number of parent page dependencies in DiskPageHeader)
+    public uint memoryPageSize;         // 4 bytes (transcoded runtime memory page size in bytes, <= 131072)
+}
+
+/// <summary>
+/// Header stored at the start of a deduplicated disk meshlet page.
+/// </summary>
+[StructLayout(LayoutKind.Sequential, Size = 64)]
+public struct DiskPageHeader
+{
+    public const uint MAGIC = 0x47415044; // 'DPAG'
+
+    public uint magic;                  // 0
+    public ushort meshletCount;         // 4
+    public ushort parentPageCount;      // 6
+    public uint uniqueVertexCount;      // 8
+    public uint totalVertexRefCount;    // 12
+    public uint memoryPageSize;         // 16
+    public uint pageMinX;               // 20
+    public uint pageMinY;               // 24
+    public uint pageMinZ;               // 28
+    public uint packedPosFormat;        // 32: bits 0..7 bytesX, 8..15 bytesY, 16..23 bytesZ, 24 hasAnyVertexColor
+    public uint parentTableOffset;      // 36 (DiskMeshletHeader[] starts immediately after header at offset 64)
+    public uint ctrlOffset;             // 40 (packed 2-bit control codes per vertex reference)
+    public uint samePageRefOffset;      // 44 (ushort[] indices into unique vertices for code 01)
+    public uint parentRefOffset;        // 48 (uint[] parent vertex refs for code 10)
+    public uint uniquePosOffset;        // 52 (SoA byte-aligned dx[], dy[], dz[] delta arrays)
+    public uint uniqueAttrOffset;       // 56 (SoA uint normals[], uint uvs[], optional uint colors[])
+    public uint triangleOffset;         // 60 (concatenated per-meshlet 18-bit triangle bitstreams)
+}
+
+/// <summary>
+/// Per-meshlet directory entry inside a deduplicated disk meshlet page.
+/// </summary>
+[StructLayout(LayoutKind.Sequential, Size = 16)]
+public struct DiskMeshletHeader
+{
+    public uint uniqueVertexStart;
+    public uint samePageRefStart;
+    public uint parentRefStart;
+    public uint ctrlByteOffset;
 }

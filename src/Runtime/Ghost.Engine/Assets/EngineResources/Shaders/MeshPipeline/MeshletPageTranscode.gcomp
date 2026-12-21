@@ -1,0 +1,372 @@
+compute "Internal/MeshletPageTranscode"
+{
+    properties
+    {
+        uint diskPagesBufferSrv;
+        uint pagePoolBufferUav;
+        uint transcodeJobsBufferSrv;
+        uint transcodeParentsBufferSrv;
+        uint jobCount;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Mesh.hlsl";
+    }
+
+    hlsl
+    {
+        #define DPAG_MAGIC 0x47415044u
+        #define PAGE_MAGIC 0x50414745u
+        #define REF_CODE_NEW_UNIQUE 0u
+        #define REF_CODE_SAME_PAGE 1u
+        #define REF_CODE_PARENT_PAGE 2u
+
+        struct DiskPageHeader
+        {
+            uint magic;
+            uint packedCounts;          // low 16: meshletCount, high 16: parentPageCount
+            uint uniqueVertexCount;
+            uint totalVertexRefCount;
+            uint memoryPageSize;
+            uint pageMinX;
+            uint pageMinY;
+            uint pageMinZ;
+            uint packedPosFormat;       // 0..7: bytesX, 8..15: bytesY, 16..23: bytesZ, 24: hasAnyColor
+            uint parentTableOffset;
+            uint ctrlOffset;
+            uint samePageRefOffset;
+            uint parentRefOffset;
+            uint uniquePosOffset;
+            uint uniqueAttrOffset;
+            uint triangleOffset;
+        };
+
+        struct DiskMeshletHeader
+        {
+            uint uniqueVertexStart;
+            uint samePageRefStart;
+            uint parentRefStart;
+            uint ctrlByteOffset;
+        };
+
+        struct TranscodePageDesc
+        {
+            uint diskPageByteOffset;
+            uint dstPoolByteOffset;
+            uint meshletBufferOffset;
+            uint meshRawBufferSrv;
+            uint pageMeshletStart;
+            uint meshletCount;
+            uint parentTableOffset;
+            uint parentPageCount;
+        };
+
+        struct TranscodeParentEntry
+        {
+            uint physicalSlot;
+            uint meshletStartIndex;
+        };
+
+        groupshared uint s_scanUnique[64];
+        groupshared uint s_scanSame[64];
+        groupshared uint s_scanParent[64];
+        groupshared uint s_qDeltaX[64];
+        groupshared uint s_qDeltaY[64];
+        groupshared uint s_qDeltaZ[64];
+
+        uint Align4U(uint v)
+        {
+            return (v + 3u) & ~3u;
+        }
+
+        uint ReadPackedByteDelta(ByteAddressBuffer buf, uint arrayBase, uint index, uint byteWidth)
+        {
+            if (byteWidth == 0u)
+            {
+                return 0u;
+            }
+
+            uint byteAddr = arrayBase + index * byteWidth;
+            uint alignedAddr = byteAddr & ~3u;
+            uint shift = (byteAddr & 3u) * 8u;
+            uint val = buf.Load(alignedAddr) >> shift;
+            if ((byteAddr & 3u) + byteWidth > 4u)
+            {
+                val |= buf.Load(alignedAddr + 4u) << (32u - shift);
+            }
+
+            uint mask = (1u << (byteWidth * 8u)) - 1u;
+            return val & mask;
+        }
+
+        uint ReadUInt16At(ByteAddressBuffer buf, uint arrayBase, uint index)
+        {
+            uint byteAddr = arrayBase + index * 2u;
+            uint word = buf.Load(byteAddr & ~3u);
+            return ((byteAddr & 2u) != 0u) ? (word >> 16u) : (word & 0xFFFFu);
+        }
+
+        uint ExtractBitStreamRW(RWByteAddressBuffer buf, uint byteBase, uint bitOffset, uint bitCount)
+        {
+            if (bitCount == 0u)
+            {
+                return 0u;
+            }
+
+            uint wordIndex = bitOffset >> 5u;
+            uint bitInWord = bitOffset & 31u;
+            uint wordAddr = byteBase + wordIndex * 4u;
+            uint val = buf.Load(wordAddr) >> bitInWord;
+            if (bitInWord + bitCount > 32u)
+            {
+                val |= buf.Load(wordAddr + 4u) << (32u - bitInWord);
+            }
+
+            return val & ((1u << bitCount) - 1u);
+        }
+
+        void OrBitsIntoWord(inout uint outWord, uint wordStartBit, uint value, uint bitStart, uint bitCount)
+        {
+            if (bitCount == 0u)
+            {
+                return;
+            }
+
+            uint wordEndBit = wordStartBit + 32u;
+            uint bitEnd = bitStart + bitCount;
+            if (bitEnd <= wordStartBit || bitStart >= wordEndBit)
+            {
+                return;
+            }
+
+            uint masked = value & ((bitCount >= 32u) ? 0xFFFFFFFFu : ((1u << bitCount) - 1u));
+            if (bitStart >= wordStartBit)
+            {
+                outWord |= masked << (bitStart - wordStartBit);
+            }
+            else
+            {
+                outWord |= masked >> (wordStartBit - bitStart);
+            }
+        }
+
+        [numthreads(64, 1, 1)]
+        void CSMain(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
+        {
+            uint jobIdx = groupId.y;
+            uint localMlIdx = groupId.x;
+            uint tid = groupThreadId.x;
+
+            if (jobIdx >= g_Properties.jobCount)
+            {
+                return;
+            }
+
+            ByteAddressBuffer jobsBuf = GET_BUFFER(g_Properties.transcodeJobsBufferSrv);
+            TranscodePageDesc job = jobsBuf.Load<TranscodePageDesc>(jobIdx * sizeof(TranscodePageDesc));
+            if (localMlIdx >= job.meshletCount)
+            {
+                return;
+            }
+
+            ByteAddressBuffer diskBuf = GET_BUFFER(g_Properties.diskPagesBufferSrv);
+            RWByteAddressBuffer pagePool = GET_BUFFER(g_Properties.pagePoolBufferUav);
+            ByteAddressBuffer parentsBuf = GET_BUFFER(g_Properties.transcodeParentsBufferSrv);
+            ByteAddressBuffer rawMeshBuf = GET_BUFFER(job.meshRawBufferSrv);
+
+            uint diskBase = job.diskPageByteOffset;
+            DiskPageHeader header = diskBuf.Load<DiskPageHeader>(diskBase);
+            if (header.magic != DPAG_MAGIC)
+            {
+                return;
+            }
+
+            uint mlHeaderOffset = diskBase + sizeof(DiskPageHeader) + localMlIdx * sizeof(DiskMeshletHeader);
+            DiskMeshletHeader dm = diskBuf.Load<DiskMeshletHeader>(mlHeaderOffset);
+
+            Meshlet firstMl = rawMeshBuf.Load<Meshlet>(job.meshletBufferOffset + job.pageMeshletStart * sizeof(Meshlet));
+            Meshlet ml = rawMeshBuf.Load<Meshlet>(job.meshletBufferOffset + (job.pageMeshletStart + localMlIdx) * sizeof(Meshlet));
+
+            uint vertexCount = ml.packedCounts & 0xFFu;
+            uint triangleCount = (ml.packedCounts >> 8u) & 0xFFu;
+            uint bitsX = ml.packedFormat & 0x1Fu;
+            uint bitsY = (ml.packedFormat >> 5u) & 0x1Fu;
+            uint bitsZ = (ml.packedFormat >> 10u) & 0x1Fu;
+            uint totalPosBits = bitsX + bitsY + bitsZ;
+            bool hasColor = HasMeshletVertexColor(ml.packedFormat);
+            uint attrStride = hasColor ? 12u : 8u;
+            uint dstAttrBase = GetMeshletAttributeBase(job.dstPoolByteOffset, ml.packedFormat);
+            uint3 mlOrigin = UnpackMeshletQuantOrigin(ml.packedQuantOrigin0, ml.packedQuantOrigin1);
+
+            uint code = 3u;
+            if (tid < vertexCount)
+            {
+                uint ctrlWord = diskBuf.Load(diskBase + dm.ctrlByteOffset + (tid >> 4u) * 4u);
+                code = (ctrlWord >> ((tid & 15u) * 2u)) & 0x3u;
+            }
+
+            s_scanUnique[tid] = (code == REF_CODE_NEW_UNIQUE) ? 1u : 0u;
+            s_scanSame[tid] = (code == REF_CODE_SAME_PAGE) ? 1u : 0u;
+            s_scanParent[tid] = (code == REF_CODE_PARENT_PAGE) ? 1u : 0u;
+            GroupMemoryBarrierWithGroupSync();
+
+            // Inclusive prefix sum across 64 threads for each ref code class
+            [unroll]
+            for (uint stride = 1u; stride < 64u; stride <<= 1u)
+            {
+                uint addU = (tid >= stride) ? s_scanUnique[tid - stride] : 0u;
+                uint addS = (tid >= stride) ? s_scanSame[tid - stride] : 0u;
+                uint addP = (tid >= stride) ? s_scanParent[tid - stride] : 0u;
+                GroupMemoryBarrierWithGroupSync();
+                s_scanUnique[tid] += addU;
+                s_scanSame[tid] += addS;
+                s_scanParent[tid] += addP;
+                GroupMemoryBarrierWithGroupSync();
+            }
+
+            if (tid < vertexCount)
+            {
+                uint rankU = (tid > 0u) ? s_scanUnique[tid - 1u] : 0u;
+                uint rankS = (tid > 0u) ? s_scanSame[tid - 1u] : 0u;
+                uint rankP = (tid > 0u) ? s_scanParent[tid - 1u] : 0u;
+
+                uint3 qPos = uint3(0u, 0u, 0u);
+                uint normal = 0u;
+                uint uv = 0u;
+                uint color = 0xFFFFFFFFu;
+
+                if (code == REF_CODE_NEW_UNIQUE || code == REF_CODE_SAME_PAGE)
+                {
+                    uint uIdx = (code == REF_CODE_NEW_UNIQUE)
+                        ? (dm.uniqueVertexStart + rankU)
+                        : ReadUInt16At(diskBuf, diskBase + header.samePageRefOffset, dm.samePageRefStart + rankS);
+
+                    uint bytesX = header.packedPosFormat & 0xFFu;
+                    uint bytesY = (header.packedPosFormat >> 8u) & 0xFFu;
+                    uint bytesZ = (header.packedPosFormat >> 16u) & 0xFFu;
+                    bool hasAnyColor = (header.packedPosFormat & (1u << 24u)) != 0u;
+                    uint uniqueCount = header.uniqueVertexCount;
+
+                    uint dxBase = diskBase + header.uniquePosOffset;
+                    uint dyBase = dxBase + Align4U(uniqueCount * bytesX);
+                    uint dzBase = dyBase + Align4U(uniqueCount * bytesY);
+
+                    qPos.x = header.pageMinX + ReadPackedByteDelta(diskBuf, dxBase, uIdx, bytesX);
+                    qPos.y = header.pageMinY + ReadPackedByteDelta(diskBuf, dyBase, uIdx, bytesY);
+                    qPos.z = header.pageMinZ + ReadPackedByteDelta(diskBuf, dzBase, uIdx, bytesZ);
+
+                    uint normBase = diskBase + header.uniqueAttrOffset;
+                    uint uvBase = normBase + uniqueCount * 4u;
+                    normal = diskBuf.Load(normBase + uIdx * 4u);
+                    uv = diskBuf.Load(uvBase + uIdx * 4u);
+                    if (hasAnyColor)
+                    {
+                        uint colBase = uvBase + uniqueCount * 4u;
+                        color = diskBuf.Load(colBase + uIdx * 4u);
+                    }
+                }
+                else if (code == REF_CODE_PARENT_PAGE)
+                {
+                    uint packedRef = diskBuf.Load(diskBase + header.parentRefOffset + (dm.parentRefStart + rankP) * 4u);
+                    uint pLocalVert = packedRef & 0x3Fu;
+                    uint pLocalMl = (packedRef >> 6u) & 0x3FFu;
+                    uint depIdx = (packedRef >> 16u) & 0xFFu;
+
+                    TranscodeParentEntry pe = parentsBuf.Load<TranscodeParentEntry>((job.parentTableOffset + depIdx) * sizeof(TranscodeParentEntry));
+                    uint pPageBase = pe.physicalSlot * MESHLET_PAGE_SIZE;
+                    Meshlet pMl = rawMeshBuf.Load<Meshlet>(job.meshletBufferOffset + (pe.meshletStartIndex + pLocalMl) * sizeof(Meshlet));
+
+                    uint pBitsX = pMl.packedFormat & 0x1Fu;
+                    uint pBitsY = (pMl.packedFormat >> 5u) & 0x1Fu;
+                    uint pBitsZ = (pMl.packedFormat >> 10u) & 0x1Fu;
+                    uint pTotalPosBits = pBitsX + pBitsY + pBitsZ;
+                    uint3 pOrigin = UnpackMeshletQuantOrigin(pMl.packedQuantOrigin0, pMl.packedQuantOrigin1);
+
+                    uint pPosBase = pPageBase + pMl.vertexOffset;
+                    uint pBitOffset = pLocalVert * pTotalPosBits;
+                    qPos.x = pOrigin.x + ExtractBitStreamRW(pagePool, pPosBase, pBitOffset, pBitsX);
+                    qPos.y = pOrigin.y + ExtractBitStreamRW(pagePool, pPosBase, pBitOffset + pBitsX, pBitsY);
+                    qPos.z = pOrigin.z + ExtractBitStreamRW(pagePool, pPosBase, pBitOffset + pBitsX + pBitsY, pBitsZ);
+
+                    bool pHasColor = HasMeshletVertexColor(pMl.packedFormat);
+                    uint pAttrStride = pHasColor ? 12u : 8u;
+                    uint pAttrAddr = GetMeshletAttributeBase(pPageBase, pMl.packedFormat) + pLocalVert * pAttrStride;
+                    uint2 pAttr = pagePool.Load2(pAttrAddr);
+                    normal = pAttr.x;
+                    uv = pAttr.y;
+                    if (pHasColor)
+                    {
+                        color = pagePool.Load(pAttrAddr + 8u);
+                    }
+                }
+
+                s_qDeltaX[tid] = qPos.x - mlOrigin.x;
+                s_qDeltaY[tid] = qPos.y - mlOrigin.y;
+                s_qDeltaZ[tid] = qPos.z - mlOrigin.z;
+
+                uint outAttrAddr = dstAttrBase + tid * attrStride;
+                pagePool.Store2(outAttrAddr, uint2(normal, uv));
+                if (hasColor)
+                {
+                    pagePool.Store(outAttrAddr + 8u, color);
+                }
+            }
+
+            GroupMemoryBarrierWithGroupSync();
+
+            // Write bit-packed positions one 32-bit word per lane (no atomics, zero races)
+            if (totalPosBits > 0u)
+            {
+                uint dstPosBase = job.dstPoolByteOffset + ml.vertexOffset;
+                uint posWordCount = (vertexCount * totalPosBits + 31u) >> 5u;
+                for (uint w = tid; w < posWordCount; w += 64u)
+                {
+                    uint wordStartBit = w * 32u;
+                    uint vStart = wordStartBit / totalPosBits;
+                    uint vEnd = min(vertexCount - 1u, (wordStartBit + 31u) / totalPosBits);
+                    uint outWord = 0u;
+                    for (uint vv = vStart; vv <= vEnd; ++vv)
+                    {
+                        uint vBit = vv * totalPosBits;
+                        OrBitsIntoWord(outWord, wordStartBit, s_qDeltaX[vv], vBit, bitsX);
+                        OrBitsIntoWord(outWord, wordStartBit, s_qDeltaY[vv], vBit + bitsX, bitsY);
+                        OrBitsIntoWord(outWord, wordStartBit, s_qDeltaZ[vv], vBit + bitsX + bitsY, bitsZ);
+                    }
+                    pagePool.Store(dstPosBase + w * 4u, outWord);
+                }
+            }
+
+            // Copy already-packed 18-bit triangle words verbatim
+            uint triWordCount = (triangleCount * 18u + 31u) >> 5u;
+            if (triWordCount > 0u)
+            {
+                uint srcTriBase = diskBase + header.triangleOffset + (ml.triangleOffset - firstMl.triangleOffset);
+                uint dstTriBase = job.dstPoolByteOffset + ml.triangleOffset;
+                for (uint tw = tid; tw < triWordCount; tw += 64u)
+                {
+                    pagePool.Store(dstTriBase + tw * 4u, diskBuf.Load(srcTriBase + tw * 4u));
+                }
+            }
+
+            // Write runtime PageHeader from lane 0 of meshlet 0
+            if (localMlIdx == 0u && tid == 0u)
+            {
+                uint totalTris = 0u;
+                for (uint m = 0u; m < job.meshletCount; ++m)
+                {
+                    Meshlet mm = rawMeshBuf.Load<Meshlet>(job.meshletBufferOffset + (job.pageMeshletStart + m) * sizeof(Meshlet));
+                    totalTris += (mm.packedCounts >> 8u) & 0xFFu;
+                }
+
+                uint headerMeshletAndVert = (header.packedCounts & 0xFFFFu) | ((header.totalVertexRefCount & 0xFFFFu) << 16u);
+                pagePool.Store4(job.dstPoolByteOffset, uint4(PAGE_MAGIC, headerMeshletAndVert, totalTris, 0u));
+                pagePool.Store4(job.dstPoolByteOffset + 16u, uint4(32u, firstMl.triangleOffset, firstMl.pageIndex, GetMeshletAttributeBase(0u, firstMl.packedFormat)));
+            }
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}
