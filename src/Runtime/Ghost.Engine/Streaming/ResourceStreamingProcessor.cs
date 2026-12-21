@@ -16,6 +16,7 @@ internal class ResourceStreamingProcessor
     private readonly ConcurrentQueue<IProcessableAssetEntry> _pendingProcess;
     private readonly ConcurrentQueue<IUploadableAssetEntry> _pendingUpload;
     private readonly ConcurrentQueue<IShaderCommitableAssetEntry> _pendingShaderCommit;
+    private readonly ConcurrentQueue<ICommitableAssetEntry> _pendingCommit;
     private readonly ConcurrentQueue<IUploadableAssetEntry> _pendingFinalize;
     private readonly List<IUploadableAssetEntry> _recordedUploads;
     private readonly List<IUploadableAssetEntry> _deferredUploads;
@@ -28,6 +29,7 @@ internal class ResourceStreamingProcessor
         _pendingProcess = new ConcurrentQueue<IProcessableAssetEntry>();
         _pendingUpload = new ConcurrentQueue<IUploadableAssetEntry>();
         _pendingShaderCommit = new ConcurrentQueue<IShaderCommitableAssetEntry>();
+        _pendingCommit = new ConcurrentQueue<ICommitableAssetEntry>();
         _pendingFinalize = new ConcurrentQueue<IUploadableAssetEntry>();
         _recordedUploads = new List<IUploadableAssetEntry>(DEFAULT_MAX_UPLOADS_PER_FRAME);
         _deferredUploads = new List<IUploadableAssetEntry>(DEFAULT_MAX_UPLOADS_PER_FRAME);
@@ -47,6 +49,12 @@ internal class ResourceStreamingProcessor
             return true;
         }
 
+        if (entry is ICommitableAssetEntry commitable)
+        {
+            _pendingCommit.Enqueue(commitable);
+            return true;
+        }
+
         if (entry is IProcessableAssetEntry processable)
         {
             _pendingProcess.Enqueue(processable);
@@ -56,10 +64,40 @@ internal class ResourceStreamingProcessor
         return false;
     }
 
+    public void ProcessPendingCommits(in RenderContext context)
+    {
+        while (_pendingCommit.TryDequeue(out var entry))
+        {
+            var assetEntry = (AssetEntry)entry;
+            if (entry.State != AssetState.Loaded)
+            {
+                Logger.Warning($"Asset {entry.AssetId} is in state {entry.State}, expected Loaded. Skipping commit.");
+                continue;
+            }
+
+            if (assetEntry.IsStaging)
+            {
+                assetEntry.Manager.CompleteStagingCommit(assetEntry, context, commandBuffer: null);
+                continue;
+            }
+
+            var result = entry.OnCommit(context);
+            if (result.IsFailure)
+            {
+                assetEntry.State = AssetState.Failed;
+                Logger.Error($"Failed to commit asset {entry.AssetId}: {result.Message}");
+                continue;
+            }
+
+            assetEntry.Manager.CompleteInitialLoad(assetEntry);
+        }
+    }
+
     public void ProcessPendingShaderCommits(in RenderContext context)
     {
         while (_pendingShaderCommit.TryDequeue(out var entry))
         {
+            var assetEntry = (AssetEntry)entry;
             if (entry.State != AssetState.Loaded)
             {
                 Logger.Warning($"Asset {entry.AssetId} is in state {entry.State}, expected Loaded. Skipping shader commit.");
@@ -69,12 +107,27 @@ internal class ResourceStreamingProcessor
             var result = entry.CommitShaderBytecode(context.ShaderLibrary);
             if (result.IsFailure)
             {
-                entry.State = ((AssetEntry)entry).FailureState;
+                if (assetEntry.IsStaging)
+                {
+                    assetEntry.Manager.FailStagingEntry(assetEntry);
+                }
+                else
+                {
+                    assetEntry.State = AssetState.Failed;
+                }
+
                 Logger.Error($"Failed to commit shader bytecode for asset {entry.AssetId}: {result.Message}");
                 continue;
             }
 
-            entry.State = AssetState.Ready;
+            if (assetEntry.IsStaging)
+            {
+                assetEntry.Manager.CompleteStagingCommit(assetEntry, context, commandBuffer: null);
+            }
+            else
+            {
+                assetEntry.Manager.CompleteInitialLoad(assetEntry);
+            }
         }
     }
 
@@ -111,8 +164,16 @@ internal class ResourceStreamingProcessor
         {
             while (_pendingFinalize.TryDequeue(out var item))
             {
-                item.OnUploadComplete(context, commandBuffer);
-                item.State = AssetState.Ready;
+                var assetEntry = (AssetEntry)item;
+                if (assetEntry.IsStaging)
+                {
+                    assetEntry.Manager.CompleteStagingCommit(assetEntry, context, commandBuffer);
+                }
+                else
+                {
+                    item.OnUploadComplete(context, commandBuffer);
+                    assetEntry.Manager.CompleteInitialLoad(assetEntry);
+                }
             }
 
             _pendingCopySubmission = default;
@@ -156,8 +217,16 @@ internal class ResourceStreamingProcessor
 
                 if (entry.OnRecordUploadCommands(context, copyCommandBuffer).IsFailure)
                 {
+                    var assetEntry = (AssetEntry)entry;
                     Logger.Error($"Failed to record upload commands for asset {entry.AssetId}. Skipping upload.");
-                    entry.State = AssetState.Failed;
+                    if (assetEntry.IsStaging)
+                    {
+                        assetEntry.Manager.FailStagingEntry(assetEntry);
+                    }
+                    else
+                    {
+                        assetEntry.State = AssetState.Failed;
+                    }
                     continue;
                 }
 
@@ -200,7 +269,15 @@ internal class ResourceStreamingProcessor
             {
                 for (var i = 0; i < _recordedUploads.Count; i++)
                 {
-                    _recordedUploads[i].State = AssetState.Failed;
+                    var assetEntry = (AssetEntry)_recordedUploads[i];
+                    if (assetEntry.IsStaging)
+                    {
+                        assetEntry.Manager.FailStagingEntry(assetEntry);
+                    }
+                    else
+                    {
+                        assetEntry.State = AssetState.Failed;
+                    }
                 }
 
                 _recordedUploads.Clear();

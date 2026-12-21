@@ -16,6 +16,7 @@ internal class StreamingCommand : IRenderLoopCommand
     public void Execute(scoped in RenderContext context, ICommandBuffer commandBuffer)
     {
         _streamingProcessor.ProcessPendingShaderCommits(context);
+        _streamingProcessor.ProcessPendingCommits(context);
         _streamingProcessor.ProcessPendingUploads(context, commandBuffer);
     }
 

@@ -129,17 +129,19 @@ public class BakeService
         total = currentWave.Count;
         OnProgress?.Invoke(0, total);
 
+        var waveConfig = config;
         while (currentWave.Count > 0)
         {
             var waveEmitted = new List<EmittedAssetEntry>();
             var waveEmittedLock = new Lock();
             var tasks = new List<Task>(currentWave.Count);
+            var currentWaveConfig = waveConfig;
 
             foreach (var kvp in currentWave)
             {
                 tasks.Add(Task.Run(async () =>
                 {
-                    var (outcome, emitted) = await BakeSingleAssetAsync(kvp.Key, kvp.Value, config, cancellationToken).ConfigureAwait(false);
+                    var (outcome, emitted) = await BakeSingleAssetAsync(kvp.Key, kvp.Value, currentWaveConfig, cancellationToken).ConfigureAwait(false);
                     switch (outcome)
                     {
                         case BakeOutcome.Succeeded:
@@ -190,6 +192,8 @@ public class BakeService
             }
 
             currentWave = nextWave;
+            // Follow-up emitted assets use incremental checks so reimporting a parent does not force-rebake unchanged dependencies.
+            waveConfig.ForceRebake = false;
         }
 
         Logger.Info("Baking complete.");

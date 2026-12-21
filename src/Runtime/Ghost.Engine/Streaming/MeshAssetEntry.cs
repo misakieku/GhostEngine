@@ -48,10 +48,15 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
             _globalPageTableOffset = uint.MaxValue;
         }
 
-        ResourceManager.ReleaseMesh(_actualHandle);
+        if (_actualHandle.IsValid)
+        {
+            ResourceManager.ReleaseMesh(_actualHandle);
+            _actualHandle = Handle<Mesh>.Invalid;
+        }
         if (_tempHandle.IsValid)
         {
             ResourceManager.ReleaseMesh(_tempHandle);
+            _tempHandle = Handle<Mesh>.Invalid;
         }
         _payload.Dispose();
     }
@@ -558,11 +563,40 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
 
     public void OnUploadComplete(scoped in RenderContext context, ICommandBuffer copyCommandBuffer)
     {
+        ApplyUploadedMesh(this, in context, copyCommandBuffer, isReplace: false);
+    }
+
+    internal override Result ReplaceFrom(AssetEntry stagingEntry, scoped in RenderContext context, ICommandBuffer? commandBuffer)
+    {
+        var staging = (MeshAssetEntry)stagingEntry;
+        Logger.DebugAssert(commandBuffer != null);
+        if (!staging._tempHandle.IsValid)
+        {
+            return Result.Failure($"Staging mesh '{AssetName}' has no uploaded mesh handle.");
+        }
+
+        ApplyUploadedMesh(staging, in context, commandBuffer!, isReplace: true);
+        return Result.Success();
+    }
+
+    private void ApplyUploadedMesh(MeshAssetEntry src, scoped in RenderContext context, ICommandBuffer copyCommandBuffer, bool isReplace)
+    {
+        if (!src._tempHandle.IsValid)
+        {
+            return;
+        }
+
         var (dstMeshRef, dstError) = context.ResourceManager.GetMeshReference(_actualHandle);
-        var (srcMeshRef, srcError) = context.ResourceManager.GetMeshReference(_tempHandle);
+        var (srcMeshRef, srcError) = context.ResourceManager.GetMeshReference(src._tempHandle);
         if (dstError.IsFailure || srcError.IsFailure)
         {
             return;
+        }
+
+        if (isReplace && _globalPageTableOffset != uint.MaxValue)
+        {
+            Manager.MeshletStreamingManager.UnregisterMesh(_globalPageTableOffset);
+            _globalPageTableOffset = uint.MaxValue;
         }
 
         ref var dstMesh = ref dstMeshRef.Get();
@@ -574,15 +608,35 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
         Logger.DebugAssert(!dstMesh.Indices.IsCreated);
 
         dstMesh = srcMesh.Clone();
-
         dstMesh.IsMeshDataDirty = false;
 
         dstMesh.MeshBuffer = context.ResourceDatabase.Replace(temp.MeshBuffer.AsResource(), srcMesh.MeshBuffer.AsResource()).AsBuffer();
         dstMesh.MeshDataBuffer = context.ResourceDatabase.Replace(temp.MeshDataBuffer.AsResource(), srcMesh.MeshDataBuffer.AsResource()).AsBuffer();
 
         dstMesh.ReleaseCpuResources();
-        context.ResourceManager.ReleaseMesh(_tempHandle);
-        _tempHandle = Handle<Mesh>.Invalid;
+        context.ResourceManager.ReleaseMesh(src._tempHandle);
+        src._tempHandle = Handle<Mesh>.Invalid;
+
+        if (isReplace)
+        {
+            _payload.Dispose();
+            _payload = src._payload;
+            src._payload = default;
+
+            _header = src._header;
+            _pageDirectory = src._pageDirectory;
+            src._pageDirectory = null!;
+            _pageParentIndices = src._pageParentIndices;
+            src._pageParentIndices = null;
+            _meshletBufferOffset = src._meshletBufferOffset;
+            _globalPageTableOffset = src._globalPageTableOffset;
+            src._globalPageTableOffset = uint.MaxValue;
+
+            if (_globalPageTableOffset != uint.MaxValue)
+            {
+                Manager.MeshletStreamingManager.RebindMeshEntry(_globalPageTableOffset, this);
+            }
+        }
 
         copyCommandBuffer.Barrier(
             BarrierDesc.Buffer(dstMesh.MeshBuffer, BarrierSync.Copy, BarrierSync.AllShading, BarrierAccess.CopyDest, BarrierAccess.ShaderResource),

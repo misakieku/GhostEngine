@@ -104,6 +104,15 @@ public sealed class MaterialPalettePropertyNode : PropertyNode
             for (var i = 0; i < _heldEntries.Count; i++)
             {
                 var entry = _heldEntries[i];
+                if (entry.IsSuperseded && _bridge.AssetManager != null && _bridge.AssetManager.TryGetLoadedAsset(entry.AssetId, out var replacement))
+                {
+                    _heldEntries[i] = replacement;
+                    entry = replacement;
+                    _heldVersions[i] = entry.ContentVersion;
+                    needsPaletteRebuild = true;
+                    continue;
+                }
+
                 if (entry.State != AssetState.Ready || i >= _heldVersions.Count || entry.ContentVersion == _heldVersions[i])
                 {
                     continue;

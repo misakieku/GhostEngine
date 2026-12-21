@@ -1,4 +1,5 @@
 using Ghost.Core;
+using Ghost.Graphics;
 using Ghost.Core.Graphics;
 using Ghost.Engine.Components;
 using Ghost.Engine.Streaming;
@@ -672,6 +673,7 @@ public unsafe class MaterialAndPrefabStreamingTests
             var payload = AssetPayload.FromMappedMemory(p, v1Bytes.Length);
             Assert.IsTrue(entry.OnLoadContent(ref payload).IsSuccess);
         }
+        entry.IncrementContentVersion();
         entry.State = AssetState.Ready;
 
         var originalHandle = entry.MaterialHandle;
@@ -684,11 +686,16 @@ public unsafe class MaterialAndPrefabStreamingTests
         Assert.IsFalse(resourceManager.GetMaterialReference(originalHandle).Value.IsDirty);
 
         var v2Bytes = BuildMatPayload(shaderGuid1, new float3(0.2f, 0.8f, 0.4f), 96);
+        var v2Staging = new MaterialAssetEntry(assetManager, resourceDatabase, resourceManager, matGuid, Array.Empty<Guid>(), "ReimportMat");
+        v2Staging.IsStaging = true;
         fixed (byte* p = v2Bytes)
         {
             var payload = AssetPayload.FromMappedMemory(p, v2Bytes.Length);
-            Assert.IsTrue(entry.OnLoadContent(ref payload).IsSuccess);
+            Assert.IsTrue(v2Staging.OnLoadContent(ref payload).IsSuccess);
         }
+        Assert.IsTrue(entry.ReplaceFrom(v2Staging, default, null).IsSuccess);
+        v2Staging.ReleaseResourcesForDiscard();
+        entry.IncrementContentVersion();
 
         Assert.AreEqual(originalHandle, entry.MaterialHandle);
         Assert.IsGreaterThan(initialVersion, entry.ContentVersion);
@@ -704,11 +711,16 @@ public unsafe class MaterialAndPrefabStreamingTests
         }
 
         var v3Bytes = BuildMatPayload(shaderGuid2, new float3(0.9f, 0.1f, 0.7f), 64);
+        var v3Staging = new MaterialAssetEntry(assetManager, resourceDatabase, resourceManager, matGuid, Array.Empty<Guid>(), "ReimportMat");
+        v3Staging.IsStaging = true;
         fixed (byte* p = v3Bytes)
         {
             var payload = AssetPayload.FromMappedMemory(p, v3Bytes.Length);
-            Assert.IsTrue(entry.OnLoadContent(ref payload).IsSuccess);
+            Assert.IsTrue(v3Staging.OnLoadContent(ref payload).IsSuccess);
         }
+        Assert.IsTrue(entry.ReplaceFrom(v3Staging, default, null).IsSuccess);
+        v3Staging.ReleaseResourcesForDiscard();
+        entry.IncrementContentVersion();
 
         Assert.AreNotEqual(originalHandle, entry.MaterialHandle);
         Assert.IsFalse(resourceManager.HasMaterial(originalHandle));
@@ -785,7 +797,11 @@ public unsafe class MaterialAndPrefabStreamingTests
 
         var matEntry = (MaterialAssetEntry)resolved;
         var initialHandle = matEntry.MaterialHandle;
+        var initialVersion = matEntry.ContentVersion;
         resourceManager.GetMaterialReference(initialHandle).Value.ClearDirty();
+
+        var committedEvents = new List<AssetCommittedEvent>();
+        assetManager.AssetCommitted += ev => committedEvents.Add(ev);
 
         contentProvider.AddMockAsset(matGuid, new MockingContentProvider.MockAssetData
         {
@@ -799,8 +815,17 @@ public unsafe class MaterialAndPrefabStreamingTests
         texResolved.State = AssetState.Ready;
 
         assetManager.ReimportAsset(matGuid);
-        jobScheduler.Wait(resolved.LoadJobHandle);
+        Assert.IsTrue(assetManager.TryGetStagingEntry(matGuid, out var stagingEntry) && stagingEntry != null);
+        // Live entry stays Ready while staging entry is in flight.
         Assert.AreEqual(AssetState.Ready, resolved.State);
+
+        jobScheduler.Wait(stagingEntry.LoadJobHandle);
+        Assert.AreEqual(AssetState.Ready, resolved.State);
+        Assert.IsFalse(assetManager.TryGetStagingEntry(matGuid, out _));
+        Assert.AreEqual(initialVersion + 1, matEntry.ContentVersion);
+        Assert.HasCount(1, committedEvents);
+        Assert.AreEqual(matGuid, committedEvents[0].AssetId);
+        Assert.IsFalse(committedEvents[0].IdentityReplaced);
 
         Assert.AreEqual(initialHandle, matEntry.MaterialHandle);
         Assert.IsTrue(resourceManager.GetMaterialReference(initialHandle).Value.IsDirty);
@@ -823,8 +848,327 @@ public unsafe class MaterialAndPrefabStreamingTests
             Assert.AreEqual(expectedSrv, *(uint*)(pRaw + 16));
         }
 
+        // Corrupt reimport must discard staging and leave live material intact and Ready.
+        contentProvider.AddMockAsset(matGuid, new MockingContentProvider.MockAssetData
+        {
+            type = AssetType.Material,
+            data = new byte[] { 1, 2, 3 },
+            dependencies = Array.Empty<Guid>()
+        });
+
+        assetManager.ReimportAsset(matGuid);
+        Assert.IsTrue(assetManager.TryGetStagingEntry(matGuid, out var badStaging) && badStaging != null);
+        jobScheduler.Wait(badStaging.LoadJobHandle);
+
+        Assert.AreEqual(AssetState.Ready, resolved.State);
+        Assert.IsFalse(assetManager.TryGetStagingEntry(matGuid, out _));
+        Assert.AreEqual(initialHandle, matEntry.MaterialHandle);
+        Assert.AreEqual(initialVersion + 1, matEntry.ContentVersion);
+        Assert.HasCount(1, committedEvents);
+
         texResolved.Release();
         resolved.Release();
+        assetManager.RemoveEntry(shaderGuid);
+    }
+
+    [TestMethod]
+    public void Test_AssetManager_Reimport_UnloadingLiveEntryDiscardsStagingSafely()
+    {
+        using var engine = new MockingGraphicsEngine();
+        using var renderDevice = new MockingRenderDevice();
+        using var resourceDatabase = new MockingResourceDatabase();
+        using var pipelineLibrary = new MockingPipelineLibrary();
+        using var resourceAllocator = new MockingResourceAllocator(resourceDatabase);
+        using var shaderLibrary = new ShaderLibrary(null, pipelineLibrary, null);
+        using var resourceManager = new ResourceManager(renderDevice, resourceAllocator, resourceDatabase);
+        using var jobScheduler = new JobScheduler(new JobSchedulerDesc { ThreadCount = 2, ThreadPriority = ThreadPriority.Normal, DependencyChainCapacity = 1024 });
+
+        using var contentProvider = new MockingContentProvider();
+        var streamingProcessor = new ResourceStreamingProcessor();
+        using var assetManager = new AssetManager(resourceDatabase, resourceManager, contentProvider, streamingProcessor, jobScheduler, engine, shaderLibrary, 2);
+
+        var shaderDesc = new GraphicsShaderDescriptor { Name = "DiscardShader", PropertyBufferSize = 64, Passes = Array.Empty<PassDescriptor>() };
+        var shaderHandle = resourceManager.CreateShader(shaderDesc);
+        var shaderGuid = Guid.NewGuid();
+        var dummyShaderEntry = new DummyShaderAssetEntry(assetManager, resourceDatabase, resourceManager, shaderGuid, shaderHandle, "DiscardShader");
+        dummyShaderEntry.AddRef();
+        assetManager.RegisterEntryForTesting(shaderGuid, dummyShaderEntry);
+
+        byte[] BuildValidMat()
+        {
+            var bytes = new byte[sizeof(MaterialContentHeader) + 64];
+            fixed (byte* p = bytes)
+            {
+                *(MaterialContentHeader*)p = new MaterialContentHeader
+                {
+                    magic = MaterialContentHeader.MAGIC,
+                    version = MaterialContentHeader.VERSION,
+                    shaderId = shaderGuid,
+                    propertyBufferSize = 64,
+                    propertyBufferOffset = sizeof(MaterialContentHeader),
+                };
+            }
+            return bytes;
+        }
+
+        var matGuid = Guid.NewGuid();
+        contentProvider.AddMockAsset(matGuid, new MockingContentProvider.MockAssetData
+        {
+            type = AssetType.Material,
+            data = BuildValidMat(),
+            dependencies = Array.Empty<Guid>()
+        });
+
+        Assert.IsTrue(assetManager.TryResolveAsset(matGuid, out var resolved));
+        jobScheduler.Wait(resolved.LoadJobHandle);
+        Assert.AreEqual(AssetState.Ready, resolved.State);
+
+        var committedAfterUnload = false;
+        assetManager.AssetCommitted += ev =>
+        {
+            if (ev.AssetId == matGuid)
+            {
+                committedAfterUnload = true;
+            }
+        };
+
+        assetManager.ReimportAsset(matGuid);
+        Assert.IsTrue(assetManager.TryGetStagingEntry(matGuid, out var staging) && staging != null);
+
+        // Unload the live entry before staging commits.
+        resolved.Release();
+        Assert.IsFalse(assetManager.TryGetEntry(matGuid, out _));
+
+        jobScheduler.Wait(staging.LoadJobHandle);
+
+        Assert.IsFalse(committedAfterUnload);
+        Assert.IsFalse(assetManager.TryGetStagingEntry(matGuid, out _));
+        Assert.IsFalse(assetManager.TryGetEntry(matGuid, out _));
+
+        assetManager.RemoveEntry(shaderGuid);
+    }
+
+    [TestMethod]
+    public void Test_AssetManager_CrossTypeReimport_SwapsEntryTransfersRefsAndReimportsDependents()
+    {
+        using var engine = new MockingGraphicsEngine();
+        using var renderDevice = new MockingRenderDevice();
+        using var resourceDatabase = new MockingResourceDatabase();
+        using var pipelineLibrary = new MockingPipelineLibrary();
+        using var resourceAllocator = new MockingResourceAllocator(resourceDatabase);
+        using var shaderLibrary = new ShaderLibrary(null, pipelineLibrary, null);
+        using var resourceManager = new ResourceManager(renderDevice, resourceAllocator, resourceDatabase);
+        using var jobScheduler = new JobScheduler(new JobSchedulerDesc { ThreadCount = 2, ThreadPriority = ThreadPriority.Normal, DependencyChainCapacity = 1024 });
+
+        using var contentProvider = new MockingContentProvider();
+        var streamingProcessor = new ResourceStreamingProcessor();
+        using var assetManager = new AssetManager(resourceDatabase, resourceManager, contentProvider, streamingProcessor, jobScheduler, engine, shaderLibrary, 2);
+
+        var shaderDesc = new GraphicsShaderDescriptor { Name = "CrossTypeShader", PropertyBufferSize = 64, Passes = Array.Empty<PassDescriptor>() };
+        var shaderHandle = resourceManager.CreateShader(shaderDesc);
+        var shaderGuid = Guid.NewGuid();
+        var dummyShaderEntry = new DummyShaderAssetEntry(assetManager, resourceDatabase, resourceManager, shaderGuid, shaderHandle, "CrossTypeShader");
+        dummyShaderEntry.AddRef();
+        assetManager.RegisterEntryForTesting(shaderGuid, dummyShaderEntry);
+
+        var targetGuid = Guid.NewGuid();
+        var initialEntry = new TextureAssetEntry(assetManager, resourceDatabase, resourceManager, targetGuid, Array.Empty<Guid>(), "TargetTex", default);
+        initialEntry.AddRef(); // external caller ref
+        initialEntry.State = AssetState.Ready;
+        assetManager.RegisterEntryForTesting(targetGuid, initialEntry);
+        var initialVersion = initialEntry.ContentVersion;
+
+        byte[] BuildMat()
+        {
+            var bytes = new byte[sizeof(MaterialContentHeader) + 64];
+            fixed (byte* p = bytes)
+            {
+                *(MaterialContentHeader*)p = new MaterialContentHeader
+                {
+                    magic = MaterialContentHeader.MAGIC,
+                    version = MaterialContentHeader.VERSION,
+                    shaderId = shaderGuid,
+                    propertyBufferSize = 64,
+                    propertyBufferOffset = sizeof(MaterialContentHeader),
+                };
+            }
+            return bytes;
+        }
+
+        var matGuid = Guid.NewGuid();
+        contentProvider.AddMockAsset(matGuid, new MockingContentProvider.MockAssetData
+        {
+            type = AssetType.Material,
+            data = BuildMat(),
+            dependencies = new[] { targetGuid }
+        });
+
+        Assert.IsTrue(assetManager.TryResolveAsset(matGuid, out var matResolved));
+        jobScheduler.Wait(matResolved.LoadJobHandle);
+        Assert.AreEqual(AssetState.Ready, matResolved.State);
+        Assert.AreEqual(2, initialEntry.RefCount); // external + material
+        var matInitialVersion = matResolved.ContentVersion;
+
+        // Build a minimal valid Scene payload so cross-type staging completes immediately without a GPU command buffer.
+        var sceneBytes = new byte[sizeof(SceneContentHeader)];
+        fixed (byte* p = sceneBytes)
+        {
+            *(SceneContentHeader*)p = new SceneContentHeader
+            {
+                magic = SceneContentHeader.MAGIC,
+                version = SceneContentHeader.VERSION,
+                stringsOffset = sizeof(SceneContentHeader),
+                entitiesOffset = sizeof(SceneContentHeader),
+                prefabInstancesOffset = sizeof(SceneContentHeader),
+                componentsOffset = sizeof(SceneContentHeader),
+                fieldsOffset = sizeof(SceneContentHeader),
+                volumeOverridesOffset = sizeof(SceneContentHeader),
+                materialDependencyIndicesOffset = sizeof(SceneContentHeader),
+                nameOverridesOffset = sizeof(SceneContentHeader),
+                addedComponentsOffset = sizeof(SceneContentHeader),
+                removedComponentsOffset = sizeof(SceneContentHeader),
+                propertyOverridesOffset = sizeof(SceneContentHeader),
+                prefabVolumeOverridesOffset = sizeof(SceneContentHeader),
+                dataBlobOffset = sizeof(SceneContentHeader),
+            };
+        }
+
+        contentProvider.AddMockAsset(targetGuid, new MockingContentProvider.MockAssetData
+        {
+            type = AssetType.Scene,
+            data = sceneBytes,
+            dependencies = Array.Empty<Guid>()
+        });
+
+        var committedEvents = new List<AssetCommittedEvent>();
+        assetManager.AssetCommitted += ev => committedEvents.Add(ev);
+
+        assetManager.ReimportAsset(targetGuid);
+        Assert.IsTrue(assetManager.TryGetStagingEntry(targetGuid, out var staging) && staging != null);
+        Assert.AreEqual(AssetType.Scene, staging.AssetType);
+        Assert.AreEqual(AssetState.Ready, initialEntry.State);
+
+        jobScheduler.Wait(staging.LoadJobHandle);
+
+        Assert.IsTrue(initialEntry.IsSuperseded);
+        Assert.IsTrue(assetManager.TryGetLoadedAsset(targetGuid, out var replacement));
+        Assert.AreSame(staging, replacement);
+        Assert.AreEqual(AssetType.Scene, replacement.AssetType);
+        Assert.AreEqual(AssetState.Ready, replacement.State);
+        Assert.AreEqual(initialVersion + 1, replacement.ContentVersion);
+
+        Assert.IsTrue(committedEvents.Any(e => e.AssetId == targetGuid && e.IdentityReplaced && e.AssetType == AssetType.Scene));
+
+        // Option 1: dependent material may still be staging on a worker thread or already committed.
+        if (assetManager.TryGetStagingEntry(matGuid, out var matStaging) && matStaging != null)
+        {
+            jobScheduler.Wait(matStaging.LoadJobHandle);
+        }
+
+        Assert.AreEqual(matInitialVersion + 1, matResolved.ContentVersion);
+        Assert.IsTrue(committedEvents.Any(e => e.AssetId == matGuid && !e.IdentityReplaced));
+        Assert.AreEqual(2, replacement.RefCount); // external + material after material dep swap
+
+        // Releasing the superseded entry must not affect the replacement's refCount.
+        initialEntry.Release();
+        Assert.AreEqual(2, replacement.RefCount);
+
+        matResolved.Release();
+        Assert.AreEqual(1, replacement.RefCount);
+        replacement.Release();
+        Assert.IsFalse(assetManager.TryGetLoadedAsset(targetGuid, out _));
+
+        assetManager.RemoveEntry(shaderGuid);
+    }
+
+    [TestMethod]
+    public void Test_AssetManager_CrossTypeReimport_FailureKeepsLiveEntryAndDoesNotReimportDependents()
+    {
+        using var engine = new MockingGraphicsEngine();
+        using var renderDevice = new MockingRenderDevice();
+        using var resourceDatabase = new MockingResourceDatabase();
+        using var pipelineLibrary = new MockingPipelineLibrary();
+        using var resourceAllocator = new MockingResourceAllocator(resourceDatabase);
+        using var shaderLibrary = new ShaderLibrary(null, pipelineLibrary, null);
+        using var resourceManager = new ResourceManager(renderDevice, resourceAllocator, resourceDatabase);
+        using var jobScheduler = new JobScheduler(new JobSchedulerDesc { ThreadCount = 2, ThreadPriority = ThreadPriority.Normal, DependencyChainCapacity = 1024 });
+
+        using var contentProvider = new MockingContentProvider();
+        var streamingProcessor = new ResourceStreamingProcessor();
+        using var assetManager = new AssetManager(resourceDatabase, resourceManager, contentProvider, streamingProcessor, jobScheduler, engine, shaderLibrary, 2);
+
+        var shaderDesc = new GraphicsShaderDescriptor { Name = "CrossTypeFailShader", PropertyBufferSize = 64, Passes = Array.Empty<PassDescriptor>() };
+        var shaderHandle = resourceManager.CreateShader(shaderDesc);
+        var shaderGuid = Guid.NewGuid();
+        var dummyShaderEntry = new DummyShaderAssetEntry(assetManager, resourceDatabase, resourceManager, shaderGuid, shaderHandle, "CrossTypeFailShader");
+        dummyShaderEntry.AddRef();
+        assetManager.RegisterEntryForTesting(shaderGuid, dummyShaderEntry);
+
+        var targetGuid = Guid.NewGuid();
+        var initialEntry = new TextureAssetEntry(assetManager, resourceDatabase, resourceManager, targetGuid, Array.Empty<Guid>(), "TargetTexFail", default);
+        initialEntry.AddRef();
+        initialEntry.State = AssetState.Ready;
+        assetManager.RegisterEntryForTesting(targetGuid, initialEntry);
+        var initialVersion = initialEntry.ContentVersion;
+
+        var matBytes = new byte[sizeof(MaterialContentHeader) + 64];
+        fixed (byte* p = matBytes)
+        {
+            *(MaterialContentHeader*)p = new MaterialContentHeader
+            {
+                magic = MaterialContentHeader.MAGIC,
+                version = MaterialContentHeader.VERSION,
+                shaderId = shaderGuid,
+                propertyBufferSize = 64,
+                propertyBufferOffset = sizeof(MaterialContentHeader),
+            };
+        }
+
+        var matGuid = Guid.NewGuid();
+        contentProvider.AddMockAsset(matGuid, new MockingContentProvider.MockAssetData
+        {
+            type = AssetType.Material,
+            data = matBytes,
+            dependencies = new[] { targetGuid }
+        });
+
+        Assert.IsTrue(assetManager.TryResolveAsset(matGuid, out var matResolved));
+        jobScheduler.Wait(matResolved.LoadJobHandle);
+        var dummyCtx = default(RenderContext);
+        streamingProcessor.ProcessPendingCommits(in dummyCtx);
+        Assert.AreEqual(AssetState.Ready, matResolved.State);
+
+        contentProvider.AddMockAsset(targetGuid, new MockingContentProvider.MockAssetData
+        {
+            type = AssetType.VirtualTexture,
+            data = new byte[] { 1, 2, 3 },
+            dependencies = Array.Empty<Guid>()
+        });
+
+        var committed = false;
+        assetManager.AssetCommitted += ev =>
+        {
+            if (ev.AssetId == targetGuid)
+            {
+                committed = true;
+            }
+        };
+
+        assetManager.ReimportAsset(targetGuid);
+        Assert.IsTrue(assetManager.TryGetStagingEntry(targetGuid, out var staging) && staging != null);
+        Assert.AreEqual(AssetType.VirtualTexture, staging.AssetType);
+
+        jobScheduler.Wait(staging.LoadJobHandle);
+
+        Assert.IsFalse(committed);
+        Assert.IsFalse(initialEntry.IsSuperseded);
+        Assert.AreEqual(AssetState.Ready, initialEntry.State);
+        Assert.AreEqual(initialVersion, initialEntry.ContentVersion);
+        Assert.IsTrue(assetManager.TryGetLoadedAsset(targetGuid, out var current) && ReferenceEquals(current, initialEntry));
+        Assert.IsFalse(assetManager.TryGetStagingEntry(matGuid, out _));
+
+        matResolved.Release();
+        initialEntry.Release();
         assetManager.RemoveEntry(shaderGuid);
     }
 

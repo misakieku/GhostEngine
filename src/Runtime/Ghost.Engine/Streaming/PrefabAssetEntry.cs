@@ -1,6 +1,7 @@
 using Ghost.Core;
 using Ghost.Engine.Components;
 using Ghost.Entities;
+using Ghost.Graphics;
 using Ghost.Graphics.Core;
 using Ghost.Graphics.RHI;
 using Ghost.Graphics.Services;
@@ -59,7 +60,15 @@ internal unsafe class PrefabAssetEntry : AssetEntry, ILoadableAssetEntry
 
     protected override void OnReleaseResource()
     {
-        _prefabData = null;
+        Volatile.Write(ref _prefabData, null);
+    }
+
+    internal override Result ReplaceFrom(AssetEntry stagingEntry, scoped in RenderContext context, ICommandBuffer? commandBuffer)
+    {
+        var staging = (PrefabAssetEntry)stagingEntry;
+        Volatile.Write(ref _prefabData, staging._prefabData);
+        staging._prefabData = null;
+        return Result.Success();
     }
 
     public Result OnLoadContent([Owner] ref AssetPayload payload)

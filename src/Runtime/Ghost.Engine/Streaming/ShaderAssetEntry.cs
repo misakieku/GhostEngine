@@ -17,20 +17,6 @@ internal unsafe class ShaderAssetEntry : AssetEntry, ILoadableAssetEntry, IShade
     private Handle<Shader> _actualHandle;
     private AssetPayload _payload;
 
-    internal override AssetState FailureState
-    {
-        get
-        {
-            if (Manager.ShaderVariants.TryGetVariantIndex(AssetId, out var index) &&
-                Manager.ShaderVariants.GetState(index) == ShaderVariantState.BytecodeReady)
-            {
-                return AssetState.Ready;
-            }
-
-            return AssetState.Failed;
-        }
-    }
-
     public ShaderAssetEntry(AssetManager manager, IResourceDatabase resourceDatabase, ResourceManager resourceManager, Guid assetId, AssetType assetType, Guid[] dependencies, string assetName)
         : base(manager, resourceDatabase, resourceManager, assetId, assetType, dependencies, assetName)
     {

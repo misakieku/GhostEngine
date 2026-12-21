@@ -1,5 +1,6 @@
 using Ghost.Core;
 using Ghost.Core.Graphics;
+using Ghost.Graphics;
 using Ghost.Graphics.RHI;
 using Ghost.Graphics.Services;
 using Misaki.HighPerformance.LowLevel;
@@ -49,8 +50,6 @@ internal unsafe class WorkGraphAssetEntry : AssetEntry, ILoadableAssetEntry, ISh
     public ReadOnlySpan<byte> Bytecode => GetBytecode(default);
 
     public ulong ShaderId => _shaderId;
-
-    internal override AssetState FailureState => _bytecodeReady ? AssetState.Ready : AssetState.Failed;
 
     public WorkGraphAssetEntry(AssetManager manager, IResourceDatabase resourceDatabase, ResourceManager resourceManager, Guid assetId, AssetType assetType, Guid[] dependencies, string assetName)
         : base(manager, resourceDatabase, resourceManager, assetId, assetType, dependencies, assetName)
@@ -285,6 +284,27 @@ internal unsafe class WorkGraphAssetEntry : AssetEntry, ILoadableAssetEntry, ISh
         {
             return Result.Failure($"Failed to commit work graph asset {AssetId}: {ex.Message}");
         }
+    }
+
+    internal override Result ReplaceFrom(AssetEntry stagingEntry, scoped in RenderContext context, ICommandBuffer? commandBuffer)
+    {
+        var staging = (WorkGraphAssetEntry)stagingEntry;
+        var oldPayload = _payload;
+
+        _payload = staging._payload;
+        staging._payload = default;
+
+        _variants = staging._variants;
+        staging._variants = null;
+
+        _supportedMask = staging._supportedMask;
+        staging._supportedMask = default;
+
+        _shaderId = staging._shaderId;
+        _bytecodeReady = staging._bytecodeReady;
+
+        oldPayload.Dispose();
+        return Result.Success();
     }
 
     private static bool IsRangeValid(long offset, long size, long length)

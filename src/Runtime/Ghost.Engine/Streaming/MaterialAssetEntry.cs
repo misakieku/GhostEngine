@@ -1,4 +1,5 @@
 using Ghost.Core;
+using Ghost.Graphics;
 using Ghost.Graphics.Core;
 using Ghost.Graphics.RHI;
 using Ghost.Graphics.Services;
@@ -52,7 +53,7 @@ internal unsafe class MaterialAssetEntry : AssetEntry, ILoadableAssetEntry
     {
         try
         {
-            if (payload.Size < sizeof(MaterialContentHeader))
+            if (!payload.IsValid || payload.Size < sizeof(MaterialContentHeader))
             {
                 return Result.Failure("Material payload is too small to contain a header.");
             }
@@ -87,22 +88,8 @@ internal unsafe class MaterialAssetEntry : AssetEntry, ILoadableAssetEntry
             var expectedSize = shaderRef.IsSuccess ? (int)shaderRef.Value.PropertyBufferSize : (int)header.propertyBufferSize;
             var propBytes = expectedSize > 0 ? BuildPropertyBuffer(ref payload, in header, expectedSize) : Array.Empty<byte>();
 
-            if (_actualHandle.IsValid && ResourceManager.HasMaterial(_actualHandle) && _shaderHandle == shaderHandle)
-            {
-                if (propBytes.Length > 0)
-                {
-                    var err = ResourceManager.SetRawMaterialProperty(_actualHandle, propBytes);
-                    if (err != Error.None)
-                    {
-                        return Result.Failure($"Failed to update material property cache: {err}.");
-                    }
-                }
-
-                IncrementContentVersion();
-                return Result.Success();
-            }
-
-            var oldHandle = _actualHandle;
+            // ResourceManager material APIs and VT feedback registration are lock-protected, so creating the
+            // isolated handle here keeps PrefabUtility synchronous instantiation deadlock-free (especially in single-threaded Editor hosts).
             var newHandle = ResourceManager.CreateMaterial(shaderHandle, AssetName);
             if (newHandle.IsInvalid)
             {
@@ -119,6 +106,7 @@ internal unsafe class MaterialAssetEntry : AssetEntry, ILoadableAssetEntry
                 }
             }
 
+            var oldHandle = _actualHandle;
             _actualHandle = newHandle;
             _shaderHandle = shaderHandle;
 
@@ -127,13 +115,55 @@ internal unsafe class MaterialAssetEntry : AssetEntry, ILoadableAssetEntry
                 ResourceManager.ReleaseMaterial(oldHandle);
             }
 
-            IncrementContentVersion();
             return Result.Success();
         }
         finally
         {
             payload.Dispose();
         }
+    }
+
+    internal override Result ReplaceFrom(AssetEntry stagingEntry, scoped in RenderContext context, ICommandBuffer? commandBuffer)
+    {
+        var staging = (MaterialAssetEntry)stagingEntry;
+        if (!staging._actualHandle.IsValid || !ResourceManager.HasMaterial(staging._actualHandle))
+        {
+            return Result.Failure($"Staging material '{AssetName}' has no valid material handle.");
+        }
+
+        if (_actualHandle.IsValid && ResourceManager.HasMaterial(_actualHandle) && _shaderHandle == staging._shaderHandle)
+        {
+            var srcRef = ResourceManager.GetMaterialReference(staging._actualHandle);
+            if (srcRef.IsFailure)
+            {
+                return Result.Failure($"Failed to read staging material properties for '{AssetName}'.");
+            }
+
+            var rawProps = srcRef.Value.GetRawPropertyCache();
+            if (rawProps.Length > 0)
+            {
+                var err = ResourceManager.SetRawMaterialProperty(_actualHandle, rawProps);
+                if (err != Error.None)
+                {
+                    return Result.Failure($"Failed to update material property cache: {err}.");
+                }
+            }
+
+            return Result.Success();
+        }
+
+        var oldHandle = _actualHandle;
+        _actualHandle = staging._actualHandle;
+        _shaderHandle = staging._shaderHandle;
+        staging._actualHandle = Handle<Material>.Invalid;
+        staging._shaderHandle = Handle<Shader>.Invalid;
+
+        if (oldHandle.IsValid)
+        {
+            ResourceManager.ReleaseMaterial(oldHandle);
+        }
+
+        return Result.Success();
     }
 
     private byte[] BuildPropertyBuffer(ref AssetPayload payload, in MaterialContentHeader header, int expectedSize)

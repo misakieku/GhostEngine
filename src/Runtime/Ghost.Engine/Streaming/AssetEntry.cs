@@ -72,7 +72,9 @@ internal abstract class AssetEntry : IAssetEntry
     private int _pendingReimport;
     private int _pendingDeferredRelease;
     private int _unloaded;
-    private bool _isReimporting;
+    private int _superseded;
+    private bool _isStaging;
+    private AssetEntry? _stagingTarget;
 
     protected ResourceManager ResourceManager => _resourceManager;
     protected IResourceDatabase ResourceDatabase => _resourceDatabase;
@@ -86,8 +88,7 @@ internal abstract class AssetEntry : IAssetEntry
     public int RefCount => Volatile.Read(ref _refCount);
     public string AssetName => _assetName;
     public int ContentVersion => Volatile.Read(ref _contentVersion);
-
-    internal virtual AssetState FailureState => AssetState.Failed;
+    public bool IsSuperseded => Volatile.Read(ref _superseded) != 0;
 
     public ref int StateValue => ref _state;
     public AssetState State
@@ -96,6 +97,11 @@ internal abstract class AssetEntry : IAssetEntry
         set
         {
             Volatile.Write(ref _state, (int)value);
+            if (_isStaging)
+            {
+                return;
+            }
+
             if (value is AssetState.Ready or AssetState.Failed)
             {
                 if (Interlocked.Exchange(ref _pendingDeferredRelease, 0) == 1 && TryCompleteUnload())
@@ -151,19 +157,49 @@ internal abstract class AssetEntry : IAssetEntry
         Volatile.Write(ref _transitiveDependencies, transitiveDependencies);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal bool MarkReimporting()
+    internal bool IsStaging
     {
-        _isReimporting = true;
-        return true;
+        get => _isStaging;
+        set => _isStaging = value;
+    }
+
+    internal AssetEntry? StagingTarget
+    {
+        get => _stagingTarget;
+        set => _stagingTarget = value;
+    }
+
+    internal void MarkSuperseded()
+    {
+        Volatile.Write(ref _superseded, 1);
+        TryMarkUnloaded();
+    }
+
+    internal void AdoptSupersededLiveState(AssetEntry liveEntry)
+    {
+        Volatile.Write(ref _refCount, liveEntry.RefCount);
+        Volatile.Write(ref _contentVersion, liveEntry.ContentVersion + 1);
+        _isStaging = false;
+        Volatile.Write(ref _state, (int)AssetState.Ready);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal bool ConsumeReimporting()
+    internal Guid[] DetachDependencies()
     {
-        var value = _isReimporting;
-        _isReimporting = false;
-        return value;
+        var deps = _dependencies;
+        _dependencies = Array.Empty<Guid>();
+        Volatile.Write(ref _transitiveDependencies, null);
+        return deps;
+    }
+
+    internal void ReleaseResourcesForDiscard()
+    {
+        OnReleaseResource();
+    }
+
+    internal virtual Result ReplaceFrom(AssetEntry stagingEntry, scoped in RenderContext context, ICommandBuffer? commandBuffer)
+    {
+        return Result.Success();
     }
 
     public AssetLoadProgress GetLoadProgress()
@@ -353,6 +389,7 @@ public interface IAssetEntry
     ReadOnlySpan<Guid> Dependencies { get; }
     int RefCount { get; }
     int ContentVersion { get; }
+    bool IsSuperseded { get; }
     AssetState State { get; set; }
 
     void AddRef();
@@ -383,6 +420,11 @@ internal interface IUploadableAssetEntry : IAssetEntry
 internal interface IShaderCommitableAssetEntry : IAssetEntry
 {
     Result CommitShaderBytecode(ShaderLibrary shaderLibrary);
+}
+
+internal interface ICommitableAssetEntry : IAssetEntry
+{
+    Result OnCommit(scoped in RenderContext context);
 }
 
 public static class AssetEntryExtensions

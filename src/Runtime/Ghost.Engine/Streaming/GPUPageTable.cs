@@ -20,6 +20,7 @@ public sealed unsafe class GPUPageTable : IDisposable
     private Handle<GPUBuffer> _tableBuffer;
     private readonly uint _capacity;
     private uint _allocatedPages;
+    private readonly List<(uint start, uint count)> _freeRanges = new();
     private UnsafeArray<uint> _cpuTable;
     private uint _dirtyMin = uint.MaxValue;
     private uint _dirtyMax;
@@ -57,13 +58,97 @@ public sealed unsafe class GPUPageTable : IDisposable
 
     /// <summary>
     /// Allocates a contiguous range of global page IDs for a registered mesh asset.
+    /// Reuses previously freed ranges (first-fit) before bumping the high-water mark.
     /// </summary>
     public uint AllocatePageRange(uint pageCount)
     {
+        if (pageCount == 0u)
+        {
+            return _allocatedPages;
+        }
+
+        for (var i = 0; i < _freeRanges.Count; i++)
+        {
+            var range = _freeRanges[i];
+            if (range.count < pageCount)
+            {
+                continue;
+            }
+
+            var start = range.start;
+            if (range.count == pageCount)
+            {
+                _freeRanges.RemoveAt(i);
+            }
+            else
+            {
+                _freeRanges[i] = (range.start + pageCount, range.count - pageCount);
+            }
+
+            return start;
+        }
+
         var startOffset = _allocatedPages;
         _allocatedPages += pageCount;
         Logger.DebugAssert(_allocatedPages <= _capacity, "Page table capacity exceeded.");
         return startOffset;
+    }
+
+    /// <summary>
+    /// Returns a contiguous range of global page IDs to the free list after resetting residency to <see cref="PAGE_NOT_RESIDENT"/>.
+    /// Adjacent ranges are coalesced, and trailing freed space shrinks the bump high-water mark.
+    /// </summary>
+    public void FreePageRange(uint baseOffset, uint pageCount)
+    {
+        if (pageCount == 0u || baseOffset >= _capacity)
+        {
+            return;
+        }
+
+        var clampedCount = Math.Min(pageCount, _capacity - baseOffset);
+        for (var p = 0u; p < clampedCount; p++)
+        {
+            SetPageResidency(baseOffset + p, PAGE_NOT_RESIDENT);
+        }
+
+        var insertIndex = 0;
+        while (insertIndex < _freeRanges.Count && _freeRanges[insertIndex].start < baseOffset)
+        {
+            insertIndex++;
+        }
+
+        var newStart = baseOffset;
+        var newCount = clampedCount;
+
+        if (insertIndex > 0)
+        {
+            var prev = _freeRanges[insertIndex - 1];
+            if (prev.start + prev.count == newStart)
+            {
+                newStart = prev.start;
+                newCount += prev.count;
+                _freeRanges.RemoveAt(--insertIndex);
+            }
+        }
+
+        if (insertIndex < _freeRanges.Count)
+        {
+            var next = _freeRanges[insertIndex];
+            if (newStart + newCount == next.start)
+            {
+                newCount += next.count;
+                _freeRanges.RemoveAt(insertIndex);
+            }
+        }
+
+        if (newStart + newCount == _allocatedPages)
+        {
+            _allocatedPages = newStart;
+        }
+        else
+        {
+            _freeRanges.Insert(insertIndex, (newStart, newCount));
+        }
     }
 
     /// <summary>

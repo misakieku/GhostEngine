@@ -89,10 +89,15 @@ internal unsafe class TextureAssetEntry : AssetEntry, ILoadableAssetEntry, IUplo
 
     protected override void OnReleaseResource()
     {
-        ResourceDatabase.ReleaseResource(_actualHandle.AsResource());
+        if (_actualHandle.IsValid)
+        {
+            ResourceDatabase.ReleaseResource(_actualHandle.AsResource());
+            _actualHandle = Handle<GPUTexture>.Invalid;
+        }
         if (_tempHandle.IsValid)
         {
             ResourceDatabase.ReleaseResource(_tempHandle.AsResource());
+            _tempHandle = Handle<GPUTexture>.Invalid;
         }
         _payload.Dispose();
     }
@@ -107,11 +112,14 @@ internal unsafe class TextureAssetEntry : AssetEntry, ILoadableAssetEntry, IUplo
             if (header.Length >= sizeof(TextureContentHeader))
             {
                 var texHeader = MemoryMarshal.Read<TextureContentHeader>(header);
-                if (texHeader.magic == TextureContentHeader.MAGIC && texHeader.version == TextureContentHeader.VERSION)
+                if (texHeader.magic != TextureContentHeader.MAGIC || texHeader.version != TextureContentHeader.VERSION)
                 {
-                    _texHeader = texHeader;
-                    _hasValidHeader = true;
+                    payload.Dispose();
+                    return Result.Failure($"Texture '{AssetName}' has incompatible header magic/version (0x{texHeader.magic:X8} v{texHeader.version}).");
                 }
+
+                _texHeader = texHeader;
+                _hasValidHeader = true;
             }
 
             if (!_hasValidHeader)
@@ -172,19 +180,42 @@ internal unsafe class TextureAssetEntry : AssetEntry, ILoadableAssetEntry, IUplo
 
     public void OnUploadComplete(scoped in RenderContext context, ICommandBuffer commandBuffer)
     {
+        ApplyUploadedTexture(this, in context, commandBuffer);
+    }
+
+    internal override Result ReplaceFrom(AssetEntry stagingEntry, scoped in RenderContext context, ICommandBuffer? commandBuffer)
+    {
+        var staging = (TextureAssetEntry)stagingEntry;
+        Logger.DebugAssert(commandBuffer != null);
+        if (!staging._tempHandle.IsValid)
+        {
+            return Result.Failure($"Staging texture '{AssetName}' has no uploaded texture handle.");
+        }
+
+        ApplyUploadedTexture(staging, in context, commandBuffer!);
+        _texHeader = staging._texHeader;
+        _hasValidHeader = staging._hasValidHeader;
+        _desc = staging._desc;
+        _payload.Dispose();
+        _payload = default;
+        return Result.Success();
+    }
+
+    private void ApplyUploadedTexture(TextureAssetEntry src, scoped in RenderContext context, ICommandBuffer commandBuffer)
+    {
         try
         {
-            var actualHandle = context.ResourceDatabase.Replace(_actualHandle.AsResource(), _tempHandle.AsResource());
+            var actualHandle = context.ResourceDatabase.Replace(_actualHandle.AsResource(), src._tempHandle.AsResource());
             Logger.DebugAssert(actualHandle.IsValid);
 
             commandBuffer.Barrier(BarrierDesc.Texture(actualHandle.AsTexture(), BarrierSync.None, BarrierSync.AllShading, BarrierAccess.Common, BarrierAccess.ShaderResource, BarrierLayout.Common, BarrierLayout.ShaderResource));
 
             _actualHandle = actualHandle.AsTexture();
-            _tempHandle = Handle<GPUTexture>.Invalid;
+            src._tempHandle = Handle<GPUTexture>.Invalid;
         }
         finally
         {
-            _payload.Dispose();
+            src._payload.Dispose();
         }
     }
 }

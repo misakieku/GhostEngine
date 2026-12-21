@@ -738,6 +738,12 @@ dist + childNode.bounds.Radius, $"Parent bounding sphere does not enclose child 
         var afterRebakeDoc = JsonSerializer.Deserialize<MaterialAssetDocument>(await File.ReadAllTextAsync(extractedGmatPath));
         Assert.IsNotNull(afterRebakeDoc);
         Assert.AreEqual(0.15f, afterRebakeDoc.Properties["roughness"].GetSingle(), 1e-4f);
+
+        // A follow-up force rebake of the mesh must skip unchanged extracted materials and textures.
+        var unchangedRebakeResult = await bakeService.BakeAssetsAsync(new[] { ("Models/Crate.obj", objPath) }, new BakeConfig { ForceRebake = true });
+        Assert.AreEqual(0, unchangedRebakeResult.Failed);
+        Assert.AreEqual(1, unchangedRebakeResult.Succeeded);
+        Assert.AreEqual(2, unchangedRebakeResult.Skipped);
     }
 
     [TestMethod]

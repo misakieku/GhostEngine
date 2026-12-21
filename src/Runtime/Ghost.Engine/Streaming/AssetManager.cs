@@ -37,21 +37,13 @@ public interface IContentProvider : IDisposable
 
 internal struct LoadAssetJob : IJob
 {
-    public Guid assetID;
-    public AssetType assetType;
+    public AssetEntry entry;
     public AssetManager assetManager;
 
     public readonly void Execute(ref readonly JobExecutionContext ctx)
     {
         Logger.DebugAssert(assetManager is not null);
-
-        if (!assetManager.TryGetEntry(assetID, out var entry))
-        {
-            Logger.Error($"Asset entry not found for {assetID}");
-            return;
-        }
-
-        Logger.DebugAssert(entry.AssetType == assetType);
+        Logger.DebugAssert(entry is not null);
         Logger.DebugAssert(entry.State == AssetState.Scheduled);
 
         entry.State = AssetState.Loading;
@@ -61,7 +53,7 @@ internal struct LoadAssetJob : IJob
             entry.State = AssetState.Loaded;
             if (!assetManager.StreamingProcessor.EnqueueForProcess(entry))
             {
-                entry.State = AssetState.Ready;
+                CompleteLoadedImmediately();
             }
 
             return;
@@ -72,8 +64,8 @@ internal struct LoadAssetJob : IJob
             var openResult = assetManager.ContentProvider.OpenReadAsync(entry.AssetId);
             if (openResult.IsFailure)
             {
-                entry.State = entry.FailureState;
-                Logger.Error($"Failed to open asset {assetID}: {openResult.Message}");
+                FailLoad();
+                Logger.Error($"Failed to open asset {entry.AssetId}: {openResult.Message}");
                 return;
             }
 
@@ -81,26 +73,51 @@ internal struct LoadAssetJob : IJob
             var result = loadable.OnLoadContent(ref payload);
             if (result.IsFailure)
             {
-                entry.State = entry.FailureState;
-                Logger.Error($"Failed to load asset {assetID}: {result.Message}");
+                FailLoad();
+                Logger.Error($"Failed to load asset {entry.AssetId}: {result.Message}");
                 return;
             }
 
             entry.State = AssetState.Loaded;
             if (!assetManager.StreamingProcessor.EnqueueForProcess(entry))
             {
-                // This mean the asset don't need any further processing anymore.
-                entry.State = AssetState.Ready;
+                CompleteLoadedImmediately();
             }
         }
         catch (Exception ex)
         {
-            entry.State = entry.FailureState;
-            Logger.Error($"Failed to load asset {assetID}: {ex.Message}");
+            FailLoad();
+            Logger.Error($"Failed to load asset {entry.AssetId}: {ex.Message}");
             return;
         }
     }
+
+    private readonly void FailLoad()
+    {
+        if (entry.IsStaging)
+        {
+            assetManager.FailStagingEntry(entry);
+        }
+        else
+        {
+            entry.State = AssetState.Failed;
+        }
+    }
+
+    private readonly void CompleteLoadedImmediately()
+    {
+        if (entry.IsStaging)
+        {
+            assetManager.CompleteStagingCommit(entry, default, commandBuffer: null);
+        }
+        else
+        {
+            assetManager.CompleteInitialLoad(entry);
+        }
+    }
 }
+
+public readonly record struct AssetCommittedEvent(Guid AssetId, AssetType AssetType, int ContentVersion, bool IdentityReplaced);
 
 // TODO: Support DirectStorage.
 public partial class AssetManager : IDisposable
@@ -117,6 +134,9 @@ public partial class AssetManager : IDisposable
     private readonly Lock _scheduleLock = new();
 
     private readonly ConcurrentDictionary<Guid, AssetEntry> _entries;
+    private readonly ConcurrentDictionary<Guid, AssetEntry> _stagingEntries;
+
+    public event Action<AssetCommittedEvent>? AssetCommitted;
 
     internal IContentProvider ContentProvider => _contentProvider;
     internal ResourceStreamingProcessor StreamingProcessor => _streamingProcessor;
@@ -186,6 +206,7 @@ public partial class AssetManager : IDisposable
         }
 
         _entries = new ConcurrentDictionary<Guid, AssetEntry>();
+        _stagingEntries = new ConcurrentDictionary<Guid, AssetEntry>();
     }
 
     internal bool TryGetPooledBytecode(ulong hash, out ShaderByteCode byteCode)
@@ -202,6 +223,11 @@ public partial class AssetManager : IDisposable
     internal bool TryGetEntry(Guid guid, [NotNullWhen(true)] out AssetEntry? entry)
     {
         return _entries.TryGetValue(guid, out entry);
+    }
+
+    internal bool TryGetStagingEntry(Guid guid, [NotNullWhen(true)] out AssetEntry? entry)
+    {
+        return _stagingEntries.TryGetValue(guid, out entry);
     }
 
     internal void RegisterEntryForTesting(Guid guid, AssetEntry entry)
@@ -300,9 +326,9 @@ public partial class AssetManager : IDisposable
         return true;
     }
 
-    private void ScheduleEntryGraph(AssetEntry root, bool forceReimportRoot = false)
+    private void ScheduleEntryGraph(AssetEntry root)
     {
-        if (!forceReimportRoot && root.State != AssetState.Unloaded)
+        if (root.State != AssetState.Unloaded)
         {
             return;
         }
@@ -326,14 +352,10 @@ public partial class AssetManager : IDisposable
                     continue;
                 }
 
-                var isReimport = entry.ConsumeReimporting();
-                if (!isReimport)
+                var prev = Interlocked.CompareExchange(ref entry.StateValue, (int)AssetState.Scheduled, (int)AssetState.Unloaded);
+                if (prev != (int)AssetState.Unloaded)
                 {
-                    var prev = Interlocked.CompareExchange(ref entry.StateValue, (int)AssetState.Scheduled, (int)AssetState.Unloaded);
-                    if (prev != (int)AssetState.Unloaded)
-                    {
-                        continue;
-                    }
+                    continue;
                 }
 
                 var directDeps = entry.Dependencies;
@@ -360,7 +382,14 @@ public partial class AssetManager : IDisposable
                     entry.State = AssetState.Loaded;
                     if (!StreamingProcessor.EnqueueForProcess(entry))
                     {
-                        entry.State = AssetState.Ready;
+                        if (entry.IsStaging)
+                        {
+                            CompleteStagingCommit(entry, default, commandBuffer: null);
+                        }
+                        else
+                        {
+                            CompleteInitialLoad(entry);
+                        }
                     }
 
                     continue;
@@ -368,8 +397,7 @@ public partial class AssetManager : IDisposable
 
                 var job = new LoadAssetJob
                 {
-                    assetID = entry.AssetId,
-                    assetType = entry.AssetType,
+                    entry = entry,
                     assetManager = this,
                 };
 
@@ -387,22 +415,11 @@ public partial class AssetManager : IDisposable
             stack.Push(new ScheduleFrame(entry, true));
 
             var deps = entry.Dependencies;
-            var skipAddRef = forceReimportRoot && ReferenceEquals(entry, root);
             for (var i = 0; i < deps.Length; i++)
             {
                 var depGuid = deps[i];
                 if (depGuid == Guid.Empty || depGuid == entry.AssetId)
                 {
-                    continue;
-                }
-
-                if (skipAddRef)
-                {
-                    if (_entries.TryGetValue(depGuid, out var existingDep) && existingDep.State == AssetState.Unloaded && !expandedSet.Contains(depGuid))
-                    {
-                        stack.Push(new ScheduleFrame(existingDep, false));
-                    }
-
                     continue;
                 }
 
@@ -475,76 +492,240 @@ public partial class AssetManager : IDisposable
     }
 
     /// <summary>
-    /// Re-schedules a loaded asset entry to reload its baked content and reconcile updated dependencies.
+    /// Schedules a fresh staging entry for a loaded asset so its baked content and updated dependencies
+    /// are validated and uploaded without mutating the live entry until commit.
     /// </summary>
     public void ReimportAsset(Guid guid)
     {
         lock (_scheduleLock)
         {
-            if (!_entries.TryGetValue(guid, out var entry))
+            if (!_entries.TryGetValue(guid, out var liveEntry))
             {
                 return;
             }
 
-            if (Interlocked.CompareExchange(ref entry.StateValue, (int)AssetState.Scheduled, (int)AssetState.Ready) == (int)AssetState.Ready)
+            if (liveEntry.State != AssetState.Ready || _stagingEntries.ContainsKey(guid))
             {
-                ReconcileDependenciesForReimport(entry);
-                entry.MarkReimporting();
-                ScheduleEntryGraph(entry, forceReimportRoot: true);
+                liveEntry.SetPendingReimport();
+                return;
+            }
+
+            var newType = _contentProvider.GetAssetType(guid);
+            if (newType == AssetType.Unknown)
+            {
+                Logger.Warning($"Cannot reimport '{guid}': content provider returned AssetType.Unknown.");
+                return;
+            }
+
+            var updatedDeps = _contentProvider.GetDependencies(guid);
+            var name = _contentProvider.VirtualPathFromGuid(guid);
+            var header = _contentProvider.GetAssetHeader(guid);
+
+            var stagingEntry = AssetEntryFactory.CreateNewEntry(this, _resourceDatabase, _resourceManager, guid, newType, updatedDeps, name, header);
+            stagingEntry.IsStaging = true;
+            stagingEntry.StagingTarget = liveEntry;
+            stagingEntry.AddRef();
+            _stagingEntries[guid] = stagingEntry;
+
+            ScheduleEntryGraph(stagingEntry);
+        }
+    }
+
+    internal void CompleteInitialLoad(AssetEntry entry)
+    {
+        entry.IncrementContentVersion();
+        entry.State = AssetState.Ready;
+        AssetCommitted?.Invoke(new AssetCommittedEvent(entry.AssetId, entry.AssetType, entry.ContentVersion, IdentityReplaced: false));
+    }
+
+    internal void CompleteStagingCommit(AssetEntry stagingEntry, scoped in RenderContext context, ICommandBuffer? commandBuffer)
+    {
+        var guid = stagingEntry.AssetId;
+        AssetEntry? liveEntry = null;
+        AssetEntry? supersededLiveEntry = null;
+        Guid[]? oldDepsToRelease = null;
+        List<Guid>? dependentsToReimport = null;
+        AssetCommittedEvent committedEvent = default;
+        var shouldRequeue = false;
+        var committed = false;
+
+        lock (_scheduleLock)
+        {
+            if (!_stagingEntries.TryGetValue(guid, out var active) || !ReferenceEquals(active, stagingEntry))
+            {
+                return;
+            }
+
+            _stagingEntries.TryRemove(guid, out _);
+            var target = stagingEntry.StagingTarget;
+            stagingEntry.StagingTarget = null;
+
+            if (target != null && _entries.TryGetValue(guid, out var currentLive) && ReferenceEquals(currentLive, target))
+            {
+                liveEntry = currentLive;
+                if (stagingEntry.AssetType == liveEntry.AssetType)
+                {
+                    var replaceResult = liveEntry.ReplaceFrom(stagingEntry, in context, commandBuffer);
+                    if (replaceResult.IsSuccess)
+                    {
+                        oldDepsToRelease = liveEntry.Dependencies.ToArray();
+                        liveEntry.UpdateDependencies(stagingEntry.DetachDependencies());
+                        liveEntry.IncrementContentVersion();
+
+                        committedEvent = new AssetCommittedEvent(guid, liveEntry.AssetType, liveEntry.ContentVersion, IdentityReplaced: false);
+                        shouldRequeue = liveEntry.TryConsumePendingReimport();
+                        committed = true;
+                    }
+                    else
+                    {
+                        Logger.Error($"Failed to replace asset '{guid}': {replaceResult.Message}");
+                        oldDepsToRelease = stagingEntry.DetachDependencies();
+                        shouldRequeue = liveEntry.TryConsumePendingReimport();
+                    }
+                }
+                else
+                {
+                    // Cross-type replacement: finalize stagingEntry as its own live entry before swapping _entries[guid].
+                    var finalizeResult = Result.Success();
+                    if (stagingEntry is IUploadableAssetEntry uploadable)
+                    {
+                        Logger.DebugAssert(commandBuffer != null);
+                        uploadable.OnUploadComplete(in context, commandBuffer!);
+                    }
+                    else if (stagingEntry is ICommitableAssetEntry commitable)
+                    {
+                        finalizeResult = commitable.OnCommit(in context);
+                    }
+
+                    if (finalizeResult.IsSuccess)
+                    {
+                        stagingEntry.AdoptSupersededLiveState(liveEntry);
+                        liveEntry.MarkSuperseded();
+                        _entries[guid] = stagingEntry;
+                        supersededLiveEntry = liveEntry;
+                        oldDepsToRelease = liveEntry.DetachDependencies();
+                        dependentsToReimport = CollectDirectDependentsLocked(guid);
+
+                        committedEvent = new AssetCommittedEvent(guid, stagingEntry.AssetType, stagingEntry.ContentVersion, IdentityReplaced: true);
+                        shouldRequeue = liveEntry.TryConsumePendingReimport();
+                        committed = true;
+                    }
+                    else
+                    {
+                        Logger.Error($"Failed to finalize cross-type replacement for asset '{guid}' ({liveEntry.AssetType} -> {stagingEntry.AssetType}): {finalizeResult.Message}");
+                        oldDepsToRelease = stagingEntry.DetachDependencies();
+                        shouldRequeue = liveEntry.TryConsumePendingReimport();
+                    }
+                }
             }
             else
             {
-                entry.SetPendingReimport();
+                oldDepsToRelease = stagingEntry.DetachDependencies();
+            }
+        }
+
+        if (supersededLiveEntry != null)
+        {
+            supersededLiveEntry.ReleaseResourcesForDiscard();
+        }
+        else
+        {
+            stagingEntry.ReleaseResourcesForDiscard();
+        }
+
+        ReleaseDependencyArray(oldDepsToRelease);
+
+        if (committed)
+        {
+            AssetCommitted?.Invoke(committedEvent);
+            if (dependentsToReimport != null)
+            {
+                for (var i = 0; i < dependentsToReimport.Count; i++)
+                {
+                    ReimportAsset(dependentsToReimport[i]);
+                }
+            }
+
+            if (shouldRequeue)
+            {
+                ReimportAsset(guid);
             }
         }
     }
 
-    private void ReconcileDependenciesForReimport(AssetEntry entry)
+    private List<Guid>? CollectDirectDependentsLocked(Guid assetGuid)
     {
-        var updatedDeps = _contentProvider.GetDependencies(entry.AssetId);
-        var oldDeps = entry.Dependencies;
-        var depsChanged = !oldDeps.SequenceEqual(updatedDeps);
-
-        for (var i = 0; i < updatedDeps.Length; i++)
+        List<Guid>? dependents = null;
+        foreach (var kvp in _entries)
         {
-            var depGuid = updatedDeps[i];
-            if (depGuid == Guid.Empty)
+            if (kvp.Key == assetGuid)
             {
                 continue;
             }
 
-            if (!ContainsGuid(oldDeps, depGuid) || !_entries.TryGetValue(depGuid, out _))
+            var deps = kvp.Value.Dependencies;
+            for (var i = 0; i < deps.Length; i++)
             {
-                TryGetOrCreateUnscheduled(depGuid, out _, out _);
-            }
-        }
-
-        if (depsChanged)
-        {
-            for (var i = 0; i < oldDeps.Length; i++)
-            {
-                var oldGuid = oldDeps[i];
-                if (oldGuid != Guid.Empty && !ContainsGuid(updatedDeps, oldGuid) && _entries.TryGetValue(oldGuid, out var oldEntry) && oldEntry.State == AssetState.Ready)
+                if (deps[i] == assetGuid)
                 {
-                    oldEntry.Release();
+                    dependents ??= new List<Guid>();
+                    dependents.Add(kvp.Key);
+                    break;
                 }
             }
         }
 
-        entry.UpdateDependencies(updatedDeps);
+        return dependents;
     }
 
-    private static bool ContainsGuid(ReadOnlySpan<Guid> span, Guid target)
+    internal void FailStagingEntry(AssetEntry stagingEntry)
     {
-        for (var i = 0; i < span.Length; i++)
+        var guid = stagingEntry.AssetId;
+        Guid[] depsToRelease;
+        var shouldRequeue = false;
+
+        lock (_scheduleLock)
         {
-            if (span[i] == target)
+            if (!_stagingEntries.TryGetValue(guid, out var active) || !ReferenceEquals(active, stagingEntry))
             {
-                return true;
+                return;
+            }
+
+            _stagingEntries.TryRemove(guid, out _);
+            var target = stagingEntry.StagingTarget;
+            stagingEntry.StagingTarget = null;
+            depsToRelease = stagingEntry.DetachDependencies();
+
+            if (target != null && _entries.TryGetValue(guid, out var currentLive) && ReferenceEquals(currentLive, target))
+            {
+                shouldRequeue = currentLive.TryConsumePendingReimport();
             }
         }
 
-        return false;
+        stagingEntry.ReleaseResourcesForDiscard();
+        ReleaseDependencyArray(depsToRelease);
+
+        if (shouldRequeue)
+        {
+            ReimportAsset(guid);
+        }
+    }
+
+    private void ReleaseDependencyArray(Guid[]? deps)
+    {
+        if (deps == null || deps.Length == 0)
+        {
+            return;
+        }
+
+        for (var i = 0; i < deps.Length; i++)
+        {
+            var depGuid = deps[i];
+            if (depGuid != Guid.Empty && _entries.TryGetValue(depGuid, out var depEntry))
+            {
+                depEntry.Release();
+            }
+        }
     }
 
     /// <summary>
@@ -582,6 +763,23 @@ public partial class AssetManager : IDisposable
 
         asset = entry;
         return true;
+    }
+
+    /// <summary>
+    /// Gets an already-loaded asset entry without modifying its reference count.
+    /// Intended for refreshing a superseded <see cref="IAssetEntry"/> reference whose count was transferred on cross-type replacement.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetLoadedAsset(Guid assetID, [NotNullWhen(true)] out IAssetEntry? asset)
+    {
+        if (assetID != Guid.Empty && _entries.TryGetValue(assetID, out var entry))
+        {
+            asset = entry;
+            return true;
+        }
+
+        asset = null;
+        return false;
     }
 
     /// <summary>
@@ -685,6 +883,17 @@ public partial class AssetManager : IDisposable
     public void Dispose()
     {
         _meshletStreamingManager.ReleaseTranscodeShaderAsset();
+
+        foreach (var kvp in _stagingEntries)
+        {
+            var handle = kvp.Value.LoadJobHandle;
+            if (handle.IsValid)
+            {
+                _jobScheduler.Wait(handle);
+            }
+
+            FailStagingEntry(kvp.Value);
+        }
 
         foreach (var kvp in _entries)
         {

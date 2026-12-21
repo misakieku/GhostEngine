@@ -1045,56 +1045,14 @@ internal sealed unsafe class PendingSceneLoad : ISceneReferenceResolver
             return Array.Empty<ResolvedFixups>();
         }
 
+        var resolvedMeshes = fixups.Length <= 32 ? stackalloc Handle<Mesh>[fixups.Length] : new Handle<Mesh>[fixups.Length];
+        var resolvedPalettes = fixups.Length <= 32 ? stackalloc Identifier<MaterialPalette>[fixups.Length] : new Identifier<MaterialPalette>[fixups.Length];
+        PrefabUtility.ResolveFixups(prefabEntry, prefabData, resolvedMeshes, resolvedPalettes);
+
         var result = new ResolvedFixups[fixups.Length];
-        var rm = prefabEntry.ResourceManager;
-        var deps = prefabEntry.Dependencies;
-        var maxMatCount = 0;
         for (var f = 0; f < fixups.Length; f++)
         {
-            if (fixups[f].materialCount > maxMatCount)
-            {
-                maxMatCount = fixups[f].materialCount;
-            }
-        }
-
-        var matBuffer = maxMatCount <= 32 ? stackalloc Handle<Material>[maxMatCount] : new Handle<Material>[maxMatCount];
-
-        for (var f = 0; f < fixups.Length; f++)
-        {
-            ref readonly var fixup = ref fixups[f];
-            var meshHandle = Handle<Mesh>.Invalid;
-            if ((uint)fixup.meshDependencyIndex < (uint)deps.Length)
-            {
-                var meshGuid = deps[fixup.meshDependencyIndex];
-                if (prefabEntry.Manager.TryGetEntry(meshGuid, out var meshAsset))
-                {
-                    meshAsset.ReadAssetData(ref meshHandle);
-                }
-            }
-
-            var matPalette = new Identifier<MaterialPalette>(-1);
-            if (fixup.materialCount > 0 && rm != null)
-            {
-                var matHandles = matBuffer.Slice(0, fixup.materialCount);
-                for (var m = 0; m < fixup.materialCount; m++)
-                {
-                    var indexSlot = fixup.materialDependencyStartIndex + m;
-                    var depIdx = prefabData.MaterialDependencyIndices.Length > 0
-                        ? ((uint)indexSlot < (uint)prefabData.MaterialDependencyIndices.Length ? prefabData.MaterialDependencyIndices[indexSlot] : -1)
-                        : indexSlot;
-                    var matHandle = Handle<Material>.Invalid;
-                    if ((uint)depIdx < (uint)deps.Length && prefabEntry.Manager.TryGetEntry(deps[depIdx], out var matAsset))
-                    {
-                        matAsset.ReadAssetData(ref matHandle);
-                    }
-
-                    matHandles[m] = matHandle;
-                }
-
-                matPalette = new Identifier<MaterialPalette>(rm.GetOrCreateMaterialPalette(matHandles));
-            }
-
-            result[f] = new ResolvedFixups(fixup.entityIndex, meshHandle, matPalette);
+            result[f] = new ResolvedFixups(fixups[f].entityIndex, resolvedMeshes[f], resolvedPalettes[f]);
         }
 
         return result;

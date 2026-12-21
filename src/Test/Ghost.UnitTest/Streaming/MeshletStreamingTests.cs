@@ -544,5 +544,80 @@ public unsafe class MeshletStreamingTests
             NativeMemory.Free((void*)pMem);
         }
     }
+
+    [TestMethod]
+    public void Test_GPUPageTable_FreePageRange_CoalescesAndReuses()
+    {
+        using var mockEngine = new MockingGraphicsEngine();
+        using var table = new GPUPageTable(mockEngine.ResourceAllocator, mockEngine.ResourceDatabase, initialCapacity: 1024);
+
+        var r0 = table.AllocatePageRange(4);
+        var r1 = table.AllocatePageRange(6);
+        var r2 = table.AllocatePageRange(4);
+        Assert.AreEqual(0u, r0);
+        Assert.AreEqual(4u, r1);
+        Assert.AreEqual(10u, r2);
+        Assert.AreEqual(14u, table.AllocatedPages);
+
+        table.SetPageResidency(r1, 42u);
+        Assert.IsTrue(table.IsPageResident(r1));
+
+        table.FreePageRange(r1, 6);
+        Assert.IsFalse(table.IsPageResident(r1));
+        Assert.AreEqual(14u, table.AllocatedPages);
+
+        // Reuse freed middle range (first-fit split).
+        var reused = table.AllocatePageRange(4);
+        Assert.AreEqual(4u, reused);
+
+        // Free trailing range r2 -> coalesces with the split remainder (8..10) and shrinks high-water mark to 8.
+        table.FreePageRange(r2, 4u);
+        Assert.AreEqual(8u, table.AllocatedPages);
+
+        // Free r0 and reused -> table shrinks all the way back to 0.
+        table.FreePageRange(reused, 4u);
+        table.FreePageRange(r0, 4u);
+        Assert.AreEqual(0u, table.AllocatedPages);
+    }
+
+    [TestMethod]
+    public void Test_MeshletStreamingManager_RebindAndUnregister_FreesPageRangeAndPreservesSortedLookup()
+    {
+        using var mockEngine = new MockingGraphicsEngine();
+        using var harness = new MeshletHarness(mockEngine, pagePoolSlots: 16, maxPagesPerFrame: 2);
+
+        var rootData = new byte[MeshletPageConstants.PAGE_SIZE];
+        var meshA = new MeshAssetEntry(harness.AssetManager, mockEngine.ResourceDatabase, harness.ResourceManager, Guid.NewGuid(), Array.Empty<Guid>(), "MeshA");
+        var meshB = new MeshAssetEntry(harness.AssetManager, mockEngine.ResourceDatabase, harness.ResourceManager, Guid.NewGuid(), Array.Empty<Guid>(), "MeshB");
+        var meshAStaging = new MeshAssetEntry(harness.AssetManager, mockEngine.ResourceDatabase, harness.ResourceManager, meshA.AssetId, Array.Empty<Guid>(), "MeshA_Staging");
+
+        var baseA = harness.Manager.RegisterMesh(meshA, 4, rootData);
+        var baseB = harness.Manager.RegisterMesh(meshB, 4, rootData);
+        Assert.AreEqual(0u, baseA);
+        Assert.AreEqual(4u, baseB);
+
+        // Queue a stale request for meshA and unregister it; range 0..4 should be freed and pending request cleared.
+        harness.Manager.EnqueueRequests(stackalloc uint[] { baseA + 1 });
+        Assert.AreEqual(1, harness.Manager.PendingRequestCount);
+        harness.Manager.UnregisterMesh(baseA);
+        Assert.AreEqual(0, harness.Manager.PendingRequestCount);
+
+        // Re-registering a 4-page staging mesh reuses freed range 0..4 and stays sorted before baseB (4..8).
+        var baseA2 = harness.Manager.RegisterMesh(meshAStaging, 4, rootData);
+        Assert.AreEqual(0u, baseA2);
+        harness.Manager.RebindMeshEntry(baseA2, meshA);
+
+        // Binary search lookup for both baseA2 and baseB must succeed.
+        harness.Manager.EnqueueRequests(stackalloc uint[] { baseA2 + 2, baseB + 2 });
+        Assert.AreEqual(2, harness.Manager.PendingRequestCount);
+
+        harness.Manager.UnregisterMesh(baseA2);
+        harness.Manager.UnregisterMesh(baseB);
+        Assert.AreEqual(0u, harness.Manager.PageTable.AllocatedPages);
+
+        harness.ResourceManager.ReleaseMesh(meshA.MeshHandle);
+        harness.ResourceManager.ReleaseMesh(meshB.MeshHandle);
+        harness.ResourceManager.ReleaseMesh(meshAStaging.MeshHandle);
+    }
 }
 #endif

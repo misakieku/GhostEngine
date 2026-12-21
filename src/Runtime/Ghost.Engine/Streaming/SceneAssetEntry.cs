@@ -1,6 +1,7 @@
 using Ghost.Core;
 using Ghost.Engine.Volumes;
 using Ghost.Entities;
+using Ghost.Graphics;
 using Ghost.Graphics.RHI;
 using Ghost.Graphics.Services;
 using Misaki.HighPerformance.LowLevel;
@@ -59,7 +60,15 @@ internal sealed unsafe class SceneAssetEntry : AssetEntry, ILoadableAssetEntry
 
     protected override void OnReleaseResource()
     {
-        _sceneData = null;
+        Volatile.Write(ref _sceneData, null);
+    }
+
+    internal override Result ReplaceFrom(AssetEntry stagingEntry, scoped in RenderContext context, ICommandBuffer? commandBuffer)
+    {
+        var staging = (SceneAssetEntry)stagingEntry;
+        Volatile.Write(ref _sceneData, staging._sceneData);
+        staging._sceneData = null;
+        return Result.Success();
     }
 
     public Result OnLoadContent([Owner] ref AssetPayload payload)

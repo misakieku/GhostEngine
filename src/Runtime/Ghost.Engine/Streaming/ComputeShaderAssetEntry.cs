@@ -1,5 +1,6 @@
 using Ghost.Core;
 using Ghost.Core.Graphics;
+using Ghost.Graphics;
 using Ghost.Graphics.Core;
 using Ghost.Graphics.RHI;
 using Ghost.Graphics.Services;
@@ -15,9 +16,6 @@ internal unsafe class ComputeShaderAssetEntry : AssetEntry, ILoadableAssetEntry,
 
     private Handle<ComputeShader> _actualHandle;
     private AssetPayload _payload;
-    private bool _bytecodeReady;
-
-    internal override AssetState FailureState => _bytecodeReady ? AssetState.Ready : AssetState.Failed;
 
     public ComputeShaderAssetEntry(AssetManager manager, IResourceDatabase resourceDatabase, ResourceManager resourceManager, Guid assetId, AssetType assetType, Guid[] dependencies, string assetName)
         : base(manager, resourceDatabase, resourceManager, assetId, assetType, dependencies, assetName)
@@ -247,7 +245,6 @@ internal unsafe class ComputeShaderAssetEntry : AssetEntry, ILoadableAssetEntry,
                 return publishResult;
             }
 
-            _bytecodeReady = true;
             DiscardStagedPayload();
             return Result.Success();
         }
@@ -256,6 +253,20 @@ internal unsafe class ComputeShaderAssetEntry : AssetEntry, ILoadableAssetEntry,
             DiscardStagedPayload();
             return Result.Failure($"Failed to commit compute shader asset {AssetId}: {ex.Message}");
         }
+    }
+
+    internal override Result ReplaceFrom(AssetEntry stagingEntry, scoped in RenderContext context, ICommandBuffer? commandBuffer)
+    {
+        var staging = (ComputeShaderAssetEntry)stagingEntry;
+        var srcResult = ResourceManager.GetComputeShaderReference(staging._actualHandle);
+        var dstResult = ResourceManager.GetComputeShaderReference(_actualHandle);
+        if (srcResult.IsFailure || dstResult.IsFailure)
+        {
+            return Result.Failure($"Failed to replace compute shader metadata for '{AssetName}'.");
+        }
+
+        dstResult.Value = srcResult.Value;
+        return Result.Success();
     }
 
     private bool TryResolveEntryByteCode(byte* payload, long payloadSize, long baseOffset, int entryIndex, out ShaderByteCode byteCode, out ulong failedHash)

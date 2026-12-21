@@ -325,28 +325,29 @@ public static unsafe class PrefabUtility
         return Result.Success();
     }
 
-    private static void ResolveFixups(PrefabAssetEntry prefabEntry, LoadedPrefabData data, Span<Handle<Mesh>> resolvedMeshes, Span<Identifier<MaterialPalette>> resolvedPalettes)
+    internal static void ResolveFixups(PrefabAssetEntry prefabEntry, LoadedPrefabData data, Span<Handle<Mesh>> resolvedMeshes, Span<Identifier<MaterialPalette>> resolvedPalettes)
     {
         var rm = prefabEntry.ResourceManager;
-        var fixupCount = data.MeshMaterialFixups.Length;
+        var fixups = data.MeshMaterialFixups;
+        var deps = prefabEntry.Dependencies;
         var maxMatCount = 0;
-        for (var f = 0; f < fixupCount; f++)
+        for (var f = 0; f < fixups.Length; f++)
         {
-            if (data.MeshMaterialFixups[f].materialCount > maxMatCount)
+            if (fixups[f].materialCount > maxMatCount)
             {
-                maxMatCount = data.MeshMaterialFixups[f].materialCount;
+                maxMatCount = fixups[f].materialCount;
             }
         }
 
-        Span<Handle<Material>> matBuffer = stackalloc Handle<Material>[maxMatCount];
+        var matBuffer = maxMatCount <= 32 ? stackalloc Handle<Material>[maxMatCount] : new Handle<Material>[maxMatCount];
 
-        for (var f = 0; f < fixupCount; f++)
+        for (var f = 0; f < fixups.Length; f++)
         {
-            ref readonly var fixup = ref data.MeshMaterialFixups[f];
+            ref readonly var fixup = ref fixups[f];
             var meshHandle = Handle<Mesh>.Invalid;
-            if (fixup.meshDependencyIndex >= 0 && fixup.meshDependencyIndex < prefabEntry.Dependencies.Length)
+            if ((uint)fixup.meshDependencyIndex < (uint)deps.Length)
             {
-                var meshGuid = prefabEntry.Dependencies[fixup.meshDependencyIndex];
+                var meshGuid = deps[fixup.meshDependencyIndex];
                 if (prefabEntry.Manager.TryGetEntry(meshGuid, out var meshAsset))
                 {
                     meshAsset.ReadAssetData(ref meshHandle);
@@ -365,13 +366,9 @@ public static unsafe class PrefabUtility
                         ? ((uint)indexSlot < (uint)data.MaterialDependencyIndices.Length ? data.MaterialDependencyIndices[indexSlot] : -1)
                         : indexSlot;
                     var matHandle = Handle<Material>.Invalid;
-                    if (depIdx >= 0 && depIdx < prefabEntry.Dependencies.Length)
+                    if ((uint)depIdx < (uint)deps.Length && prefabEntry.Manager.TryGetEntry(deps[depIdx], out var matAsset) && matAsset.State == AssetState.Ready)
                     {
-                        var matGuid = prefabEntry.Dependencies[depIdx];
-                        if (prefabEntry.Manager.TryGetEntry(matGuid, out var matAsset))
-                        {
-                            matAsset.ReadAssetData(ref matHandle);
-                        }
+                        matAsset.ReadAssetData(ref matHandle);
                     }
                     matHandles[m] = matHandle;
                 }

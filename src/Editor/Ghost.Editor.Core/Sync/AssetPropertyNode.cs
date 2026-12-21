@@ -120,6 +120,14 @@ public sealed class AssetPropertyNode : PropertyNode
 
         if (_pendingEntry == null)
         {
+            // When a cross-type reimport supersedes the held entry, transfer to the replacement without double-AddRef.
+            if (_heldEntry != null && _heldEntry.IsSuperseded && _bridge.AssetManager != null && _bridge.AssetManager.TryGetLoadedAsset(AssetGuid, out var replacement))
+            {
+                _heldEntry = replacement;
+                CommitResolvedEntry(replacement);
+                return true;
+            }
+
             return false;
         }
 

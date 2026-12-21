@@ -23,6 +23,7 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         public MeshAssetEntry mesh;
         public uint baseGlobalPageOffset;
         public uint pageCount;
+        public uint generation;
     }
 
     private struct SlotInfo
@@ -80,6 +81,7 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         public uint globalPageID;
         public uint physicalSlot;
         public Handle<Mesh> meshHandle;
+        public uint generation;
         public uint localPageIndex;
         public ulong uploadBufferOffsetBytes;
         public byte* pSrc;
@@ -95,6 +97,7 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         public uint globalPageID;
         public uint physicalSlot;
         public Handle<Mesh> meshHandle;
+        public uint generation;
     }
 
     private struct PendingRequest
@@ -170,6 +173,8 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
     private SubmissionHandle _pendingCopySubmission;
 
     private readonly List<RegisteredMesh> _registeredMeshes = new();
+    private readonly List<(uint baseOffset, uint pageCount)> _pendingFreePageRanges = new();
+    private uint _nextGeneration = 1u;
     private UnsafeArray<SlotInfo> _slotInfos;
     private UnsafeList<PendingRequest> _pendingRequests;
     private UnsafeHashMap<uint, int> _pendingRequestIndices;
@@ -414,14 +419,41 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
                 }
             }
 
-            _registeredMeshes.Add(new RegisteredMesh
+            var registered = new RegisteredMesh
             {
                 mesh = mesh,
                 baseGlobalPageOffset = baseOffset,
                 pageCount = pageCount,
-            });
+                generation = _nextGeneration++,
+            };
+
+            // Keep _registeredMeshes sorted by baseGlobalPageOffset for binary search in TryResolvePageUnlocked.
+            var insertIndex = _registeredMeshes.Count;
+            while (insertIndex > 0 && _registeredMeshes[insertIndex - 1].baseGlobalPageOffset > baseOffset)
+            {
+                insertIndex--;
+            }
+
+            _registeredMeshes.Insert(insertIndex, registered);
 
             return baseOffset;
+        }
+    }
+
+    internal void RebindMeshEntry(uint baseGlobalPageOffset, MeshAssetEntry liveMesh)
+    {
+        lock (_registeredMeshes)
+        {
+            for (var i = 0; i < _registeredMeshes.Count; i++)
+            {
+                if (_registeredMeshes[i].baseGlobalPageOffset == baseGlobalPageOffset)
+                {
+                    var entry = _registeredMeshes[i];
+                    entry.mesh = liveMesh;
+                    _registeredMeshes[i] = entry;
+                    break;
+                }
+            }
         }
     }
 
@@ -454,6 +486,7 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
                     }
 
                     // Mark any in-flight slots belonging to this mesh so FinalizeInFlightBatch frees them once CopyQueue finishes.
+                    var hasInFlight = false;
                     for (var slot = 0u; slot < (uint)_slotInfos.Length; slot++)
                     {
                         if (_slotInfos[slot].inFlight &&
@@ -461,10 +494,29 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
                             _slotInfos[slot].globalPageID < baseGlobalPageOffset + entry.pageCount)
                         {
                             _slotInfos[slot].globalPageID = GPUPageTable.PAGE_NOT_RESIDENT;
+                            hasInFlight = true;
+                        }
+                    }
+
+                    // Drop any queued requests pointing at the unregistered page range.
+                    for (var r = _pendingRequests.Count - 1; r >= 0; r--)
+                    {
+                        var reqPage = _pendingRequests[r].globalPageID;
+                        if (reqPage >= baseGlobalPageOffset && reqPage < baseGlobalPageOffset + entry.pageCount)
+                        {
+                            RemovePendingRequest(reqPage);
                         }
                     }
 
                     _registeredMeshes.RemoveAt(i);
+                    if (hasInFlight)
+                    {
+                        _pendingFreePageRanges.Add((baseGlobalPageOffset, entry.pageCount));
+                    }
+                    else
+                    {
+                        _pageTable.FreePageRange(baseGlobalPageOffset, entry.pageCount);
+                    }
                     break;
                 }
             }
@@ -639,9 +691,9 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
             }
 
             slot.inFlight = false;
-            if (slot.globalPageID != item.globalPageID)
+            if (slot.globalPageID != item.globalPageID || !TryResolvePage(item.globalPageID, out _, out _, out var liveGeneration) || liveGeneration != item.generation)
             {
-                // Mesh was unregistered while CopyQueue was uploading this slot.
+                // Mesh was unregistered or replaced while CopyQueue was uploading this slot.
                 slot.globalPageID = GPUPageTable.PAGE_NOT_RESIDENT;
                 _pagePool.FreeSlot(item.physicalSlot);
                 continue;
@@ -650,6 +702,19 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
             slot.lastUsedFrame = _currentFrame;
             _pageTable.SetPageResidency(item.globalPageID, item.physicalSlot);
             RecordUploadedMesh(item.meshHandle);
+        }
+
+        if (_pendingFreePageRanges.Count > 0)
+        {
+            lock (_registeredMeshes)
+            {
+                for (var i = 0; i < _pendingFreePageRanges.Count; i++)
+                {
+                    var range = _pendingFreePageRanges[i];
+                    _pageTable.FreePageRange(range.baseOffset, range.pageCount);
+                }
+                _pendingFreePageRanges.Clear();
+            }
         }
 
         _inFlightBatch.Clear();
@@ -680,7 +745,7 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
                 continue;
             }
 
-            if (!TryResolvePage(pageID, out var mesh, out var localPageIndex))
+            if (!TryResolvePage(pageID, out var mesh, out var localPageIndex, out var generation))
             {
                 RemovePendingRequest(pageID);
                 continue;
@@ -717,6 +782,7 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
                 globalPageID = pageID,
                 physicalSlot = GPUPageTable.PAGE_NOT_RESIDENT,
                 meshHandle = mesh.MeshHandle,
+                generation = generation,
                 localPageIndex = localPageIndex,
                 uploadBufferOffsetBytes = ringBaseOffsetBytes + (ulong)taskCount * (ulong)MeshletPageConstants.PAGE_SIZE,
                 pSrc = pSrc,
@@ -1006,6 +1072,7 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
                     globalPageID = task.globalPageID,
                     physicalSlot = task.physicalSlot,
                     meshHandle = task.meshHandle,
+                    generation = task.generation,
                 });
             }
 
@@ -1292,15 +1359,20 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         return a.arrivalSeq < b.arrivalSeq;
     }
 
-    private bool TryResolvePage(uint globalPageID, out MeshAssetEntry mesh, out uint localPageIndex)
+    private bool TryResolvePage(uint globalPageID, out MeshAssetEntry mesh, out uint localPageIndex, out uint generation)
     {
         lock (_registeredMeshes)
         {
-            return TryResolvePageUnlocked(globalPageID, out mesh, out localPageIndex);
+            return TryResolvePageUnlocked(globalPageID, out mesh, out localPageIndex, out generation);
         }
     }
 
     private bool TryResolvePageUnlocked(uint globalPageID, out MeshAssetEntry mesh, out uint localPageIndex)
+    {
+        return TryResolvePageUnlocked(globalPageID, out mesh, out localPageIndex, out _);
+    }
+
+    private bool TryResolvePageUnlocked(uint globalPageID, out MeshAssetEntry mesh, out uint localPageIndex, out uint generation)
     {
         var span = CollectionsMarshal.AsSpan(_registeredMeshes);
         var lo = 0;
@@ -1321,12 +1393,14 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
             {
                 mesh = entry.mesh;
                 localPageIndex = globalPageID - entry.baseGlobalPageOffset;
+                generation = entry.generation;
                 return true;
             }
         }
 
         mesh = null!;
         localPageIndex = 0;
+        generation = 0;
         return false;
     }
 
