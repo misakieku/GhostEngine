@@ -260,7 +260,7 @@ internal unsafe partial class GhostRenderPipeline
             maxVisibleMeshlets = _settings.MaxVisibleMeshletsOnScreen,
             maxStreamingRequests = _assetManager.MeshletStreamingManager.MaxStreamingRequestsPerFrame,
             pagePoolSlotCount = _assetManager.MeshletStreamingManager.PagePoolSlotCount,
-            lodErrorThreshold = _settings.MeshletLodErrorThreshold,
+            lodErrorThreshold = _settings.MeshletLodErrorThreshold + _assetManager.MeshletStreamingManager.DynamicLodErrorBias,
             cullingThreshold = _settings.InstanceCullingThreshold,
             threadGroupCount = Math.Max(1u, (instanceCount + 63) / 64),
             entrypointIndex = entrypointIndex,

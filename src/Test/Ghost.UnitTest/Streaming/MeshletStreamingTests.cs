@@ -769,5 +769,58 @@ public unsafe class MeshletStreamingTests
         Assert.HasCount(2, mockCopyQueue.RecordedBufferTileMappings);
         Assert.AreEqual(GPUPagePool.PAGES_PER_HEAP * 2u, mockCopyQueue.RecordedBufferTileMappings[1].updates[0].TileX);
     }
+
+    [TestMethod]
+    public void Test_MeshletStreamingManager_PressureGuard_ThrottlesLod0AndDecaysBias()
+    {
+        using var mockEngine = new MockingGraphicsEngine();
+        // Pool of 3 slots: slot 0 pinned root, slots 1..2 hold only 2 streaming pages.
+        using var harness = new MeshletHarness(mockEngine, pagePoolSlots: 3, maxPagesPerFrame: 1, frameBufferCount: 1);
+        Span<byte> lods = stackalloc byte[] { 2, 1, 1, 0, 0 };
+        var (meshEntry, pMem, baseOffset) = harness.CreateAndRegisterSyntheticMesh(5, "PressureMesh", lods);
+        try
+        {
+            harness.StepFrame(0);
+            // Fill slots 1 and 2 with pages 1 and 2.
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 1 });
+            harness.StepFrame(1);
+            harness.StepFrame(2);
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 2 });
+            harness.StepFrame(3);
+            harness.StepFrame(4);
+
+            // Trigger 2 consecutive active evictions (frame 5 evicts page 1, frame 6 finalizes page 3 and immediately evicts page 2).
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 3 });
+            harness.StepFrame(5);
+            Assert.IsGreaterThanOrEqualTo(1u, harness.Manager.LastFrameActiveEvictions);
+            Assert.IsFalse(harness.Manager.IsUnderOversubscriptionPressure, "Single pressure frame should not trigger throttling yet.");
+
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 4 });
+            harness.StepFrame(6); // finalizes page 3 and schedules page 4
+            Assert.IsTrue(harness.Manager.IsUnderOversubscriptionPressure, "Sustained active eviction must engage pressure guard.");
+            Assert.IsGreaterThan(0.0f, harness.Manager.DynamicLodErrorBias);
+            var peakBias = harness.Manager.DynamicLodErrorBias;
+
+            // With only a LOD 0 request queued under pressure, scheduling skips it and bias decays cleanly.
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 3 });
+            harness.StepFrame(7); // finalizes page 4; throttles LOD 0 request for page 3
+            Assert.AreEqual(0, harness.Manager.InFlightBatchCount, "LOD 0 request must be throttled while under pressure.");
+            Assert.IsLessThan(peakBias, harness.Manager.DynamicLodErrorBias);
+
+            for (var f = 8; f < 14; f++)
+            {
+                harness.StepFrame(f);
+            }
+
+            Assert.AreEqual(0.0f, harness.Manager.DynamicLodErrorBias);
+            Assert.IsFalse(harness.Manager.IsUnderOversubscriptionPressure);
+        }
+        finally
+        {
+            harness.Manager.UnregisterMesh(baseOffset);
+            harness.ResourceManager.ReleaseMesh(meshEntry.MeshHandle);
+            NativeMemory.Free((void*)pMem);
+        }
+    }
 }
 #endif

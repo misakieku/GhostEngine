@@ -159,6 +159,11 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
     internal const uint DEFAULT_PAGE_TABLE_CAPACITY = 65536; // 65536 virtual pages
     internal const uint DEFAULT_MAX_REQUESTS_PER_FRAME = 16_384; // Max page requests reported by GPU
     internal const int DEFAULT_MAX_PAGES_PER_FRAME = 64; // 8 MB per frame upload budget
+    internal const ulong PRESSURE_ACTIVE_EVICTION_WINDOW_FRAMES = 4ul;
+    internal const uint PRESSURE_TRIGGER_CONSECUTIVE_FRAMES = 2u;
+    internal const float MAX_DYNAMIC_LOD_ERROR_BIAS = 4.0f;
+    private const float DYNAMIC_LOD_BIAS_STEP_UP = 0.25f;
+    private const float DYNAMIC_LOD_BIAS_STEP_DOWN = 0.10f;
     private const string TRANSCODE_SHADER_PATH = "EngineResources/Shaders/MeshPipeline/MeshletPageTranscode";
 
     private readonly IResourceAllocator _resourceAllocator;
@@ -209,6 +214,11 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
 
     private ulong _currentFrame;
     private ulong _requestSequence;
+    private uint _activeEvictionsThisFrame;
+    private uint _lastFrameActiveEvictions;
+    private uint _consecutivePressureFrames;
+    private float _dynamicLodErrorBias;
+    private bool _isUnderPressure;
     private UnsafeArray<PageDecodeTask> _decodeTasks;
     private readonly MeshAssetEntry?[] _decodeTaskMeshes;
     private UnsafeList<InFlightPageUpload> _inFlightBatch;
@@ -236,6 +246,9 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
     internal uint TouchBitmaskWordCount => (uint)(_touchBitmaskBufferSize >> 2);
     public int PendingRequestCount => _pendingRequests.Count;
     internal int InFlightBatchCount => _inFlightBatch.Count;
+    public float DynamicLodErrorBias => _dynamicLodErrorBias;
+    public bool IsUnderOversubscriptionPressure => _isUnderPressure;
+    internal uint LastFrameActiveEvictions => _lastFrameActiveEvictions;
 
     internal MeshletStreamingManager(IResourceAllocator resourceAllocator, IResourceDatabase resourceDatabase, uint frameBufferCount, uint pagePoolSlots = DEFAULT_PAGE_POOL_SLOTS, uint pageTableCapacity = DEFAULT_PAGE_TABLE_CAPACITY, uint maxRequestsPerFrame = DEFAULT_MAX_REQUESTS_PER_FRAME, int maxPagesPerFrame = DEFAULT_MAX_PAGES_PER_FRAME, JobScheduler? jobScheduler = null, AssetManager? assetManager = null, IRenderDevice? renderDevice = null, IFence? pagePoolMappingFence = null)
     {
@@ -735,6 +748,7 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
     internal void Update(scoped in RenderContext context, ICommandBuffer commandBuffer)
     {
         _currentFrame++;
+        _activeEvictionsThisFrame = 0u;
 
         if (_pagePoolMappingFence != null && _renderDevice != null && _pagePool.ConsumePendingMappingSync(out var mappingFenceVal))
         {
@@ -815,9 +829,15 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         }
 
         // Schedule next streaming page batch (GPU transcode for deduplicated disk pages, CopyQueue for raw/legacy pages).
-        if (!_pendingCopySubmission.IsValid && _pendingRequests.Count > 0)
+        var evaluatedScheduling = !_pendingCopySubmission.IsValid;
+        if (evaluatedScheduling && _pendingRequests.Count > 0)
         {
             SchedulePageUploadBatch(context, commandBuffer);
+        }
+
+        if (evaluatedScheduling)
+        {
+            UpdatePressureGuardState();
         }
 
         // Ensure GraphicsQueue caches see any newly completed CopyQueue writes before _pageTable points to them.
@@ -1465,6 +1485,34 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         _pendingRequestIndices.Remove(globalPageID);
     }
 
+    private void UpdatePressureGuardState()
+    {
+        _lastFrameActiveEvictions = _activeEvictionsThisFrame;
+
+        if (_activeEvictionsThisFrame > 0u)
+        {
+            _consecutivePressureFrames++;
+            if (_consecutivePressureFrames >= PRESSURE_TRIGGER_CONSECUTIVE_FRAMES)
+            {
+                _isUnderPressure = true;
+                _dynamicLodErrorBias = Math.Min(MAX_DYNAMIC_LOD_ERROR_BIAS, _dynamicLodErrorBias + DYNAMIC_LOD_BIAS_STEP_UP);
+            }
+        }
+        else
+        {
+            _consecutivePressureFrames = 0u;
+            if (_dynamicLodErrorBias > 0.0f)
+            {
+                _dynamicLodErrorBias = Math.Max(0.0f, _dynamicLodErrorBias - DYNAMIC_LOD_BIAS_STEP_DOWN);
+            }
+
+            if (_dynamicLodErrorBias <= 0.0f)
+            {
+                _isUnderPressure = false;
+            }
+        }
+    }
+
     private int SelectTopPendingRequests()
     {
         var count = _pendingRequests.Count;
@@ -1473,28 +1521,44 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
             return 0;
         }
 
-        var selectedCount = Math.Min(count, _maxPagesPerFrame);
-        for (var i = 0; i < selectedCount; i++)
+        var skipLod0 = _isUnderPressure;
+        var selectedCount = 0;
+        var capacity = _topCandidates.Length;
+        var heapBuilt = false;
+
+        for (var i = 0; i < count; i++)
         {
-            _topCandidates[i] = _pendingRequests[i];
+            ref readonly var candidate = ref _pendingRequests[i];
+            if (skipLod0 && candidate.lodLevel == 0)
+            {
+                continue;
+            }
+
+            if (selectedCount < capacity)
+            {
+                _topCandidates[selectedCount++] = candidate;
+                continue;
+            }
+
+            if (!heapBuilt)
+            {
+                for (var h = (selectedCount >> 1) - 1; h >= 0; h--)
+                {
+                    SiftDownMinHeap(h, selectedCount);
+                }
+                heapBuilt = true;
+            }
+
+            if (HasHigherPriority(in candidate, in _topCandidates[0]))
+            {
+                _topCandidates[0] = candidate;
+                SiftDownMinHeap(0, selectedCount);
+            }
         }
 
-        if (count > selectedCount)
+        if (selectedCount == 0)
         {
-            for (var i = (selectedCount >> 1) - 1; i >= 0; i--)
-            {
-                SiftDownMinHeap(i, selectedCount);
-            }
-
-            for (var i = selectedCount; i < count; i++)
-            {
-                ref readonly var candidate = ref _pendingRequests[i];
-                if (HasHigherPriority(in candidate, in _topCandidates[0]))
-                {
-                    _topCandidates[0] = candidate;
-                    SiftDownMinHeap(0, selectedCount);
-                }
-            }
+            return 0;
         }
 
         // Order top candidates highest-priority-first using simple insertion sort over the bounded batch (<= 128 items)
@@ -1618,6 +1682,12 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         {
             physicalSlot = uint.MaxValue;
             return false;
+        }
+
+        var victimLastUsed = _slotInfos[(int)victimSlot].lastUsedFrame;
+        if (_currentFrame >= victimLastUsed && _currentFrame - victimLastUsed <= PRESSURE_ACTIVE_EVICTION_WINDOW_FRAMES)
+        {
+            _activeEvictionsThisFrame++;
         }
 
         RemoveSlotFromLru(victimSlot);
