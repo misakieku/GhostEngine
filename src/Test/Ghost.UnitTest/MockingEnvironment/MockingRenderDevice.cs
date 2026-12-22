@@ -14,7 +14,7 @@ internal class MockingRenderDevice : IRenderDevice
 
     public ICommandQueue CopyQueue => _copyCommandQueue;
 
-    public DeviceFetureSupport DeviceFeture => default;
+    public DeviceFetureSupport DeviceFeture { get; set; }
 
     public ulong AdapterLuid => 0;
 

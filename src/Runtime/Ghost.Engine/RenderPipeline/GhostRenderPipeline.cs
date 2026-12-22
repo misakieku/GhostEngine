@@ -45,6 +45,10 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         public uint pageTableBuffer;
         public uint vtTableBuffer;
         public uint vtTableCount;
+        public uint vtIndirectionBuffer;
+        public uint vtIndirectionCount;
+        public uint vtMinMipBuffer;
+        public uint vtTouchedBitmaskUav;
         public uint activeInstanceIndicesBuffer;
     }
 

@@ -110,22 +110,44 @@ T SampleTexture2DGrad(TEXTURE2D texId, SAMPLER sampId, float2 uv, float2 ddx, fl
     return tex.SampleGrad(samp, uv, ddx, ddy);
 }
 
-bool TryLoadVirtualTextureInfo(TEXTURE2D texId, float2 uv, out uint4 vtData, out float minMip)
+bool TryLoadVirtualTextureInfo(TEXTURE2D texId, float2 uv, bool writeFeedback, out uint4 vtData, out float minMip)
 {
     vtData = 0u;
     minMip = 0.0f;
 #ifdef GHOST_PROPERTIES_HLSL
-    if (texId < g_FrameData.vtTableCount && IS_VALID_BUFFER(g_FrameData.vtTableBuffer))
+    if (texId < g_FrameData.vtIndirectionCount
+        && IS_VALID_BUFFER(g_FrameData.vtIndirectionBuffer)
+        && IS_VALID_BUFFER(g_FrameData.vtTableBuffer)
+        && IS_VALID_BUFFER(g_FrameData.vtMinMipBuffer))
     {
-        ByteAddressBuffer vtTable = GET_BUFFER(g_FrameData.vtTableBuffer);
-        vtData = vtTable.Load<uint4>(texId * 16u);
-        if (vtData.x != 0u)
+        ByteAddressBuffer indirectionBuf = GET_BUFFER(g_FrameData.vtIndirectionBuffer);
+        uint vtId = indirectionBuf.Load(texId * 4u);
+        if (vtId < g_FrameData.vtTableCount)
         {
-            Texture2D<uint> minMipTex = GET_TEXTURE2D(NonUniformResourceIndex(vtData.x));
-            uint2 regionCount = uint2(vtData.z & 0xFFFFu, vtData.z >> 16u);
-            uint2 regionCoord = min((uint2)(frac(uv) * (float2)regionCount), regionCount - 1u);
-            minMip = (float)minMipTex.Load(int3(regionCoord, 0));
-            return true;
+            ByteAddressBuffer vtTable = GET_BUFFER(g_FrameData.vtTableBuffer);
+            vtData = vtTable.Load<uint4>(vtId * 16u);
+            if (vtData.x != 0xFFFFFFFFu)
+            {
+                if (writeFeedback && IS_VALID_TEXTURE(vtData.y) && IS_VALID_BUFFER(g_FrameData.vtTouchedBitmaskUav))
+                {
+                    RWByteAddressBuffer touchedBuf = GET_BUFFER(g_FrameData.vtTouchedBitmaskUav);
+                    uint wordOffset = (vtId >> 5u) * 4u;
+                    uint bitMask = 1u << (vtId & 31u);
+                    if ((touchedBuf.Load(wordOffset) & bitMask) == 0u)
+                    {
+                        uint unusedPrev;
+                        touchedBuf.InterlockedOr(wordOffset, bitMask, unusedPrev);
+                    }
+                }
+
+                ByteAddressBuffer minMipBuf = GET_BUFFER(g_FrameData.vtMinMipBuffer);
+                uint2 regionCount = uint2(vtData.z & 0xFFFFu, vtData.z >> 16u);
+                uint2 regionCoord = min((uint2)(frac(uv) * (float2)regionCount), regionCount - 1u);
+                uint byteAddr = vtData.x + regionCoord.y * regionCount.x + regionCoord.x;
+                uint word = minMipBuf.Load(byteAddr & ~3u);
+                minMip = (float)((word >> ((byteAddr & 3u) * 8u)) & 0xFFu);
+                return true;
+            }
         }
     }
 #endif
@@ -139,7 +161,7 @@ T SampleVirtualTexture2D(TEXTURE2D texId, SAMPLER sampId, float2 uv, bool writeF
     SamplerState samp = GET_SAMPLER(NonUniformResourceIndex(sampId));
     uint4 vtData;
     float minMip;
-    if (TryLoadVirtualTextureInfo(texId, uv, vtData, minMip))
+    if (TryLoadVirtualTextureInfo(texId, uv, writeFeedback, vtData, minMip))
     {
         if (writeFeedback && IS_VALID_TEXTURE(vtData.y))
         {
@@ -160,7 +182,7 @@ T SampleVirtualTexture2DGrad(TEXTURE2D texId, SAMPLER sampId, float2 uv, float2 
     SamplerState samp = GET_SAMPLER(NonUniformResourceIndex(sampId));
     uint4 vtData;
     float minMip;
-    if (TryLoadVirtualTextureInfo(texId, uv, vtData, minMip))
+    if (TryLoadVirtualTextureInfo(texId, uv, writeFeedback, vtData, minMip))
     {
         if (writeFeedback && IS_VALID_TEXTURE(vtData.y))
         {

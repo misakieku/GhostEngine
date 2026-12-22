@@ -11,18 +11,20 @@ using Misaki.HighPerformance.LowLevel.Collections;
 using Misaki.HighPerformance.LowLevel.Utilities;
 using System.Collections.Concurrent;
 using System.IO.Compression;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace Ghost.Engine.Streaming;
 
 [StructLayout(LayoutKind.Sequential, Size = 16)]
 public struct VirtualTextureGpuRecord
 {
-    public uint minMipSrv;
-    public uint feedbackUav;
+    public uint minMipOffset;      // byte offset into vtMinMipBuffer (0xFFFFFFFFu = invalid)
+    public uint feedbackUav;       // bindless UAV index (INVALID for companions)
     public uint packedRegionCount; // (regionHeight << 16) | regionWidth
-    public uint flags;
+    public uint flags;             // standardMipCount
 }
 
 /// <summary>
@@ -35,6 +37,11 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
     internal const int DEFAULT_MAX_RESOLVES_PER_FRAME = 64;
     internal const uint FEEDBACK_STAGING_SIZE_BYTES = 256u * 1024u;
     internal const uint INVALID_VT_ID = uint.MaxValue;
+    internal const uint INVALID_MIN_MIP_OFFSET = uint.MaxValue;
+    private const uint INITIAL_MIN_MIP_BUFFER_BYTES = 256u * 1024u; // 256 KB initial, grows on demand
+    private const int INITIAL_TOUCHED_BITMASK_WORDS = 128; // 4,096 VTs (512 bytes)
+    private const int IDLE_SWEEP_PER_FRAME = 4;
+    private const int MAX_BURST_TILES_PER_FRAME = 128;
 
     private const byte TILE_STATE_NOT_RESIDENT = 0;
     private const byte TILE_STATE_QUEUED = 1;
@@ -177,6 +184,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         public uint vtGeneration;
         public uint byteOffset;
         public uint byteCount;
+        public uint slice;
     }
 
     private struct MaterialGroupSpan
@@ -190,10 +198,10 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         public uint vtId;
         public uint generation;
         public Handle<GPUTexture> reservedTexture;
-        public Handle<GPUTexture> minMipTexture;
         public Handle<GPUTexture> feedbackTexture;
         public uint srvIndex;
-        public uint minMipSrvIndex;
+        public uint minMipOffset;
+        public uint minMipAlignedSize;
         public uint feedbackUavIndex;
         public uint groupAnchorVtId;
         public UnsafeList<uint> groupCompanions;
@@ -239,6 +247,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
     private readonly VirtualTextureTilePool _tilePool;
 
     private readonly int _maxTilesPerFrame;
+    private readonly int _burstMaxTilesPerFrame;
     private readonly int _maxResolvesPerFrame;
     private readonly uint _uploadRingSlotCount;
     private readonly Handle<GPUBuffer> _uploadRingBuffer;
@@ -254,7 +263,34 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
     private UnsafeArray<VirtualTextureGpuRecord> _vtTableCpu;
     private uint _vtTableCount;
     private uint _gpuVtTableCount;
+    private uint _vtTableDirtyMin = uint.MaxValue;
+    private uint _vtTableDirtyMax;
     private bool _vtTableDirty;
+    private bool _vtTableInitialized;
+
+    private Handle<GPUBuffer> _vtIndirectionBuffer;
+    private UnsafeArray<uint> _vtIndirectionCpu;
+    private uint _vtIndirectionCount;
+    private uint _gpuVtIndirectionCount;
+    private uint _vtIndirectionDirtyMin = uint.MaxValue;
+    private uint _vtIndirectionDirtyMax;
+    private bool _vtIndirectionDirty;
+    private bool _vtIndirectionInitialized;
+
+    private Handle<GPUBuffer> _minMipBuffer;
+    private uint _minMipCapacityBytes;
+    private uint _minMipAllocatedBytes;
+    private readonly List<(uint offset, uint size)> _minMipFreeRanges = new();
+    private bool _minMipGpuResizePending;
+    private bool _minMipInitialized;
+
+    private Handle<GPUBuffer> _touchedBitmaskGpuBuffer;
+    private UnsafeArray<Handle<GPUBuffer>> _touchedReadbackRingBuffers;
+    private UnsafeArray<byte> _zeroTouchedBitmaskBuffer;
+    private int _touchedBitmaskWordCount;
+    private bool _touchedBitmaskInUav;
+    private UnsafeList<uint> _touchedAnchorQueue;
+    private UnsafeArray<byte> _touchedAnchorQueuedMarks;
 
     private UnsafeList<RegisteredTexture> _textures;
     private UnsafeQueue<uint> _freeTextureIds;
@@ -288,9 +324,16 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
     public VirtualTextureTilePool TilePool => _tilePool;
     public uint TableBufferSrvIndex => _vtTableBuffer.IsValid ? _resourceDatabase.GetBindlessIndex(_vtTableBuffer.AsResource()) : RHIUtility.INVALID_BINDLESS_INDEX;
     public uint TableEntryCount => _gpuVtTableCount;
+    public uint IndirectionBufferSrvIndex => _vtIndirectionBuffer.IsValid ? _resourceDatabase.GetBindlessIndex(_vtIndirectionBuffer.AsResource()) : RHIUtility.INVALID_BINDLESS_INDEX;
+    public uint IndirectionEntryCount => _gpuVtIndirectionCount;
+    public uint MinMipBufferSrvIndex => _minMipBuffer.IsValid ? _resourceDatabase.GetBindlessIndex(_minMipBuffer.AsResource()) : RHIUtility.INVALID_BINDLESS_INDEX;
+    public uint TouchedBitmaskUavIndex => _touchedBitmaskGpuBuffer.IsValid ? _resourceDatabase.GetBindlessIndex(_touchedBitmaskGpuBuffer.AsResource(), BindlessAccess.UnorderedAccess) : RHIUtility.INVALID_BINDLESS_INDEX;
+    public uint TouchedBitmaskWordCount => (uint)_touchedBitmaskWordCount;
     internal int PendingRequestCount => _tileRequests.Count;
     internal int InFlightBatchCount => _inFlightBatch.Count;
     public ulong CurrentFrame => _currentFrame;
+    internal int ActiveMinMipBufferBytes => (int)_minMipCapacityBytes;
+    internal int TouchedAnchorQueueCount => _touchedAnchorQueue.Count;
 
     internal bool TryGetResidentSlot(uint vtId, uint flatTileIndex, out uint physicalSlot)
     {
@@ -324,7 +367,13 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
 
     internal uint GetFeedbackUavForSrv(uint srvIndex)
     {
-        return srvIndex < (uint)_vtTableCpu.Length ? _vtTableCpu[(int)srvIndex].feedbackUav : RHIUtility.INVALID_BINDLESS_INDEX;
+        if (srvIndex >= (uint)_vtIndirectionCpu.Length)
+        {
+            return RHIUtility.INVALID_BINDLESS_INDEX;
+        }
+
+        var vtId = _vtIndirectionCpu[(int)srvIndex];
+        return vtId != INVALID_VT_ID && vtId < (uint)_vtTableCpu.Length ? _vtTableCpu[(int)vtId].feedbackUav : RHIUtility.INVALID_BINDLESS_INDEX;
     }
 
     internal VirtualTextureStreamingManager(IRenderDevice renderDevice, IResourceAllocator resourceAllocator, IResourceDatabase resourceDatabase, uint frameBufferCount, uint tilePoolSlots = DEFAULT_TILE_POOL_SLOTS, int maxTilesPerFrame = DEFAULT_MAX_TILES_PER_FRAME, int maxResolvesPerFrame = DEFAULT_MAX_RESOLVES_PER_FRAME, JobScheduler? jobScheduler = null)
@@ -336,12 +385,13 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         _samplerFeedbackSupported = renderDevice.DeviceFeture.SupportedFeatures.HasFlag(FeatureSupport.SamplerFeedback);
 
         _maxTilesPerFrame = Math.Max(1, maxTilesPerFrame);
+        _burstMaxTilesPerFrame = Math.Max(_maxTilesPerFrame, Math.Min(_maxTilesPerFrame * 2, MAX_BURST_TILES_PER_FRAME));
         _maxResolvesPerFrame = Math.Max(1, maxResolvesPerFrame);
         _uploadRingSlotCount = Math.Max(2u, frameBufferCount);
 
         _tilePool = new VirtualTextureTilePool(resourceAllocator, resourceDatabase, tilePoolSlots, _uploadRingSlotCount);
 
-        var uploadRingBytes = (ulong)_uploadRingSlotCount * (ulong)_maxTilesPerFrame * (ulong)VirtualTextureConstants.TILE_SIZE_BYTES;
+        var uploadRingBytes = (ulong)_uploadRingSlotCount * (ulong)_burstMaxTilesPerFrame * (ulong)VirtualTextureConstants.TILE_SIZE_BYTES;
         _uploadRingBuffer = resourceAllocator.CreateBuffer(new BufferDesc
         {
             Size = uploadRingBytes,
@@ -375,6 +425,31 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         _vtTableCpu = new UnsafeArray<VirtualTextureGpuRecord>(256, AllocationHandle.Persistent, AllocationOption.Clear);
         _vtTableBuffer = CreateVtTableBuffer(_vtTableCpu.Length);
 
+        _vtIndirectionCpu = new UnsafeArray<uint>(1024, AllocationHandle.Persistent);
+        _vtIndirectionCpu.AsSpan().Fill(INVALID_VT_ID);
+        _vtIndirectionBuffer = CreateVtIndirectionBuffer(_vtIndirectionCpu.Length);
+
+        _minMipCapacityBytes = INITIAL_MIN_MIP_BUFFER_BYTES;
+        _minMipBuffer = CreateMinMipBuffer(_minMipCapacityBytes);
+
+        _touchedBitmaskWordCount = INITIAL_TOUCHED_BITMASK_WORDS;
+        var touchedBytes = (ulong)_touchedBitmaskWordCount * sizeof(uint);
+        _zeroTouchedBitmaskBuffer = new UnsafeArray<byte>((int)touchedBytes, AllocationHandle.Persistent, AllocationOption.Clear);
+        _touchedBitmaskGpuBuffer = CreateTouchedBitmaskBuffer(touchedBytes);
+        _touchedReadbackRingBuffers = new UnsafeArray<Handle<GPUBuffer>>((int)_uploadRingSlotCount, AllocationHandle.Persistent, AllocationOption.Clear);
+        for (var i = 0; i < (int)_uploadRingSlotCount; i++)
+        {
+            _touchedReadbackRingBuffers[i] = resourceAllocator.CreateBuffer(new BufferDesc
+            {
+                Size = touchedBytes,
+                Stride = 4,
+                Usage = BufferUsage.Raw | BufferUsage.ShaderResource,
+                HeapType = HeapType.Readback,
+            }, $"VT_TouchedReadback_{i}");
+        }
+        _touchedAnchorQueue = new UnsafeList<uint>(256, AllocationHandle.Persistent);
+        _touchedAnchorQueuedMarks = new UnsafeArray<byte>(_touchedBitmaskWordCount * 32, AllocationHandle.Persistent, AllocationOption.Clear);
+
         _textures = new UnsafeList<RegisteredTexture>(64, AllocationHandle.Persistent);
         _freeTextureIds = new UnsafeQueue<uint>(32, AllocationHandle.Persistent);
         _srvToVtId = new UnsafeHashMap<uint, uint>(64, AllocationHandle.Persistent);
@@ -384,14 +459,14 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         _srvToGroupHead = new UnsafeHashMap<uint, int>(128, AllocationHandle.Persistent);
         _batchUniformSlots = new UnsafeHashMap<UniformBlockKey, uint>(32, AllocationHandle.Persistent);
 
-        _tileRequests = new UnsafeList<TileRequest>(_maxTilesPerFrame * 8, AllocationHandle.Persistent);
-        _queuedRequestIndices = new UnsafeHashMap<ulong, int>(_maxTilesPerFrame * 8, AllocationHandle.Persistent);
-        _topTileCandidates = new UnsafeArray<TileRequest>(_maxTilesPerFrame, AllocationHandle.Persistent, AllocationOption.Clear);
-        _decodeTasks = new UnsafeArray<TileDecodeTask>(_maxTilesPerFrame, AllocationHandle.Persistent, AllocationOption.Clear);
-        _inFlightBatch = new UnsafeList<InFlightTileUpload>(_maxTilesPerFrame, AllocationHandle.Persistent);
-        _dirtyMinMipVtIds = new UnsafeList<uint>(32, AllocationHandle.Persistent);
-        _pendingMappings = new UnsafeList<PendingTileMapping>(_maxTilesPerFrame * 2, AllocationHandle.Persistent);
-        _flushMappingScratch = new UnsafeList<TileMappingUpdate>(_maxTilesPerFrame * 2, AllocationHandle.Persistent);
+        _tileRequests = new UnsafeList<TileRequest>(_burstMaxTilesPerFrame * 8, AllocationHandle.Persistent);
+        _queuedRequestIndices = new UnsafeHashMap<ulong, int>(_burstMaxTilesPerFrame * 8, AllocationHandle.Persistent);
+        _topTileCandidates = new UnsafeArray<TileRequest>(_burstMaxTilesPerFrame, AllocationHandle.Persistent, AllocationOption.Clear);
+        _decodeTasks = new UnsafeArray<TileDecodeTask>(_burstMaxTilesPerFrame, AllocationHandle.Persistent, AllocationOption.Clear);
+        _inFlightBatch = new UnsafeList<InFlightTileUpload>(_burstMaxTilesPerFrame, AllocationHandle.Persistent);
+        _dirtyMinMipVtIds = new UnsafeList<uint>(64, AllocationHandle.Persistent);
+        _pendingMappings = new UnsafeList<PendingTileMapping>(_burstMaxTilesPerFrame * 2, AllocationHandle.Persistent);
+        _flushMappingScratch = new UnsafeList<TileMappingUpdate>(_burstMaxTilesPerFrame * 2, AllocationHandle.Persistent);
     }
 
     private Handle<GPUBuffer> CreateVtTableBuffer(int entryCount)
@@ -403,6 +478,117 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
             Usage = BufferUsage.Raw | BufferUsage.ShaderResource,
             HeapType = HeapType.Default,
         }, "VT_MetadataTable");
+    }
+
+    private Handle<GPUBuffer> CreateVtIndirectionBuffer(int entryCount)
+    {
+        return _resourceAllocator.CreateBuffer(new BufferDesc
+        {
+            Size = (ulong)entryCount * sizeof(uint),
+            Stride = sizeof(uint),
+            Usage = BufferUsage.Raw | BufferUsage.ShaderResource,
+            HeapType = HeapType.Default,
+        }, "VT_SrvIndirection");
+    }
+
+    private Handle<GPUBuffer> CreateMinMipBuffer(uint sizeBytes)
+    {
+        return _resourceAllocator.CreateBuffer(new BufferDesc
+        {
+            Size = sizeBytes,
+            Stride = 4,
+            Usage = BufferUsage.Raw | BufferUsage.ShaderResource,
+            HeapType = HeapType.Default,
+        }, "VT_MinMipBuffer");
+    }
+
+    private Handle<GPUBuffer> CreateTouchedBitmaskBuffer(ulong sizeBytes)
+    {
+        return _resourceAllocator.CreateBuffer(new BufferDesc
+        {
+            Size = sizeBytes,
+            Stride = 4,
+            Usage = BufferUsage.Raw | BufferUsage.ShaderResource | BufferUsage.UnorderedAccess,
+            HeapType = HeapType.Default,
+        }, "VT_TouchedBitmask_GPU");
+    }
+
+    private uint AllocateMinMipSlice(uint byteCount, out uint alignedSize)
+    {
+        alignedSize = Math.Max(4u, (byteCount + 3u) & ~3u);
+        for (var i = 0; i < _minMipFreeRanges.Count; i++)
+        {
+            var range = _minMipFreeRanges[i];
+            if (range.size < alignedSize)
+            {
+                continue;
+            }
+
+            var offset = range.offset;
+            if (range.size == alignedSize)
+            {
+                _minMipFreeRanges.RemoveAt(i);
+            }
+            else
+            {
+                _minMipFreeRanges[i] = (range.offset + alignedSize, range.size - alignedSize);
+            }
+            return offset;
+        }
+
+        var start = _minMipAllocatedBytes;
+        var required = start + alignedSize;
+        if (required > _minMipCapacityBytes)
+        {
+            var newCap = _minMipCapacityBytes;
+            while (newCap < required)
+            {
+                newCap *= 2u;
+            }
+            _minMipCapacityBytes = newCap;
+            _minMipGpuResizePending = true;
+        }
+
+        _minMipAllocatedBytes = required;
+        return start;
+    }
+
+    private void FreeMinMipSlice(uint offset, uint alignedSize)
+    {
+        if (offset == INVALID_MIN_MIP_OFFSET || alignedSize == 0u)
+        {
+            return;
+        }
+
+        var insertIdx = 0;
+        while (insertIdx < _minMipFreeRanges.Count && _minMipFreeRanges[insertIdx].offset < offset)
+        {
+            insertIdx++;
+        }
+
+        var newOffset = offset;
+        var newSize = alignedSize;
+        if (insertIdx > 0 && _minMipFreeRanges[insertIdx - 1].offset + _minMipFreeRanges[insertIdx - 1].size == newOffset)
+        {
+            newOffset = _minMipFreeRanges[insertIdx - 1].offset;
+            newSize += _minMipFreeRanges[insertIdx - 1].size;
+            _minMipFreeRanges.RemoveAt(--insertIdx);
+        }
+
+        if (insertIdx < _minMipFreeRanges.Count && newOffset + newSize == _minMipFreeRanges[insertIdx].offset)
+        {
+            newSize += _minMipFreeRanges[insertIdx].size;
+            _minMipFreeRanges.RemoveAt(insertIdx);
+        }
+
+        if (newOffset + newSize == _minMipAllocatedBytes)
+        {
+            _minMipAllocatedBytes = newOffset;
+        }
+        else
+        {
+            _minMipFreeRanges.Insert(insertIdx, (newOffset, newSize));
+        }
     }
 
     internal bool TryMapPackedMipTail(Handle<GPUTexture> reservedTexture, in ResourceTilingInfo tilingInfo, uint vtStandardMipCount, uint arraySize, out UnsafeArray<uint> allocatedSlots)
@@ -529,22 +715,8 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         var regionH = vtHeader.standardMipCount > 0 ? mipInfos[0].tilesY : 1u;
         var arraySize = Math.Max(1u, vtHeader.arraySize);
 
-        var minMipDesc = new TextureDesc
-        {
-            Width = regionW,
-            Height = regionH,
-            MipLevels = 1u,
-            Slice = arraySize,
-            Format = TextureFormat.R8_UInt,
-            Dimension = arraySize > 1u ? TextureDimension.Texture2DArray : TextureDimension.Texture2D,
-            Usage = TextureUsage.ShaderResource,
-        };
-        var minMipTex = _resourceAllocator.CreateTexture(in minMipDesc, $"{assetName}_MinMip");
-
         var minMipCpuData = new UnsafeArray<byte>((int)(regionW * regionH * arraySize), AllocationHandle.Persistent);
         minMipCpuData.AsSpan().Fill((byte)vtHeader.standardMipCount);
-
-        ResourceUtility.UploadTexture(resourceManager, _resourceDatabase, graphicsCmd, minMipTex, minMipCpuData.GetUnsafePtr(), (nuint)minMipCpuData.Length, BarrierSync.AllShading, BarrierAccess.ShaderResource, BarrierLayout.ShaderResource);
 
         var feedbackTex = Handle<GPUTexture>.Invalid;
         var feedbackUav = RHIUtility.INVALID_BINDLESS_INDEX;
@@ -558,7 +730,6 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         }
 
         var srvIndex = _resourceDatabase.GetBindlessIndex(reservedTexture.AsResource());
-        var minMipSrv = _resourceDatabase.GetBindlessIndex(minMipTex.AsResource());
 
         var residentSlots = new UnsafeArray<uint>((int)vtHeader.totalTileCount, AllocationHandle.Persistent);
         residentSlots.AsSpan().Fill(VirtualTextureTilePool.INVALID_SLOT);
@@ -567,16 +738,19 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
 
         lock (_groupLock)
         {
+            var minMipOffset = AllocateMinMipSlice((uint)minMipCpuData.Length, out var minMipAlignedSize);
+            EnsureTouchedBitmaskCapacity(vtId);
+
             var vtGeneration = _nextGeneration++;
             _textures.AsSpan()[(int)vtId] = new RegisteredTexture
             {
                 vtId = vtId,
                 generation = vtGeneration,
                 reservedTexture = reservedTexture,
-                minMipTexture = minMipTex,
                 feedbackTexture = feedbackTex,
                 srvIndex = srvIndex,
-                minMipSrvIndex = minMipSrv,
+                minMipOffset = minMipOffset,
+                minMipAlignedSize = minMipAlignedSize,
                 feedbackUavIndex = feedbackUav,
                 groupAnchorVtId = INVALID_VT_ID,
                 groupCompanions = new UnsafeList<uint>(4, AllocationHandle.Persistent),
@@ -601,21 +775,31 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
                 isActive = true,
             };
 
+            MarkMinMipDirty(ref _textures.AsSpan()[(int)vtId]);
+
             _srvToVtId[srvIndex] = vtId;
 
-            EnsureTableCapacity(srvIndex);
-            _vtTableCpu[(int)srvIndex] = new VirtualTextureGpuRecord
+            EnsureTableCapacity(vtId);
+            _vtTableCpu[(int)vtId] = new VirtualTextureGpuRecord
             {
-                minMipSrv = minMipSrv,
+                minMipOffset = minMipOffset,
                 feedbackUav = feedbackUav,
                 packedRegionCount = (regionH << 16) | (regionW & 0xFFFFu),
                 flags = vtHeader.standardMipCount,
             };
-            if (srvIndex + 1u > _vtTableCount)
+            if (vtId + 1u > _vtTableCount)
             {
-                _vtTableCount = srvIndex + 1u;
+                _vtTableCount = vtId + 1u;
             }
-            _vtTableDirty = true;
+            MarkVtTableDirty(vtId);
+
+            EnsureIndirectionCapacity(srvIndex);
+            _vtIndirectionCpu[(int)srvIndex] = vtId;
+            if (srvIndex + 1u > _vtIndirectionCount)
+            {
+                _vtIndirectionCount = srvIndex + 1u;
+            }
+            MarkVtIndirectionDirty(srvIndex);
 
             ResolvePendingMaterialGroupsForSrvLocked(srvIndex);
         }
@@ -903,10 +1087,10 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         }
 
         // Suppress redundant UAV feedback writes for the companion while keeping its own MinMip clamp.
-        if (companion.srvIndex < (uint)_vtTableCpu.Length)
+        if (companionVtId < (uint)_vtTableCpu.Length)
         {
-            _vtTableCpu[(int)companion.srvIndex].feedbackUav = RHIUtility.INVALID_BINDLESS_INDEX;
-            _vtTableDirty = true;
+            _vtTableCpu[(int)companionVtId].feedbackUav = RHIUtility.INVALID_BINDLESS_INDEX;
+            MarkVtTableDirty(companionVtId);
         }
     }
 
@@ -966,10 +1150,10 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
                     if (comp.isActive)
                     {
                         comp.groupAnchorVtId = INVALID_VT_ID;
-                        if (comp.srvIndex < (uint)_vtTableCpu.Length)
+                        if (compId < (uint)_vtTableCpu.Length)
                         {
-                            _vtTableCpu[(int)comp.srvIndex].feedbackUav = comp.feedbackUavIndex;
-                            _vtTableDirty = true;
+                            _vtTableCpu[(int)compId].feedbackUav = comp.feedbackUavIndex;
+                            MarkVtTableDirty(compId);
                         }
                     }
                 }
@@ -992,11 +1176,18 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
 
             _srvToVtId.Remove(reg.srvIndex);
             UnregisterMaterialGroupsForSrvLocked(reg.srvIndex);
-            if (reg.srvIndex < (uint)_vtTableCpu.Length)
+            if (vtId < (uint)_vtTableCpu.Length)
             {
-                _vtTableCpu[(int)reg.srvIndex] = default;
-                _vtTableDirty = true;
+                _vtTableCpu[(int)vtId] = new VirtualTextureGpuRecord { minMipOffset = INVALID_MIN_MIP_OFFSET, feedbackUav = RHIUtility.INVALID_BINDLESS_INDEX };
+                MarkVtTableDirty(vtId);
             }
+            if (reg.srvIndex < (uint)_vtIndirectionCpu.Length)
+            {
+                _vtIndirectionCpu[(int)reg.srvIndex] = INVALID_VT_ID;
+                MarkVtIndirectionDirty(reg.srvIndex);
+            }
+
+            FreeMinMipSlice(reg.minMipOffset, reg.minMipAlignedSize);
 
             for (var i = _tileRequests.Count - 1; i >= 0; i--)
             {
@@ -1007,15 +1198,16 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
                 }
             }
 
-            while (_vtTableCount > 0 && _vtTableCpu[(int)(_vtTableCount - 1u)].minMipSrv == 0u)
+            while (_vtTableCount > 0 && _vtTableCpu[(int)(_vtTableCount - 1u)].minMipOffset == INVALID_MIN_MIP_OFFSET)
             {
                 _vtTableCount--;
             }
 
-            if (reg.minMipTexture.IsValid)
+            while (_vtIndirectionCount > 0 && _vtIndirectionCpu[(int)(_vtIndirectionCount - 1u)] == INVALID_VT_ID)
             {
-                _resourceDatabase.ReleaseResource(reg.minMipTexture.AsResource());
+                _vtIndirectionCount--;
             }
+
             if (reg.feedbackTexture.IsValid)
             {
                 _resourceDatabase.ReleaseResource(reg.feedbackTexture.AsResource());
@@ -1058,23 +1250,92 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
             return;
         }
 
+        var thresholdByte = (byte)Math.Min(reg.standardMipCount, 255u);
+        var thresholdVec = Vector128.Create(thresholdByte);
+
         for (var slice = 0u; slice < reg.arraySize; slice++)
         {
             var sliceOffset = slice * regionsPerSlice;
-            for (var ry = 0u; ry < reg.regionHeight; ry++)
-            {
-                for (var rx = 0u; rx < reg.regionWidth; rx++)
-                {
-                    var desiredMip = minMipFeedback[(int)(sliceOffset + ry * reg.regionWidth + rx)];
-                    if (desiredMip >= reg.standardMipCount)
-                    {
-                        continue;
-                    }
+            var sliceSpan = minMipFeedback.Slice((int)sliceOffset, (int)regionsPerSlice);
+            ProcessSliceFeedbackInternal(textures, ref reg, slice, sliceSpan, thresholdByte, thresholdVec);
+        }
+    }
 
-                    RequestRegionAndCompanions(textures, ref reg, slice, rx, ry, desiredMip);
+    internal void ProcessResolvedFeedbackSlice(uint vtId, uint vtGeneration, uint slice, ReadOnlySpan<byte> sliceFeedback)
+    {
+        if (vtId >= (uint)_textures.Count)
+        {
+            return;
+        }
+
+        var textures = _textures.AsSpan();
+        ref var reg = ref textures[(int)vtId];
+        if (!reg.isActive || reg.generation != vtGeneration || reg.standardMipCount == 0u || slice >= reg.arraySize)
+        {
+            return;
+        }
+
+        var regionsPerSlice = reg.regionWidth * reg.regionHeight;
+        if ((uint)sliceFeedback.Length < regionsPerSlice)
+        {
+            return;
+        }
+
+        var thresholdByte = (byte)Math.Min(reg.standardMipCount, 255u);
+        var thresholdVec = Vector128.Create(thresholdByte);
+        ProcessSliceFeedbackInternal(textures, ref reg, slice, sliceFeedback[..(int)regionsPerSlice], thresholdByte, thresholdVec);
+    }
+
+    private void ProcessSliceFeedbackInternal(Span<RegisteredTexture> textures, ref RegisteredTexture reg, uint slice, ReadOnlySpan<byte> sliceSpan, byte thresholdByte, Vector128<byte> thresholdVec)
+    {
+        if (!ContainsByteLessThan(sliceSpan, thresholdByte, thresholdVec))
+        {
+            return;
+        }
+
+        for (var ry = 0u; ry < reg.regionHeight; ry++)
+        {
+            var rowOffset = (int)(ry * reg.regionWidth);
+            for (var rx = 0u; rx < reg.regionWidth; rx++)
+            {
+                var desiredMip = sliceSpan[rowOffset + (int)rx];
+                if (desiredMip >= reg.standardMipCount)
+                {
+                    continue;
+                }
+
+                RequestRegionAndCompanions(textures, ref reg, slice, rx, ry, desiredMip);
+            }
+        }
+    }
+
+    private static bool ContainsByteLessThan(ReadOnlySpan<byte> data, byte threshold, Vector128<byte> thresholdVec)
+    {
+        var i = 0;
+        var len = data.Length;
+        if (Vector128.IsHardwareAccelerated && len >= Vector128<byte>.Count)
+        {
+            ref var baseRef = ref MemoryMarshal.GetReference(data);
+            var end = len - Vector128<byte>.Count;
+            for (; i <= end; i += Vector128<byte>.Count)
+            {
+                var v = Vector128.LoadUnsafe(ref baseRef, (nuint)i);
+                if (Vector128.LessThanAny(v, thresholdVec))
+                {
+                    return true;
                 }
             }
         }
+
+        for (; i < len; i++)
+        {
+            if (data[i] < threshold)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private void RequestRegionAndCompanions(Span<RegisteredTexture> textures, ref RegisteredTexture reg, uint slice, uint rx, uint ry, uint desiredMip)
@@ -1169,10 +1430,21 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
             _pendingCopySubmission = default;
         }
 
-        // Read back resolved feedback from Frame N - RingDepth without stalling.
+        // Read back resolved feedback and touched VT bitmask from Frame N - RingDepth without stalling.
         if (_currentFrame > _uploadRingSlotCount && _readbackRingBuffers.Length > 0)
         {
             var readbackSlot = context.FrameIndex % _readbackRingBuffers.Length;
+            if (_touchedReadbackRingBuffers.IsCreated && readbackSlot < _touchedReadbackRingBuffers.Length)
+            {
+                var touchedReadback = _touchedReadbackRingBuffers[readbackSlot];
+                var pTouched = (uint*)context.ResourceDatabase.MapResource(touchedReadback.AsResource(), 0, null);
+                if (pTouched != null)
+                {
+                    ApplyTouchedBitmask(new ReadOnlySpan<uint>(pTouched, _touchedBitmaskWordCount));
+                    context.ResourceDatabase.UnmapResource(touchedReadback.AsResource(), 0, null);
+                }
+            }
+
             var metaCount = _readbackMetadataCounts[readbackSlot];
             if (metaCount > 0)
             {
@@ -1184,7 +1456,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
                     for (var i = 0; i < metaCount; i++)
                     {
                         var s = _readbackMetadataRing[ringBaseIdx + i];
-                        ProcessResolvedFeedback(s.vtId, s.vtGeneration, new ReadOnlySpan<byte>(pReadback + s.byteOffset, (int)s.byteCount));
+                        ProcessResolvedFeedbackSlice(s.vtId, s.vtGeneration, s.slice, new ReadOnlySpan<byte>(pReadback + s.byteOffset, (int)s.byteCount));
                     }
                     context.ResourceDatabase.UnmapResource(readbackBuf.AsResource(), 0, null);
                 }
@@ -1198,9 +1470,11 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
             ScheduleTileUploadBatch(context);
         }
 
-        // Flush any dirty MinMip maps (both newly resident completions and immediate eviction clamps).
-        FlushDirtyMinMipTextures(context.ResourceManager, preludeCmd);
+        // Flush any dirty MinMip slices, metadata tables, and clear VT_TouchedBitmask for the upcoming frame.
+        FlushDirtyMinMipBuffer(context.ResourceManager, preludeCmd);
         FlushVtMetadataTable(context.ResourceManager, preludeCmd);
+        FlushVtIndirectionTable(context.ResourceManager, preludeCmd);
+        ClearTouchedBitmaskForFrame(context.ResourceManager, preludeCmd);
     }
 
     private void FinalizeInFlightBatch()
@@ -1259,12 +1533,12 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         var blockedByPool = false;
         var blockedMip = 0u;
         var currentUploadSlot = _uploadRingCursor % _uploadRingSlotCount;
-        var ringBaseOffsetBytes = (ulong)currentUploadSlot * (ulong)_maxTilesPerFrame * (ulong)VirtualTextureConstants.TILE_SIZE_BYTES;
+        var ringBaseOffsetBytes = (ulong)currentUploadSlot * (ulong)_burstMaxTilesPerFrame * (ulong)VirtualTextureConstants.TILE_SIZE_BYTES;
 
         _pendingMappings.Clear();
         _batchUniformSlots.Clear();
 
-        for (var i = 0; i < selectedCount && decodeCount < _maxTilesPerFrame; i++)
+        for (var i = 0; i < selectedCount && decodeCount < _burstMaxTilesPerFrame; i++)
         {
             var req = _topTileCandidates[i];
             var reqKey = ((ulong)req.vtId << 32) | req.flatTileIndex;
@@ -1507,7 +1781,9 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
             return 0;
         }
 
-        var selectedCount = Math.Min(count, _maxTilesPerFrame);
+        // Adaptive burst budget when backlog is large so fast camera turns converge quickly without bursting tiny queues.
+        var budget = count >= Math.Max(16, _maxTilesPerFrame * 4) ? _burstMaxTilesPerFrame : _maxTilesPerFrame;
+        var selectedCount = Math.Min(count, budget);
         var requests = _tileRequests.AsSpan();
         for (var i = 0; i < selectedCount; i++)
         {
@@ -1736,14 +2012,87 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         }
     }
 
-    private void FlushDirtyMinMipTextures(ResourceManager resourceManager, ICommandBuffer graphicsCmd)
+    private void FlushDirtyMinMipBuffer(ResourceManager resourceManager, ICommandBuffer graphicsCmd)
     {
+        if (_minMipGpuResizePending)
+        {
+            var newBuffer = CreateMinMipBuffer(_minMipCapacityBytes);
+            if (_minMipBuffer.IsValid)
+            {
+                _resourceDatabase.ReleaseResource(_minMipBuffer.AsResource());
+            }
+
+            _minMipBuffer = newBuffer;
+            _minMipGpuResizePending = false;
+            _minMipInitialized = false;
+
+            // Re-mark all active VTs dirty so their slices populate the resized buffer.
+            var allTextures = _textures.AsSpan();
+            for (var i = 0; i < allTextures.Length; i++)
+            {
+                if (allTextures[i].isActive)
+                {
+                    MarkMinMipDirty(ref allTextures[i]);
+                }
+            }
+        }
+
         if (_dirtyMinMipVtIds.Count == 0)
         {
             return;
         }
 
         var textures = _textures.AsSpan();
+        var totalBytes = 0ul;
+        for (var i = 0; i < _dirtyMinMipVtIds.Count; i++)
+        {
+            var vtId = _dirtyMinMipVtIds[i];
+            if (vtId < (uint)textures.Length && textures[(int)vtId].isActive && textures[(int)vtId].minMipDirty)
+            {
+                totalBytes += (ulong)textures[(int)vtId].minMipCpuData.Length;
+            }
+        }
+
+        if (totalBytes == 0ul)
+        {
+            _dirtyMinMipVtIds.Clear();
+            return;
+        }
+
+        var uploadHandle = resourceManager.CreateTransientUploadBuffer(new BufferDesc { Size = totalBytes, Usage = BufferUsage.Upload, HeapType = HeapType.Upload }, out var srcBaseOffset);
+        if (uploadHandle.IsInvalid)
+        {
+            return;
+        }
+
+        var pMapped = (byte*)_resourceDatabase.MapResource(uploadHandle.AsResource(), 0, null);
+        var writeCursor = 0ul;
+        for (var i = 0; i < _dirtyMinMipVtIds.Count; i++)
+        {
+            var vtId = _dirtyMinMipVtIds[i];
+            if (vtId >= (uint)textures.Length)
+            {
+                continue;
+            }
+
+            ref var reg = ref textures[(int)vtId];
+            if (!reg.isActive || !reg.minMipDirty)
+            {
+                continue;
+            }
+
+            var len = (nuint)reg.minMipCpuData.Length;
+            MemoryUtility.MemCpy(pMapped + srcBaseOffset + writeCursor, reg.minMipCpuData.GetUnsafePtr(), len);
+            writeCursor += len;
+        }
+        _resourceDatabase.UnmapResource(uploadHandle.AsResource(), 0, null);
+
+        if (_minMipInitialized)
+        {
+            graphicsCmd.Barrier(BarrierDesc.Buffer(_minMipBuffer, BarrierSync.AllShading, BarrierSync.Copy, BarrierAccess.ShaderResource, BarrierAccess.CopyDest));
+        }
+
+        writeCursor = 0ul;
         for (var i = 0; i < _dirtyMinMipVtIds.Count; i++)
         {
             var vtId = _dirtyMinMipVtIds[i];
@@ -1759,18 +2108,48 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
             }
 
             reg.minMipDirty = false;
-            ResourceUtility.UploadTexture(resourceManager, _resourceDatabase, graphicsCmd, reg.minMipTexture, reg.minMipCpuData.GetUnsafePtr(), (nuint)reg.minMipCpuData.Length, BarrierSync.AllShading, BarrierAccess.ShaderResource, BarrierLayout.ShaderResource);
+            var len = (ulong)reg.minMipCpuData.Length;
+            graphicsCmd.CopyBuffer(_minMipBuffer, uploadHandle, reg.minMipOffset, srcBaseOffset + writeCursor, len);
+            writeCursor += len;
         }
 
+        graphicsCmd.Barrier(BarrierDesc.Buffer(_minMipBuffer, BarrierSync.Copy, BarrierSync.AllShading, BarrierAccess.CopyDest, BarrierAccess.ShaderResource));
+        _minMipInitialized = true;
         _dirtyMinMipVtIds.Clear();
+    }
+
+    private void MarkVtTableDirty(uint vtId)
+    {
+        if (!_vtTableDirty)
+        {
+            _vtTableDirtyMin = vtId;
+            _vtTableDirtyMax = vtId;
+            _vtTableDirty = true;
+        }
+        else
+        {
+            if (vtId < _vtTableDirtyMin) _vtTableDirtyMin = vtId;
+            if (vtId > _vtTableDirtyMax) _vtTableDirtyMax = vtId;
+        }
+    }
+
+    private void MarkVtIndirectionDirty(uint srvIndex)
+    {
+        if (!_vtIndirectionDirty)
+        {
+            _vtIndirectionDirtyMin = srvIndex;
+            _vtIndirectionDirtyMax = srvIndex;
+            _vtIndirectionDirty = true;
+        }
+        else
+        {
+            if (srvIndex < _vtIndirectionDirtyMin) _vtIndirectionDirtyMin = srvIndex;
+            if (srvIndex > _vtIndirectionDirtyMax) _vtIndirectionDirtyMax = srvIndex;
+        }
     }
 
     private void FlushVtMetadataTable(ResourceManager resourceManager, ICommandBuffer graphicsCmd)
     {
-        uint uploadCount;
-        nuint byteCount;
-        Handle<GPUBuffer> uploadHandle;
-
         lock (_groupLock)
         {
             if (!_vtTableDirty || _vtTableCount == 0)
@@ -1778,24 +2157,190 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
                 return;
             }
 
-            _vtTableDirty = false;
-            uploadCount = _vtTableCount;
-            byteCount = (nuint)(uploadCount * (uint)sizeof(VirtualTextureGpuRecord));
-            uploadHandle = resourceManager.CreateTransientUploadBuffer(new BufferDesc { Size = byteCount, Usage = BufferUsage.Upload, HeapType = HeapType.Upload }, out var srcOffset);
+            var first = _vtTableInitialized ? Math.Min(_vtTableDirtyMin, _vtTableCount - 1u) : 0u;
+            var last = _vtTableInitialized ? Math.Min(_vtTableDirtyMax, _vtTableCount - 1u) : _vtTableCount - 1u;
+            if (last < first)
+            {
+                _vtTableDirty = false;
+                return;
+            }
+
+            var count = last - first + 1u;
+            var byteCount = (nuint)(count * (uint)sizeof(VirtualTextureGpuRecord));
+            var dstByteOffset = (ulong)first * (ulong)sizeof(VirtualTextureGpuRecord);
+            var uploadHandle = resourceManager.CreateTransientUploadBuffer(new BufferDesc { Size = byteCount, Usage = BufferUsage.Upload, HeapType = HeapType.Upload }, out var srcOffset);
             if (uploadHandle.IsInvalid)
             {
-                _vtTableDirty = true;
                 return;
             }
 
             var pMapped = _resourceDatabase.MapResource(uploadHandle.AsResource(), 0, null);
-            MemoryUtility.MemCpy((byte*)pMapped + srcOffset, _vtTableCpu.GetUnsafePtr(), byteCount);
+            MemoryUtility.MemCpy((byte*)pMapped + srcOffset, (byte*)_vtTableCpu.GetUnsafePtr() + dstByteOffset, byteCount);
             _resourceDatabase.UnmapResource(uploadHandle.AsResource(), 0, null);
 
-            graphicsCmd.Barrier(BarrierDesc.Buffer(_vtTableBuffer, BarrierSync.AllShading, BarrierSync.Copy, BarrierAccess.ShaderResource, BarrierAccess.CopyDest));
-            graphicsCmd.CopyBuffer(_vtTableBuffer, uploadHandle, 0ul, srcOffset, byteCount);
+            if (_vtTableInitialized)
+            {
+                graphicsCmd.Barrier(BarrierDesc.Buffer(_vtTableBuffer, BarrierSync.AllShading, BarrierSync.Copy, BarrierAccess.ShaderResource, BarrierAccess.CopyDest));
+            }
+            graphicsCmd.CopyBuffer(_vtTableBuffer, uploadHandle, dstByteOffset, srcOffset, byteCount);
             graphicsCmd.Barrier(BarrierDesc.Buffer(_vtTableBuffer, BarrierSync.Copy, BarrierSync.AllShading, BarrierAccess.CopyDest, BarrierAccess.ShaderResource));
-            _gpuVtTableCount = uploadCount;
+
+            _gpuVtTableCount = _vtTableCount;
+            _vtTableInitialized = true;
+            _vtTableDirty = false;
+            _vtTableDirtyMin = uint.MaxValue;
+            _vtTableDirtyMax = 0u;
+        }
+    }
+
+    private void FlushVtIndirectionTable(ResourceManager resourceManager, ICommandBuffer graphicsCmd)
+    {
+        lock (_groupLock)
+        {
+            if (!_vtIndirectionDirty || _vtIndirectionCount == 0)
+            {
+                return;
+            }
+
+            var first = _vtIndirectionInitialized ? Math.Min(_vtIndirectionDirtyMin, _vtIndirectionCount - 1u) : 0u;
+            var last = _vtIndirectionInitialized ? Math.Min(_vtIndirectionDirtyMax, _vtIndirectionCount - 1u) : _vtIndirectionCount - 1u;
+            if (last < first)
+            {
+                _vtIndirectionDirty = false;
+                return;
+            }
+
+            var count = last - first + 1u;
+            var byteCount = (nuint)(count * sizeof(uint));
+            var dstByteOffset = (ulong)first * sizeof(uint);
+            var uploadHandle = resourceManager.CreateTransientUploadBuffer(new BufferDesc { Size = byteCount, Usage = BufferUsage.Upload, HeapType = HeapType.Upload }, out var srcOffset);
+            if (uploadHandle.IsInvalid)
+            {
+                return;
+            }
+
+            var pMapped = _resourceDatabase.MapResource(uploadHandle.AsResource(), 0, null);
+            MemoryUtility.MemCpy((byte*)pMapped + srcOffset, (byte*)_vtIndirectionCpu.GetUnsafePtr() + dstByteOffset, byteCount);
+            _resourceDatabase.UnmapResource(uploadHandle.AsResource(), 0, null);
+
+            if (_vtIndirectionInitialized)
+            {
+                graphicsCmd.Barrier(BarrierDesc.Buffer(_vtIndirectionBuffer, BarrierSync.AllShading, BarrierSync.Copy, BarrierAccess.ShaderResource, BarrierAccess.CopyDest));
+            }
+            graphicsCmd.CopyBuffer(_vtIndirectionBuffer, uploadHandle, dstByteOffset, srcOffset, byteCount);
+            graphicsCmd.Barrier(BarrierDesc.Buffer(_vtIndirectionBuffer, BarrierSync.Copy, BarrierSync.AllShading, BarrierAccess.CopyDest, BarrierAccess.ShaderResource));
+
+            _gpuVtIndirectionCount = _vtIndirectionCount;
+            _vtIndirectionInitialized = true;
+            _vtIndirectionDirty = false;
+            _vtIndirectionDirtyMin = uint.MaxValue;
+            _vtIndirectionDirtyMax = 0u;
+        }
+    }
+
+    private void ClearTouchedBitmaskForFrame(ResourceManager resourceManager, ICommandBuffer graphicsCmd)
+    {
+        if (!_touchedBitmaskGpuBuffer.IsValid || _zeroTouchedBitmaskBuffer.Length == 0)
+        {
+            return;
+        }
+
+        if (_touchedBitmaskInUav)
+        {
+            graphicsCmd.Barrier(BarrierDesc.Buffer(_touchedBitmaskGpuBuffer, BarrierSync.AllShading, BarrierSync.Copy, BarrierAccess.UnorderedAccess, BarrierAccess.CopyDest));
+        }
+
+        var sizeBytes = (nuint)_zeroTouchedBitmaskBuffer.Length;
+        var uploadHandle = resourceManager.CreateTransientUploadBuffer(new BufferDesc { Size = sizeBytes, Usage = BufferUsage.Upload, HeapType = HeapType.Upload }, out var srcOffset);
+        if (uploadHandle.IsValid)
+        {
+            var pDst = _resourceDatabase.MapResource(uploadHandle.AsResource(), 0, null);
+            MemoryUtility.MemCpy((byte*)pDst + srcOffset, _zeroTouchedBitmaskBuffer.GetUnsafePtr(), sizeBytes);
+            _resourceDatabase.UnmapResource(uploadHandle.AsResource(), 0, null);
+            graphicsCmd.CopyBuffer(_touchedBitmaskGpuBuffer, uploadHandle, 0ul, srcOffset, sizeBytes);
+        }
+
+        graphicsCmd.Barrier(BarrierDesc.Buffer(_touchedBitmaskGpuBuffer, BarrierSync.Copy, BarrierSync.AllShading, BarrierAccess.CopyDest, BarrierAccess.UnorderedAccess));
+        _touchedBitmaskInUav = true;
+    }
+
+    internal void ApplyTouchedBitmask(ReadOnlySpan<uint> touchedBitmask)
+    {
+        var textures = _textures.AsSpan();
+        for (var wordIdx = 0; wordIdx < touchedBitmask.Length; wordIdx++)
+        {
+            var mask = touchedBitmask[wordIdx];
+            while (mask != 0u)
+            {
+                var bit = BitOperations.TrailingZeroCount(mask);
+                var vtId = ((uint)wordIdx << 5) + (uint)bit;
+                mask &= mask - 1u;
+
+                if (vtId >= (uint)textures.Length)
+                {
+                    continue;
+                }
+
+                ref readonly var reg = ref textures[(int)vtId];
+                if (!reg.isActive || reg.groupAnchorVtId != INVALID_VT_ID || !reg.feedbackTexture.IsValid)
+                {
+                    continue;
+                }
+
+                if (vtId < (uint)_touchedAnchorQueuedMarks.Length && _touchedAnchorQueuedMarks[(int)vtId] == 0)
+                {
+                    _touchedAnchorQueuedMarks[(int)vtId] = 1;
+                    _touchedAnchorQueue.Add(vtId);
+                }
+            }
+        }
+    }
+
+    private void EnsureTouchedBitmaskCapacity(uint vtId)
+    {
+        var requiredWords = (int)((vtId >> 5) + 1u);
+        if (requiredWords <= _touchedBitmaskWordCount)
+        {
+            return;
+        }
+
+        var newWords = _touchedBitmaskWordCount;
+        while (newWords < requiredWords)
+        {
+            newWords *= 2;
+        }
+
+        var newBytes = (ulong)newWords * sizeof(uint);
+        _touchedBitmaskWordCount = newWords;
+
+        _zeroTouchedBitmaskBuffer.Dispose();
+        _zeroTouchedBitmaskBuffer = new UnsafeArray<byte>((int)newBytes, AllocationHandle.Persistent, AllocationOption.Clear);
+
+        var newMarks = new UnsafeArray<byte>(newWords * 32, AllocationHandle.Persistent, AllocationOption.Clear);
+        _touchedAnchorQueuedMarks.AsSpan().CopyTo(newMarks.AsSpan());
+        _touchedAnchorQueuedMarks.Dispose();
+        _touchedAnchorQueuedMarks = newMarks;
+
+        if (_touchedBitmaskGpuBuffer.IsValid)
+        {
+            _resourceDatabase.ReleaseResource(_touchedBitmaskGpuBuffer.AsResource());
+        }
+        _touchedBitmaskGpuBuffer = CreateTouchedBitmaskBuffer(newBytes);
+        _touchedBitmaskInUav = false;
+
+        for (var i = 0; i < _touchedReadbackRingBuffers.Length; i++)
+        {
+            if (_touchedReadbackRingBuffers[i].IsValid)
+            {
+                _resourceDatabase.ReleaseResource(_touchedReadbackRingBuffers[i].AsResource());
+            }
+            _touchedReadbackRingBuffers[i] = _resourceAllocator.CreateBuffer(new BufferDesc
+            {
+                Size = newBytes,
+                Stride = 4,
+                Usage = BufferUsage.Raw | BufferUsage.ShaderResource,
+                HeapType = HeapType.Readback,
+            }, $"VT_TouchedReadback_{i}");
         }
     }
 
@@ -1866,54 +2411,51 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         var readbackSlot = frameIndex % _readbackRingBuffers.Length;
         _readbackMetadataCounts[readbackSlot] = 0;
 
+        // Snapshot VT_TouchedBitmask for Frame N - RingDepth selective resolves.
+        if (_touchedBitmaskGpuBuffer.IsValid && _touchedReadbackRingBuffers.IsCreated && readbackSlot < _touchedReadbackRingBuffers.Length)
+        {
+            cmd.Barrier(BarrierDesc.Buffer(_touchedBitmaskGpuBuffer, BarrierSync.AllShading, BarrierSync.Copy, BarrierAccess.UnorderedAccess, BarrierAccess.CopySource));
+            cmd.CopyBuffer(_touchedReadbackRingBuffers[readbackSlot], _touchedBitmaskGpuBuffer, 0ul, 0ul, (ulong)_touchedBitmaskWordCount * sizeof(uint));
+            cmd.Barrier(BarrierDesc.Buffer(_touchedBitmaskGpuBuffer, BarrierSync.Copy, BarrierSync.AllShading, BarrierAccess.CopySource, BarrierAccess.UnorderedAccess));
+            _touchedBitmaskInUav = true;
+        }
+
         var textures = _textures.AsSpan();
         var totalTexCount = textures.Length;
         var resolvedCount = 0;
         var currentStagingOffset = 0u;
         var ringBaseIdx = readbackSlot * _maxResolvesPerFrame;
 
-        // Gather up to _maxResolvesPerFrame active anchor textures round-robin.
+        // Resolve GPU-touched anchor textures first (skipping off-screen textures).
+        while (_touchedAnchorQueue.Count > 0 && resolvedCount < _maxResolvesPerFrame)
+        {
+            var lastIdx = _touchedAnchorQueue.Count - 1;
+            var vtId = _touchedAnchorQueue[lastIdx];
+            _touchedAnchorQueue.RemoveAt(lastIdx);
+            if (vtId < (uint)_touchedAnchorQueuedMarks.Length)
+            {
+                _touchedAnchorQueuedMarks[(int)vtId] = 0;
+            }
+
+            if (!TryResolveAnchorTexture(cmd, textures, vtId, ringBaseIdx, ref resolvedCount, ref currentStagingOffset))
+            {
+                break;
+            }
+        }
+
+        // Low-rate fallback sweep when budget remains so idle/first-frame textures never starve.
+        var sweepBudget = Math.Min(IDLE_SWEEP_PER_FRAME, _maxResolvesPerFrame - resolvedCount);
+        var swept = 0;
         var scanned = 0;
-        while (scanned < totalTexCount && resolvedCount < _maxResolvesPerFrame)
+        while (scanned < totalTexCount && swept < sweepBudget && resolvedCount < _maxResolvesPerFrame)
         {
             var idx = (_resolveCursor + scanned) % totalTexCount;
             scanned++;
 
-            ref readonly var reg = ref textures[idx];
-            if (!reg.isActive || reg.groupAnchorVtId != INVALID_VT_ID || !reg.feedbackTexture.IsValid || reg.arraySize != 1u)
+            if (TryResolveAnchorTexture(cmd, textures, (uint)idx, ringBaseIdx, ref resolvedCount, ref currentStagingOffset))
             {
-                continue;
+                swept++;
             }
-
-            var regionBytes = reg.regionWidth * reg.regionHeight;
-            var alignedBytes = (regionBytes + 255u) & ~255u;
-            if (currentStagingOffset + alignedBytes > FEEDBACK_STAGING_SIZE_BYTES)
-            {
-                break;
-            }
-
-            if (resolvedCount == 0)
-            {
-                var beforeSync = _resolveStagingInitialized ? BarrierSync.Copy : BarrierSync.None;
-                var beforeAccess = _resolveStagingInitialized ? BarrierAccess.CopySource : BarrierAccess.NoAccess;
-                cmd.Barrier(BarrierDesc.Buffer(_resolveStagingBuffer, beforeSync, BarrierSync.Resolve, beforeAccess, BarrierAccess.ResolveDest));
-                _resolveStagingInitialized = true;
-            }
-
-            cmd.Barrier(BarrierDesc.Texture(reg.feedbackTexture, BarrierSync.AllShading, BarrierSync.Resolve, BarrierAccess.UnorderedAccess, BarrierAccess.ResolveSource, BarrierLayout.UnorderedAccess, BarrierLayout.ResolveSource));
-            cmd.ResolveSamplerFeedback(_resolveStagingBuffer, currentStagingOffset, reg.feedbackTexture);
-            cmd.Barrier(BarrierDesc.Texture(reg.feedbackTexture, BarrierSync.Resolve, BarrierSync.AllShading, BarrierAccess.ResolveSource, BarrierAccess.UnorderedAccess, BarrierLayout.ResolveSource, BarrierLayout.UnorderedAccess));
-
-            _readbackMetadataRing[ringBaseIdx + resolvedCount] = new ResolvedFeedbackSpan
-            {
-                vtId = reg.vtId,
-                vtGeneration = reg.generation,
-                byteOffset = currentStagingOffset,
-                byteCount = regionBytes,
-            };
-
-            currentStagingOffset += alignedBytes;
-            resolvedCount++;
         }
 
         _resolveCursor = (_resolveCursor + scanned) % Math.Max(1, totalTexCount);
@@ -1928,21 +2470,73 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         cmd.CopyBuffer(_readbackRingBuffers[readbackSlot], _resolveStagingBuffer, 0ul, 0ul, currentStagingOffset);
     }
 
-    private void EnsureTableCapacity(uint srvIndex)
+    private bool TryResolveAnchorTexture(ICommandBuffer cmd, Span<RegisteredTexture> textures, uint vtId, int ringBaseIdx, ref int resolvedCount, ref uint currentStagingOffset)
     {
-        if (srvIndex < (uint)_vtTableCpu.Length)
+        if (vtId >= (uint)textures.Length)
+        {
+            return false;
+        }
+
+        ref readonly var reg = ref textures[(int)vtId];
+        if (!reg.isActive || reg.groupAnchorVtId != INVALID_VT_ID || !reg.feedbackTexture.IsValid)
+        {
+            return false;
+        }
+
+        var sliceBytes = reg.regionWidth * reg.regionHeight;
+        var alignedSliceBytes = (sliceBytes + 255u) & ~255u;
+        var totalAlignedBytes = alignedSliceBytes * reg.arraySize;
+        if (currentStagingOffset + totalAlignedBytes > FEEDBACK_STAGING_SIZE_BYTES || resolvedCount + (int)reg.arraySize > _maxResolvesPerFrame)
+        {
+            return false;
+        }
+
+        if (resolvedCount == 0)
+        {
+            var beforeSync = _resolveStagingInitialized ? BarrierSync.Copy : BarrierSync.None;
+            var beforeAccess = _resolveStagingInitialized ? BarrierAccess.CopySource : BarrierAccess.NoAccess;
+            cmd.Barrier(BarrierDesc.Buffer(_resolveStagingBuffer, beforeSync, BarrierSync.Resolve, beforeAccess, BarrierAccess.ResolveDest));
+            _resolveStagingInitialized = true;
+        }
+
+        cmd.Barrier(BarrierDesc.Texture(reg.feedbackTexture, BarrierSync.AllShading, BarrierSync.Resolve, BarrierAccess.UnorderedAccess, BarrierAccess.ResolveSource, BarrierLayout.UnorderedAccess, BarrierLayout.ResolveSource));
+        for (var slice = 0u; slice < reg.arraySize; slice++)
+        {
+            cmd.ResolveSamplerFeedback(_resolveStagingBuffer, currentStagingOffset, reg.feedbackTexture, slice);
+            _readbackMetadataRing[ringBaseIdx + resolvedCount] = new ResolvedFeedbackSpan
+            {
+                vtId = reg.vtId,
+                vtGeneration = reg.generation,
+                byteOffset = currentStagingOffset,
+                byteCount = sliceBytes,
+                slice = slice,
+            };
+            currentStagingOffset += alignedSliceBytes;
+            resolvedCount++;
+        }
+        cmd.Barrier(BarrierDesc.Texture(reg.feedbackTexture, BarrierSync.Resolve, BarrierSync.AllShading, BarrierAccess.ResolveSource, BarrierAccess.UnorderedAccess, BarrierLayout.ResolveSource, BarrierLayout.UnorderedAccess));
+        return true;
+    }
+
+    private void EnsureTableCapacity(uint vtId)
+    {
+        if (vtId < (uint)_vtTableCpu.Length)
         {
             return;
         }
 
         var newCap = _vtTableCpu.Length;
-        while (srvIndex >= (uint)newCap)
+        while (vtId >= (uint)newCap)
         {
             newCap *= 2;
         }
 
         var grown = new UnsafeArray<VirtualTextureGpuRecord>(newCap, AllocationHandle.Persistent, AllocationOption.Clear);
         _vtTableCpu.AsSpan().CopyTo(grown.AsSpan());
+        for (var i = _vtTableCpu.Length; i < newCap; i++)
+        {
+            grown[i] = new VirtualTextureGpuRecord { minMipOffset = INVALID_MIN_MIP_OFFSET, feedbackUav = RHIUtility.INVALID_BINDLESS_INDEX };
+        }
         _vtTableCpu.Dispose();
         _vtTableCpu = grown;
 
@@ -1952,6 +2546,37 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         }
         _vtTableBuffer = CreateVtTableBuffer(newCap);
         _gpuVtTableCount = 0u;
+        _vtTableInitialized = false;
+        _vtTableDirty = true;
+    }
+
+    private void EnsureIndirectionCapacity(uint srvIndex)
+    {
+        if (srvIndex < (uint)_vtIndirectionCpu.Length)
+        {
+            return;
+        }
+
+        var newCap = _vtIndirectionCpu.Length;
+        while (srvIndex >= (uint)newCap)
+        {
+            newCap *= 2;
+        }
+
+        var grown = new UnsafeArray<uint>(newCap, AllocationHandle.Persistent);
+        grown.AsSpan().Fill(INVALID_VT_ID);
+        _vtIndirectionCpu.AsSpan().CopyTo(grown.AsSpan());
+        _vtIndirectionCpu.Dispose();
+        _vtIndirectionCpu = grown;
+
+        if (_vtIndirectionBuffer.IsValid)
+        {
+            _resourceDatabase.ReleaseResource(_vtIndirectionBuffer.AsResource());
+        }
+        _vtIndirectionBuffer = CreateVtIndirectionBuffer(newCap);
+        _gpuVtIndirectionCount = 0u;
+        _vtIndirectionInitialized = false;
+        _vtIndirectionDirty = true;
     }
 
     private static UniformBlockKey ReadUniformBlockKey(in VirtualTextureTileEntry entry, uint bytesPerBlock)
@@ -1991,6 +2616,18 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         {
             _resourceDatabase.ReleaseResource(_vtTableBuffer.AsResource());
         }
+        if (_vtIndirectionBuffer.IsValid)
+        {
+            _resourceDatabase.ReleaseResource(_vtIndirectionBuffer.AsResource());
+        }
+        if (_minMipBuffer.IsValid)
+        {
+            _resourceDatabase.ReleaseResource(_minMipBuffer.AsResource());
+        }
+        if (_touchedBitmaskGpuBuffer.IsValid)
+        {
+            _resourceDatabase.ReleaseResource(_touchedBitmaskGpuBuffer.AsResource());
+        }
 
         if (_readbackRingBuffers.IsCreated)
         {
@@ -2002,11 +2639,26 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
                 }
             }
         }
+        if (_touchedReadbackRingBuffers.IsCreated)
+        {
+            for (var i = 0; i < _touchedReadbackRingBuffers.Length; i++)
+            {
+                if (_touchedReadbackRingBuffers[i].IsValid)
+                {
+                    _resourceDatabase.ReleaseResource(_touchedReadbackRingBuffers[i].AsResource());
+                }
+            }
+        }
 
         _readbackRingBuffers.Dispose();
+        _touchedReadbackRingBuffers.Dispose();
+        _zeroTouchedBitmaskBuffer.Dispose();
+        _touchedAnchorQueue.Dispose();
+        _touchedAnchorQueuedMarks.Dispose();
         _readbackMetadataRing.Dispose();
         _readbackMetadataCounts.Dispose();
         _vtTableCpu.Dispose();
+        _vtIndirectionCpu.Dispose();
         _textures.Dispose();
         _freeTextureIds.Dispose();
         _srvToVtId.Dispose();

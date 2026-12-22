@@ -96,22 +96,22 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     } = 64;
 
     /// <summary>
-    /// Total memory size in megabytes for the GPU virtual texture physical tile pool (64 KB tiles). Default is 256 MB (4096 tiles). Acceptable range is 64 MB to 2048 MB.
+    /// Total memory size in megabytes for the GPU virtual texture physical tile pool (64 KB tiles). Default is 1024 MB (16384 tiles). Acceptable range is 64 MB to 4096 MB.
     /// </summary>
     public uint VirtualTexturePoolSizeMB
     {
         get;
-        init => field = Math.Clamp(value, 64u, 2048u);
-    } = 256u;
+        init => field = Math.Clamp(value, 64u, 4096u);
+    } = 1024u;
 
     /// <summary>
-    /// Maximum number of 64 KB virtual texture tiles uploaded per frame. Default is 32 (2 MB/frame). Acceptable range is 8 to 128.
+    /// Maximum number of 64 KB virtual texture tiles uploaded per frame. Default is 64 (4 MB/frame). Acceptable range is 8 to 128.
     /// </summary>
     public int MaxVirtualTextureTilesPerFrame
     {
         get;
         init => field = Math.Clamp(value, 8, 128);
-    } = 32;
+    } = 64;
 
     /// <summary>
     /// Maximum number of sampler feedback textures resolved and read back per frame. Default is 64. Acceptable range is 8 to 256.

@@ -42,7 +42,11 @@ internal unsafe partial class GhostRenderPipeline
             pagePoolBuffer = desc.pagePoolBuffer,
             pageTableBuffer = desc.pageTableBuffer,
             vtTableBuffer = desc.vtTableBuffer,
-            vtTableCount = desc.vtTableCount
+            vtTableCount = desc.vtTableCount,
+            vtIndirectionBuffer = desc.vtIndirectionBuffer,
+            vtIndirectionCount = desc.vtIndirectionCount,
+            vtMinMipBuffer = desc.vtMinMipBuffer,
+            vtTouchedBitmaskUav = desc.vtTouchedBitmaskUav
         };
 
         var alignedSize = ((uint)sizeof(FrameBuffer) + 255u) & ~255u;
@@ -193,6 +197,10 @@ internal unsafe partial class GhostRenderPipeline
             pageTableBuffer = _assetManager.MeshletStreamingManager.PageTableSrvIndex,
             vtTableBuffer = _assetManager.VirtualTextureStreamingManager.TableBufferSrvIndex,
             vtTableCount = _assetManager.VirtualTextureStreamingManager.TableEntryCount,
+            vtIndirectionBuffer = _assetManager.VirtualTextureStreamingManager.IndirectionBufferSrvIndex,
+            vtIndirectionCount = _assetManager.VirtualTextureStreamingManager.IndirectionEntryCount,
+            vtMinMipBuffer = _assetManager.VirtualTextureStreamingManager.MinMipBufferSrvIndex,
+            vtTouchedBitmaskUav = _assetManager.VirtualTextureStreamingManager.TouchedBitmaskUavIndex,
             activeInstanceIndicesBuffer = _gpuScene.ActiveIndicesBufferSrvIndex,
         };
 

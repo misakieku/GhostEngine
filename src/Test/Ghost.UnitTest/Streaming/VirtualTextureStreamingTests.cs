@@ -28,10 +28,14 @@ public unsafe class VirtualTextureStreamingTests
         public MockingCommandQueue CopyQueue => (MockingCommandQueue)Engine.Device.CopyQueue;
         public List<MockingCommandBuffer> RecordedCopyBuffers { get; } = new();
 
-        public VtTestHarness(uint tilePoolSlots = 64, int maxTilesPerFrame = 4, int maxResolvesPerFrame = 16, uint frameBufferCount = 2)
+        public VtTestHarness(uint tilePoolSlots = 64, int maxTilesPerFrame = 4, int maxResolvesPerFrame = 16, uint frameBufferCount = 2, bool enableSamplerFeedback = false)
         {
             MockingCommandQueue.GlobalRecordedOps.Clear();
             Engine = new MockingGraphicsEngine();
+            if (enableSamplerFeedback && Engine.Device is MockingRenderDevice mockDev)
+            {
+                mockDev.DeviceFeture = new DeviceFetureSupport { SupportedFeatures = FeatureSupport.SamplerFeedback, SamplerFeedbackTier = SamplerFeedbackTier.Tier1_0 };
+            }
             Scheduler = new FrameScheduler(Engine);
             CopyAllocator = Engine.CreateCommandAllocator(CommandBufferType.Copy);
             GraphicsAllocator = Engine.CreateCommandAllocator(CommandBufferType.Graphics);
@@ -637,6 +641,122 @@ public unsafe class VirtualTextureStreamingTests
         finally
         {
             System.Runtime.InteropServices.NativeMemory.Free((void*)pBaseA);
+        }
+    }
+
+    [TestMethod]
+    public void Test_VT_TouchedBitmask_ResolvesOnlyTouchedAnchorsBeforeSweep()
+    {
+        using var harness = new VtTestHarness(tilePoolSlots: 64, maxTilesPerFrame: 4, maxResolvesPerFrame: 2, enableSamplerFeedback: true);
+        var ptrs = new List<nint>();
+        var vtIds = new List<uint>();
+        try
+        {
+            for (var i = 0; i < 6; i++)
+            {
+                var (vtId, _, _, ptr) = harness.RegisterSyntheticTexture(512, 512, $"VtTouch_{i}");
+                vtIds.Add(vtId);
+                ptrs.Add(ptr);
+            }
+
+            // Mark only texture #5 touched in bitmask.
+            var word = 1u << (int)vtIds[5];
+            harness.Manager.ApplyTouchedBitmask(stackalloc uint[] { word });
+            Assert.AreEqual(1, harness.Manager.TouchedAnchorQueueCount);
+
+            var cmd = (MockingCommandBuffer)harness.Scheduler.GetPooledCommandBuffer(CommandBufferType.Graphics);
+            cmd.Begin(harness.GraphicsAllocator);
+            harness.Manager.RecordReadbackResolves(cmd, frameIndex: 0);
+            cmd.End();
+            harness.Scheduler.Submit(cmd);
+            harness.Scheduler.Flush();
+
+            Assert.AreEqual(0, harness.Manager.TouchedAnchorQueueCount, "Touched anchor must be drained and resolved immediately.");
+        }
+        finally
+        {
+            foreach (var ptr in ptrs)
+            {
+                System.Runtime.InteropServices.NativeMemory.Free((void*)ptr);
+            }
+        }
+    }
+
+    [TestMethod]
+    public void Test_VT_UnifiedMinMipAndIndirection_ReusesSlotsAndUpdatesDirtySlice()
+    {
+        using var harness = new VtTestHarness(tilePoolSlots: 64, maxTilesPerFrame: 4, maxResolvesPerFrame: 4, enableSamplerFeedback: true);
+        var (vt0, _, srv0, ptr0) = harness.RegisterSyntheticTexture(512, 512, "VtMeta0");
+        var (vt1, _, srv1, ptr1) = harness.RegisterSyntheticTexture(512, 512, "VtMeta1");
+        nint ptr2 = 0;
+        try
+        {
+            Assert.AreNotEqual(RHIUtility.INVALID_BINDLESS_INDEX, harness.Manager.MinMipBufferSrvIndex);
+            Assert.AreNotEqual(RHIUtility.INVALID_BINDLESS_INDEX, harness.Manager.IndirectionBufferSrvIndex);
+            Assert.AreNotEqual(RHIUtility.INVALID_BINDLESS_INDEX, harness.Manager.TableBufferSrvIndex);
+            Assert.AreNotEqual(RHIUtility.INVALID_BINDLESS_INDEX, harness.Manager.TouchedBitmaskUavIndex);
+
+            harness.StepFrame(1);
+            Assert.IsGreaterThanOrEqualTo(2u, harness.Manager.TableEntryCount);
+            Assert.AreEqual(0u, vt0);
+            Assert.AreEqual(1u, vt1);
+            Assert.AreNotEqual(RHIUtility.INVALID_BINDLESS_INDEX, harness.Manager.GetFeedbackUavForSrv(srv0));
+            Assert.AreNotEqual(RHIUtility.INVALID_BINDLESS_INDEX, harness.Manager.GetFeedbackUavForSrv(srv1));
+
+            harness.Manager.UnregisterVirtualTexture(vt0);
+            Assert.AreEqual(RHIUtility.INVALID_BINDLESS_INDEX, harness.Manager.GetFeedbackUavForSrv(srv0));
+
+            var (vt2, _, srv2, p2) = harness.RegisterSyntheticTexture(512, 512, "VtMeta2");
+            ptr2 = p2;
+            Assert.AreEqual(vt0, vt2, "Freed vtId must be reused to keep VT_MetadataTable compact.");
+            Assert.AreNotEqual(RHIUtility.INVALID_BINDLESS_INDEX, harness.Manager.GetFeedbackUavForSrv(srv2));
+        }
+        finally
+        {
+            System.Runtime.InteropServices.NativeMemory.Free((void*)ptr0);
+            System.Runtime.InteropServices.NativeMemory.Free((void*)ptr1);
+            if (ptr2 != 0)
+            {
+                System.Runtime.InteropServices.NativeMemory.Free((void*)ptr2);
+            }
+        }
+    }
+
+    [TestMethod]
+    public void Test_VT_SimdFeedbackSkip_IgnoresAllTailFeedback()
+    {
+        using var harness = new VtTestHarness(tilePoolSlots: 32, maxTilesPerFrame: 4, maxResolvesPerFrame: 4);
+        var (vtA, _, _, ptrA) = harness.RegisterSyntheticTexture(2048, 2048, "VtSimdSkip");
+        try
+        {
+            var feedback = new byte[8 * 8];
+            Array.Fill(feedback, (byte)0xFF);
+            harness.Manager.ProcessResolvedFeedback(vtA, feedback);
+            Assert.AreEqual(0, harness.Manager.PendingRequestCount, "All-tail feedback must be skipped without queuing tiles.");
+        }
+        finally
+        {
+            System.Runtime.InteropServices.NativeMemory.Free((void*)ptrA);
+        }
+    }
+
+    [TestMethod]
+    public void Test_VT_AdaptiveBurstBudget_DrainsLargeBacklog()
+    {
+        using var harness = new VtTestHarness(tilePoolSlots: 128, maxTilesPerFrame: 4, maxResolvesPerFrame: 4);
+        var (vtA, _, _, ptrA) = harness.RegisterSyntheticTexture(2048, 2048, "VtBurst");
+        try
+        {
+            // 8x8 regions requesting mip 0 => 64 + 16 + 4 + 1 = 85 tiles (> 4 * 4 = 16 => burst to 8 tiles/frame).
+            var feedback = new byte[8 * 8];
+            Array.Fill(feedback, (byte)0);
+            harness.Manager.ProcessResolvedFeedback(vtA, feedback);
+            harness.StepFrame(1);
+            Assert.AreEqual(8, harness.Manager.InFlightBatchCount, "Large backlog should burst up to 2x maxTilesPerFrame.");
+        }
+        finally
+        {
+            System.Runtime.InteropServices.NativeMemory.Free((void*)ptrA);
         }
     }
 }
