@@ -584,5 +584,60 @@ public unsafe class VirtualTextureStreamingTests
             System.Runtime.InteropServices.NativeMemory.Free((void*)pBaseA);
         }
     }
+
+    [TestMethod]
+    public void Test_VirtualTextureTilePool_O1Lru_RespectsTouchAndMipBucketPressureEviction()
+    {
+        using var mockEngine = new MockingGraphicsEngine();
+        using var pool = new VirtualTextureTilePool(mockEngine.ResourceAllocator, mockEngine.ResourceDatabase, slotCount: 4, frameBufferCount: 2);
+
+        Assert.IsTrue(pool.TryAllocateFreeSlot(1u, 10u, 1ul, isPinned: false, out var slotMip0Old, mip: 0));
+        pool.MarkSlotResident(slotMip0Old, 1ul);
+        Assert.IsTrue(pool.TryAllocateFreeSlot(1u, 11u, 2ul, isPinned: false, out var slotMip0New, mip: 0));
+        pool.MarkSlotResident(slotMip0New, 2ul);
+        Assert.IsTrue(pool.TryAllocateFreeSlot(1u, 12u, 1ul, isPinned: false, out var slotMip2Old, mip: 2));
+        pool.MarkSlotResident(slotMip2Old, 1ul);
+
+        // Touch slotMip0Old at frame 3 so slotMip2Old (frame 1) is the global LRU head.
+        pool.TouchSlot(slotMip0Old, 3ul);
+
+        Assert.IsTrue(pool.TrySelectEvictionCandidate(10ul, out var lruVictim, out _, out _));
+        Assert.AreEqual(slotMip2Old, lruVictim, "Global LRU eviction must pick oldest slot across all mip buckets.");
+
+        // Pressure eviction with maxMipExclusive=3 must pick finest mip (0) and oldest within that mip (slotMip0New, frame 2 < slotMip0Old, frame 3).
+        Assert.IsTrue(pool.TrySelectPressureEvictionCandidate(3, out var pressureVictim, out _, out _, currentFrame: 10ul));
+        Assert.AreEqual(slotMip0New, pressureVictim, "Pressure eviction must pick oldest slot in the finest mip bucket.");
+    }
+
+    [TestMethod]
+    public void Test_VirtualTextureStreamingManager_MinHeap_PrioritizesRecentAndCoarse()
+    {
+        using var harness = new VtTestHarness(tilePoolSlots: 32, maxTilesPerFrame: 1, maxResolvesPerFrame: 4);
+        var (vtA, _, _, pBaseA) = harness.RegisterSyntheticTexture(512, 512, "VtPriority");
+        try
+        {
+            // Frame 1: enqueue coarse mip 1 (tile 4) and fine mip 0 (tile 0..3).
+            var feedback = new byte[] { 0, 0, 0, 0 };
+            harness.Manager.ProcessResolvedFeedback(vtA, feedback);
+            harness.StepFrame(1); // Schedules mip 1 (tile 4) first.
+            harness.StepFrame(2); // Finalizes tile 4.
+            Assert.IsTrue(harness.Manager.TryGetResidentSlot(vtA, 4u, out _), "Coarse mip 1 must stream before fine mip 0 on the same frame.");
+
+            // Frame 1 schedules mip 1 (tile 4); Frame 2 finalizes tile 4 and schedules mip 0 tile 0.
+            // Frame 3 refreshes tile 3's lastRequestedFrame, finalizes tile 0, and schedules tile 3 ahead of tiles 1 and 2.
+            var refreshOnlyTile3 = new byte[] { 255, 255, 255, 0 };
+            harness.Manager.ProcessResolvedFeedback(vtA, refreshOnlyTile3);
+            harness.StepFrame(3);
+            harness.StepFrame(4);
+            Assert.IsTrue(harness.Manager.TryGetResidentSlot(vtA, 0u, out _), "Tile 0 was already scheduled on frame 2.");
+            Assert.IsTrue(harness.Manager.TryGetResidentSlot(vtA, 3u, out _), "Most recently requested tile must beat older same-mip tiles 1 and 2.");
+            Assert.IsFalse(harness.Manager.TryGetResidentSlot(vtA, 1u, out _));
+            Assert.IsFalse(harness.Manager.TryGetResidentSlot(vtA, 2u, out _));
+        }
+        finally
+        {
+            System.Runtime.InteropServices.NativeMemory.Free((void*)pBaseA);
+        }
+    }
 }
 #endif

@@ -26,6 +26,9 @@ internal class MockingCommandBuffer : ICommandBuffer
     public ICommandAllocator? LastBeginAllocator { get; private set; }
     public List<BarrierDesc> RecordedBarriers { get; } = new();
     public List<int> RecordedBarrierBatchSizes { get; } = new();
+#if GHOST_UNITTEST
+    public List<(ulong destOffset, ulong numBytes)> RecordedBufferCopies { get; } = new();
+#endif
 
     public CommandBufferType Type
     {
@@ -79,6 +82,9 @@ internal class MockingCommandBuffer : ICommandBuffer
         UpdateSubResourcesCount = 0;
         RecordedBarriers.Clear();
         RecordedBarrierBatchSizes.Clear();
+#if GHOST_UNITTEST
+        RecordedBufferCopies.Clear();
+#endif
     }
 
     public void BeginRenderPass(ReadOnlySpan<PassRenderTargetDesc> rtDescs, ref readonly PassDepthStencilDesc depthDesc, bool allowUAVWrites = false)
@@ -100,6 +106,9 @@ internal class MockingCommandBuffer : ICommandBuffer
     {
         _state.CommandCount++;
         CopyCallCount++;
+#if GHOST_UNITTEST
+        RecordedBufferCopies.Add((destOffset, numBytes));
+#endif
     }
 
     public void CopyTexture(Handle<GPUTexture> dst, TextureRegion? dstRegion, Handle<GPUTexture> src, TextureRegion? srcRegion)

@@ -29,9 +29,12 @@ internal struct VirtualTileSlotInfo
     public uint flatTileIndex;
     public ulong lastUsedFrame;
     public uint refCount;
+    public uint lruPrev;
+    public uint lruNext;
     public bool isPinned;
     public bool isUniform;
     public bool isResident;
+    public bool inLru;
     public byte mip;
     public UniformBlockKey uniformKey;
 }
@@ -43,6 +46,7 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
 {
     public const uint INVALID_SLOT = uint.MaxValue;
     public const uint SLOTS_PER_HEAP = 1024u; // 64 MB per heap
+    private const int MAX_MIP_BUCKETS = 16;
 
     private struct QuarantineSlot
     {
@@ -57,6 +61,8 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
     private readonly uint _frameQuarantineDepth;
 
     private UnsafeArray<VirtualTileSlotInfo> _slotInfos;
+    private UnsafeArray<uint> _mipLruHead;
+    private UnsafeArray<uint> _mipLruTail;
     private UnsafeList<uint> _freeSlots;
     private UnsafeList<QuarantineSlot> _quarantineSlots;
     private UnsafeHashMap<UniformBlockKey, uint> _uniformSlotMap;
@@ -89,6 +95,16 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
         {
             _slotInfos[i].virtualTextureId = INVALID_SLOT;
             _slotInfos[i].flatTileIndex = INVALID_SLOT;
+            _slotInfos[i].lruPrev = INVALID_SLOT;
+            _slotInfos[i].lruNext = INVALID_SLOT;
+        }
+
+        _mipLruHead = new UnsafeArray<uint>(MAX_MIP_BUCKETS, AllocationHandle.Persistent);
+        _mipLruTail = new UnsafeArray<uint>(MAX_MIP_BUCKETS, AllocationHandle.Persistent);
+        for (var m = 0; m < MAX_MIP_BUCKETS; m++)
+        {
+            _mipLruHead[m] = INVALID_SLOT;
+            _mipLruTail[m] = INVALID_SLOT;
         }
 
         _freeSlots = new UnsafeList<uint>((int)_slotCount, AllocationHandle.Persistent);
@@ -162,6 +178,109 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ref VirtualTileSlotInfo GetSlotInfo(uint physicalSlot) => ref _slotInfos[(int)physicalSlot];
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void MarkSlotResident(uint physicalSlot, ulong currentFrame)
+    {
+        if (physicalSlot >= _slotCount)
+        {
+            return;
+        }
+
+        ref var info = ref _slotInfos[(int)physicalSlot];
+        info.isResident = true;
+        info.lastUsedFrame = currentFrame;
+        if (!info.isPinned && !info.isUniform && info.virtualTextureId != INVALID_SLOT)
+        {
+            MoveToLruTail(physicalSlot);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void TouchSlot(uint physicalSlot, ulong currentFrame)
+    {
+        if (physicalSlot >= _slotCount)
+        {
+            return;
+        }
+
+        ref var info = ref _slotInfos[(int)physicalSlot];
+        info.lastUsedFrame = currentFrame;
+        if (info.inLru)
+        {
+            MoveToLruTail(physicalSlot);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int GetMipBucket(byte mip) => mip < MAX_MIP_BUCKETS ? mip : MAX_MIP_BUCKETS - 1;
+
+    private void MoveToLruTail(uint physicalSlot)
+    {
+        ref var info = ref _slotInfos[(int)physicalSlot];
+        var bucket = GetMipBucket(info.mip);
+
+        if (info.inLru)
+        {
+            if (_mipLruTail[bucket] == physicalSlot)
+            {
+                return;
+            }
+
+            RemoveFromLru(physicalSlot);
+        }
+
+        var tail = _mipLruTail[bucket];
+        info.lruPrev = tail;
+        info.lruNext = INVALID_SLOT;
+        info.inLru = true;
+
+        if (tail != INVALID_SLOT)
+        {
+            _slotInfos[(int)tail].lruNext = physicalSlot;
+        }
+        else
+        {
+            _mipLruHead[bucket] = physicalSlot;
+        }
+
+        _mipLruTail[bucket] = physicalSlot;
+    }
+
+    private void RemoveFromLru(uint physicalSlot)
+    {
+        ref var info = ref _slotInfos[(int)physicalSlot];
+        if (!info.inLru)
+        {
+            return;
+        }
+
+        var bucket = GetMipBucket(info.mip);
+        var prev = info.lruPrev;
+        var next = info.lruNext;
+
+        if (prev != INVALID_SLOT)
+        {
+            _slotInfos[(int)prev].lruNext = next;
+        }
+        else
+        {
+            _mipLruHead[bucket] = next;
+        }
+
+        if (next != INVALID_SLOT)
+        {
+            _slotInfos[(int)next].lruPrev = prev;
+        }
+        else
+        {
+            _mipLruTail[bucket] = prev;
+        }
+
+        info.lruPrev = INVALID_SLOT;
+        info.lruNext = INVALID_SLOT;
+        info.inLru = false;
+    }
+
     internal void AdvanceFrame(ulong currentFrame)
     {
         for (var i = _quarantineSlots.Count - 1; i >= 0; i--)
@@ -193,9 +312,12 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
             flatTileIndex = flatTileIndex,
             lastUsedFrame = currentFrame,
             refCount = 1u,
+            lruPrev = INVALID_SLOT,
+            lruNext = INVALID_SLOT,
             isPinned = isPinned,
             isUniform = false,
             isResident = false,
+            inLru = false,
             mip = mip,
             uniformKey = default,
         };
@@ -219,6 +341,7 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
 
     internal void RegisterUniformSlot(uint physicalSlot, UniformBlockKey key, ulong currentFrame)
     {
+        RemoveFromLru(physicalSlot);
         ref var info = ref _slotInfos[(int)physicalSlot];
         info.virtualTextureId = INVALID_SLOT;
         info.flatTileIndex = INVALID_SLOT;
@@ -232,25 +355,22 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
 
     /// <summary>
     /// Selects the least-recently-used unpinned slot that is safe to evict (idle beyond the frame quarantine window, or returns false if none).
+    /// Runs in O(mip buckets) time using per-mip intrusive LRU lists ordered oldest-at-head.
     /// </summary>
     internal bool TrySelectEvictionCandidate(ulong currentFrame, out uint victimSlot, out uint evictedVtId, out uint evictedTileIndex)
     {
         var oldestFrame = ulong.MaxValue;
         victimSlot = INVALID_SLOT;
 
-        for (var i = 0u; i < _activeSlotCount; i++)
+        for (var m = 0; m < MAX_MIP_BUCKETS; m++)
         {
-            ref readonly var info = ref _slotInfos[(int)i];
-            if (info.isPinned || info.isUniform || !info.isResident)
+            var head = _mipLruHead[m];
+            if (head == INVALID_SLOT)
             {
                 continue;
             }
 
-            if (info.virtualTextureId == INVALID_SLOT)
-            {
-                continue;
-            }
-
+            ref readonly var info = ref _slotInfos[(int)head];
             if (info.lastUsedFrame + _frameQuarantineDepth >= currentFrame)
             {
                 continue;
@@ -259,7 +379,7 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
             if (info.lastUsedFrame < oldestFrame)
             {
                 oldestFrame = info.lastUsedFrame;
-                victimSlot = i;
+                victimSlot = head;
             }
         }
 
@@ -278,40 +398,30 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
 
     /// <summary>
     /// Selects the finest-mip (tie-broken by oldest frame) unpinned resident tile strictly finer than <paramref name="maxMipExclusive"/>.
+    /// Runs in O(mip buckets) time using per-mip intrusive LRU lists ordered oldest-at-head.
     /// Callers must quarantine the returned slot via <see cref="ReleaseSlot"/> with <c>immediateFree: false</c> because it may still be referenced by in-flight GPU work.
     /// </summary>
     internal bool TrySelectPressureEvictionCandidate(byte maxMipExclusive, out uint victimSlot, out uint evictedVtId, out uint evictedTileIndex, ulong currentFrame = 0, bool allowSameMipOldest = false)
     {
-        var bestMip = byte.MaxValue;
-        var oldestFrame = ulong.MaxValue;
         victimSlot = INVALID_SLOT;
+        var limit = Math.Min((int)maxMipExclusive, MAX_MIP_BUCKETS);
 
-        for (var i = 0u; i < _activeSlotCount; i++)
+        for (var m = 0; m < limit; m++)
         {
-            ref readonly var info = ref _slotInfos[(int)i];
-            if (info.isPinned || info.isUniform || !info.isResident)
+            var head = _mipLruHead[m];
+            if (head != INVALID_SLOT)
             {
-                continue;
+                victimSlot = head;
+                break;
             }
+        }
 
-            if (info.virtualTextureId == INVALID_SLOT)
+        if (victimSlot == INVALID_SLOT && allowSameMipOldest && maxMipExclusive < MAX_MIP_BUCKETS)
+        {
+            var head = _mipLruHead[maxMipExclusive];
+            if (head != INVALID_SLOT && _slotInfos[(int)head].lastUsedFrame < currentFrame)
             {
-                continue;
-            }
-
-            if (info.mip >= maxMipExclusive)
-            {
-                if (!allowSameMipOldest || info.mip != maxMipExclusive || info.lastUsedFrame >= currentFrame)
-                {
-                    continue;
-                }
-            }
-
-            if (info.mip < bestMip || (info.mip == bestMip && info.lastUsedFrame < oldestFrame))
-            {
-                bestMip = info.mip;
-                oldestFrame = info.lastUsedFrame;
-                victimSlot = i;
+                victimSlot = head;
             }
         }
 
@@ -333,6 +443,7 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
     /// </summary>
     internal void ReassignEvictedSlot(uint physicalSlot, uint newVtId, uint newTileIndex, ulong currentFrame, byte mip = 0)
     {
+        RemoveFromLru(physicalSlot);
         ref var info = ref _slotInfos[(int)physicalSlot];
         if (info.isUniform)
         {
@@ -345,9 +456,12 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
             flatTileIndex = newTileIndex,
             lastUsedFrame = currentFrame,
             refCount = 1u,
+            lruPrev = INVALID_SLOT,
+            lruNext = INVALID_SLOT,
             isPinned = false,
             isUniform = false,
             isResident = false,
+            inLru = false,
             mip = mip,
             uniformKey = default,
         };
@@ -360,6 +474,7 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
             return;
         }
 
+        RemoveFromLru(physicalSlot);
         ref var info = ref _slotInfos[(int)physicalSlot];
         if (info.isUniform && info.refCount > 1u)
         {
@@ -376,6 +491,8 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
         {
             virtualTextureId = INVALID_SLOT,
             flatTileIndex = INVALID_SLOT,
+            lruPrev = INVALID_SLOT,
+            lruNext = INVALID_SLOT,
         };
 
         if (_allocatedCount > 0)
@@ -408,6 +525,8 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
         _uniformSlotMap.Clear();
 
         _slotInfos.Dispose();
+        _mipLruHead.Dispose();
+        _mipLruTail.Dispose();
         _freeSlots.Dispose();
         _quarantineSlots.Dispose();
         _uniformSlotMap.Dispose();

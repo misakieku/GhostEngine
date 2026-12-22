@@ -40,7 +40,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
     private const byte TILE_STATE_QUEUED = 1;
     private const byte TILE_STATE_RESIDENT = 2;
 
-    private struct TileRequest : IComparable<TileRequest>
+    private struct TileRequest
     {
         public uint vtId;
         public uint vtGeneration;
@@ -49,18 +49,14 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         public uint slice;
         public uint tileX;
         public uint tileY;
+        public ulong lastRequestedFrame;
+        public ulong arrivalSeq;
+    }
 
-        public readonly int CompareTo(TileRequest other)
-        {
-            // Coarse-to-fine priority: higher mip index comes first.
-            var cmp = other.mip.CompareTo(mip);
-            if (cmp != 0)
-            {
-                return cmp;
-            }
-            cmp = vtId.CompareTo(other.vtId);
-            return cmp != 0 ? cmp : flatTileIndex.CompareTo(other.flatTileIndex);
-        }
+    private struct MaterialGroupNode
+    {
+        public int groupIndex;
+        public int nextNode;
     }
 
     private struct TileDecodeTask
@@ -266,10 +262,13 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
     private readonly Lock _groupLock = new();
     private UnsafeList<uint> _materialGroupSrvs;
     private UnsafeList<MaterialGroupSpan> _materialGroupSpans;
+    private UnsafeList<MaterialGroupNode> _materialGroupNodes;
+    private UnsafeHashMap<uint, int> _srvToGroupHead;
     private UnsafeHashMap<UniformBlockKey, uint> _batchUniformSlots;
 
     private UnsafeList<TileRequest> _tileRequests;
-    private UnsafeHashSet<ulong> _queuedRequestKeys;
+    private UnsafeHashMap<ulong, int> _queuedRequestIndices;
+    private UnsafeArray<TileRequest> _topTileCandidates;
     private UnsafeArray<TileDecodeTask> _decodeTasks;
     private UnsafeList<InFlightTileUpload> _inFlightBatch;
     private UnsafeList<uint> _dirtyMinMipVtIds;
@@ -278,6 +277,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
 
     private SubmissionHandle _pendingCopySubmission;
     private ulong _currentFrame;
+    private ulong _requestSequence;
     private uint _reservedTailSlots;
     private ulong _reservedTailExpireFrame;
     private uint _consecutivePoolBlockedFrames;
@@ -380,10 +380,13 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         _srvToVtId = new UnsafeHashMap<uint, uint>(64, AllocationHandle.Persistent);
         _materialGroupSrvs = new UnsafeList<uint>(128, AllocationHandle.Persistent);
         _materialGroupSpans = new UnsafeList<MaterialGroupSpan>(32, AllocationHandle.Persistent);
+        _materialGroupNodes = new UnsafeList<MaterialGroupNode>(128, AllocationHandle.Persistent);
+        _srvToGroupHead = new UnsafeHashMap<uint, int>(128, AllocationHandle.Persistent);
         _batchUniformSlots = new UnsafeHashMap<UniformBlockKey, uint>(32, AllocationHandle.Persistent);
 
         _tileRequests = new UnsafeList<TileRequest>(_maxTilesPerFrame * 8, AllocationHandle.Persistent);
-        _queuedRequestKeys = new UnsafeHashSet<ulong>(_maxTilesPerFrame * 8, AllocationHandle.Persistent);
+        _queuedRequestIndices = new UnsafeHashMap<ulong, int>(_maxTilesPerFrame * 8, AllocationHandle.Persistent);
+        _topTileCandidates = new UnsafeArray<TileRequest>(_maxTilesPerFrame, AllocationHandle.Persistent, AllocationOption.Clear);
         _decodeTasks = new UnsafeArray<TileDecodeTask>(_maxTilesPerFrame, AllocationHandle.Persistent, AllocationOption.Clear);
         _inFlightBatch = new UnsafeList<InFlightTileUpload>(_maxTilesPerFrame, AllocationHandle.Persistent);
         _dirtyMinMipVtIds = new UnsafeList<uint>(32, AllocationHandle.Persistent);
@@ -730,32 +733,44 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
                 _materialGroupSrvs.Add(unique[i]);
             }
 
+            var groupIndex = _materialGroupSpans.Count;
             var groupSpan = new MaterialGroupSpan { offset = spanOffset, count = count };
             _materialGroupSpans.Add(groupSpan);
+            for (var i = 0; i < count; i++)
+            {
+                var srv = unique[i];
+                var prevHead = _srvToGroupHead.TryGetValue(srv, out var existing) ? existing : -1;
+                var nodeIdx = _materialGroupNodes.Count;
+                _materialGroupNodes.Add(new MaterialGroupNode { groupIndex = groupIndex, nextNode = prevHead });
+                _srvToGroupHead[srv] = nodeIdx;
+            }
+
             ResolveGroupLinksLocked(_materialGroupSrvs.AsSpan().Slice(groupSpan.offset, groupSpan.count));
         }
     }
 
     private void ResolvePendingMaterialGroupsForSrvLocked(uint srvIndex)
     {
+        if (!_srvToGroupHead.TryGetValue(srvIndex, out var nodeIdx))
+        {
+            return;
+        }
+
         var spans = _materialGroupSpans.AsSpan();
         var srvs = _materialGroupSrvs.AsSpan();
-        for (var g = 0; g < spans.Length; g++)
+        var nodes = _materialGroupNodes.AsSpan();
+        while (nodeIdx >= 0)
         {
-            var group = spans[g];
+            var node = nodes[nodeIdx];
+            nodeIdx = node.nextNode;
+
+            var group = spans[node.groupIndex];
             if (group.count < 2)
             {
                 continue;
             }
 
-            for (var i = 0; i < group.count; i++)
-            {
-                if (srvs[group.offset + i] == srvIndex)
-                {
-                    ResolveGroupLinksLocked(srvs.Slice(group.offset, group.count));
-                    break;
-                }
-            }
+            ResolveGroupLinksLocked(srvs.Slice(group.offset, group.count));
         }
     }
 
@@ -812,6 +827,8 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
             {
                 _materialGroupSpans.Clear();
                 _materialGroupSrvs.Clear();
+                _materialGroupNodes.Clear();
+                _srvToGroupHead.Clear();
             }
         }
     }
@@ -986,8 +1003,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
                 var req = _tileRequests[i];
                 if (req.vtId == vtId && req.vtGeneration == reg.generation)
                 {
-                    _queuedRequestKeys.Remove(((ulong)req.vtId << 32) | req.flatTileIndex);
-                    _tileRequests.RemoveAtSwapBack(i);
+                    RemoveTileRequestAt(i);
                 }
             }
 
@@ -1100,28 +1116,38 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
                 var slot = reg.residentSlots[(int)flatTileIndex];
                 if (slot < _tilePool.SlotCount)
                 {
-                    _tilePool.GetSlotInfo(slot).lastUsedFrame = _currentFrame;
+                    _tilePool.TouchSlot(slot, _currentFrame);
+                }
+                continue;
+            }
+
+            var key = ((ulong)reg.vtId << 32) | flatTileIndex;
+            if (state == TILE_STATE_QUEUED)
+            {
+                if (_queuedRequestIndices.TryGetValue(key, out var existingIdx))
+                {
+                    _tileRequests.AsSpan()[existingIdx].lastRequestedFrame = _currentFrame;
                 }
                 continue;
             }
 
             if (state == TILE_STATE_NOT_RESIDENT)
             {
-                var key = ((ulong)reg.vtId << 32) | flatTileIndex;
-                if (_queuedRequestKeys.Add(key))
+                var index = _tileRequests.Count;
+                reg.tileStates[(int)flatTileIndex] = TILE_STATE_QUEUED;
+                _tileRequests.Add(new TileRequest
                 {
-                    reg.tileStates[(int)flatTileIndex] = TILE_STATE_QUEUED;
-                    _tileRequests.Add(new TileRequest
-                    {
-                        vtId = reg.vtId,
-                        vtGeneration = reg.generation,
-                        flatTileIndex = flatTileIndex,
-                        mip = m,
-                        slice = slice,
-                        tileX = tx,
-                        tileY = ty,
-                    });
-                }
+                    vtId = reg.vtId,
+                    vtGeneration = reg.generation,
+                    flatTileIndex = flatTileIndex,
+                    mip = m,
+                    slice = slice,
+                    tileX = tx,
+                    tileY = ty,
+                    lastRequestedFrame = _currentFrame,
+                    arrivalSeq = ++_requestSequence,
+                });
+                _queuedRequestIndices[key] = index;
             }
         }
     }
@@ -1208,7 +1234,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
             }
             else
             {
-                _tilePool.GetSlotInfo(item.physicalSlot).isResident = true;
+                _tilePool.MarkSlotResident(item.physicalSlot, _currentFrame);
             }
 
             reg.residentSlots[(int)item.flatTileIndex] = item.physicalSlot;
@@ -1222,12 +1248,14 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
 
     private void ScheduleTileUploadBatch(scoped in RenderContext context)
     {
-        // Sort coarse-to-fine so coarse mips always stream first.
-        _tileRequests.AsSpan().Sort();
+        var selectedCount = SelectTopTileRequests();
+        if (selectedCount == 0)
+        {
+            return;
+        }
 
         var textures = _textures.AsSpan();
         var decodeCount = 0;
-        var consumedCount = 0;
         var blockedByPool = false;
         var blockedMip = 0u;
         var currentUploadSlot = _uploadRingCursor % _uploadRingSlotCount;
@@ -1236,11 +1264,11 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         _pendingMappings.Clear();
         _batchUniformSlots.Clear();
 
-        for (var i = 0; i < _tileRequests.Count && decodeCount < _maxTilesPerFrame; i++)
+        for (var i = 0; i < selectedCount && decodeCount < _maxTilesPerFrame; i++)
         {
-            var req = _tileRequests[i];
-            consumedCount++;
-            _queuedRequestKeys.Remove(((ulong)req.vtId << 32) | req.flatTileIndex);
+            var req = _topTileCandidates[i];
+            var reqKey = ((ulong)req.vtId << 32) | req.flatTileIndex;
+            RemoveTileRequestByKey(reqKey);
 
             if (req.vtId >= (uint)textures.Length)
             {
@@ -1355,17 +1383,6 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
             decodeCount++;
         }
 
-        if (consumedCount > 0)
-        {
-            var remaining = _tileRequests.Count - consumedCount;
-            if (remaining > 0)
-            {
-                var span = _tileRequests.AsSpan();
-                span.Slice(consumedCount, remaining).CopyTo(span);
-            }
-            _tileRequests.UnsafeSetCount(remaining);
-        }
-
         if (blockedByPool)
         {
             _consecutivePoolBlockedFrames++;
@@ -1453,6 +1470,134 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
 
         _pendingCopySubmission = context.FrameScheduler.Submit(copyCmd);
         _uploadRingCursor++;
+    }
+
+    private void RemoveTileRequestByKey(ulong key)
+    {
+        if (!_queuedRequestIndices.TryGetValue(key, out var index))
+        {
+            return;
+        }
+
+        RemoveTileRequestAt(index);
+    }
+
+    private void RemoveTileRequestAt(int index)
+    {
+        var reqSpan = _tileRequests.AsSpan();
+        var removedKey = ((ulong)reqSpan[index].vtId << 32) | reqSpan[index].flatTileIndex;
+        var lastIndex = _tileRequests.Count - 1;
+        if (index != lastIndex)
+        {
+            var moved = reqSpan[lastIndex];
+            reqSpan[index] = moved;
+            var movedKey = ((ulong)moved.vtId << 32) | moved.flatTileIndex;
+            _queuedRequestIndices[movedKey] = index;
+        }
+
+        _tileRequests.RemoveAt(lastIndex);
+        _queuedRequestIndices.Remove(removedKey);
+    }
+
+    private int SelectTopTileRequests()
+    {
+        var count = _tileRequests.Count;
+        if (count == 0)
+        {
+            return 0;
+        }
+
+        var selectedCount = Math.Min(count, _maxTilesPerFrame);
+        var requests = _tileRequests.AsSpan();
+        for (var i = 0; i < selectedCount; i++)
+        {
+            _topTileCandidates[i] = requests[i];
+        }
+
+        if (count > selectedCount)
+        {
+            for (var i = (selectedCount >> 1) - 1; i >= 0; i--)
+            {
+                SiftDownTileMinHeap(i, selectedCount);
+            }
+
+            for (var i = selectedCount; i < count; i++)
+            {
+                ref readonly var candidate = ref requests[i];
+                if (HasHigherTilePriority(in candidate, in _topTileCandidates[0]))
+                {
+                    _topTileCandidates[0] = candidate;
+                    SiftDownTileMinHeap(0, selectedCount);
+                }
+            }
+        }
+
+        // Order top candidates highest-priority-first using insertion sort over the bounded batch (<= 128 items).
+        for (var i = 1; i < selectedCount; i++)
+        {
+            var key = _topTileCandidates[i];
+            var j = i - 1;
+            while (j >= 0 && HasHigherTilePriority(in key, in _topTileCandidates[j]))
+            {
+                _topTileCandidates[j + 1] = _topTileCandidates[j];
+                j--;
+            }
+            _topTileCandidates[j + 1] = key;
+        }
+
+        return selectedCount;
+    }
+
+    private void SiftDownTileMinHeap(int root, int heapSize)
+    {
+        while (true)
+        {
+            var left = (root << 1) + 1;
+            if (left >= heapSize)
+            {
+                break;
+            }
+
+            var smallest = left;
+            var right = left + 1;
+            if (right < heapSize && HasHigherTilePriority(in _topTileCandidates[smallest], in _topTileCandidates[right]))
+            {
+                smallest = right;
+            }
+
+            if (!HasHigherTilePriority(in _topTileCandidates[root], in _topTileCandidates[smallest]))
+            {
+                break;
+            }
+
+            (_topTileCandidates[root], _topTileCandidates[smallest]) = (_topTileCandidates[smallest], _topTileCandidates[root]);
+            root = smallest;
+        }
+    }
+
+    private static bool HasHigherTilePriority(in TileRequest a, in TileRequest b)
+    {
+        if (a.lastRequestedFrame != b.lastRequestedFrame)
+        {
+            return a.lastRequestedFrame > b.lastRequestedFrame;
+        }
+
+        if (a.mip != b.mip)
+        {
+            return a.mip > b.mip;
+        }
+
+        if (a.vtId != b.vtId)
+        {
+            return a.vtId < b.vtId;
+        }
+
+        if (a.flatTileIndex != b.flatTileIndex)
+        {
+            return a.flatTileIndex < b.flatTileIndex;
+        }
+
+        return a.arrivalSeq < b.arrivalSeq;
     }
 
     private bool TryAllocateOrEvictTileSlot(uint newVtId, uint newFlatTileIndex, byte mip, out uint physicalSlot)
@@ -1867,9 +2012,12 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         _srvToVtId.Dispose();
         _materialGroupSrvs.Dispose();
         _materialGroupSpans.Dispose();
+        _materialGroupNodes.Dispose();
+        _srvToGroupHead.Dispose();
         _batchUniformSlots.Dispose();
         _tileRequests.Dispose();
-        _queuedRequestKeys.Dispose();
+        _queuedRequestIndices.Dispose();
+        _topTileCandidates.Dispose();
         _decodeTasks.Dispose();
         _inFlightBatch.Dispose();
         _dirtyMinMipVtIds.Dispose();

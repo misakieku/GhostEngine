@@ -22,10 +22,14 @@ public sealed unsafe class GPUPageTable : IDisposable
     private uint _allocatedPages;
     private readonly List<(uint start, uint count)> _freeRanges = new();
     private UnsafeArray<uint> _cpuTable;
-    private uint _dirtyMin = uint.MaxValue;
-    private uint _dirtyMax;
+    private UnsafeArray<uint> _dirtyWords;
+    private UnsafeList<(uint start, uint count)> _dirtySubRanges;
+    private int _dirtyWordMin = int.MaxValue;
+    private int _dirtyWordMax;
     private bool _hasDirtyRange;
     private bool _isInShaderResource;
+
+    private const uint DIRTY_GAP_MERGE_THRESHOLD = 64u;
 
     public Handle<GPUBuffer> Buffer => _tableBuffer;
     public uint Capacity => _capacity;
@@ -43,6 +47,10 @@ public sealed unsafe class GPUPageTable : IDisposable
         {
             _cpuTable[i] = PAGE_NOT_RESIDENT;
         }
+
+        var dirtyWordCount = (int)((_capacity + 31u) >> 5);
+        _dirtyWords = new UnsafeArray<uint>(dirtyWordCount, AllocationHandle.Persistent, AllocationOption.Clear);
+        _dirtySubRanges = new UnsafeList<(uint start, uint count)>(16, AllocationHandle.Persistent);
 
         var desc = new BufferDesc
         {
@@ -159,21 +167,23 @@ public sealed unsafe class GPUPageTable : IDisposable
         if (globalPageId < _capacity && _cpuTable[(int)globalPageId] != physicalSlot)
         {
             _cpuTable[(int)globalPageId] = physicalSlot;
+            var wordIdx = (int)(globalPageId >> 5);
+            _dirtyWords[wordIdx] |= 1u << (int)(globalPageId & 31u);
             if (!_hasDirtyRange)
             {
-                _dirtyMin = globalPageId;
-                _dirtyMax = globalPageId;
+                _dirtyWordMin = wordIdx;
+                _dirtyWordMax = wordIdx;
                 _hasDirtyRange = true;
             }
             else
             {
-                if (globalPageId < _dirtyMin)
+                if (wordIdx < _dirtyWordMin)
                 {
-                    _dirtyMin = globalPageId;
+                    _dirtyWordMin = wordIdx;
                 }
-                if (globalPageId > _dirtyMax)
+                if (wordIdx > _dirtyWordMax)
                 {
-                    _dirtyMax = globalPageId;
+                    _dirtyWordMax = wordIdx;
                 }
             }
         }
@@ -199,46 +209,151 @@ public sealed unsafe class GPUPageTable : IDisposable
             return;
         }
 
-        var firstIndex = _isInShaderResource ? _dirtyMin : 0u;
-        var lastIndex = _isInShaderResource ? _dirtyMax : _capacity - 1u;
-        if (lastIndex < firstIndex)
+        if (!_isInShaderResource)
         {
-            _hasDirtyRange = false;
+            var byteCount = (ulong)_capacity * sizeof(uint);
+            var desc = new BufferDesc
+            {
+                Size = byteCount,
+                Stride = sizeof(uint),
+                Usage = BufferUsage.Raw | BufferUsage.ShaderResource,
+                HeapType = HeapType.Upload,
+            };
+
+            var staging = resourceManager.CreateTransientUploadBuffer(desc, out var srcOffset);
+            var pDst = (uint*)((byte*)resourceDatabase.MapResource(staging.AsResource(), 0, null) + srcOffset);
+            System.Buffer.MemoryCopy(_cpuTable.GetUnsafePtr(), pDst, byteCount, byteCount);
+            resourceDatabase.UnmapResource(staging.AsResource(), 0, null);
+
+            cmd.CopyBuffer(_tableBuffer, staging, 0, srcOffset, byteCount);
+            cmd.Barrier(BarrierDesc.Buffer(_tableBuffer, BarrierSync.Copy, BarrierSync.AllShading, BarrierAccess.CopyDest, BarrierAccess.ShaderResource));
+            _isInShaderResource = true;
+            ClearDirtyWords();
             return;
         }
 
-        var count = lastIndex - firstIndex + 1u;
-        var byteCount = (ulong)count * sizeof(uint);
-        var dstByteOffset = (ulong)firstIndex * sizeof(uint);
+        // Coalesce dirty bitmask words into contiguous sub-ranges, merging small gaps to limit CopyBuffer calls.
+        _dirtySubRanges.Clear();
+        var totalEntries = 0u;
+        var hasOpenRange = false;
+        var rangeStart = 0u;
+        var rangeEnd = 0u;
 
-        var desc = new BufferDesc
+        var wordMax = Math.Min(_dirtyWordMax, _dirtyWords.Length - 1);
+        for (var w = Math.Max(0, _dirtyWordMin); w <= wordMax; w++)
         {
-            Size = byteCount,
+            var mask = _dirtyWords[w];
+            if (mask == 0u)
+            {
+                continue;
+            }
+
+            _dirtyWords[w] = 0u;
+            var wordBase = (uint)w << 5;
+            while (mask != 0u)
+            {
+                var bit = System.Numerics.BitOperations.TrailingZeroCount(mask);
+                var idx = wordBase + (uint)bit;
+                mask &= mask - 1u;
+                if (idx >= _capacity)
+                {
+                    break;
+                }
+
+                if (!hasOpenRange)
+                {
+                    rangeStart = idx;
+                    rangeEnd = idx;
+                    hasOpenRange = true;
+                }
+                else if (idx <= rangeEnd + 1u + DIRTY_GAP_MERGE_THRESHOLD)
+                {
+                    rangeEnd = idx;
+                }
+                else
+                {
+                    var count = rangeEnd - rangeStart + 1u;
+                    _dirtySubRanges.Add((rangeStart, count));
+                    totalEntries += count;
+                    rangeStart = idx;
+                    rangeEnd = idx;
+                }
+            }
+        }
+
+        if (hasOpenRange)
+        {
+            var count = rangeEnd - rangeStart + 1u;
+            _dirtySubRanges.Add((rangeStart, count));
+            totalEntries += count;
+        }
+
+        _hasDirtyRange = false;
+        _dirtyWordMin = int.MaxValue;
+        _dirtyWordMax = 0;
+
+        if (totalEntries == 0u)
+        {
+            return;
+        }
+
+        var totalBytes = (ulong)totalEntries * sizeof(uint);
+        var stagingDesc = new BufferDesc
+        {
+            Size = totalBytes,
             Stride = sizeof(uint),
             Usage = BufferUsage.Raw | BufferUsage.ShaderResource,
             HeapType = HeapType.Upload,
         };
 
-        var staging = resourceManager.CreateTransientUploadBuffer(desc, out var srcOffset);
-        var pDst = (uint*)((byte*)resourceDatabase.MapResource(staging.AsResource(), 0, null) + srcOffset);
-        var pSrc = (uint*)_cpuTable.GetUnsafePtr() + firstIndex;
-        System.Buffer.MemoryCopy(pSrc, pDst, byteCount, byteCount);
-        resourceDatabase.UnmapResource(staging.AsResource(), 0, null);
+        var stagingBuf = resourceManager.CreateTransientUploadBuffer(stagingDesc, out var stagingBaseOffset);
+        var pStaging = (uint*)((byte*)resourceDatabase.MapResource(stagingBuf.AsResource(), 0, null) + stagingBaseOffset);
+        var pCpuBase = (uint*)_cpuTable.GetUnsafePtr();
+        var cursorEntries = 0u;
 
-        if (_isInShaderResource)
+        for (var i = 0; i < _dirtySubRanges.Count; i++)
         {
-            cmd.Barrier(BarrierDesc.Buffer(_tableBuffer, BarrierSync.AllShading, BarrierSync.Copy, BarrierAccess.ShaderResource, BarrierAccess.CopyDest));
+            var (start, count) = _dirtySubRanges[i];
+            var rangeBytes = (ulong)count * sizeof(uint);
+            System.Buffer.MemoryCopy(pCpuBase + start, pStaging + cursorEntries, rangeBytes, rangeBytes);
+            cursorEntries += count;
+        }
+        resourceDatabase.UnmapResource(stagingBuf.AsResource(), 0, null);
+
+        cmd.Barrier(BarrierDesc.Buffer(_tableBuffer, BarrierSync.AllShading, BarrierSync.Copy, BarrierAccess.ShaderResource, BarrierAccess.CopyDest));
+
+        cursorEntries = 0u;
+        for (var i = 0; i < _dirtySubRanges.Count; i++)
+        {
+            var (start, count) = _dirtySubRanges[i];
+            cmd.CopyBuffer(_tableBuffer, stagingBuf, (ulong)start * sizeof(uint), stagingBaseOffset + (ulong)cursorEntries * sizeof(uint), (ulong)count * sizeof(uint));
+            cursorEntries += count;
         }
 
-        cmd.CopyBuffer(_tableBuffer, staging, dstByteOffset, srcOffset, byteCount);
         cmd.Barrier(BarrierDesc.Buffer(_tableBuffer, BarrierSync.Copy, BarrierSync.AllShading, BarrierAccess.CopyDest, BarrierAccess.ShaderResource));
-        _isInShaderResource = true;
+    }
+
+    private void ClearDirtyWords()
+    {
+        if (_hasDirtyRange)
+        {
+            var wordMax = Math.Min(_dirtyWordMax, _dirtyWords.Length - 1);
+            for (var w = Math.Max(0, _dirtyWordMin); w <= wordMax; w++)
+            {
+                _dirtyWords[w] = 0u;
+            }
+        }
+
         _hasDirtyRange = false;
+        _dirtyWordMin = int.MaxValue;
+        _dirtyWordMax = 0;
     }
 
     public void Dispose()
     {
         _cpuTable.Dispose();
+        _dirtyWords.Dispose();
+        _dirtySubRanges.Dispose();
 
         if (_tableBuffer.IsValid)
         {

@@ -6,7 +6,11 @@ compute "Internal/MeshletPageTranscode"
         uint pagePoolBufferUav;
         uint transcodeJobsBufferSrv;
         uint transcodeParentsBufferSrv;
-        uint jobCount;
+        uint transcodeWorkItemsBufferSrv;
+        uint jobsBaseOffsetBytes;
+        uint parentsBaseOffsetBytes;
+        uint workItemsBaseOffsetBytes;
+        uint workItemCount;
     }
 
     includes
@@ -62,6 +66,12 @@ compute "Internal/MeshletPageTranscode"
             uint meshletCount;
             uint parentTableOffset;
             uint parentPageCount;
+        };
+
+        struct TranscodeWorkItem
+        {
+            uint jobIndex;
+            uint localMeshletIndex;
         };
 
         struct TranscodeParentEntry
@@ -156,17 +166,21 @@ compute "Internal/MeshletPageTranscode"
         [numthreads(64, 1, 1)]
         void CSMain(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
         {
-            uint jobIdx = groupId.y;
-            uint localMlIdx = groupId.x;
+            uint workItemIdx = groupId.x;
             uint tid = groupThreadId.x;
 
-            if (jobIdx >= g_Properties.jobCount)
+            if (workItemIdx >= g_Properties.workItemCount)
             {
                 return;
             }
 
+            ByteAddressBuffer workItemsBuf = GET_BUFFER(g_Properties.transcodeWorkItemsBufferSrv);
+            TranscodeWorkItem workItem = workItemsBuf.Load<TranscodeWorkItem>(g_Properties.workItemsBaseOffsetBytes + workItemIdx * sizeof(TranscodeWorkItem));
+            uint jobIdx = workItem.jobIndex;
+            uint localMlIdx = workItem.localMeshletIndex;
+
             ByteAddressBuffer jobsBuf = GET_BUFFER(g_Properties.transcodeJobsBufferSrv);
-            TranscodePageDesc job = jobsBuf.Load<TranscodePageDesc>(jobIdx * sizeof(TranscodePageDesc));
+            TranscodePageDesc job = jobsBuf.Load<TranscodePageDesc>(g_Properties.jobsBaseOffsetBytes + jobIdx * sizeof(TranscodePageDesc));
             if (localMlIdx >= job.meshletCount)
             {
                 return;
@@ -275,7 +289,7 @@ compute "Internal/MeshletPageTranscode"
                     uint pLocalMl = (packedRef >> 6u) & 0x3FFu;
                     uint depIdx = (packedRef >> 16u) & 0xFFu;
 
-                    TranscodeParentEntry pe = parentsBuf.Load<TranscodeParentEntry>((job.parentTableOffset + depIdx) * sizeof(TranscodeParentEntry));
+                    TranscodeParentEntry pe = parentsBuf.Load<TranscodeParentEntry>(g_Properties.parentsBaseOffsetBytes + (job.parentTableOffset + depIdx) * sizeof(TranscodeParentEntry));
                     uint pPageBase = pe.physicalSlot * MESHLET_PAGE_SIZE;
                     Meshlet pMl = rawMeshBuf.Load<Meshlet>(job.meshletBufferOffset + (pe.meshletStartIndex + pLocalMl) * sizeof(Meshlet));
 

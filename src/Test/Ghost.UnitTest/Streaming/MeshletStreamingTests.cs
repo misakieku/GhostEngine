@@ -619,5 +619,86 @@ public unsafe class MeshletStreamingTests
         harness.ResourceManager.ReleaseMesh(meshB.MeshHandle);
         harness.ResourceManager.ReleaseMesh(meshAStaging.MeshHandle);
     }
+
+    [TestMethod]
+    public void Test_GPUPageTable_FlushUpdates_CoalescesSparseSubRanges()
+    {
+        using var mockEngine = new MockingGraphicsEngine();
+        using var scheduler = new FrameScheduler(mockEngine);
+        using var gfxAlloc = mockEngine.CreateCommandAllocator(CommandBufferType.Graphics);
+        using var resourceManager = new ResourceManager(mockEngine.Device, mockEngine.ResourceAllocator, mockEngine.ResourceDatabase);
+        using var table = new GPUPageTable(mockEngine.ResourceAllocator, mockEngine.ResourceDatabase, initialCapacity: 4096);
+
+        // Initial flush initializes the full table.
+        table.SetPageResidency(0u, 1u);
+        var cmd0 = (MockingCommandBuffer)scheduler.GetPooledCommandBuffer(CommandBufferType.Graphics);
+        cmd0.Begin(gfxAlloc);
+        table.FlushUpdates(resourceManager, mockEngine.ResourceDatabase, cmd0);
+        cmd0.End();
+        Assert.HasCount(1, cmd0.RecordedBufferCopies);
+        Assert.AreEqual(4096ul * sizeof(uint), cmd0.RecordedBufferCopies[0].numBytes);
+        scheduler.Submit(cmd0);
+        scheduler.Flush();
+
+        // Sparse update at opposite ends plus one nearby entry within the gap merge threshold (64).
+        table.SetPageResidency(10u, 5u);
+        table.SetPageResidency(20u, 6u);
+        table.SetPageResidency(3000u, 7u);
+        var cmd1 = (MockingCommandBuffer)scheduler.GetPooledCommandBuffer(CommandBufferType.Graphics);
+        cmd1.Begin(gfxAlloc);
+        table.FlushUpdates(resourceManager, mockEngine.ResourceDatabase, cmd1);
+        cmd1.End();
+
+        Assert.HasCount(2, cmd1.RecordedBufferCopies, "Nearby dirty pages must coalesce while distant ranges stay separate.");
+        Assert.AreEqual(10ul * sizeof(uint), cmd1.RecordedBufferCopies[0].destOffset);
+        Assert.AreEqual(11ul * sizeof(uint), cmd1.RecordedBufferCopies[0].numBytes);
+        Assert.AreEqual(3000ul * sizeof(uint), cmd1.RecordedBufferCopies[1].destOffset);
+        Assert.AreEqual(4ul, cmd1.RecordedBufferCopies[1].numBytes);
+        scheduler.Submit(cmd1);
+        scheduler.Flush();
+    }
+
+    [TestMethod]
+    public void Test_MeshletStreamingManager_O1Lru_EvictsOldestUnpinnedAndRespectsTouch()
+    {
+        using var mockEngine = new MockingGraphicsEngine();
+        using var harness = new MeshletHarness(mockEngine, pagePoolSlots: 3, maxPagesPerFrame: 1, frameBufferCount: 2);
+        var (meshEntry, pMem, baseOffset) = harness.CreateAndRegisterSyntheticMesh(4, "LruMesh");
+        try
+        {
+            // Slot 0 pinned by root page 0; fill slots 1 and 2 with pages 1 and 2.
+            harness.StepFrame(0);
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 1 });
+            harness.StepFrame(1);
+            harness.StepFrame(2); // page 1 resident (older)
+
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 2 });
+            harness.StepFrame(3);
+            harness.StepFrame(4); // page 2 resident (newer)
+
+            // Touch page 1 so page 2 becomes the true LRU head.
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 1 });
+            harness.StepFrame(5);
+            harness.StepFrame(6);
+            harness.StepFrame(7);
+            harness.StepFrame(8);
+
+            // Request page 3 -> must evict page 2 (LRU), sparing root 0 and touched page 1.
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 3 });
+            harness.StepFrame(9);
+            harness.StepFrame(10);
+
+            Assert.IsTrue(harness.Manager.PageTable.IsPageResident(baseOffset), "Root page 0 must remain pinned.");
+            Assert.IsTrue(harness.Manager.PageTable.IsPageResident(baseOffset + 1), "Recently touched page 1 must be spared.");
+            Assert.IsFalse(harness.Manager.PageTable.IsPageResident(baseOffset + 2), "Least-recently-used page 2 must be evicted.");
+            Assert.IsTrue(harness.Manager.PageTable.IsPageResident(baseOffset + 3), "New page 3 must be resident.");
+        }
+        finally
+        {
+            harness.Manager.UnregisterMesh(baseOffset);
+            harness.ResourceManager.ReleaseMesh(meshEntry.MeshHandle);
+            NativeMemory.Free((void*)pMem);
+        }
+    }
 }
 #endif
