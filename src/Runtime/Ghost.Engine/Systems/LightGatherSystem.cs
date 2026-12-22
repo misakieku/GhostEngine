@@ -115,7 +115,7 @@ internal class LightGatherSystem : ISystem
                 var minRoughness = isArea ? 0.0f : math.saturate(1.15f * t / (t + 1.02f));
                 var diffuseDimmer = math.saturate(light.diffuseDimmer);
                 var specularDimmer = math.saturate(light.specularDimmer);
-                var lightDimmer = diffuseDimmer * specularDimmer == 0 ? 0 : math.saturate(light.lightingDimmer);
+                var lightDimmer = (diffuseDimmer == 0 && specularDimmer == 0) ? 0 : math.saturate(light.lightingDimmer);
 
                 var radianceOrCandela = ConvertPunctualIntensityToShaderUnits(in light, areaWidth, areaHeight);
                 var sizeVec = isArea
@@ -227,7 +227,7 @@ internal class LightGatherSystem : ISystem
 
                 var diffuseDimmer = math.saturate(light.diffuseDimmer);
                 var specularDimmer = math.saturate(light.specularDimmer);
-                var lightDimmer = diffuseDimmer * specularDimmer == 0 ? 0 : math.saturate(light.lightingDimmer);
+                var lightDimmer = (diffuseDimmer == 0 && specularDimmer == 0) ? 0 : math.saturate(light.lightingDimmer);
                 var isCaster = light.shadowResolution > 0;
 
                 var gpuLight = new GPUDirectionalLight
