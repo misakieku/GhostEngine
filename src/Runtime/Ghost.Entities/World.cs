@@ -129,7 +129,7 @@ public partial class World : IDisposable, IEquatable<World>
 
     private readonly Dictionary<Type, object> _services;
 
-    private uint _version;
+    private uint _version = 1;
     private bool _disposed = false;
 
     /// <summary>

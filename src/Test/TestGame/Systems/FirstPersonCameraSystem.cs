@@ -8,8 +8,6 @@ using Misaki.HighPerformance.Mathematics;
 
 namespace TestGame.Systems;
 
-[UpdateAfter<InputEvaluationSystem>]
-[UpdateBefore<CameraRenderSystem>]
 public class FirstPersonCameraSystem : SystemBase
 {
     private Identifier<EntityQuery> _queryID;

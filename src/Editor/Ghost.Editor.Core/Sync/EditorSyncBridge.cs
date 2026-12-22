@@ -57,8 +57,6 @@ public sealed class EditorSyncBridge
         }
     }
 
-    public EditorDirtyTracker DirtyTracker { get; } = new();
-
     public AssetManager? AssetManager { get; set; }
 
     public ResourceManager? ResourceManager { get; set; }

@@ -44,6 +44,7 @@ public static class TransformUtility
             }
 
             em.GetComponent<LocalToWorld>(entity).matrix = worldMatrix;
+            em.MarkChanged<LocalToWorld>(entity);
         }
         else
         {
@@ -96,6 +97,7 @@ public static class TransformUtility
             {
                 ref var ltw = ref em.GetComponent<LocalToWorld>(current);
                 ltw.matrix = childWorldMatrix;
+                em.MarkChanged<LocalToWorld>(current);
                 outUpdatedEntities?.Add(current);
             }
 

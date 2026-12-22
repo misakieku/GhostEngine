@@ -244,7 +244,7 @@ internal static partial class SystemGroupRegistry
 }
 #endif
 
-public abstract class SystemGroup : ISystem
+public class SystemGroup : ISystem
 {
     private struct SystemNode
     {
@@ -458,7 +458,7 @@ public abstract class SystemGroup : ISystem
     {
         if (_sortedSystems == null || _sortedVersion != _version)
         {
-            throw new InvalidOperationException("Systems must be sorted before calling this method. Call SortSystems() after adding all systems.");
+            SortSystems();
         }
     }
 
@@ -636,6 +636,14 @@ public sealed class SystemManager : IDisposable
             World = _world
         };
 
+        for (var i = 0; i < _systems.Count; i++)
+        {
+            if (_systems[i] is SystemGroup group)
+            {
+                group.SortSystems();
+            }
+        }
+
         foreach (var system in _systems)
         {
             system.Initialize(in systemAPI);
@@ -661,6 +669,8 @@ public sealed class SystemManager : IDisposable
             using var _ = EngineProfiler.Scope(_systemNames[i]);
             _systems[i].Update(in systemAPI);
         }
+
+        _world.AdvanceVersion();
     }
 
     internal void CleanupAll()

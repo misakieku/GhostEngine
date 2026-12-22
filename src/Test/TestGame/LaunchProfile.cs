@@ -319,9 +319,9 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
 
         _world.AddService<InputProfileDatabase>();
 
-        _world.SystemManager.AddSystem<InputEvaluationSystem>();
-        _world.SystemManager.AddSystem<FirstPersonCameraSystem>();
-        _world.SystemManager.AddSystem<RenderSystemGroup>();
+        engine.SetupDefaultSystemGroups(_world);
+        _world.SystemManager.GetSystem<PreSimulationSystemGroup>().AddSystem<InputEvaluationSystem>();
+        _world.SystemManager.GetSystem<SimulationSystemGroup>().AddSystem<FirstPersonCameraSystem>();
 
         _world.AddService(engine.RenderEngine);
 

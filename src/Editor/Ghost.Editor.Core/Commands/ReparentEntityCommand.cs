@@ -78,7 +78,7 @@ public sealed class ReparentEntityCommand : IEditorCommand
             if (em.HasComponent<Hierarchy>(child))
             {
                 HierarchyUtility.RemoveParent(world, child);
-                _bridge.DirtyTracker.MarkTransformDirty(child);
+                em.MarkChanged<Hierarchy>(child);
             }
 
             return;
@@ -101,7 +101,7 @@ public sealed class ReparentEntityCommand : IEditorCommand
         }
 
         HierarchyUtility.SetParent(world, child, parentEcs);
-        _bridge.DirtyTracker.MarkTransformDirty(child);
+        em.MarkChanged<Hierarchy>(child);
     }
 
     private static bool WouldCreateCycle(IReadOnlyList<EntityNode> entities, int entityId, int candidateParentId)

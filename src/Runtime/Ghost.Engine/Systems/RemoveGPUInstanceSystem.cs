@@ -7,7 +7,6 @@ using Misaki.HighPerformance.Utilities;
 
 namespace Ghost.Engine.Systems;
 
-[RenderPipelineSystem<GhostRenderPipelineSettings>]
 internal class RemoveGPUInstanceSystem : SystemBase
 {
     private RenderEngine _renderEngine = null!;

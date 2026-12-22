@@ -1276,6 +1276,22 @@ public unsafe partial class EntityManager : IDisposable
     }
 
     /// <summary>
+    /// Marks the chunk holding <typeparamref name="T"/> for <paramref name="entity"/> as modified at the current world version.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public Error MarkChanged<T>(Entity entity)
+        where T : unmanaged, IComponentData
+    {
+        if (!_entityLocations.TryGetElementAt(entity.ID, entity.Generation, out var location))
+        {
+            return Error.NotFound;
+        }
+
+        ref var archetype = ref _world.ComponentManager.GetArchetypeReference(location.archetypeID);
+        return archetype.MarkChanged(location.chunkIndex, ComponentTypeID<T>.Value, _world.Version);
+    }
+
+    /// <summary>
     /// Get a pointer to the component data for the specified entity.
     /// </summary>
     /// <param name="entity">The entity to get the component data for.</param>

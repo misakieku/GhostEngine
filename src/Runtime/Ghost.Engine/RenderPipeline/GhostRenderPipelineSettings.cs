@@ -1,5 +1,7 @@
 using Ghost.Core;
 using Ghost.Engine.Streaming;
+using Ghost.Engine.Systems;
+using Ghost.Entities;
 using Ghost.Graphics;
 using Misaki.HighPerformance.Jobs;
 using System.Diagnostics.CodeAnalysis;
@@ -232,5 +234,17 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     public IRenderPipeline CreatePipeline(RenderEngine renderEngine, AssetManager assetManager, JobScheduler jobScheduler)
     {
         return new GhostRenderPipeline(renderEngine, assetManager, jobScheduler, this);
+    }
+
+    public void AddSystemsToGroup(SystemGroup renderSystemGroup)
+    {
+        renderSystemGroup.AddSystem<RemoveGPUInstanceSystem>();
+        renderSystemGroup.AddSystem<UpdateGPUInstanceSystem>();
+        renderSystemGroup.AddSystem<AddGPUInstanceSystem>();
+        renderSystemGroup.AddSystem<LightGatherSystem>();
+        renderSystemGroup.AddSystem<RemoveGPUViewSystem>();
+        renderSystemGroup.AddSystem<AddGPUViewSystem>();
+        renderSystemGroup.AddSystem<RenderVolumeSystem>();
+        renderSystemGroup.AddSystem<CameraRenderSystem>();
     }
 }

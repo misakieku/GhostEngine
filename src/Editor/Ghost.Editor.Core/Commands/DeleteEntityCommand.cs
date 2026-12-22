@@ -189,9 +189,16 @@ public sealed class DeleteEntityCommand : IEditorCommand
         for (var i = 0; i < _removedEntries.Count; i++)
         {
             var ecs = _removedEntries[i].Node.EcsEntity;
-            if (ecs.IsValid && em.Exists(ecs) && (em.HasComponent<LocalTransform>(ecs) || em.HasComponent<LocalToWorld>(ecs)))
+            if (ecs.IsValid && em.Exists(ecs))
             {
-                _bridge.DirtyTracker.MarkTransformDirty(ecs);
+                if (em.HasComponent<LocalTransform>(ecs))
+                {
+                    em.MarkChanged<LocalTransform>(ecs);
+                }
+                else if (em.HasComponent<LocalToWorld>(ecs))
+                {
+                    em.MarkChanged<LocalToWorld>(ecs);
+                }
             }
         }
     }

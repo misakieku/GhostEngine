@@ -16,7 +16,6 @@ namespace Ghost.Engine.Systems;
 /// <summary>
 /// Evaluates spatial bounds, calculates effective weights, and blends active volume components into the render payload for each camera.
 /// </summary>
-[RenderPipelineSystem<GhostRenderPipelineSettings>]
 [UpdateBefore<CameraRenderSystem>]
 [UpdateAfter<AddGPUViewSystem>]
 public unsafe class RenderVolumeSystem : SystemBase

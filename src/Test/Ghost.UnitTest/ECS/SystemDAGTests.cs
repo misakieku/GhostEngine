@@ -252,6 +252,8 @@ public class SystemDAGTests
     public void TestRenderSystemGroup_SortsWithoutCycles()
     {
         var group = new RenderSystemGroup();
+        new Ghost.Engine.RenderPipeline.GhostRenderPipelineSettings().AddSystemsToGroup(group);
+        group.SortSystems();
         Assert.IsNotNull(group);
     }
 

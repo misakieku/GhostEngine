@@ -7,7 +7,6 @@ using Misaki.HighPerformance.Utilities;
 
 namespace Ghost.Engine.Systems;
 
-[RenderPipelineSystem<GhostRenderPipelineSettings>]
 [UpdateAfter<RemoveGPUInstanceSystem>]
 [UpdateBefore<AddGPUInstanceSystem>]
 internal class UpdateGPUInstanceSystem : SystemBase
@@ -32,9 +31,10 @@ internal class UpdateGPUInstanceSystem : SystemBase
 
         ref var instanceQuery = ref systemAPI.World.ComponentManager.GetEntityQueryReference(_gpuInstanceQueryID);
 
+        var isFirstRun = LastSystemVersion == uint.MaxValue - 1;
         foreach (var chunk in instanceQuery.GetChunkIterator())
         {
-            if (!chunk.HasChanged<MeshInstance>(LastSystemVersion) && !chunk.HasChanged<LocalToWorld>(LastSystemVersion))
+            if (!isFirstRun && !chunk.HasChanged<MeshInstance>(LastSystemVersion) && !chunk.HasChanged<LocalToWorld>(LastSystemVersion))
             {
                 continue;
             }

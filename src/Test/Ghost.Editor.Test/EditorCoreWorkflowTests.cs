@@ -3,6 +3,7 @@ using Ghost.Editor.Core.Menus;
 using Ghost.Editor.Core.Selection;
 using Ghost.Editor.Core.Sync;
 using Ghost.Engine.Components;
+using Ghost.Engine.Systems;
 using Ghost.Entities;
 using Misaki.HighPerformance.Jobs;
 using Misaki.HighPerformance.Mathematics;
@@ -284,33 +285,33 @@ public class EditorCoreWorkflowTests
         bridge.SetEntities(new[] { realEntityNode });
 
         var posProp = ltComp.FindProperty(nameof(LocalTransform.position))!;
-        var dirtyTransforms = new List<Entity>();
+        var transformGroup = new TransformSystemGroup();
+        var sysApi = new SystemAPI { World = world };
+        var updateApi = new SystemUpdateAPI { World = world };
+        transformGroup.Initialize(in sysApi);
+        try
+        {
+            history.Execute(new ModifyPropertyCommand(posProp, float3.zero, new float3(5.0f, 2.0f, -1.0f)));
+            Assert.AreEqual(new float3(5.0f, 2.0f, -1.0f), em.GetComponent<LocalTransform>(entity).position);
+            transformGroup.Update(in updateApi);
+            Assert.AreEqual(new float3(5.0f, 2.0f, -1.0f), em.GetComponent<LocalToWorld>(entity).matrix.c3.xyz);
 
-        history.Execute(new ModifyPropertyCommand(posProp, float3.zero, new float3(5.0f, 2.0f, -1.0f)));
-        bridge.DirtyTracker.DrainTransforms(dirtyTransforms);
-        Assert.Contains(entity, dirtyTransforms);
-        Assert.AreEqual(new float3(5.0f, 2.0f, -1.0f), em.GetComponent<LocalTransform>(entity).position);
+            history.Undo();
+            Assert.AreEqual(float3.zero, em.GetComponent<LocalTransform>(entity).position);
 
-        dirtyTransforms.Clear();
-        history.Undo();
-        bridge.DirtyTracker.DrainTransforms(dirtyTransforms);
-        Assert.Contains(entity, dirtyTransforms);
-        Assert.AreEqual(float3.zero, em.GetComponent<LocalTransform>(entity).position);
+            history.Redo();
+            Assert.AreEqual(new float3(5.0f, 2.0f, -1.0f), em.GetComponent<LocalTransform>(entity).position);
 
-        dirtyTransforms.Clear();
-        history.Redo();
-        bridge.DirtyTracker.DrainTransforms(dirtyTransforms);
-        Assert.Contains(entity, dirtyTransforms);
-        Assert.AreEqual(new float3(5.0f, 2.0f, -1.0f), em.GetComponent<LocalTransform>(entity).position);
+            history.Execute(new RemoveComponentCommand(realEntityNode, ltComp, bridge, selection));
+            Assert.IsFalse(em.HasComponent<LocalTransform>(entity));
 
-        dirtyTransforms.Clear();
-        history.Execute(new RemoveComponentCommand(realEntityNode, ltComp, bridge, selection));
-        Assert.IsFalse(em.HasComponent<LocalTransform>(entity));
-
-        history.Undo();
-        bridge.DirtyTracker.DrainTransforms(dirtyTransforms);
-        Assert.IsTrue(em.HasComponent<LocalTransform>(entity));
-        Assert.Contains(entity, dirtyTransforms);
+            history.Undo();
+            Assert.IsTrue(em.HasComponent<LocalTransform>(entity));
+        }
+        finally
+        {
+            transformGroup.Cleanup(in sysApi);
+        }
     }
 
     [TestMethod]

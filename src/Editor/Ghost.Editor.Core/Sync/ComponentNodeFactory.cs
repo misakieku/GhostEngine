@@ -174,13 +174,17 @@ public static class ComponentNodeFactory
                 if (world != null && ownerEntity != null && ownerEntity.EcsEntity.IsValid && world.EntityManager.Exists(ownerEntity.EcsEntity))
                 {
                     ComponentReflectionAccessor.TryAddOrSet(world.EntityManager, ownerEntity.EcsEntity, componentType, boxed);
-                    if (componentType == typeof(LocalTransform) || componentType == typeof(LocalToWorld))
+                    if (componentType == typeof(LocalTransform))
                     {
-                        bridge.DirtyTracker.MarkTransformDirty(ownerEntity.EcsEntity);
+                        world.EntityManager.MarkChanged<LocalTransform>(ownerEntity.EcsEntity);
+                    }
+                    else if (componentType == typeof(LocalToWorld))
+                    {
+                        world.EntityManager.MarkChanged<LocalToWorld>(ownerEntity.EcsEntity);
                     }
                     else if (componentType == typeof(MeshInstance))
                     {
-                        bridge.DirtyTracker.MarkGpuInstanceDirty(ownerEntity.EcsEntity);
+                        world.EntityManager.MarkChanged<MeshInstance>(ownerEntity.EcsEntity);
                     }
                 }
             }

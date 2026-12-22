@@ -10,7 +10,6 @@ namespace Ghost.Editor.Core.Systems;
 /// <summary>
 /// Controls the <see cref="EditorCamera"/> singleton using Unity-style Scene View fly, orbit, pan, dolly, and frame navigation.
 /// </summary>
-[UpdateBefore<EditorRenderSystemGroup>]
 public sealed class EditorCameraControllerSystem : SystemBase
 {
     private const float LOOK_SENSITIVITY = 0.0032f;

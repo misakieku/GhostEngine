@@ -1,16 +1,10 @@
 using Ghost.Core;
 using Ghost.Engine.Components;
-using Ghost.Engine.RenderPipeline;
 using Ghost.Engine.Utilities;
 using Ghost.Entities;
 
 namespace Ghost.Engine.Systems;
 
-[RenderPipelineSystem<GhostRenderPipelineSettings>]
-[UpdateBefore<CameraRenderSystem>]
-[UpdateBefore<UpdateGPUInstanceSystem>]
-[UpdateBefore<AddGPUInstanceSystem>]
-[UpdateBefore<LightGatherSystem>]
 public class TransformSystem : SystemBase
 {
     private Identifier<EntityQuery> _standaloneQueryID;
@@ -43,11 +37,12 @@ public class TransformSystem : SystemBase
     protected override void OnUpdate(scoped in SystemUpdateAPI systemAPI)
     {
         var em = systemAPI.World.EntityManager;
+        var isFirstRun = LastSystemVersion == uint.MaxValue - 1;
 
         ref var standaloneQuery = ref systemAPI.World.ComponentManager.GetEntityQueryReference(_standaloneQueryID);
         foreach (var chunk in standaloneQuery.GetChunkIterator())
         {
-            if (LastSystemVersion != uint.MaxValue - 1 && !chunk.HasChanged<LocalTransform>(LastSystemVersion))
+            if (!isFirstRun && !chunk.HasChanged<LocalTransform>(LastSystemVersion) && !chunk.HasStructuralChanged(LastSystemVersion))
             {
                 continue;
             }
@@ -61,11 +56,29 @@ public class TransformSystem : SystemBase
         }
 
         ref var hierarchyQuery = ref systemAPI.World.ComponentManager.GetEntityQueryReference(_hierarchyQueryID);
+        var anyHierarchyChanged = isFirstRun;
+        if (!anyHierarchyChanged)
+        {
+            foreach (var chunk in hierarchyQuery.GetChunkIterator())
+            {
+                if (chunk.HasChanged<LocalTransform>(LastSystemVersion) || chunk.HasChanged<Hierarchy>(LastSystemVersion) || chunk.HasStructuralChanged(LastSystemVersion))
+                {
+                    anyHierarchyChanged = true;
+                    break;
+                }
+            }
+        }
+
+        if (!anyHierarchyChanged)
+        {
+            return;
+        }
+
         foreach (var chunk in hierarchyQuery.GetChunkIterator())
         {
             var locals = chunk.GetComponentData<LocalTransform>();
-            var ltws = chunk.GetComponentDataRW<LocalToWorld>();
             var hierarchies = chunk.GetComponentData<Hierarchy>();
+            var entities = chunk.GetEntities();
 
             for (var i = 0; i < chunk.EntityCount; i++)
             {
@@ -75,12 +88,14 @@ public class TransformSystem : SystemBase
                     continue;
                 }
 
-                ref var ltw = ref ltws[i];
-                ltw.matrix = locals[i].ToMatrix();
+                var entity = entities[i];
+                var worldMatrix = locals[i].ToMatrix();
+                em.GetComponent<LocalToWorld>(entity).matrix = worldMatrix;
+                em.MarkChanged<LocalToWorld>(entity);
 
                 if (hierarchy.firstChild != Entity.Invalid)
                 {
-                    TransformUtility.UpdateChildTransforms(em, hierarchy.firstChild, in ltw.matrix, 0);
+                    TransformUtility.UpdateChildTransforms(em, hierarchy.firstChild, in worldMatrix, 0);
                 }
             }
         }

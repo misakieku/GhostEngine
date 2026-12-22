@@ -3,6 +3,7 @@ using Ghost.Engine.Core;
 using Ghost.Engine.Input;
 using Ghost.Engine.RenderPipeline;
 using Ghost.Engine.Streaming;
+using Ghost.Engine.Systems;
 using Ghost.Entities;
 using Ghost.Graphics;
 using Ghost.Graphics.RHI;
@@ -76,6 +77,7 @@ public struct GraphicsDesc
 public sealed partial class EngineCore : IDisposable
 {
     private readonly IContentProvider _contentProvider;
+    private readonly IRenderPipelineSettings _renderPipelineSettings;
 
     private readonly JobScheduler _jobScheduler;
     private readonly ResourceStreamingProcessor _streamingProcessor;
@@ -97,10 +99,11 @@ public sealed partial class EngineCore : IDisposable
     public EngineCore(in JobSchedulerDesc jobSchedulerDesc, in GraphicsDesc renderDesc, IContentProvider contentProvider)
     {
         _contentProvider = contentProvider;
+        _renderPipelineSettings = renderDesc.RenderPipelineSettings;
 
         var resolvedJobDesc = jobSchedulerDesc;
 #if GHOST_ENABLE_PROFILING && MHP_ENABLE_PROFILING
-        resolvedJobDesc.Profiler ??= EngineJobProfiler.Instance;
+        resolvedJobDesc.Profiler ??= Ghost.Core.Profiling.EngineJobProfiler.Instance;
 #endif
         _jobScheduler = new JobScheduler(in resolvedJobDesc);
 
@@ -135,6 +138,23 @@ public sealed partial class EngineCore : IDisposable
         {
             _renderEngine.AddPostRenderLoopCommand(postCommands);
         }
+    }
+
+    /// <summary>
+    /// Registers the standard ordered frame-phase system groups on <paramref name="world"/> and populates them with essential engine and render pipeline systems.
+    /// </summary>
+    public void SetupDefaultSystemGroups(World world)
+    {
+        var preSim = new PreSimulationSystemGroup();
+        var sim = new SimulationSystemGroup();
+        var transform = new TransformSystemGroup();
+        var render = new RenderSystemGroup();
+        _renderPipelineSettings.AddSystemsToGroup(render);
+
+        world.SystemManager.AddSystem(preSim);
+        world.SystemManager.AddSystem(sim);
+        world.SystemManager.AddSystem(transform);
+        world.SystemManager.AddSystem(render);
     }
 
     public void Start()

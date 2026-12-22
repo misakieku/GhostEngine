@@ -1,4 +1,5 @@
 using Ghost.Engine.Streaming;
+using Ghost.Entities;
 using Ghost.Graphics;
 using Misaki.HighPerformance.Jobs;
 
@@ -7,6 +8,7 @@ namespace Ghost.Engine.RenderPipeline;
 public interface IRenderPipelineSettings
 {
     IRenderPipeline CreatePipeline(RenderEngine renderEngine, AssetManager assetManager, JobScheduler jobScheduler);
+    void AddSystemsToGroup(SystemGroup renderSystemGroup);
 }
 
 /// <summary>

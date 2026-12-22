@@ -361,10 +361,11 @@ public sealed class TransformGizmoController
                     var localMtx = lt.ToMatrix();
                     ref var ltw = ref em.GetComponent<LocalToWorld>(entity);
                     ltw.matrix = _dragHasParentWorld ? math.mul(_dragParentWorldMtx, localMtx) : localMtx;
+                    em.MarkChanged<LocalToWorld>(entity);
                 }
 
                 SyncLocalTransformPropertyNodes(in lt);
-                EditorSyncBridge.Instance.DirtyTracker.MarkTransformDirty(entity);
+                em.MarkChanged<LocalTransform>(entity);
             }
             else if (!_dragHasLocalTransform && em.HasComponent<LocalToWorld>(entity))
             {
@@ -376,7 +377,7 @@ public sealed class TransformGizmoController
                     _dragLtwMatrixProp.ComponentNode.LiveValue = ltw;
                 }
 
-                EditorSyncBridge.Instance.DirtyTracker.MarkTransformDirty(entity);
+                em.MarkChanged<LocalToWorld>(entity);
             }
         }
 
@@ -768,10 +769,11 @@ public sealed class TransformGizmoController
             var localMtx = lt.ToMatrix();
             ref var ltw = ref em.GetComponent<LocalToWorld>(_dragEntity);
             ltw.matrix = _dragHasParentWorld ? math.mul(_dragParentWorldMtx, localMtx) : localMtx;
+            em.MarkChanged<LocalToWorld>(_dragEntity);
         }
 
         SyncLocalTransformPropertyNodes(in lt);
-        EditorSyncBridge.Instance.DirtyTracker.MarkTransformDirty(_dragEntity);
+        em.MarkChanged<LocalTransform>(_dragEntity);
     }
 
     private void WriteWorldMatrixOnly(EntityManager em, float4x4 nextWorldMtx)
@@ -784,7 +786,7 @@ public sealed class TransformGizmoController
             _dragLtwMatrixProp.ComponentNode.LiveValue = ltw;
         }
 
-        EditorSyncBridge.Instance.DirtyTracker.MarkTransformDirty(_dragEntity);
+        em.MarkChanged<LocalToWorld>(_dragEntity);
     }
 
     private void SyncLocalTransformPropertyNodes(in LocalTransform lt)

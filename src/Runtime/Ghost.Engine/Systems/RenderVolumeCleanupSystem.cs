@@ -9,8 +9,6 @@ namespace Ghost.Engine.Systems;
 /// <summary>
 /// Disposes unmanaged memory in <see cref="RenderVolumeDataContainer"/> when its parent <see cref="RenderVolume"/> has been destroyed.
 /// </summary>
-[RenderPipelineSystem<GhostRenderPipelineSettings>]
-[UpdateBefore<RenderVolumeSystem>]
 public class RenderVolumeCleanupSystem : SystemBase
 {
     private Identifier<EntityQuery> _cleanupQueryID;

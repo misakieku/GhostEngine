@@ -13,6 +13,7 @@ using Ghost.Engine;
 using Ghost.Engine.Components;
 using Ghost.Engine.RenderPipeline;
 using Ghost.Engine.Streaming;
+using Ghost.Engine.Systems;
 using Ghost.Entities;
 using Ghost.Graphics.D3D12;
 using Ghost.Graphics.RHI;
@@ -156,7 +157,6 @@ public sealed class EditorEngineHost : IDisposable
         EditorWorld = World.Create(Engine.JobScheduler, 1024);
         EditorWorld.AddService(Engine.RenderEngine);
         EditorWorld.AddService(Engine.AssetManager);
-        EditorWorld.AddService(EditorSyncBridge.Instance.DirtyTracker);
         EditorWorld.AddService(ViewportInputState);
 
         EditorSyncBridge.Instance.World = EditorWorld;
@@ -187,8 +187,9 @@ public sealed class EditorEngineHost : IDisposable
             EditorSyncBridge.Instance.RegisterScene(0, null);
         }
 
-        EditorWorld.SystemManager.AddSystem(new EditorCameraControllerSystem(ViewportInputState));
-        EditorWorld.SystemManager.AddSystem(new EditorRenderSystemGroup(ViewportTarget));
+        Engine.SetupDefaultSystemGroups(EditorWorld);
+        EditorWorld.SystemManager.GetSystem<SimulationSystemGroup>().AddSystem(new EditorCameraControllerSystem(ViewportInputState));
+        EditorWorld.SystemManager.GetSystem<RenderSystemGroup>().AddSystem(new EditorCameraRenderSystem(ViewportTarget));
 
         ViewportTarget.AttachRenderEngine(Engine.RenderEngine);
     }

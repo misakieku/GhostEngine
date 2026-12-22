@@ -371,9 +371,13 @@ public static unsafe class SceneSerializer
         for (var i = 0; i < loadedNodes.Count; i++)
         {
             var ecs = loadedNodes[i].EcsEntity;
-            if (em.HasComponent<LocalTransform>(ecs) || em.HasComponent<LocalToWorld>(ecs))
+            if (em.HasComponent<LocalTransform>(ecs))
             {
-                bridge.DirtyTracker.MarkTransformDirty(ecs);
+                em.MarkChanged<LocalTransform>(ecs);
+            }
+            else if (em.HasComponent<LocalToWorld>(ecs))
+            {
+                em.MarkChanged<LocalToWorld>(ecs);
             }
 
             for (var c = 0; c < loadedNodes[i].Components.Count; c++)

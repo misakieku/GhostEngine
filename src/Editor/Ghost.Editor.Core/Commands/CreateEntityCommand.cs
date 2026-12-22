@@ -116,9 +116,13 @@ public sealed class CreateEntityCommand : IEditorCommand
             }
         }
 
-        if (hasLocalTransform || hasLocalToWorld)
+        if (hasLocalTransform)
         {
-            _bridge.DirtyTracker.MarkTransformDirty(created);
+            em.MarkChanged<LocalTransform>(created);
+        }
+        else if (hasLocalToWorld)
+        {
+            em.MarkChanged<LocalToWorld>(created);
         }
     }
 

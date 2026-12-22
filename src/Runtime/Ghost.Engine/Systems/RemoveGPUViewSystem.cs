@@ -6,7 +6,6 @@ using Ghost.Graphics;
 
 namespace Ghost.Engine.Systems;
 
-[RenderPipelineSystem<GhostRenderPipelineSettings>]
 [UpdateBefore<AddGPUViewSystem>]
 internal class RemoveGPUViewSystem : SystemBase
 {

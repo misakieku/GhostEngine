@@ -10,7 +10,6 @@ using Misaki.HighPerformance.Utilities;
 
 namespace Ghost.Engine.Systems;
 
-[RenderPipelineSystem<GhostRenderPipelineSettings>]
 [UpdateAfter<UpdateGPUInstanceSystem>]
 internal class AddGPUInstanceSystem : SystemBase
 {

@@ -92,9 +92,13 @@ public sealed class InstantiatePrefabCommand : IEditorCommand
             for (var i = 0; i < createdNodes.Count; i++)
             {
                 var ecs = createdNodes[i].EcsEntity;
-                if (em.HasComponent<LocalTransform>(ecs) || em.HasComponent<LocalToWorld>(ecs))
+                if (em.HasComponent<LocalTransform>(ecs))
                 {
-                    _bridge.DirtyTracker.MarkTransformDirty(ecs);
+                    em.MarkChanged<LocalTransform>(ecs);
+                }
+                else if (em.HasComponent<LocalToWorld>(ecs))
+                {
+                    em.MarkChanged<LocalToWorld>(ecs);
                 }
             }
 

@@ -8,8 +8,6 @@ using Misaki.HighPerformance.Mathematics;
 
 namespace Ghost.Engine.Systems;
 
-[RenderPipelineSystem<GhostRenderPipelineSettings>]
-[UpdateAfter<CameraRenderSystem>]
 internal class LightGatherSystem : ISystem
 {
     private struct GatherPunctualLightJob : IJobChunk

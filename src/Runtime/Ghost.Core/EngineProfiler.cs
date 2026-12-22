@@ -1,5 +1,13 @@
 using Ghost.Core.Profiling;
 using System.Diagnostics;
+#if GHOST_ENABLE_PROFILING
+using Misaki.HighPerformance.LowLevel.Buffer;
+using System.Buffers.Binary;
+using System.Collections.Concurrent;
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+#endif
 
 namespace Ghost.Core;
 

@@ -1,5 +1,7 @@
 using Ghost.Core;
 using Ghost.Editor.Core.Rendering;
+using Ghost.Editor.Core.Selection;
+using Ghost.Editor.Core.Sync;
 using Ghost.Engine.Components;
 using Ghost.Engine.RenderPipeline;
 using Ghost.Engine.Systems;
@@ -14,9 +16,6 @@ namespace Ghost.Editor.Core.Systems;
 /// Resizes the offscreen Scene View target when requested and submits the <see cref="EditorCamera"/> singleton view to <see cref="GhostRenderPayload"/>.
 /// </summary>
 [UpdateAfter<AddGPUInstanceSystem>]
-[UpdateAfter<AddGPUViewSystem>]
-[UpdateAfter<TransformSystem>]
-[UpdateBefore<LightGatherSystem>]
 public sealed class EditorCameraRenderSystem : SystemBase
 {
     private readonly ISceneViewportTarget _viewportTarget;

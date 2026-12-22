@@ -1,14 +1,11 @@
 using Ghost.Engine.Core;
-using Ghost.Engine.RenderPipeline;
 using Ghost.Entities;
 
 namespace Ghost.Engine.Systems;
 
 /// <summary>
-/// Advances pending asynchronous scene loads within per-frame entity and time budgets before transform evaluation.
+/// Advances pending asynchronous scene loads within per-frame entity and time budgets.
 /// </summary>
-[RenderPipelineSystem<GhostRenderPipelineSettings>]
-[UpdateBefore<TransformSystem>]
 public class SceneStreamingSystem : SystemBase
 {
     /// <summary>

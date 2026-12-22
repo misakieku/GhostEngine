@@ -62,13 +62,17 @@ public sealed class AddComponentCommand : IEditorCommand
             ComponentReflectionAccessor.TryAddOrSet(em, ecs, typeof(LocalToWorld), new LocalToWorld { matrix = LocalTransform.Identity.ToMatrix() });
         }
 
-        if (_component.ComponentType == typeof(LocalTransform) || _component.ComponentType == typeof(LocalToWorld))
+        if (_component.ComponentType == typeof(LocalTransform))
         {
-            _bridge.DirtyTracker.MarkTransformDirty(ecs);
+            em.MarkChanged<LocalTransform>(ecs);
+        }
+        else if (_component.ComponentType == typeof(LocalToWorld))
+        {
+            em.MarkChanged<LocalToWorld>(ecs);
         }
         else if (_component.ComponentType == typeof(MeshInstance))
         {
-            _bridge.DirtyTracker.MarkGpuInstanceDirty(ecs);
+            em.MarkChanged<MeshInstance>(ecs);
         }
     }
 

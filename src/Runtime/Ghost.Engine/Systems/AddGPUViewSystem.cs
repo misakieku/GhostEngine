@@ -6,7 +6,6 @@ using Ghost.Graphics;
 
 namespace Ghost.Engine.Systems;
 
-[RenderPipelineSystem<GhostRenderPipelineSettings>]
 [UpdateBefore<CameraRenderSystem>]
 internal class AddGPUViewSystem : SystemBase
 {
