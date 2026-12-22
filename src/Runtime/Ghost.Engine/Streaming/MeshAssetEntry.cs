@@ -6,6 +6,8 @@ using Ghost.Graphics.RHI;
 using Ghost.Graphics.Services;
 using Ghost.Graphics.Utilities;
 using Misaki.HighPerformance.LowLevel;
+using Misaki.HighPerformance.LowLevel.Buffer;
+using Misaki.HighPerformance.LowLevel.Collections;
 using Misaki.HighPerformance.Mathematics;
 using Misaki.HighPerformance.Mathematics.Geometry;
 using System.IO.Compression;
@@ -21,11 +23,18 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
 
     private AssetPayload _payload;
 
+    private struct ParentIndexRange
+    {
+        public int offset;
+        public int count;
+    }
+
     private MeshContentHeader _header;
-    private PageDirectoryEntry[] _pageDirectory = null!;
+    private uint _pageCount;
     private uint _globalPageTableOffset = uint.MaxValue;
     private uint _rootPageBufferOffset;
-    private uint[]?[]? _pageParentIndices;
+    private UnsafeHashMap<uint, ParentIndexRange> _pageParentIndexMap;
+    private UnsafeList<uint> _pageParentIndexPool;
 
     internal Handle<Mesh> MeshHandle => _actualHandle;
 
@@ -38,6 +47,12 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
         mesh.MeshBuffer = resourceDatabase.CreateEmpty(name: $"{assetName}_MeshBuffer").AsBuffer();
 
         _actualHandle = resourceManager.RegisterMesh(ref mesh);
+    }
+
+    internal void DisposeParentIndexCache()
+    {
+        _pageParentIndexMap.Dispose();
+        _pageParentIndexPool.Dispose();
     }
 
     protected override void OnReleaseResource()
@@ -58,6 +73,8 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
             ResourceManager.ReleaseMesh(_tempHandle);
             _tempHandle = Handle<Mesh>.Invalid;
         }
+        DisposeParentIndexCache();
+        _pageCount = 0u;
         _payload.Dispose();
     }
 
@@ -148,23 +165,29 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
             _payload = payload;
             _header = header;
 
-            _pageDirectory = new PageDirectoryEntry[_header.pageCount];
-            _payload.Slice(_header.pageDirectoryOffset, (int)_header.pageDirectorySize).CopyTo(MemoryMarshal.AsBytes(_pageDirectory.AsSpan()));
-
-            for (var p = 0; p < _pageDirectory.Length; p++)
+            var pageDirRequiredBytes = (long)_header.pageCount * sizeof(PageDirectoryEntry);
+            if (_header.pageDirectorySize < pageDirRequiredBytes)
             {
-                ref readonly var dir = ref _pageDirectory[p];
+                _payload = default;
+                payload.Dispose();
+                return Result.Failure("Mesh content page directory size is smaller than pageCount * sizeof(PageDirectoryEntry).");
+            }
+
+            _pageCount = (uint)_header.pageCount;
+
+            for (var p = 0u; p < _pageCount; p++)
+            {
+                var dir = ReadPageDirectoryEntry(p);
                 if (!ValidateRange((long)dir.fileOffset, dir.compressedSize, contentSize) ||
                     dir.uncompressedSize > MeshletPageConstants.PAGE_SIZE ||
                     dir.memoryPageSize > MeshletPageConstants.PAGE_SIZE)
                 {
+                    _pageCount = 0u;
                     _payload = default;
                     payload.Dispose();
                     return Result.Failure($"Mesh content contains an invalid page directory entry at index {p}.");
                 }
             }
-
-            _pageParentIndices = new uint[]?[_pageDirectory.Length];
 
             return Result.Success();
         }
@@ -175,52 +198,88 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private PageDirectoryEntry ReadPageDirectoryEntry(uint pageIndex)
+    {
+        var offset = _header.pageDirectoryOffset + (long)pageIndex * sizeof(PageDirectoryEntry);
+        return Unsafe.ReadUnaligned<PageDirectoryEntry>(_payload.Pointer + offset);
+    }
+
+    internal int BackingFileId => _payload.BackingFileId;
+
     internal bool IsPageDeduplicated(uint pageIndex)
     {
-        return _pageDirectory != null && pageIndex < (uint)_pageDirectory.Length && (_pageDirectory[pageIndex].flags & PageFlags.Deduplicated) != 0;
+        return _payload.IsValid && pageIndex < _pageCount && (ReadPageDirectoryEntry(pageIndex).flags & PageFlags.Deduplicated) != 0;
     }
 
     internal uint GetPageMemorySize(uint pageIndex)
     {
-        if (_pageDirectory == null || pageIndex >= (uint)_pageDirectory.Length)
+        if (!_payload.IsValid || pageIndex >= _pageCount)
         {
             return 0u;
         }
 
-        ref readonly var dir = ref _pageDirectory[pageIndex];
+        var dir = ReadPageDirectoryEntry(pageIndex);
         return dir.memoryPageSize > 0u ? dir.memoryPageSize : dir.uncompressedSize;
     }
 
     internal uint GetPageMeshletStart(uint pageIndex)
     {
-        return (_pageDirectory != null && pageIndex < (uint)_pageDirectory.Length) ? _pageDirectory[pageIndex].meshletStartIndex : 0u;
+        return (_payload.IsValid && pageIndex < _pageCount) ? ReadPageDirectoryEntry(pageIndex).meshletStartIndex : 0u;
     }
 
     internal ushort GetPageMeshletCount(uint pageIndex)
     {
-        return (_pageDirectory != null && pageIndex < (uint)_pageDirectory.Length) ? _pageDirectory[pageIndex].meshletCount : (ushort)0;
+        return (_payload.IsValid && pageIndex < _pageCount) ? ReadPageDirectoryEntry(pageIndex).meshletCount : (ushort)0;
     }
 
     internal ushort GetPageParentCount(uint pageIndex)
     {
-        return (_pageDirectory != null && pageIndex < (uint)_pageDirectory.Length) ? _pageDirectory[pageIndex].parentPageCount : (ushort)0;
+        return (_payload.IsValid && pageIndex < _pageCount) ? ReadPageDirectoryEntry(pageIndex).parentPageCount : (ushort)0;
     }
 
     internal uint RootPageBufferOffset => _rootPageBufferOffset;
 
-    internal uint[]? GetCachedPageParentIndices(uint pageIndex)
+    internal bool TryGetCachedPageParentIndices(uint pageIndex, out ReadOnlySpan<uint> parentIndices)
     {
-        return (_pageParentIndices != null && pageIndex < (uint)_pageParentIndices.Length) ? _pageParentIndices[pageIndex] : null;
+        if (_pageParentIndexMap.IsCreated && _pageParentIndexMap.TryGetValue(pageIndex, out var range))
+        {
+            parentIndices = range.count > 0 ? _pageParentIndexPool.AsSpan().Slice(range.offset, range.count) : ReadOnlySpan<uint>.Empty;
+            return true;
+        }
+
+        parentIndices = ReadOnlySpan<uint>.Empty;
+        return false;
     }
 
     internal void CachePageParentIndices(uint pageIndex, ReadOnlySpan<uint> parentIndices)
     {
-        if (_pageParentIndices == null || pageIndex >= (uint)_pageParentIndices.Length || _pageParentIndices[pageIndex] != null)
+        if (!_payload.IsValid || pageIndex >= _pageCount)
         {
             return;
         }
 
-        _pageParentIndices[pageIndex] = parentIndices.Length == 0 ? Array.Empty<uint>() : parentIndices.ToArray();
+        if (_pageParentIndexMap.IsCreated && _pageParentIndexMap.ContainsKey(pageIndex))
+        {
+            return;
+        }
+
+        if (!_pageParentIndexMap.IsCreated)
+        {
+            _pageParentIndexMap = new UnsafeHashMap<uint, ParentIndexRange>(8, AllocationHandle.Persistent);
+        }
+
+        var offset = _pageParentIndexPool.IsCreated ? _pageParentIndexPool.Count : 0;
+        if (parentIndices.Length > 0)
+        {
+            if (!_pageParentIndexPool.IsCreated)
+            {
+                _pageParentIndexPool = new UnsafeList<uint>(Math.Max(16, parentIndices.Length), AllocationHandle.Persistent);
+            }
+            _pageParentIndexPool.AddRange(parentIndices);
+        }
+
+        _pageParentIndexMap[pageIndex] = new ParentIndexRange { offset = offset, count = parentIndices.Length };
     }
 
     internal bool TryGetMeshRawBufferBindlessIndex(ResourceManager resourceManager, IResourceDatabase resourceDatabase, out uint bindlessIndex)
@@ -243,11 +302,13 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
         return bindlessIndex != RHIUtility.INVALID_BINDLESS_INDEX;
     }
 
-    internal bool TryGetPageReadDesc(uint pageIndex, out byte* pSrc, out int compressedSize, out int uncompressedSize, out PageCompressionMethod compressionMethod, out bool isDeduplicated)
+    internal bool TryGetPageReadDesc(uint pageIndex, out byte* pSrc, out int fileId, out long fileOffset, out int compressedSize, out int uncompressedSize, out PageCompressionMethod compressionMethod, out bool isDeduplicated)
     {
-        if (!_payload.IsValid || _pageDirectory == null || pageIndex >= (uint)_pageDirectory.Length)
+        if (!_payload.IsValid || pageIndex >= _pageCount)
         {
             pSrc = null;
+            fileId = PageReadRequest.INVALID_FILE_ID;
+            fileOffset = 0;
             compressedSize = 0;
             uncompressedSize = 0;
             compressionMethod = PageCompressionMethod.None;
@@ -255,10 +316,12 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
             return false;
         }
 
-        ref readonly var dir = ref _pageDirectory[pageIndex];
+        var dir = ReadPageDirectoryEntry(pageIndex);
         if (dir.uncompressedSize == 0 || dir.compressedSize == 0)
         {
             pSrc = null;
+            fileId = PageReadRequest.INVALID_FILE_ID;
+            fileOffset = 0;
             compressedSize = 0;
             uncompressedSize = 0;
             compressionMethod = PageCompressionMethod.None;
@@ -267,6 +330,8 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
         }
 
         pSrc = _payload.Pointer + (long)dir.fileOffset;
+        fileId = _payload.BackingFileId;
+        fileOffset = _payload.BackingFileOffset + (long)dir.fileOffset;
         compressedSize = (int)dir.compressedSize;
         uncompressedSize = (int)dir.uncompressedSize;
         compressionMethod = dir.compressionMethod;
@@ -274,14 +339,19 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
         return true;
     }
 
+    internal bool TryGetPageReadDesc(uint pageIndex, out byte* pSrc, out int compressedSize, out int uncompressedSize, out PageCompressionMethod compressionMethod, out bool isDeduplicated)
+    {
+        return TryGetPageReadDesc(pageIndex, out pSrc, out _, out _, out compressedSize, out uncompressedSize, out compressionMethod, out isDeduplicated);
+    }
+
     internal bool TryGetPageReadDesc(uint pageIndex, out byte* pSrc, out int compressedSize, out int uncompressedSize, out PageCompressionMethod compressionMethod)
     {
-        return TryGetPageReadDesc(pageIndex, out pSrc, out compressedSize, out uncompressedSize, out compressionMethod, out _);
+        return TryGetPageReadDesc(pageIndex, out pSrc, out _, out _, out compressedSize, out uncompressedSize, out compressionMethod, out _);
     }
 
     internal byte GetPageLodLevel(uint pageIndex)
     {
-        return (_pageDirectory != null && pageIndex < (uint)_pageDirectory.Length) ? _pageDirectory[pageIndex].lodLevel : (byte)0;
+        return (_payload.IsValid && pageIndex < _pageCount) ? ReadPageDirectoryEntry(pageIndex).lodLevel : (byte)0;
     }
 
     public int ReadPage(uint pageIndex, Span<byte> dst)
@@ -397,7 +467,7 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
         var alignedMetaBytes = (metaBytes + 15u) & ~15u;
 
         var pageBufferBase = alignedMetaBytes;
-        var rootPageBytes = _pageDirectory.Length > 0 ? GetPageMemorySize(0) : 0u;
+        var rootPageBytes = _pageCount > 0u ? GetPageMemorySize(0) : 0u;
         var rootEndOffset = pageBufferBase + (ulong)rootPageBytes;
 
         var proxyBytes = (uint)_header.rayTracingProxyUncompressedSize;
@@ -615,10 +685,14 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
             src._payload = default;
 
             _header = src._header;
-            _pageDirectory = src._pageDirectory;
-            src._pageDirectory = null!;
-            _pageParentIndices = src._pageParentIndices;
-            src._pageParentIndices = null;
+            _pageCount = src._pageCount;
+            src._pageCount = 0u;
+            _pageParentIndexMap.Dispose();
+            _pageParentIndexPool.Dispose();
+            _pageParentIndexMap = src._pageParentIndexMap;
+            _pageParentIndexPool = src._pageParentIndexPool;
+            src._pageParentIndexMap = default;
+            src._pageParentIndexPool = default;
             _rootPageBufferOffset = src._rootPageBufferOffset;
             _globalPageTableOffset = src._globalPageTableOffset;
             src._globalPageTableOffset = uint.MaxValue;

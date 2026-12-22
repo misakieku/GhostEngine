@@ -529,9 +529,8 @@ public unsafe class MeshletStreamingTests
 
             // Child page 2 MUST stay non-resident and parent page 1 MUST have been auto-enqueued (and cached).
             Assert.IsFalse(harness.Manager.PageTable.IsPageResident(baseOffset + 2), "Child page must wait for missing parent page.");
-            var cachedParents = meshEntry.GetCachedPageParentIndices(2);
-            Assert.IsNotNull(cachedParents);
-            CollectionAssert.AreEqual(new uint[] { 1u }, cachedParents);
+            Assert.IsTrue(meshEntry.TryGetCachedPageParentIndices(2, out var cachedParents));
+            CollectionAssert.AreEqual(new uint[] { 1u }, cachedParents.ToArray());
 
             // Next frame picks up auto-enqueued parent page 1 on CopyQueue.
             harness.StepFrame(2);
@@ -542,6 +541,7 @@ public unsafe class MeshletStreamingTests
             harness.ResourceManager.ReleaseComputeShader(shaderHandle);
             harness.Manager.UnregisterMesh(baseOffset);
             harness.ResourceManager.ReleaseMesh(meshEntry.MeshHandle);
+            meshEntry.DisposeParentIndexCache();
             NativeMemory.Free((void*)pMem);
         }
     }

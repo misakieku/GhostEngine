@@ -9,10 +9,14 @@ public unsafe struct AssetPayload : IDisposable
     private byte* _pointer;
     private long _size;
     private MemoryBlock _allocatedMemory;
+    private int _backingFileId;
+    private long _backingFileOffset;
 
     public readonly byte* Pointer => _pointer;
     public readonly long Size => _size;
     public readonly bool IsValid => _pointer != null;
+    public readonly int BackingFileId => _backingFileId;
+    public readonly long BackingFileOffset => _backingFileOffset;
 
     public readonly ReadOnlySpan<byte> Span => new(_pointer, (int)Math.Min(0x7fffffffL, _size));
 
@@ -42,13 +46,15 @@ public unsafe struct AssetPayload : IDisposable
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static AssetPayload FromMappedMemory(byte* pointer, long size)
+    public static AssetPayload FromMappedMemory(byte* pointer, long size, int backingFileId = PageReadRequest.INVALID_FILE_ID, long backingFileOffset = 0)
     {
         return new AssetPayload
         {
             _pointer = pointer,
             _size = size,
-            _allocatedMemory = default
+            _allocatedMemory = default,
+            _backingFileId = backingFileId,
+            _backingFileOffset = backingFileOffset,
         };
     }
 
@@ -59,7 +65,9 @@ public unsafe struct AssetPayload : IDisposable
         {
             _pointer = (byte*)block.GetUnsafePtr(),
             _size = uncompressedSize,
-            _allocatedMemory = block
+            _allocatedMemory = block,
+            _backingFileId = PageReadRequest.INVALID_FILE_ID,
+            _backingFileOffset = 0,
         };
     }
 
@@ -73,5 +81,7 @@ public unsafe struct AssetPayload : IDisposable
 
         _pointer = null;
         _size = 0;
+        _backingFileId = PageReadRequest.INVALID_FILE_ID;
+        _backingFileOffset = 0;
     }
 }

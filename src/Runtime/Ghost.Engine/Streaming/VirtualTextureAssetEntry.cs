@@ -166,18 +166,7 @@ internal unsafe class VirtualTextureAssetEntry : AssetEntry, ILoadableAssetEntry
                 return Result.Failure("Tiled virtual texture header offsets exceed payload size.");
             }
 
-            var mipInfos = vtHeader.standardMipCount > 0 ? new UnsafeArray<VirtualTextureMipInfo>((int)vtHeader.standardMipCount, AllocationHandle.Persistent) : default;
-            if (mipInfos.IsCreated)
-            {
-                new ReadOnlySpan<byte>(payload.Pointer + vtHeader.mipInfoOffset, (int)mipInfoBytes).CopyTo(MemoryMarshal.AsBytes(mipInfos.AsSpan()));
-            }
-
-            var tileEntries = vtHeader.totalTileCount > 0 ? new UnsafeArray<VirtualTextureTileEntry>((int)vtHeader.totalTileCount, AllocationHandle.Persistent) : default;
-            if (tileEntries.IsCreated)
-            {
-                new ReadOnlySpan<byte>(payload.Pointer + vtHeader.tileDirectoryOffset, (int)tileDirBytes).CopyTo(MemoryMarshal.AsBytes(tileEntries.AsSpan()));
-            }
-
+            // Read mip infos and tile directory directly from the mapped payload instead of duplicating them into native heap arrays.
             UnsafeArray<byte> tailBuffer = default;
             if (vtHeader.tailUncompressedSize > 0)
             {
@@ -188,16 +177,12 @@ internal unsafe class VirtualTextureAssetEntry : AssetEntry, ILoadableAssetEntry
                     if (!ZstandardDecoder.TryDecompress(srcTail, tailBuffer.AsSpan(), out var written) || written != (int)vtHeader.tailUncompressedSize)
                     {
                         tailBuffer.Dispose();
-                        mipInfos.Dispose();
-                        tileEntries.Dispose();
                         payload.Dispose();
                         return Result.Failure("Failed to decompress tiled virtual texture mip tail.");
                     }
                 }
                 else if (vtHeader.tailCompressionMethod != VirtualTextureCompressionMethod.None)
                 {
-                    mipInfos.Dispose();
-                    tileEntries.Dispose();
                     payload.Dispose();
                     return Result.Failure($"Unsupported tail compression method {vtHeader.tailCompressionMethod}.");
                 }
@@ -206,8 +191,8 @@ internal unsafe class VirtualTextureAssetEntry : AssetEntry, ILoadableAssetEntry
             _texHeader = texHeader;
             _vtHeader = vtHeader;
             _desc = desc;
-            _mipInfos = mipInfos;
-            _tileEntries = tileEntries;
+            _mipInfos = default;
+            _tileEntries = default;
             _tailBuffer = tailBuffer;
             _payload = payload;
 
@@ -319,7 +304,7 @@ internal unsafe class VirtualTextureAssetEntry : AssetEntry, ILoadableAssetEntry
         src._tailBuffer.Dispose();
         src._tailBuffer = default;
 
-        _vtId = Manager.VirtualTextureStreamingManager.RegisterVirtualTexture(context.ResourceManager, _actualHandle, in _texHeader, in _vtHeader, _payload.Pointer, _mipInfos, _tileEntries, _packedTailSlots, commandBuffer, AssetName);
+        _vtId = Manager.VirtualTextureStreamingManager.RegisterVirtualTexture(context.ResourceManager, _actualHandle, in _texHeader, in _vtHeader, _payload.Pointer, _mipInfos, _tileEntries, _packedTailSlots, commandBuffer, AssetName, _payload.BackingFileId, _payload.BackingFileOffset);
         _mipInfos = default;
         _tileEntries = default;
         _packedTailSlots = default;

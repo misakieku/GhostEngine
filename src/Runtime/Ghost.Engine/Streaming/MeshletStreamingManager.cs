@@ -10,6 +10,7 @@ using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.LowLevel.Collections;
 using Misaki.HighPerformance.LowLevel.Utilities;
 using Misaki.HighPerformance.Mathematics;
+using System.Buffers;
 using System.IO.Compression;
 using System.Numerics;
 using System.Runtime.InteropServices;
@@ -101,6 +102,8 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         public uint localPageIndex;
         public ulong uploadBufferOffsetBytes;
         public byte* pSrc;
+        public int fileId;
+        public long fileOffset;
         public int compressedSize;
         public int uncompressedSize;
         public PageCompressionMethod compressionMethod;
@@ -128,13 +131,51 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
     {
         public PageDecodeTask* tasks;
         public byte* pUploadBase;
+        public IAsyncPageReader? pageReader;
 
         public void Execute(int loopIndex, ref readonly JobExecutionContext ctx)
         {
             ref var task = ref tasks[loopIndex];
             var dstPtr = pUploadBase + task.uploadBufferOffsetBytes;
-            var srcSpan = new ReadOnlySpan<byte>(task.pSrc, task.compressedSize);
             var dstSpan = new Span<byte>(dstPtr, task.uncompressedSize);
+
+            if (pageReader != null && task.fileId >= 0)
+            {
+                var req = new PageReadRequest(task.fileId, task.fileOffset, task.compressedSize);
+                if (task.compressionMethod == PageCompressionMethod.None)
+                {
+                    var readRes = pageReader.Read(in req, dstSpan);
+                    task.bytesDecoded = readRes.IsSuccess ? readRes.Value : 0;
+                    return;
+                }
+
+                if (task.compressionMethod == PageCompressionMethod.Zstd)
+                {
+                    var rented = ArrayPool<byte>.Shared.Rent(task.compressedSize);
+                    try
+                    {
+                        var compressedSpan = rented.AsSpan(0, task.compressedSize);
+                        var readRes = pageReader.Read(in req, compressedSpan);
+                        if (readRes.IsSuccess && ZstandardDecoder.TryDecompress(compressedSpan, dstSpan, out var decoded) && decoded == task.uncompressedSize)
+                        {
+                            task.bytesDecoded = decoded;
+                            return;
+                        }
+                    }
+                    finally
+                    {
+                        ArrayPool<byte>.Shared.Return(rented);
+                    }
+
+                    task.bytesDecoded = 0;
+                    return;
+                }
+
+                task.bytesDecoded = 0;
+                return;
+            }
+
+            var srcSpan = new ReadOnlySpan<byte>(task.pSrc, task.compressedSize);
 
             if (task.compressionMethod == PageCompressionMethod.None)
             {
@@ -250,7 +291,9 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
     public bool IsUnderOversubscriptionPressure => _isUnderPressure;
     internal uint LastFrameActiveEvictions => _lastFrameActiveEvictions;
 
-    internal MeshletStreamingManager(IResourceAllocator resourceAllocator, IResourceDatabase resourceDatabase, uint frameBufferCount, uint pagePoolSlots = DEFAULT_PAGE_POOL_SLOTS, uint pageTableCapacity = DEFAULT_PAGE_TABLE_CAPACITY, uint maxRequestsPerFrame = DEFAULT_MAX_REQUESTS_PER_FRAME, int maxPagesPerFrame = DEFAULT_MAX_PAGES_PER_FRAME, JobScheduler? jobScheduler = null, AssetManager? assetManager = null, IRenderDevice? renderDevice = null, IFence? pagePoolMappingFence = null)
+    private readonly IAsyncPageReader? _pageReader;
+
+    internal MeshletStreamingManager(IResourceAllocator resourceAllocator, IResourceDatabase resourceDatabase, uint frameBufferCount, uint pagePoolSlots = DEFAULT_PAGE_POOL_SLOTS, uint pageTableCapacity = DEFAULT_PAGE_TABLE_CAPACITY, uint maxRequestsPerFrame = DEFAULT_MAX_REQUESTS_PER_FRAME, int maxPagesPerFrame = DEFAULT_MAX_PAGES_PER_FRAME, JobScheduler? jobScheduler = null, AssetManager? assetManager = null, IRenderDevice? renderDevice = null, IFence? pagePoolMappingFence = null, IAsyncPageReader? pageReader = null)
     {
         _resourceAllocator = resourceAllocator;
         _resourceDatabase = resourceDatabase;
@@ -258,6 +301,7 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         _pagePoolMappingFence = pagePoolMappingFence;
         _jobScheduler = jobScheduler;
         _assetManager = assetManager;
+        _pageReader = pageReader;
         _maxRequestsPerFrame = Math.Max(64u, maxRequestsPerFrame);
         _maxPagesPerFrame = Math.Max(1, maxPagesPerFrame);
         _uploadRingSlotCount = Math.Max(2u, frameBufferCount);
@@ -954,7 +998,7 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
                 continue;
             }
 
-            if (!mesh.TryGetPageReadDesc(localPageIndex, out var pSrc, out var compressedSize, out var uncompressedSize, out var compressionMethod, out var isDeduplicated))
+            if (!mesh.TryGetPageReadDesc(localPageIndex, out var pSrc, out var fileId, out var fileOffset, out var compressedSize, out var uncompressedSize, out var compressionMethod, out var isDeduplicated))
             {
                 RemovePendingRequest(pageID);
                 continue;
@@ -978,8 +1022,7 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
             if (isDeduplicated)
             {
                 // If parent dependencies are already cached, defer until all parents are resident before decompressing again.
-                var cachedParents = mesh.GetCachedPageParentIndices(localPageIndex);
-                if (cachedParents != null)
+                if (mesh.TryGetCachedPageParentIndices(localPageIndex, out var cachedParents))
                 {
                     var baseGlobal = pageID - localPageIndex;
                     if (!CheckAndTouchParents(baseGlobal, cachedParents))
@@ -999,6 +1042,8 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
                 localPageIndex = localPageIndex,
                 uploadBufferOffsetBytes = ringBaseOffsetBytes + (ulong)taskCount * (ulong)MeshletPageConstants.PAGE_SIZE,
                 pSrc = pSrc,
+                fileId = fileId,
+                fileOffset = fileOffset,
                 compressedSize = compressedSize,
                 uncompressedSize = uncompressedSize,
                 compressionMethod = compressionMethod,
@@ -1028,6 +1073,7 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         {
             tasks = pTasks,
             pUploadBase = pUploadRing,
+            pageReader = _pageReader,
         };
 
         if (taskCount > 1 && _jobScheduler != null)
@@ -1133,7 +1179,7 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
                 continue;
             }
 
-            var parents = mesh.GetCachedPageParentIndices(task.localPageIndex) ?? Array.Empty<uint>();
+            mesh.TryGetCachedPageParentIndices(task.localPageIndex, out var parents);
             var baseGlobal = task.globalPageID - task.localPageIndex;
             var parentTableOffset = (uint)_transcodeParentsScratch.Count;
 

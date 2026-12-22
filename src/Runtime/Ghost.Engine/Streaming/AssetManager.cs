@@ -33,6 +33,7 @@ public interface IContentProvider : IDisposable
     AssetType GetAssetType(Guid guid);
     ReadOnlySpan<byte> GetAssetHeader(Guid guid);
     Result<AssetPayload> OpenReadAsync(Guid guid, CancellationToken token = default);
+    IAsyncPageReader? PageReader => null;
 }
 
 internal struct LoadAssetJob : IJob
@@ -182,13 +183,13 @@ public partial class AssetManager : IDisposable
         var pagePoolMappingFence = graphicsEngine.Device.DeviceFeture.TiledResourcesTier >= TiledResourcesTier.Tier1 ? graphicsEngine.CreateFence(0ul) : null;
         _meshletStreamingManager = new MeshletStreamingManager(graphicsEngine.ResourceAllocator, resourceDatabase, frameBufferCount, pagePoolSlots,
             maxRequestsPerFrame: maxRequestsPerFrame, maxPagesPerFrame: maxPagesPerFrame, jobScheduler: jobScheduler, assetManager: this,
-            renderDevice: graphicsEngine.Device, pagePoolMappingFence: pagePoolMappingFence);
+            renderDevice: graphicsEngine.Device, pagePoolMappingFence: pagePoolMappingFence, pageReader: contentProvider.PageReader);
 
         var vtPoolSlots = pipelineSettings?.GetVirtualTextureTilePoolSlotCount() ?? VirtualTextureStreamingManager.DEFAULT_TILE_POOL_SLOTS;
         var vtMaxTilesPerFrame = pipelineSettings?.MaxVirtualTextureTilesPerFrame ?? VirtualTextureStreamingManager.DEFAULT_MAX_TILES_PER_FRAME;
         var vtMaxResolvesPerFrame = pipelineSettings?.MaxVirtualTextureResolvesPerFrame ?? VirtualTextureStreamingManager.DEFAULT_MAX_RESOLVES_PER_FRAME;
         _virtualTextureStreamingManager = new VirtualTextureStreamingManager(graphicsEngine.Device, graphicsEngine.ResourceAllocator, resourceDatabase, frameBufferCount,
-            vtPoolSlots, maxTilesPerFrame: vtMaxTilesPerFrame, maxResolvesPerFrame: vtMaxResolvesPerFrame, jobScheduler: jobScheduler);
+            vtPoolSlots, maxTilesPerFrame: vtMaxTilesPerFrame, maxResolvesPerFrame: vtMaxResolvesPerFrame, jobScheduler: jobScheduler, pageReader: contentProvider.PageReader);
 
         if (contentProvider.HasAsset(ShaderBytecodePool.POOL_ASSET_ID))
         {

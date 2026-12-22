@@ -15,13 +15,16 @@ public class RuntimeContentProvider : IContentProvider
     private readonly ConcurrentDictionary<string, PackFileMapping> _packFiles;
     private readonly PackFileMapping? _headerFileMapping;
     private readonly string _packDirectory;
+    private readonly RandomAccessPageReader _pageReader;
 
     public IReadOnlyList<ShaderCatalogEntry> ShaderCatalog => _manifest.Shaders;
+    public IAsyncPageReader? PageReader => _pageReader;
 
     internal IReadOnlyDictionary<string, AssetInfo> Assets => _manifest.Assets;
 
-    public RuntimeContentProvider(string manifestPath)
+    public RuntimeContentProvider(string manifestPath, long pageCacheBudgetBytes = RandomAccessPageReader.DEFAULT_CACHE_BUDGET_BYTES)
     {
+        _pageReader = new RandomAccessPageReader(pageCacheBudgetBytes);
         _manifest = Manifest.LoadFromDiskAsync(manifestPath).GetAwaiter().GetResult();
         _guidToInfo = new Dictionary<Guid, AssetInfo>(_manifest.Assets.Count);
         _guidToVirtualPath = new Dictionary<Guid, string>(_manifest.Assets.Count);
@@ -106,7 +109,7 @@ public class RuntimeContentProvider : IContentProvider
         switch (compression)
         {
             case CompressionMethod.None:
-                return AssetPayload.FromMappedMemory(pack.GetPointer(info.Offset), info.Size);
+                return AssetPayload.FromMappedMemory(pack.GetPointer(info.Offset), info.Size, _pageReader.RegisterFile(packPath), info.Offset);
 
             case CompressionMethod.LZ4:
             {
@@ -178,6 +181,7 @@ public class RuntimeContentProvider : IContentProvider
         }
 
         _packFiles.Clear();
+        _pageReader.Dispose();
         GC.SuppressFinalize(this);
     }
 }

@@ -10,6 +10,7 @@ using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.LowLevel.Collections;
 using Misaki.HighPerformance.LowLevel.Utilities;
 using System.Collections.Concurrent;
+using System.Buffers;
 using System.IO.Compression;
 using System.Numerics;
 using System.Runtime.CompilerServices;
@@ -79,6 +80,8 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         public uint physicalSlot;
         public ulong uploadBufferOffsetBytes;
         public byte* pSrc;
+        public int fileId;
+        public long fileOffset;
         public int compressedSize;
         public uint bytesPerBlock;
         public VirtualTextureCompressionMethod compressionMethod;
@@ -91,12 +94,46 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
     {
         public TileDecodeTask* tasks;
         public byte* pUploadBase;
+        public IAsyncPageReader? pageReader;
 
         public void Execute(int loopIndex, ref readonly JobExecutionContext ctx)
         {
             ref var task = ref tasks[loopIndex];
             var dstPtr = pUploadBase + task.uploadBufferOffsetBytes;
             var dstSpan = new Span<byte>(dstPtr, VirtualTextureConstants.TILE_SIZE_BYTES);
+
+            if (pageReader != null && task.fileId >= 0)
+            {
+                var req = new PageReadRequest(task.fileId, task.fileOffset, task.compressionMethod == VirtualTextureCompressionMethod.None ? VirtualTextureConstants.TILE_SIZE_BYTES : task.compressedSize);
+                if (task.compressionMethod == VirtualTextureCompressionMethod.None)
+                {
+                    var readRes = pageReader.Read(in req, dstSpan);
+                    task.succeeded = readRes.IsSuccess && readRes.Value == VirtualTextureConstants.TILE_SIZE_BYTES;
+                    return;
+                }
+
+                if (task.compressionMethod == VirtualTextureCompressionMethod.Zstd)
+                {
+                    var rented = ArrayPool<byte>.Shared.Rent(task.compressedSize);
+                    try
+                    {
+                        var compressedSpan = rented.AsSpan(0, task.compressedSize);
+                        var readRes = pageReader.Read(in req, compressedSpan);
+                        if (readRes.IsSuccess && ZstandardDecoder.TryDecompress(compressedSpan, dstSpan, out var written) && written == VirtualTextureConstants.TILE_SIZE_BYTES)
+                        {
+                            task.succeeded = true;
+                            return;
+                        }
+                    }
+                    finally
+                    {
+                        ArrayPool<byte>.Shared.Return(rented);
+                    }
+
+                    task.succeeded = false;
+                    return;
+                }
+            }
 
             if (task.compressionMethod == VirtualTextureCompressionMethod.None)
             {
@@ -216,6 +253,11 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         public uint tileWidthTexels;
         public uint tileHeightTexels;
         public uint bytesPerBlock;
+        public uint totalTileCount;
+        public ulong mipInfoOffset;
+        public ulong tileDirectoryOffset;
+        public int backingFileId;
+        public long backingFileOffset;
         public byte* mappedBasePtr;
         public UnsafeArray<VirtualTextureMipInfo> mipInfos;
         public UnsafeArray<VirtualTextureTileEntry> tileEntries;
@@ -243,6 +285,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
     private readonly IResourceAllocator _resourceAllocator;
     private readonly IResourceDatabase _resourceDatabase;
     private readonly JobScheduler? _jobScheduler;
+    private readonly IAsyncPageReader? _pageReader;
     private readonly bool _samplerFeedbackSupported;
     private readonly VirtualTextureTilePool _tilePool;
 
@@ -335,12 +378,49 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
     internal int ActiveMinMipBufferBytes => (int)_minMipCapacityBytes;
     internal int TouchedAnchorQueueCount => _touchedAnchorQueue.Count;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static VirtualTextureMipInfo GetMipInfo(in RegisteredTexture reg, uint mip)
+    {
+        if (reg.mipInfos.IsCreated)
+        {
+            return reg.mipInfos[(int)mip];
+        }
+
+        return Unsafe.ReadUnaligned<VirtualTextureMipInfo>(reg.mappedBasePtr + reg.mipInfoOffset + (ulong)mip * (ulong)sizeof(VirtualTextureMipInfo));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static VirtualTextureTileEntry GetTileEntry(in RegisteredTexture reg, uint flatTileIndex)
+    {
+        if (reg.tileEntries.IsCreated)
+        {
+            return reg.tileEntries[(int)flatTileIndex];
+        }
+
+        return Unsafe.ReadUnaligned<VirtualTextureTileEntry>(reg.mappedBasePtr + reg.tileDirectoryOffset + (ulong)flatTileIndex * (ulong)sizeof(VirtualTextureTileEntry));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void EnsureTileStateArrays(ref RegisteredTexture reg)
+    {
+        if (reg.residentSlots.IsCreated || reg.totalTileCount == 0u)
+        {
+            return;
+        }
+
+        var residentSlots = new UnsafeArray<uint>((int)reg.totalTileCount, AllocationHandle.Persistent);
+        residentSlots.AsSpan().Fill(VirtualTextureTilePool.INVALID_SLOT);
+        var tileStates = new UnsafeArray<byte>((int)reg.totalTileCount, AllocationHandle.Persistent, AllocationOption.Clear);
+        reg.residentSlots = residentSlots;
+        reg.tileStates = tileStates;
+    }
+
     internal bool TryGetResidentSlot(uint vtId, uint flatTileIndex, out uint physicalSlot)
     {
         if (vtId < (uint)_textures.Count)
         {
             ref var reg = ref _textures.AsSpan()[(int)vtId];
-            if (reg.isActive && flatTileIndex < (uint)reg.residentSlots.Length)
+            if (reg.isActive && reg.residentSlots.IsCreated && flatTileIndex < (uint)reg.residentSlots.Length)
             {
                 physicalSlot = reg.residentSlots[(int)flatTileIndex];
                 return physicalSlot != VirtualTextureTilePool.INVALID_SLOT;
@@ -376,12 +456,13 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         return vtId != INVALID_VT_ID && vtId < (uint)_vtTableCpu.Length ? _vtTableCpu[(int)vtId].feedbackUav : RHIUtility.INVALID_BINDLESS_INDEX;
     }
 
-    internal VirtualTextureStreamingManager(IRenderDevice renderDevice, IResourceAllocator resourceAllocator, IResourceDatabase resourceDatabase, uint frameBufferCount, uint tilePoolSlots = DEFAULT_TILE_POOL_SLOTS, int maxTilesPerFrame = DEFAULT_MAX_TILES_PER_FRAME, int maxResolvesPerFrame = DEFAULT_MAX_RESOLVES_PER_FRAME, JobScheduler? jobScheduler = null)
+    internal VirtualTextureStreamingManager(IRenderDevice renderDevice, IResourceAllocator resourceAllocator, IResourceDatabase resourceDatabase, uint frameBufferCount, uint tilePoolSlots = DEFAULT_TILE_POOL_SLOTS, int maxTilesPerFrame = DEFAULT_MAX_TILES_PER_FRAME, int maxResolvesPerFrame = DEFAULT_MAX_RESOLVES_PER_FRAME, JobScheduler? jobScheduler = null, IAsyncPageReader? pageReader = null)
     {
         _copyQueue = renderDevice.CopyQueue;
         _resourceAllocator = resourceAllocator;
         _resourceDatabase = resourceDatabase;
         _jobScheduler = jobScheduler;
+        _pageReader = pageReader;
         _samplerFeedbackSupported = renderDevice.DeviceFeture.SupportedFeatures.HasFlag(FeatureSupport.SamplerFeedback);
 
         _maxTilesPerFrame = Math.Max(1, maxTilesPerFrame);
@@ -700,7 +781,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         }
     }
 
-    internal uint RegisterVirtualTexture(ResourceManager resourceManager, Handle<GPUTexture> reservedTexture, in TextureContentHeader texHeader, in VirtualTextureHeader vtHeader, byte* mappedBasePtr, UnsafeArray<VirtualTextureMipInfo> mipInfos, UnsafeArray<VirtualTextureTileEntry> tileEntries, UnsafeArray<uint> packedTailSlots, ICommandBuffer graphicsCmd, string assetName)
+    internal uint RegisterVirtualTexture(ResourceManager resourceManager, Handle<GPUTexture> reservedTexture, in TextureContentHeader texHeader, in VirtualTextureHeader vtHeader, byte* mappedBasePtr, UnsafeArray<VirtualTextureMipInfo> mipInfos, UnsafeArray<VirtualTextureTileEntry> tileEntries, UnsafeArray<uint> packedTailSlots, ICommandBuffer graphicsCmd, string assetName, int backingFileId = PageReadRequest.INVALID_FILE_ID, long backingFileOffset = 0)
     {
         uint vtId;
         if (_freeTextureIds.TryDequeue(out vtId))
@@ -712,8 +793,8 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
             _textures.Add(default);
         }
 
-        var regionW = vtHeader.standardMipCount > 0 ? mipInfos[0].tilesX : 1u;
-        var regionH = vtHeader.standardMipCount > 0 ? mipInfos[0].tilesY : 1u;
+        var regionW = vtHeader.standardMipCount > 0 ? (mipInfos.IsCreated ? mipInfos[0].tilesX : Unsafe.ReadUnaligned<VirtualTextureMipInfo>(mappedBasePtr + vtHeader.mipInfoOffset).tilesX) : 1u;
+        var regionH = vtHeader.standardMipCount > 0 ? (mipInfos.IsCreated ? mipInfos[0].tilesY : Unsafe.ReadUnaligned<VirtualTextureMipInfo>(mappedBasePtr + vtHeader.mipInfoOffset).tilesY) : 1u;
         var arraySize = Math.Max(1u, vtHeader.arraySize);
 
         var minMipCpuData = new UnsafeArray<byte>((int)(regionW * regionH * arraySize), AllocationHandle.Persistent);
@@ -731,11 +812,6 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         }
 
         var srvIndex = _resourceDatabase.GetBindlessIndex(reservedTexture.AsResource());
-
-        var residentSlots = new UnsafeArray<uint>((int)vtHeader.totalTileCount, AllocationHandle.Persistent);
-        residentSlots.AsSpan().Fill(VirtualTextureTilePool.INVALID_SLOT);
-
-        var tileStates = new UnsafeArray<byte>((int)vtHeader.totalTileCount, AllocationHandle.Persistent, AllocationOption.Clear);
 
         lock (_groupLock)
         {
@@ -765,12 +841,17 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
                 tileWidthTexels = vtHeader.tileWidthInTexels,
                 tileHeightTexels = vtHeader.tileHeightInTexels,
                 bytesPerBlock = vtHeader.bytesPerBlock,
+                totalTileCount = vtHeader.totalTileCount,
+                mipInfoOffset = vtHeader.mipInfoOffset,
+                tileDirectoryOffset = vtHeader.tileDirectoryOffset,
+                backingFileId = backingFileId,
+                backingFileOffset = backingFileOffset,
                 mappedBasePtr = mappedBasePtr,
                 mipInfos = mipInfos,
                 tileEntries = tileEntries,
                 packedTailSlots = packedTailSlots,
-                residentSlots = residentSlots,
-                tileStates = tileStates,
+                residentSlots = default,
+                tileStates = default,
                 minMipCpuData = minMipCpuData,
                 minMipDirty = false,
                 isActive = true,
@@ -1365,9 +1446,15 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
 
     private void RequestRegionMips(ref RegisteredTexture reg, uint slice, uint rx, uint ry, uint desiredMip)
     {
+        EnsureTileStateArrays(ref reg);
+        if (!reg.tileStates.IsCreated)
+        {
+            return;
+        }
+
         for (var m = desiredMip; m < reg.standardMipCount; m++)
         {
-            ref readonly var mipInfo = ref reg.mipInfos[(int)m];
+            var mipInfo = GetMipInfo(in reg, m);
             var tx = Math.Min(rx >> (int)m, mipInfo.tilesX - 1u);
             var ty = Math.Min(ry >> (int)m, mipInfo.tilesY - 1u);
             var flatTileIndex = mipInfo.firstTileIndex + slice * (mipInfo.tilesX * mipInfo.tilesY) + ty * mipInfo.tilesX + tx;
@@ -1512,6 +1599,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
                 _tilePool.MarkSlotResident(item.physicalSlot, _currentFrame);
             }
 
+            EnsureTileStateArrays(ref reg);
             reg.residentSlots[(int)item.flatTileIndex] = item.physicalSlot;
             reg.tileStates[(int)item.flatTileIndex] = TILE_STATE_RESIDENT;
             UpdateMinMipRegionForTile(ref reg, item.slice, item.mip, item.tileX, item.tileY);
@@ -1551,12 +1639,12 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
             }
 
             ref var reg = ref textures[(int)req.vtId];
-            if (!reg.isActive || reg.generation != req.vtGeneration || reg.tileStates[(int)req.flatTileIndex] != TILE_STATE_QUEUED)
+            if (!reg.isActive || reg.generation != req.vtGeneration || !reg.tileStates.IsCreated || reg.tileStates[(int)req.flatTileIndex] != TILE_STATE_QUEUED)
             {
                 continue;
             }
 
-            var tileEntry = reg.tileEntries[(int)req.flatTileIndex];
+            var tileEntry = GetTileEntry(in reg, req.flatTileIndex);
 
             if (tileEntry.compressionMethod == VirtualTextureCompressionMethod.UniformBlock)
             {
@@ -1622,7 +1710,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
                 continue;
             }
 
-            if (reg.mappedBasePtr == null)
+            if (reg.mappedBasePtr == null && (reg.backingFileId < 0 || _pageReader == null))
             {
                 reg.tileStates[(int)req.flatTileIndex] = TILE_STATE_NOT_RESIDENT;
                 continue;
@@ -1649,7 +1737,9 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
                 tileY = req.tileY,
                 physicalSlot = physicalSlot,
                 uploadBufferOffsetBytes = ringBaseOffsetBytes + (ulong)decodeCount * (ulong)VirtualTextureConstants.TILE_SIZE_BYTES,
-                pSrc = reg.mappedBasePtr + tileEntry.dataOffset,
+                pSrc = reg.mappedBasePtr != null ? reg.mappedBasePtr + tileEntry.dataOffset : null,
+                fileId = reg.backingFileId,
+                fileOffset = reg.backingFileOffset + (long)tileEntry.dataOffset,
                 compressedSize = (int)tileEntry.compressedSize,
                 bytesPerBlock = reg.bytesPerBlock,
                 compressionMethod = tileEntry.compressionMethod,
@@ -1686,7 +1776,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         }
 
         var pTasks = (TileDecodeTask*)_decodeTasks.GetUnsafePtr();
-        var decodeJob = new TileDecodeJob { tasks = pTasks, pUploadBase = pUploadRing };
+        var decodeJob = new TileDecodeJob { tasks = pTasks, pUploadBase = pUploadRing, pageReader = _pageReader };
         if (decodeCount > 1 && _jobScheduler != null)
         {
             var handle = _jobScheduler.ScheduleParallelFor(ref decodeJob, decodeCount, 1, JobPriority.High);
@@ -1712,7 +1802,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
             ref readonly var task = ref pTasks[i];
             if (task.vtId >= (uint)textures.Length || !task.succeeded || !textures[(int)task.vtId].isActive || textures[(int)task.vtId].generation != task.vtGeneration)
             {
-                if (task.vtId < (uint)textures.Length && textures[(int)task.vtId].isActive && textures[(int)task.vtId].generation == task.vtGeneration && task.flatTileIndex < (uint)textures[(int)task.vtId].tileStates.Length)
+                if (task.vtId < (uint)textures.Length && textures[(int)task.vtId].isActive && textures[(int)task.vtId].generation == task.vtGeneration && textures[(int)task.vtId].tileStates.IsCreated && task.flatTileIndex < (uint)textures[(int)task.vtId].tileStates.Length)
                 {
                     textures[(int)task.vtId].tileStates[(int)task.flatTileIndex] = TILE_STATE_NOT_RESIDENT;
                 }
@@ -1933,7 +2023,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
         if (evictedVtId < (uint)textures.Length)
         {
             ref var evictedReg = ref textures[(int)evictedVtId];
-            if (evictedReg.isActive)
+            if (evictedReg.isActive && evictedReg.residentSlots.IsCreated)
             {
                 FindTileLocation(in evictedReg, evictedFlatTileIndex, out var evSlice, out var evMip, out var evTx, out var evTy);
                 evictedReg.residentSlots[(int)evictedFlatTileIndex] = VirtualTextureTilePool.INVALID_SLOT;
@@ -1949,7 +2039,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
     {
         for (var m = (int)reg.standardMipCount - 1; m >= 0; m--)
         {
-            var info = reg.mipInfos[m];
+            var info = GetMipInfo(in reg, (uint)m);
             if (flatTileIndex >= info.firstTileIndex)
             {
                 var rel = flatTileIndex - info.firstTileIndex;
@@ -1985,11 +2075,11 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
                 var contiguousMip = (byte)reg.standardMipCount;
                 for (var m = (int)reg.standardMipCount - 1; m >= 0; m--)
                 {
-                    var info = reg.mipInfos[m];
+                    var info = GetMipInfo(in reg, (uint)m);
                     var mx = Math.Min(rx >> m, info.tilesX - 1u);
                     var my = Math.Min(ry >> m, info.tilesY - 1u);
                     var idx = info.firstTileIndex + slice * (info.tilesX * info.tilesY) + my * info.tilesX + mx;
-                    if (reg.tileStates[(int)idx] == TILE_STATE_RESIDENT)
+                    if (reg.tileStates.IsCreated && reg.tileStates[(int)idx] == TILE_STATE_RESIDENT)
                     {
                         contiguousMip = (byte)m;
                     }
