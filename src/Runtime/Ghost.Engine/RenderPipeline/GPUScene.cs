@@ -240,7 +240,7 @@ internal unsafe class GPUScene : IDisposable
 
     internal void FlushInstanceChunks(ICommandBuffer cmd, ResourceManager resourceManager)
     {
-        _instanceChunkManager.FlushDirtyChunks(cmd, (desc, name) => resourceManager.CreateTransientBuffer(in desc, name));
+        _instanceChunkManager.FlushDirtyChunks(cmd, resourceManager);
     }
 
     internal void FlushActiveIndexPatches(ref UnsafeList<ActiveIndexPatch> outPatches, out uint liveCount, out uint sparseCount)

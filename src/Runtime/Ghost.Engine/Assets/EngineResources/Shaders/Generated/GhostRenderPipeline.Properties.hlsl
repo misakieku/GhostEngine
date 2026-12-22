@@ -20,6 +20,10 @@ struct FrameBuffer
     uint pageTableBuffer;
     uint vtTableBuffer;
     uint vtTableCount;
+    uint vtIndirectionBuffer;
+    uint vtIndirectionCount;
+    uint vtMinMipBuffer;
+    uint vtTouchedBitmaskUav;
 };
 
 struct ViewBuffer

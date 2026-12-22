@@ -67,9 +67,9 @@ public sealed class InstanceChunkManagerTests
             Assert.IsTrue(farChunkFound);
             Assert.AreEqual(151u, total);
 
-            Assert.IsTrue(mgr.FlushDirtyChunks(cmd, (desc, name) => alloc.CreateBuffer(in desc, name)));
+            Assert.IsTrue(mgr.FlushDirtyChunks(cmd));
             Assert.IsFalse(mgr.HasDirtyChunks);
-            Assert.IsFalse(mgr.FlushDirtyChunks(cmd, (desc, name) => alloc.CreateBuffer(in desc, name)));
+            Assert.IsFalse(mgr.FlushDirtyChunks(cmd));
         }
     }
 
@@ -123,7 +123,7 @@ public sealed class InstanceChunkManagerTests
             mgr.UpsertInstance(1u, in ltwBMoved, in unitMin, in unitMax, 0b10u, (uint)ShadowCastingMode.ShadowsOnly);
             Assert.AreEqual(3u, mgr.ChunkCount);
 
-            Assert.IsTrue(mgr.FlushDirtyChunks(cmd, (desc, name) => alloc.CreateBuffer(in desc, name)));
+            Assert.IsTrue(mgr.FlushDirtyChunks(cmd));
             Assert.AreEqual(0b01u, mgr.GetChunk(0u).renderingLayerMask);
             Assert.AreEqual(0b01u, mgr.GetChunk(0u).shadowCastingFlags);
             Assert.AreEqual(1.5f, mgr.GetChunk(0u).boundsMax.x, 1e-4f);
@@ -156,12 +156,12 @@ public sealed class InstanceChunkManagerTests
             }
 
             Assert.AreEqual(4u, mgr.ChunkCount);
-            Assert.IsTrue(mgr.FlushDirtyChunks(cmd, (desc, name) => alloc.CreateBuffer(in desc, name)));
+            Assert.IsTrue(mgr.FlushDirtyChunks(cmd));
 
             cmd.RecordedBufferCopies.Clear();
             var movedLtw = Translation(2.0f, 0.0f, 0.0f);
             mgr.UpsertInstance(0u, in movedLtw, in localMin, in localMax, 1u, (uint)ShadowCastingMode.On);
-            Assert.IsTrue(mgr.FlushDirtyChunks(cmd, (desc, name) => alloc.CreateBuffer(in desc, name)));
+            Assert.IsTrue(mgr.FlushDirtyChunks(cmd));
 
             // Only the 1 modified InstanceChunkData (48 bytes) should be copied; indices did not change.
             Assert.HasCount(1, cmd.RecordedBufferCopies);

@@ -5,6 +5,7 @@ using Ghost.Graphics.Services;
 using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.LowLevel.Collections;
 using Misaki.HighPerformance.Mathematics;
+using Misaki.HighPerformance.Mathematics.Geometry;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -17,7 +18,6 @@ internal unsafe class InstanceChunkManager : IDisposable
     public const float LARGE_CELL_SIZE = 256.0f;
     public const float LARGE_INSTANCE_RADIUS_THRESHOLD = DEFAULT_CELL_SIZE * 0.5f;
     public const float HUGE_INSTANCE_RADIUS_THRESHOLD = LARGE_CELL_SIZE * 0.5f;
-    private const uint DIRTY_GAP_MERGE_THRESHOLD = 4u;
 
     [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl")]
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
@@ -132,7 +132,10 @@ internal unsafe class InstanceChunkManager : IDisposable
 
     public void UpsertInstance(uint sparseId, in float4x4 localToWorld, in float3 localBoundsMin, in float3 localBoundsMax, uint renderingLayerMask, uint shadowCastingMode)
     {
-        ComputeWorldAABB(in localToWorld, in localBoundsMin, in localBoundsMax, out var worldMin, out var worldMax);
+        var localBounds = new AABB(localBoundsMin, localBoundsMax);
+        var worldBounds = Utilities.MathUtility.TransformAABB(in localBounds, in localToWorld);
+        var worldMin = worldBounds.Min;
+        var worldMax = worldBounds.Max;
         var shadowFlags = ComputeShadowCastingFlags((ShadowCastingMode)shadowCastingMode);
         var cellKey = ComputeCellKey(in worldMin, in worldMax);
 
@@ -229,8 +232,6 @@ internal unsafe class InstanceChunkManager : IDisposable
         }
 
         var localSlot = rec.localSlot;
-        var oldMin = rec.worldMin;
-        var oldMax = rec.worldMax;
         rec.chunkIndex = uint.MaxValue;
         rec.localSlot = uint.MaxValue;
         _liveInstanceCount--;
@@ -258,18 +259,13 @@ internal unsafe class InstanceChunkManager : IDisposable
             AddChunkToOpenList((int)chunkIdx);
         }
 
-        ref var meta = ref _chunkMeta[(int)chunkIdx];
-        if (TouchesBoundary(in oldMin, in oldMax, in chunk.boundsMin, in chunk.boundsMax))
-        {
-            meta.needsRefit = 1;
-        }
-        // Conservative mask refit so stale layer/shadow bits do not persist forever.
-        meta.needsRefit = 1;
+        // Always refit on removal so bounds and layer/shadow masks stay tight without stale bits.
+        _chunkMeta[(int)chunkIdx].needsRefit = 1;
         MarkChunkDirty(chunkIdx, indicesDirty: true);
         return true;
     }
 
-    public bool FlushDirtyChunks(ICommandBuffer cmd, Func<BufferDesc, string, Handle<GPUBuffer>> createUploadBuffer)
+    public bool FlushDirtyChunks(ICommandBuffer cmd, ResourceManager? resourceManager = null)
     {
         if (_dirtyChunks.Count == 0 && _chunks.Count <= (int)_gpuChunkCapacity)
         {
@@ -311,8 +307,8 @@ internal unsafe class InstanceChunkManager : IDisposable
                 var dataUploadDesc = new BufferDesc { Size = dataBytes, Stride = (uint)sizeof(InstanceChunkData), Usage = BufferUsage.None, HeapType = HeapType.Upload };
                 var idxUploadDesc = new BufferDesc { Size = idxBytes, Stride = sizeof(uint), Usage = BufferUsage.None, HeapType = HeapType.Upload };
 
-                var dataUpload = createUploadBuffer(dataUploadDesc, "InstanceChunksUpload");
-                var idxUpload = createUploadBuffer(idxUploadDesc, "ChunkInstanceIndicesUpload");
+                var dataUpload = CreateUploadBuffer(resourceManager, in dataUploadDesc, "InstanceChunksUpload");
+                var idxUpload = CreateUploadBuffer(resourceManager, in idxUploadDesc, "ChunkInstanceIndicesUpload");
 
                 var pDstData = _resourceDatabase.MapResource(dataUpload.AsResource(), 0, null);
                 Buffer.MemoryCopy(_chunks.GetUnsafePtr(), pDstData, (long)dataBytes, (long)dataBytes);
@@ -377,7 +373,7 @@ internal unsafe class InstanceChunkManager : IDisposable
         var idxBucketBytes = CHUNK_INSTANCE_CAPACITY * sizeof(uint);
 
         var uploadDataDesc = new BufferDesc { Size = totalDataChunks * chunkStrideBytes, Stride = (uint)chunkStrideBytes, Usage = BufferUsage.None, HeapType = HeapType.Upload };
-        var uploadDataBuf = createUploadBuffer(uploadDataDesc, "InstanceChunksDirtyUpload");
+        var uploadDataBuf = CreateUploadBuffer(resourceManager, in uploadDataDesc, "InstanceChunksDirtyUpload");
         var pDataUpload = (byte*)_resourceDatabase.MapResource(uploadDataBuf.AsResource(), 0, null);
 
         Handle<GPUBuffer> uploadIdxBuf = default;
@@ -385,49 +381,33 @@ internal unsafe class InstanceChunkManager : IDisposable
         if (totalIndexChunks > 0u)
         {
             var uploadIdxDesc = new BufferDesc { Size = totalIndexChunks * idxBucketBytes, Stride = sizeof(uint), Usage = BufferUsage.None, HeapType = HeapType.Upload };
-            uploadIdxBuf = createUploadBuffer(uploadIdxDesc, "ChunkIndicesDirtyUpload");
+            uploadIdxBuf = CreateUploadBuffer(resourceManager, in uploadIdxDesc, "ChunkIndicesDirtyUpload");
             pIdxUpload = (byte*)_resourceDatabase.MapResource(uploadIdxBuf.AsResource(), 0, null);
         }
 
         var dataUploadCursor = 0ul;
         var idxUploadCursor = 0ul;
 
-        var runStart = 0;
-        while (runStart < _scratchSortChunks.Count)
+        // Coalesce contiguous dirty chunk runs to minimize copy commands.
+        var writeIdx = 0;
+        while (writeIdx < _scratchSortChunks.Count)
         {
-            var firstChunk = _scratchSortChunks[runStart];
-            var lastChunk = firstChunk;
-            var runEnd = runStart + 1;
-
-            while (runEnd < _scratchSortChunks.Count && _scratchSortChunks[runEnd] <= lastChunk + DIRTY_GAP_MERGE_THRESHOLD)
+            var cStart = _scratchSortChunks[writeIdx];
+            var cEnd = cStart;
+            var next = writeIdx + 1;
+            while (next < _scratchSortChunks.Count && _scratchSortChunks[next] == cEnd + 1u)
             {
-                lastChunk = _scratchSortChunks[runEnd];
-                runEnd++;
+                cEnd = _scratchSortChunks[next];
+                next++;
             }
 
-            // Copy exact dirty chunks when gaps exist; coalesce contiguous runs to minimize copy commands.
-            var writeIdx = runStart;
-            while (writeIdx < runEnd)
-            {
-                var cStart = _scratchSortChunks[writeIdx];
-                var cEnd = cStart;
-                var next = writeIdx + 1;
-                while (next < runEnd && _scratchSortChunks[next] == cEnd + 1u)
-                {
-                    cEnd = _scratchSortChunks[next];
-                    next++;
-                }
+            var spanCount = cEnd - cStart + 1u;
+            var copyBytes = spanCount * chunkStrideBytes;
+            Buffer.MemoryCopy((InstanceChunkData*)_chunks.GetUnsafePtr() + cStart, pDataUpload + dataUploadCursor, (long)copyBytes, (long)copyBytes);
+            cmd.CopyBuffer(_chunksBuffer, uploadDataBuf, cStart * chunkStrideBytes, dataUploadCursor, copyBytes);
+            dataUploadCursor += copyBytes;
 
-                var spanCount = cEnd - cStart + 1u;
-                var copyBytes = spanCount * chunkStrideBytes;
-                Buffer.MemoryCopy((InstanceChunkData*)_chunks.GetUnsafePtr() + cStart, pDataUpload + dataUploadCursor, (long)copyBytes, (long)copyBytes);
-                cmd.CopyBuffer(_chunksBuffer, uploadDataBuf, cStart * chunkStrideBytes, dataUploadCursor, copyBytes);
-                dataUploadCursor += copyBytes;
-
-                writeIdx = next;
-            }
-
-            runStart = runEnd;
+            writeIdx = next;
         }
 
         if (totalIndexChunks > 0u)
@@ -701,14 +681,9 @@ internal unsafe class InstanceChunkManager : IDisposable
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void ComputeWorldAABB(in float4x4 ltw, in float3 localMin, in float3 localMax, out float3 worldMin, out float3 worldMax)
+    private Handle<GPUBuffer> CreateUploadBuffer(ResourceManager? resourceManager, in BufferDesc desc, string debugName)
     {
-        var center = (localMin + localMax) * 0.5f;
-        var extents = (localMax - localMin) * 0.5f;
-        var worldCenter = ltw.c0.xyz * center.x + ltw.c1.xyz * center.y + ltw.c2.xyz * center.z + ltw.c3.xyz;
-        var worldExtents = math.abs(ltw.c0.xyz) * extents.x + math.abs(ltw.c1.xyz) * extents.y + math.abs(ltw.c2.xyz) * extents.z;
-        worldMin = worldCenter - worldExtents;
-        worldMax = worldCenter + worldExtents;
+        return resourceManager != null ? resourceManager.CreateTransientBuffer(in desc, debugName) : _resourceAllocator.CreateBuffer(in desc, debugName);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

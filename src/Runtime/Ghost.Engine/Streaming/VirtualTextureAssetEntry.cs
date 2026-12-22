@@ -25,8 +25,6 @@ internal unsafe class VirtualTextureAssetEntry : AssetEntry, ILoadableAssetEntry
     private TextureContentHeader _texHeader;
     private VirtualTextureHeader _vtHeader;
     private ResourceTilingInfo _tilingInfo;
-    private UnsafeArray<VirtualTextureMipInfo> _mipInfos;
-    private UnsafeArray<VirtualTextureTileEntry> _tileEntries;
     private UnsafeArray<byte> _tailBuffer;
     private UnsafeArray<uint> _packedTailSlots;
 
@@ -85,8 +83,6 @@ internal unsafe class VirtualTextureAssetEntry : AssetEntry, ILoadableAssetEntry
 
     private void DisposeCpuMetadata()
     {
-        _mipInfos.Dispose();
-        _tileEntries.Dispose();
         _tailBuffer.Dispose();
         _payload.Dispose();
     }
@@ -191,8 +187,6 @@ internal unsafe class VirtualTextureAssetEntry : AssetEntry, ILoadableAssetEntry
             _texHeader = texHeader;
             _vtHeader = vtHeader;
             _desc = desc;
-            _mipInfos = default;
-            _tileEntries = default;
             _tailBuffer = tailBuffer;
             _payload = payload;
 
@@ -291,12 +285,6 @@ internal unsafe class VirtualTextureAssetEntry : AssetEntry, ILoadableAssetEntry
             _desc = src._desc;
             _tilingInfo = src._tilingInfo;
 
-            _mipInfos = src._mipInfos;
-            src._mipInfos = default;
-
-            _tileEntries = src._tileEntries;
-            src._tileEntries = default;
-
             _packedTailSlots = src._packedTailSlots;
             src._packedTailSlots = default;
         }
@@ -304,9 +292,7 @@ internal unsafe class VirtualTextureAssetEntry : AssetEntry, ILoadableAssetEntry
         src._tailBuffer.Dispose();
         src._tailBuffer = default;
 
-        _vtId = Manager.VirtualTextureStreamingManager.RegisterVirtualTexture(context.ResourceManager, _actualHandle, in _texHeader, in _vtHeader, _payload.Pointer, _mipInfos, _tileEntries, _packedTailSlots, commandBuffer, AssetName, _payload.BackingFileId, _payload.BackingFileOffset);
-        _mipInfos = default;
-        _tileEntries = default;
+        _vtId = Manager.VirtualTextureStreamingManager.RegisterVirtualTexture(context.ResourceManager, _actualHandle, in _texHeader, in _vtHeader, _payload.Pointer, default, default, _packedTailSlots, commandBuffer, AssetName, _payload.BackingFileId, _payload.BackingFileOffset);
         _packedTailSlots = default;
     }
 }
