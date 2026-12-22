@@ -96,6 +96,9 @@ internal unsafe partial class GhostRenderPipeline
         public Identifier<RGBuffer> transparentCounterBuffer;
         public Identifier<RGTexture> occluderMap;
         public uint instanceCount;
+        public uint instanceChunkCount;
+        public uint instanceChunksBuffer;
+        public uint chunkInstanceIndicesBuffer;
         public uint cascadeCount;
         public uint coloredShadowCascadeCount;
         public uint directionalShadowViewsBufferSrv;
@@ -113,6 +116,9 @@ internal unsafe partial class GhostRenderPipeline
         public Identifier<RGBuffer> visibleMeshlets;
         public Identifier<RGBuffer> counterBuffer;
         public uint instanceCount;
+        public uint instanceChunkCount;
+        public uint instanceChunksBuffer;
+        public uint chunkInstanceIndicesBuffer;
         public uint shadowViewCount;
         public uint shadowViewsBufferSrv;
         public uint entrypointIndex;
@@ -808,6 +814,9 @@ internal unsafe partial class GhostRenderPipeline
                 visibleMeshlets = unbinnedMeshlets,
                 counterBuffer = counterBuffer,
                 instanceCount = instanceCount,
+                instanceChunkCount = _gpuScene.InstanceChunkCount,
+                instanceChunksBuffer = _gpuScene.InstanceChunksBufferSrvIndex,
+                chunkInstanceIndicesBuffer = _gpuScene.ChunkInstanceIndicesBufferSrvIndex,
                 shadowViewCount = setup.dirtyShadowViewCount,
                 shadowViewsBufferSrv = setup.dirtyShadowViewsBufferSrv,
                 entrypointIndex = entrypointIndex,
@@ -833,6 +842,9 @@ internal unsafe partial class GhostRenderPipeline
                     counterBufferDwordCount = passData.counterBufferSize >> 2,
                     maxVisibleMeshlets = passData.maxVisibleMeshlets,
                     instanceCount = passData.instanceCount,
+                    instanceChunkCount = passData.instanceChunkCount,
+                    instanceChunksBuffer = passData.instanceChunksBuffer,
+                    chunkInstanceIndicesBuffer = passData.chunkInstanceIndicesBuffer,
                     shadowViewsBuffer = passData.shadowViewsBufferSrv,
                     shadowViewCount = passData.shadowViewCount,
                     cullingThreshold = passData.cullingThreshold,
@@ -846,7 +858,7 @@ internal unsafe partial class GhostRenderPipeline
                 computeCtx.SetWorkGraph(passData.cullWorkGraphProgram);
                 computeCtx.SetPassProperties(in props);
 
-                var threadGroupsX = Math.Max(1u, (passData.instanceCount + 63) / 64);
+                var threadGroupsX = passData.instanceChunkCount > 0u ? (passData.instanceChunkCount + 63u) / 64u : 0u;
                 var record = new WorkGraphDispatchGridRecord(threadGroupsX, passData.shadowViewCount, 1);
                 var dispatchDesc = DispatchGraphDesc.ForCPUInput(passData.entrypointIndex, 1, &record, (ulong)sizeof(WorkGraphDispatchGridRecord));
                 computeCtx.DispatchGraph(in dispatchDesc);
@@ -1731,6 +1743,9 @@ internal unsafe partial class GhostRenderPipeline
                 transparentCounterBuffer = transCounterBuffer,
                 occluderMap = occluderMap,
                 instanceCount = instanceCount,
+                instanceChunkCount = _gpuScene.InstanceChunkCount,
+                instanceChunksBuffer = _gpuScene.InstanceChunksBufferSrvIndex,
+                chunkInstanceIndicesBuffer = _gpuScene.ChunkInstanceIndicesBufferSrvIndex,
                 cascadeCount = cascadeCount,
                 coloredShadowCascadeCount = coloredShadowCascadeCount,
                 directionalShadowViewsBufferSrv = directionalShadowViewsBufferSrv,
@@ -1757,6 +1772,9 @@ internal unsafe partial class GhostRenderPipeline
                     counterBufferDwordCount = passData.counterBufferSize >> 2,
                     maxVisibleMeshlets = passData.maxVisibleMeshlets,
                     instanceCount = passData.instanceCount,
+                    instanceChunkCount = passData.instanceChunkCount,
+                    instanceChunksBuffer = passData.instanceChunksBuffer,
+                    chunkInstanceIndicesBuffer = passData.chunkInstanceIndicesBuffer,
                     shadowViewsBuffer = passData.directionalShadowViewsBufferSrv,
                     shadowViewCount = passData.cascadeCount,
                     cullingThreshold = passData.cullingThreshold,
@@ -1772,7 +1790,7 @@ internal unsafe partial class GhostRenderPipeline
                 computeCtx.SetWorkGraph(passData.cullWorkGraphProgram);
                 computeCtx.SetPassProperties(in props);
 
-                var threadGroupsX = Math.Max(1u, (passData.instanceCount + 63) / 64);
+                var threadGroupsX = passData.instanceChunkCount > 0u ? (passData.instanceChunkCount + 63u) / 64u : 0u;
                 var record = new WorkGraphDispatchGridRecord(threadGroupsX, passData.cascadeCount, 1);
                 var dispatchDesc = DispatchGraphDesc.ForCPUInput(passData.entrypointIndex, 1, &record, (ulong)sizeof(WorkGraphDispatchGridRecord));
                 computeCtx.DispatchGraph(in dispatchDesc);

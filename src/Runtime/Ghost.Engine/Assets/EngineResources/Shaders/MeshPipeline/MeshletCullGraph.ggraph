@@ -16,6 +16,9 @@ compute "Internal/MeshletCullGraph"
         float lodErrorThreshold;
         float cullingThreshold;
         uint instanceCount;
+        uint instanceChunkCount;
+        uint instanceChunksBuffer;
+        uint chunkInstanceIndicesBuffer;
         uint hzbTexture;
         uint hzbBaseWidth;
         uint hzbBaseHeight;
@@ -58,6 +61,11 @@ compute "Internal/MeshletCullGraph"
             uint childPageCount;
         };
 
+        struct InstanceChunkRecord
+        {
+            uint chunkIndex;
+        };
+
         struct WorkGraphDispatchGridRecord
         {
             uint3 dispatchGrid : SV_DispatchGrid;
@@ -93,7 +101,7 @@ compute "Internal/MeshletCullGraph"
         void ClearCountersNode(
             DispatchNodeInputRecord<ClearAndCullRecord> inputRecord,
             uint3 groupThreadId : SV_GroupThreadID,
-            [NodeId("InstanceCullNode")] [MaxRecords(1)] NodeOutput<WorkGraphDispatchGridRecord> instanceCullQueue)
+            [NodeId("InstanceChunkCullNode")] [MaxRecords(1)] NodeOutput<WorkGraphDispatchGridRecord> instanceChunkCullQueue)
         {
             globallycoherent RWByteAddressBuffer counterBuf = GET_BUFFER(g_Properties.counterBufferUav);
             for (uint i = groupThreadId.x; i < g_Properties.counterBufferDwordCount; i += 256u)
@@ -103,32 +111,103 @@ compute "Internal/MeshletCullGraph"
 
             Barrier(UAV_MEMORY, DEVICE_SCOPE | GROUP_SYNC);
 
+            uint3 chunkGrid = inputRecord.Get().instanceCullGrid;
+            uint emitCount = (groupThreadId.x == 0u && chunkGrid.x > 0u) ? 1u : 0u;
             GroupNodeOutputRecords<WorkGraphDispatchGridRecord> outRec =
-                instanceCullQueue.GetGroupNodeOutputRecords(groupThreadId.x == 0u ? 1u : 0u);
-            if (groupThreadId.x == 0u)
+                instanceChunkCullQueue.GetGroupNodeOutputRecords(emitCount);
+            if (emitCount > 0u)
             {
-                outRec.Get().dispatchGrid = inputRecord.Get().instanceCullGrid;
+                outRec.Get().dispatchGrid = chunkGrid;
             }
             outRec.OutputComplete();
         }
 
-        // Node 1: Instance-level culling in Pass 1
+        // Node 1a: Coarse spatial chunk-level culling (64 instances per chunk)
         [Shader("node")]
         [NodeLaunch("broadcasting")]
         [NodeMaxDispatchGrid(65535, 1, 1)]
         [NumThreads(64, 1, 1)]
-        void InstanceCullNode(
+        void InstanceChunkCullNode(
             DispatchNodeInputRecord<WorkGraphDispatchGridRecord> inputRecord,
             uint3 dispatchThreadId : SV_DispatchThreadID,
+            [NodeId("InstanceCullNode")] [MaxRecords(64)] NodeOutput<InstanceChunkRecord> instanceCullQueue)
+        {
+            uint chunkIndex = dispatchThreadId.x;
+            bool isChunkVisible = false;
+
+            if (chunkIndex < g_Properties.instanceChunkCount)
+            {
+                InstanceChunkData chunk = LoadData<InstanceChunkData>(g_Properties.instanceChunksBuffer, chunkIndex);
+                if (chunk.instanceCount > 0u
+                    && HAS_FLAG(g_ViewData.renderingLayerMask, chunk.renderingLayerMask)
+                    && ((chunk.shadowCastingFlags & 1u) != 0u))
+                {
+                    float3 rwsMin = chunk.boundsMin - g_ViewData.cameraPositionWS;
+                    float3 rwsMax = chunk.boundsMax - g_ViewData.cameraPositionWS;
+                    float3 extents = (rwsMax - rwsMin) * 0.5f;
+
+                    WorldBox worldBox;
+                    worldBox.centerWorld = (rwsMin + rwsMax) * 0.5f;
+                    worldBox.dXWorld = float3(extents.x, 0.0f, 0.0f);
+                    worldBox.dYWorld = float3(0.0f, extents.y, 0.0f);
+                    worldBox.dZWorld = float3(0.0f, 0.0f, extents.z);
+
+                    BBoxFrustumResult cullResult = BBoxIntersectFrustumFromWorld<false, false>(worldBox);
+                    if (cullResult.isVisible)
+                    {
+                        bool isOccluded = false;
+                        if (g_Properties.hzbMipCount > 0)
+                        {
+                            if (g_Properties.cullPassIndex == 0 && g_Properties.cullPassSemantic == 1u)
+                            {
+                                BBoxFrustumResult prevCull = BBoxIntersectFrustumFromWorld<true, true>(worldBox);
+                                if (prevCull.isVisible && prevCull.clipValid)
+                                {
+                                    isOccluded = !TestHZB(prevCull.clipMin, prevCull.clipMax);
+                                }
+                            }
+                            else
+                            {
+                                BBoxFrustumResult clipResult = BBoxIntersectFrustumFromWorld<false, true>(worldBox);
+                                if (clipResult.clipValid)
+                                {
+                                    isOccluded = !TestHZB(clipResult.clipMin, clipResult.clipMax);
+                                }
+                            }
+                        }
+
+                        isChunkVisible = !isOccluded;
+                    }
+                }
+            }
+
+            ThreadNodeOutputRecords<InstanceChunkRecord> outChunk =
+                instanceCullQueue.GetThreadNodeOutputRecords(isChunkVisible ? 1u : 0u);
+            if (isChunkVisible)
+            {
+                outChunk.Get().chunkIndex = chunkIndex;
+            }
+            outChunk.OutputComplete();
+        }
+
+        // Node 1b: Instance-level culling inside each visible spatial chunk (1 threadgroup per chunk)
+        [Shader("node")]
+        [NodeLaunch("broadcasting")]
+        [NodeDispatchGrid(1, 1, 1)]
+        [NumThreads(64, 1, 1)]
+        void InstanceCullNode(
+            DispatchNodeInputRecord<InstanceChunkRecord> inputRecord,
+            uint3 groupThreadId : SV_GroupThreadID,
             [NodeId("HierarchyTraverseNode")] [MaxRecords(64)] NodeOutput<HierarchyNodeRecord> hierarchyQueue)
         {
-            uint denseIndex = dispatchThreadId.x;
+            InstanceChunkData chunk = LoadData<InstanceChunkData>(g_Properties.instanceChunksBuffer, inputRecord.Get().chunkIndex);
+            uint localIndex = groupThreadId.x;
 
             uint instanceIndex = 0u;
             bool isVisible = false;
-            if (denseIndex < g_Properties.instanceCount)
+            if (localIndex < chunk.instanceCount)
             {
-                instanceIndex = LoadData<uint>(g_FrameData.activeInstanceIndicesBuffer, denseIndex);
+                instanceIndex = LoadData<uint>(g_Properties.chunkInstanceIndicesBuffer, chunk.instanceStart + localIndex);
                 InstanceData instance = LoadData<InstanceData>(g_FrameData.sceneBuffer, instanceIndex);
 
                 if (HAS_FLAG(g_ViewData.renderingLayerMask, instance.renderingLayerMask)

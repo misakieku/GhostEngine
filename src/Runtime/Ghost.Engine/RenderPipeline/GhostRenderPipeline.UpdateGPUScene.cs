@@ -78,6 +78,9 @@ internal partial class GhostRenderPipeline
 
                 _rayTracingManager.OnInstanceUpdated(addRequest.instanceId, in addRequest.localToWorld, addRequest.meshInstance.mesh);
                 var localBounds = mesh.Get().BoundingBox;
+                var localMin = localBounds.Min;
+                var localMax = localBounds.Max;
+                _gpuScene.UpsertInstanceBounds(addRequest.instanceId, in addRequest.localToWorld, in localMin, in localMax, addRequest.meshInstance.renderingLayerMask, (uint)addRequest.meshInstance.shadowCastingMode);
                 _punctualShadowCache.OnInstanceUpdated(addRequest.instanceId, in addRequest.localToWorld, addRequest.meshInstance.mesh, in localBounds, addRequest.meshInstance.shadowCastingMode);
 
                 i++;
@@ -97,6 +100,7 @@ internal partial class GhostRenderPipeline
     {
         while (ghostPayload.RemoveRequest.TryDequeue(out var removeRequest))
         {
+            _gpuScene.RemoveInstanceFromChunks(removeRequest.instanceId);
             _rayTracingManager.OnInstanceRemoved(removeRequest.instanceId);
             _punctualShadowCache.OnInstanceRemoved(removeRequest.instanceId);
         }
@@ -171,6 +175,7 @@ internal partial class GhostRenderPipeline
         ProcessRemovedInstances(payload);
         var updateBuffer = CreateUpdateInstanceBuffer(payload, ctx.ResourceManager, ctx.ResourceDatabase, out var updateCount);
         var patchBuffer = CreateActiveIndexPatchBuffer(payload, ctx.ResourceManager, ctx.ResourceDatabase, out var patchCount);
+        _gpuScene.FlushInstanceChunks(commandBuffer, ctx.ResourceManager);
 
         if (updateCount <= 0 && patchCount <= 0)
         {

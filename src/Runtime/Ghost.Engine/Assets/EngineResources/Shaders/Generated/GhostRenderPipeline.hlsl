@@ -298,4 +298,17 @@ struct GPUPersistentViewState
     float4 reserved7;
 };
 
+
+struct InstanceChunkData
+{
+    float3 boundsMin;
+    uint instanceStart;
+    float3 boundsMax;
+    uint instanceCount;
+    uint renderingLayerMask;
+    uint shadowCastingFlags;
+    uint pad0;
+    uint pad1;
+};
+
 #endif // ENGINERESOURCES_SHADERS_GENERATED_GHOSTRENDERPIPELINE_HLSL

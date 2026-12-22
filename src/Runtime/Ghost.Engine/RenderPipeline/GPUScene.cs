@@ -1,6 +1,7 @@
 using Ghost.Core;
 using Ghost.Core.Graphics;
 using Ghost.Graphics.RHI;
+using Ghost.Graphics.Services;
 using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.LowLevel.Collections;
 using Misaki.HighPerformance.Mathematics;
@@ -35,6 +36,7 @@ internal unsafe class GPUScene : IDisposable
 
     private Handle<GPUBuffer> _sceneBuffer;
     private Handle<GPUBuffer> _activeIndicesBuffer;
+    private readonly InstanceChunkManager _instanceChunkManager;
 
     private uint _sparseCount;
     private uint _sparseCapacity;
@@ -51,11 +53,16 @@ internal unsafe class GPUScene : IDisposable
 
     public Handle<GPUBuffer> SceneBuffer => _sceneBuffer;
     public Handle<GPUBuffer> ActiveIndicesBuffer => _activeIndicesBuffer;
+    public Handle<GPUBuffer> InstanceChunksBuffer => _instanceChunkManager.ChunksBuffer;
+    public Handle<GPUBuffer> ChunkInstanceIndicesBuffer => _instanceChunkManager.ChunkInstanceIndicesBuffer;
     public uint InstanceCount => Volatile.Read(ref _liveCount);
     public uint SparseCount => Volatile.Read(ref _sparseCount);
+    public uint InstanceChunkCount => _instanceChunkManager.ChunkCount;
 
     public uint SceneBufferSrvIndex => _resourceDatabase.GetBindlessIndex(_sceneBuffer.AsResource());
     public uint ActiveIndicesBufferSrvIndex => _resourceDatabase.GetBindlessIndex(_activeIndicesBuffer.AsResource());
+    public uint InstanceChunksBufferSrvIndex => _instanceChunkManager.ChunksBufferSrvIndex;
+    public uint ChunkInstanceIndicesBufferSrvIndex => _instanceChunkManager.ChunkInstanceIndicesBufferSrvIndex;
 
     internal GPUScene(IResourceAllocator resourceAllocator, IResourceDatabase resourceDatabase, uint initialCount)
     {
@@ -94,6 +101,8 @@ internal unsafe class GPUScene : IDisposable
         _denseToSparse = new UnsafeList<uint>((int)capacity, AllocationHandle.Persistent);
         _dirtyDenseIndices = new UnsafeList<uint>(64, AllocationHandle.Persistent);
         _dirtyDenseMarks = new UnsafeList<byte>((int)capacity, AllocationHandle.Persistent);
+
+        _instanceChunkManager = new InstanceChunkManager(resourceAllocator, resourceDatabase, capacity);
     }
 
     ~GPUScene()
@@ -219,6 +228,21 @@ internal unsafe class GPUScene : IDisposable
         }
     }
 
+    internal void UpsertInstanceBounds(uint sparseId, in float4x4 localToWorld, in float3 localBoundsMin, in float3 localBoundsMax, uint renderingLayerMask, uint shadowCastingMode)
+    {
+        _instanceChunkManager.UpsertInstance(sparseId, in localToWorld, in localBoundsMin, in localBoundsMax, renderingLayerMask, shadowCastingMode);
+    }
+
+    internal void RemoveInstanceFromChunks(uint sparseId)
+    {
+        _instanceChunkManager.RemoveInstance(sparseId);
+    }
+
+    internal void FlushInstanceChunks(ICommandBuffer cmd, ResourceManager resourceManager)
+    {
+        _instanceChunkManager.FlushDirtyChunks(cmd, (desc, name) => resourceManager.CreateTransientBuffer(in desc, name));
+    }
+
     internal void FlushActiveIndexPatches(ref UnsafeList<ActiveIndexPatch> outPatches, out uint liveCount, out uint sparseCount)
     {
         lock (_lock)
@@ -309,6 +333,7 @@ internal unsafe class GPUScene : IDisposable
         _denseToSparse.Dispose();
         _dirtyDenseIndices.Dispose();
         _dirtyDenseMarks.Dispose();
+        _instanceChunkManager.Dispose();
 
         _disposed = true;
         GC.SuppressFinalize(this);

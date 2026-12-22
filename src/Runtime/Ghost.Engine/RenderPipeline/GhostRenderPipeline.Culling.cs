@@ -42,6 +42,9 @@ internal unsafe partial class GhostRenderPipeline
         public HzbContext hzbContext;
         public uint2 renderSize;
         public uint instanceCount;
+        public uint instanceChunkCount;
+        public uint instanceChunksBuffer;
+        public uint chunkInstanceIndicesBuffer;
         public uint maxVisibleMeshlets;
         public uint maxStreamingRequests;
         public uint pagePoolSlotCount;
@@ -245,6 +248,7 @@ internal unsafe partial class GhostRenderPipeline
             }
         }
 
+        var instanceChunkCount = _gpuScene.InstanceChunkCount;
         var passData = new MeshletCullPass1Data
         {
             cullWorkGraphProgram = cullProgram,
@@ -257,12 +261,15 @@ internal unsafe partial class GhostRenderPipeline
             hzbContext = hzbContext,
             renderSize = screenSize,
             instanceCount = instanceCount,
+            instanceChunkCount = instanceChunkCount,
+            instanceChunksBuffer = _gpuScene.InstanceChunksBufferSrvIndex,
+            chunkInstanceIndicesBuffer = _gpuScene.ChunkInstanceIndicesBufferSrvIndex,
             maxVisibleMeshlets = _settings.MaxVisibleMeshletsOnScreen,
             maxStreamingRequests = _assetManager.MeshletStreamingManager.MaxStreamingRequestsPerFrame,
             pagePoolSlotCount = _assetManager.MeshletStreamingManager.PagePoolSlotCount,
             lodErrorThreshold = _settings.MeshletLodErrorThreshold + _assetManager.MeshletStreamingManager.DynamicLodErrorBias,
             cullingThreshold = _settings.InstanceCullingThreshold,
-            threadGroupCount = Math.Max(1u, (instanceCount + 63) / 64),
+            threadGroupCount = instanceChunkCount > 0u ? (instanceChunkCount + 63u) / 64u : 0u,
             entrypointIndex = entrypointIndex,
             cullPassSemantic = cullPassSemantic,
             counterBufferSize = counterBufferSize,
@@ -295,6 +302,9 @@ internal unsafe partial class GhostRenderPipeline
                 lodErrorThreshold = passData.lodErrorThreshold,
                 cullingThreshold = passData.cullingThreshold,
                 instanceCount = passData.instanceCount,
+                instanceChunkCount = passData.instanceChunkCount,
+                instanceChunksBuffer = passData.instanceChunksBuffer,
+                chunkInstanceIndicesBuffer = passData.chunkInstanceIndicesBuffer,
                 hzbTexture = hzbTextureIndex,
                 hzbBaseWidth = passData.hzbContext.size.x,
                 hzbBaseHeight = passData.hzbContext.size.y,

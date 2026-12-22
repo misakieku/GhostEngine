@@ -7,6 +7,9 @@ compute "Internal/ShadowCullGraph"
         uint counterBufferDwordCount;
         uint maxVisibleMeshlets;
         uint instanceCount;
+        uint instanceChunkCount;
+        uint instanceChunksBuffer;
+        uint chunkInstanceIndicesBuffer;
         uint shadowViewsBuffer;
         uint shadowViewCount;
         float cullingThreshold;
@@ -51,6 +54,12 @@ compute "Internal/ShadowCullGraph"
             uint shadowViewIndex;
             uint childGlobalPageID;
             uint childPageCount;
+        };
+
+        struct InstanceChunkRecord
+        {
+            uint chunkIndex;
+            uint shadowViewIndex;
         };
 
         struct WorkGraphDispatchGridRecord
@@ -140,7 +149,7 @@ compute "Internal/ShadowCullGraph"
         void ClearCountersNode(
             DispatchNodeInputRecord<ClearAndCullRecord> inputRecord,
             uint3 groupThreadId : SV_GroupThreadID,
-            [NodeId("InstanceCullNode")] [MaxRecords(1)] NodeOutput<WorkGraphDispatchGridRecord> instanceCullQueue)
+            [NodeId("InstanceChunkCullNode")] [MaxRecords(1)] NodeOutput<WorkGraphDispatchGridRecord> instanceChunkCullQueue)
         {
             globallycoherent RWByteAddressBuffer counterBuf = GET_BUFFER(g_Properties.counterBufferUav);
             for (uint i = groupThreadId.x; i < g_Properties.counterBufferDwordCount; i += 256u)
@@ -161,37 +170,88 @@ compute "Internal/ShadowCullGraph"
 
             Barrier(UAV_MEMORY, DEVICE_SCOPE | GROUP_SYNC);
 
+            uint3 chunkGrid = inputRecord.Get().instanceCullGrid;
+            uint emitCount = (groupThreadId.x == 0u && chunkGrid.x > 0u && chunkGrid.y > 0u) ? 1u : 0u;
             GroupNodeOutputRecords<WorkGraphDispatchGridRecord> outRec =
-                instanceCullQueue.GetGroupNodeOutputRecords(groupThreadId.x == 0u ? 1u : 0u);
-            if (groupThreadId.x == 0u)
+                instanceChunkCullQueue.GetGroupNodeOutputRecords(emitCount);
+            if (emitCount > 0u)
             {
-                outRec.Get().dispatchGrid = inputRecord.Get().instanceCullGrid;
+                outRec.Get().dispatchGrid = chunkGrid;
             }
             outRec.OutputComplete();
         }
 
-        // Node 1: Instance-level culling across all shadow views
+        // Node 1a: Coarse spatial chunk-level culling across all shadow views
         [Shader("node")]
         [NodeLaunch("broadcasting")]
         [NodeMaxDispatchGrid(65535, 64, 1)]
         [NumThreads(64, 1, 1)]
-        void InstanceCullNode(
+        void InstanceChunkCullNode(
             DispatchNodeInputRecord<WorkGraphDispatchGridRecord> inputRecord,
             uint3 dispatchThreadId : SV_DispatchThreadID,
+            [NodeId("InstanceCullNode")] [MaxRecords(64)] NodeOutput<InstanceChunkRecord> instanceCullQueue)
+        {
+            uint chunkIndex = dispatchThreadId.x;
+            uint shadowViewIndex = dispatchThreadId.y;
+            bool isChunkVisible = false;
+
+            if (chunkIndex < g_Properties.instanceChunkCount && shadowViewIndex < g_Properties.shadowViewCount)
+            {
+                GPUShadowCullingData shadowCull = LoadDataAtOffset<GPUShadowCullingData>(g_Properties.shadowViewsBuffer, sizeof(GPUShadowViewData) * shadowViewIndex);
+                if (shadowCull.size.z > 0.0f)
+                {
+                    InstanceChunkData chunk = LoadData<InstanceChunkData>(g_Properties.instanceChunksBuffer, chunkIndex);
+                    if (chunk.instanceCount > 0u
+                        && HAS_FLAG(shadowCull.renderingLayerMask, chunk.renderingLayerMask)
+                        && ((chunk.shadowCastingFlags & 2u) != 0u))
+                    {
+                        float3 rwsMin = chunk.boundsMin - g_ViewData.cameraPositionWS;
+                        float3 rwsMax = chunk.boundsMax - g_ViewData.cameraPositionWS;
+                        if (AABBIntersectFrustum(rwsMin, rwsMax, shadowCull.planes))
+                        {
+#if defined(SHADOWCULL_DIRECTIONAL)
+                            isChunkVisible = !IsAABBOccludedByHZB(rwsMin, rwsMax, shadowViewIndex, g_Properties.occluderHzbSrv, g_Properties.shadowViewsBuffer);
+#else
+                            isChunkVisible = true;
+#endif
+                        }
+                    }
+                }
+            }
+
+            ThreadNodeOutputRecords<InstanceChunkRecord> outChunk =
+                instanceCullQueue.GetThreadNodeOutputRecords(isChunkVisible ? 1u : 0u);
+            if (isChunkVisible)
+            {
+                outChunk.Get().chunkIndex = chunkIndex;
+                outChunk.Get().shadowViewIndex = shadowViewIndex;
+            }
+            outChunk.OutputComplete();
+        }
+
+        // Node 1b: Instance-level culling inside each visible spatial chunk
+        [Shader("node")]
+        [NodeLaunch("broadcasting")]
+        [NodeDispatchGrid(1, 1, 1)]
+        [NumThreads(64, 1, 1)]
+        void InstanceCullNode(
+            DispatchNodeInputRecord<InstanceChunkRecord> inputRecord,
+            uint3 groupThreadId : SV_GroupThreadID,
             [NodeId("HierarchyTraverseNode")] [MaxRecords(64)] NodeOutput<HierarchyNodeRecord> hierarchyQueue)
         {
-
-            uint denseIndex = dispatchThreadId.x;
-            uint shadowViewIndex = dispatchThreadId.y;
+            InstanceChunkRecord rec = inputRecord.Get();
+            InstanceChunkData chunk = LoadData<InstanceChunkData>(g_Properties.instanceChunksBuffer, rec.chunkIndex);
+            uint localIndex = groupThreadId.x;
+            uint shadowViewIndex = rec.shadowViewIndex;
 
             uint instanceIndex = 0u;
             bool isVisible = false;
-            if (denseIndex < g_Properties.instanceCount && shadowViewIndex < g_Properties.shadowViewCount)
+            if (localIndex < chunk.instanceCount && shadowViewIndex < g_Properties.shadowViewCount)
             {
                 GPUShadowCullingData shadowCull = LoadDataAtOffset<GPUShadowCullingData>(g_Properties.shadowViewsBuffer, sizeof(GPUShadowViewData) * shadowViewIndex); // Cull data at offset 0
                 if (shadowCull.size.z > 0.0f)
                 {
-                    instanceIndex = LoadData<uint>(g_FrameData.activeInstanceIndicesBuffer, denseIndex);
+                    instanceIndex = LoadData<uint>(g_Properties.chunkInstanceIndicesBuffer, chunk.instanceStart + localIndex);
                     InstanceData instance = LoadData<InstanceData>(g_FrameData.sceneBuffer, instanceIndex);
                     if (HAS_FLAG(shadowCull.renderingLayerMask, instance.renderingLayerMask)
                         && !HAS_FLAG(instance.shadowCastingMode, 1u) // 1 is shadow off
