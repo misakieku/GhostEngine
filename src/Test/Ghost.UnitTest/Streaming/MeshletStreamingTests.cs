@@ -700,5 +700,74 @@ public unsafe class MeshletStreamingTests
             NativeMemory.Free((void*)pMem);
         }
     }
+
+    [TestMethod]
+    public void Test_GPUPageTable_GrowsDynamicallyAndPreservesResidency()
+    {
+        using var mockEngine = new MockingGraphicsEngine();
+        using var scheduler = new FrameScheduler(mockEngine);
+        using var gfxAlloc = mockEngine.CreateCommandAllocator(CommandBufferType.Graphics);
+        using var resourceManager = new ResourceManager(mockEngine.Device, mockEngine.ResourceAllocator, mockEngine.ResourceDatabase);
+        using var table = new GPUPageTable(mockEngine.ResourceAllocator, mockEngine.ResourceDatabase, initialCapacity: 1024);
+
+        var firstRange = table.AllocatePageRange(1000u);
+        Assert.AreEqual(0u, firstRange);
+        table.SetPageResidency(5u, 77u);
+        table.SetPageResidency(999u, 88u);
+
+        var cmd0 = (MockingCommandBuffer)scheduler.GetPooledCommandBuffer(CommandBufferType.Graphics);
+        cmd0.Begin(gfxAlloc);
+        table.FlushUpdates(resourceManager, mockEngine.ResourceDatabase, cmd0);
+        cmd0.End();
+        scheduler.Submit(cmd0);
+        scheduler.Flush();
+
+        var oldBuffer = table.Buffer;
+        var secondRange = table.AllocatePageRange(500u); // 1000 + 500 > 1024 => triggers growth
+        Assert.AreEqual(1000u, secondRange);
+        Assert.IsGreaterThanOrEqualTo(1500u, table.Capacity);
+        Assert.AreEqual(77u, table.GetPhysicalSlot(5u));
+        Assert.AreEqual(88u, table.GetPhysicalSlot(999u));
+        Assert.AreEqual(GPUPageTable.PAGE_NOT_RESIDENT, table.GetPhysicalSlot(1000u));
+
+        var cmd1 = (MockingCommandBuffer)scheduler.GetPooledCommandBuffer(CommandBufferType.Graphics);
+        cmd1.Begin(gfxAlloc);
+        table.FlushUpdates(resourceManager, mockEngine.ResourceDatabase, cmd1);
+        cmd1.End();
+        Assert.AreNotEqual(oldBuffer, table.Buffer, "Resized page table must swap to a larger GPU buffer.");
+        Assert.HasCount(1, cmd1.RecordedBufferCopies);
+        Assert.AreEqual((ulong)table.Capacity * sizeof(uint), cmd1.RecordedBufferCopies[0].numBytes);
+        scheduler.Submit(cmd1);
+        scheduler.Flush();
+    }
+
+    [TestMethod]
+    public void Test_GPUPagePool_ReservedBuffer_GrowsLazilyInHeapChunks()
+    {
+        using var mockEngine = new MockingGraphicsEngine();
+        var mockCopyQueue = (MockingCommandQueue)mockEngine.Device.CopyQueue;
+        mockCopyQueue.RecordedBufferTileMappings.Clear();
+
+        using var pool = new GPUPagePool(mockEngine.ResourceAllocator, mockEngine.ResourceDatabase, slotCount: GPUPagePool.PAGES_PER_HEAP * 2u, copyQueue: mockCopyQueue, enableReservedBuffer: true);
+
+        Assert.IsTrue(pool.IsReserved);
+        Assert.AreEqual(1u, pool.AllocatedHeapCount);
+        Assert.AreEqual(GPUPagePool.PAGES_PER_HEAP, pool.ActiveSlotCount);
+        Assert.HasCount(1, mockCopyQueue.RecordedBufferTileMappings);
+        Assert.AreEqual(GPUPagePool.PAGES_PER_HEAP * 2u, mockCopyQueue.RecordedBufferTileMappings[0].updates[0].TileCount);
+
+        for (var i = 0u; i < GPUPagePool.PAGES_PER_HEAP; i++)
+        {
+            Assert.IsTrue(pool.TryAllocateSlot(out _));
+        }
+
+        Assert.AreEqual(1u, pool.AllocatedHeapCount, "Second heap must not be committed before the first heap fills.");
+        Assert.IsTrue(pool.TryAllocateSlot(out var overflowSlot));
+        Assert.AreEqual(2u, pool.AllocatedHeapCount);
+        Assert.AreEqual(GPUPagePool.PAGES_PER_HEAP * 2u, pool.ActiveSlotCount);
+        Assert.IsGreaterThanOrEqualTo(GPUPagePool.PAGES_PER_HEAP, overflowSlot);
+        Assert.HasCount(2, mockCopyQueue.RecordedBufferTileMappings);
+        Assert.AreEqual(GPUPagePool.PAGES_PER_HEAP * 2u, mockCopyQueue.RecordedBufferTileMappings[1].updates[0].TileX);
+    }
 }
 #endif

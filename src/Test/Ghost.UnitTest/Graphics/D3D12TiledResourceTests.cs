@@ -169,4 +169,105 @@ public unsafe class D3D12TiledResourceTests
         copyAlloc.Dispose();
         fence.Dispose();
     }
+
+    [TestMethod]
+    public void TestReservedBufferLifecycle()
+    {
+        var desc = new GraphicsEngineDesc
+        {
+            PreferredAdapterLuid = null,
+            PipelineLibraryPath = null,
+        };
+
+        using var engine = D3D12GraphicsEngineFactory.Create(desc, enableDebugLayer: true);
+        if (engine.Device.DeviceFeture.TiledResourcesTier < TiledResourcesTier.Tier1)
+        {
+            Assert.Inconclusive("GPU does not support D3D12 Tiled Resources.");
+            return;
+        }
+
+        var allocator = engine.ResourceAllocator;
+        var database = engine.ResourceDatabase;
+
+        const ulong pageBytes = (ulong)MeshletPageConstants.PAGE_SIZE; // 128 KB (2 tiles)
+        const ulong totalBytes = pageBytes * 2ul; // 256 KB (4 tiles)
+
+        var reservedBuf = allocator.CreateReservedBuffer(new BufferDesc
+        {
+            Size = totalBytes,
+            Stride = 4,
+            Usage = BufferUsage.Raw | BufferUsage.ShaderResource | BufferUsage.UnorderedAccess,
+            HeapType = HeapType.Default,
+        }, "Test_ReservedPagePool");
+        Assert.IsTrue(reservedBuf.IsValid);
+
+        var heap = allocator.Allocate(new AllocationDesc
+        {
+            Size = totalBytes,
+            Alignment = 65536ul,
+            HeapType = HeapType.Default,
+            HeapFlags = HeapFlags.AllowOnlyBuffers,
+        }, "Test_ReservedPagePoolHeap");
+        Assert.IsTrue(heap.IsValid);
+
+        var uploadBuf = allocator.CreateBuffer(new BufferDesc
+        {
+            Size = pageBytes,
+            Stride = 4,
+            Usage = BufferUsage.Upload,
+            HeapType = HeapType.Upload,
+        }, "Test_ReservedUpload");
+        var readbackBuf = allocator.CreateBuffer(new BufferDesc
+        {
+            Size = pageBytes,
+            Stride = 4,
+            Usage = BufferUsage.Raw,
+            HeapType = HeapType.Readback,
+        }, "Test_ReservedReadback");
+
+        var pUpload = (uint*)database.MapResource(uploadBuf.AsResource(), 0, null);
+        pUpload[0] = 0xDEADBEEFu;
+        pUpload[1] = 0x12345678u;
+        database.UnmapResource(uploadBuf.AsResource(), 0, null);
+
+        var mapUpdates = new TileMappingUpdate[]
+        {
+            new TileMappingUpdate { Subresource = 0, TileX = 0, TileY = 0, TileCount = 4, Heap = heap, HeapTileOffset = 0 },
+        };
+        engine.Device.CopyQueue.UpdateTileMappings(reservedBuf, mapUpdates);
+
+        var copyAlloc = engine.CreateCommandAllocator(CommandBufferType.Copy);
+        var copyCmd = engine.CreateCommandBuffer(CommandBufferType.Copy);
+        var fence = engine.CreateFence(0);
+
+        copyCmd.Begin(copyAlloc);
+        copyCmd.CopyBuffer(reservedBuf, uploadBuf, pageBytes, 0ul, pageBytes);
+        copyCmd.CopyBuffer(readbackBuf, reservedBuf, 0ul, pageBytes, pageBytes);
+        Assert.IsTrue(copyCmd.End().IsSuccess);
+        engine.Device.CopyQueue.Submit(copyCmd);
+        engine.Device.CopyQueue.Signal(fence, 1);
+        fence.WaitForValue(1);
+
+        var pReadback = (uint*)database.MapResource(readbackBuf.AsResource(), 0, null);
+        Assert.AreEqual(0xDEADBEEFu, pReadback[0]);
+        Assert.AreEqual(0x12345678u, pReadback[1]);
+        database.UnmapResource(readbackBuf.AsResource(), 0, null);
+
+        var unmapUpdates = new TileMappingUpdate[]
+        {
+            new TileMappingUpdate { Subresource = 0, TileX = 0, TileY = 0, TileCount = 4, IsNullMapping = true },
+        };
+        engine.Device.CopyQueue.UpdateTileMappings(reservedBuf, unmapUpdates);
+        engine.Device.CopyQueue.Signal(fence, 2);
+        fence.WaitForValue(2);
+
+        database.ReleaseResourceImmediately(readbackBuf.AsResource());
+        database.ReleaseResourceImmediately(uploadBuf.AsResource());
+        database.ReleaseResourceImmediately(reservedBuf.AsResource());
+        database.ReleaseResourceImmediately(heap);
+
+        copyCmd.Dispose();
+        copyAlloc.Dispose();
+        fence.Dispose();
+    }
 }

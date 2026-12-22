@@ -159,13 +159,23 @@ internal unsafe class D3D12CommandQueue : D3D12Object<ID3D12CommandQueue>, IComm
 
     public void UpdateTileMappings(Handle<GPUTexture> reservedTexture, ReadOnlySpan<TileMappingUpdate> updates)
     {
+        UpdateTileMappingsInternal(reservedTexture.AsResource(), updates);
+    }
+
+    public void UpdateTileMappings(Handle<GPUBuffer> reservedBuffer, ReadOnlySpan<TileMappingUpdate> updates)
+    {
+        UpdateTileMappingsInternal(reservedBuffer.AsResource(), updates);
+    }
+
+    private void UpdateTileMappingsInternal(Handle<GPUResource> reservedResource, ReadOnlySpan<TileMappingUpdate> updates)
+    {
         AssertNotDisposed();
         if (updates.IsEmpty || _resourceDatabase == null)
         {
             return;
         }
 
-        var pResource = _resourceDatabase.GetResource(reservedTexture.AsResource());
+        var pResource = _resourceDatabase.GetResource(reservedResource);
         if (pResource == null)
         {
             return;

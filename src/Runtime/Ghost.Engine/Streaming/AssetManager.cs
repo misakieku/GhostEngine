@@ -179,8 +179,10 @@ public partial class AssetManager : IDisposable
         var pagePoolSlots = pipelineSettings?.GetPagePoolSlotCount() ?? MeshletStreamingManager.DEFAULT_PAGE_POOL_SLOTS;
         var maxRequestsPerFrame = pipelineSettings?.MaxStreamingRequestsPerFrame ?? MeshletStreamingManager.DEFAULT_MAX_REQUESTS_PER_FRAME;
         var maxPagesPerFrame = pipelineSettings?.MaxStreamingPagesPerFrame ?? MeshletStreamingManager.DEFAULT_MAX_PAGES_PER_FRAME;
+        var pagePoolMappingFence = graphicsEngine.Device.DeviceFeture.TiledResourcesTier >= TiledResourcesTier.Tier1 ? graphicsEngine.CreateFence(0ul) : null;
         _meshletStreamingManager = new MeshletStreamingManager(graphicsEngine.ResourceAllocator, resourceDatabase, frameBufferCount, pagePoolSlots,
-            maxRequestsPerFrame: maxRequestsPerFrame, maxPagesPerFrame: maxPagesPerFrame, jobScheduler: jobScheduler, assetManager: this);
+            maxRequestsPerFrame: maxRequestsPerFrame, maxPagesPerFrame: maxPagesPerFrame, jobScheduler: jobScheduler, assetManager: this,
+            renderDevice: graphicsEngine.Device, pagePoolMappingFence: pagePoolMappingFence);
 
         var vtPoolSlots = pipelineSettings?.GetVirtualTextureTilePoolSlotCount() ?? VirtualTextureStreamingManager.DEFAULT_TILE_POOL_SLOTS;
         var vtMaxTilesPerFrame = pipelineSettings?.MaxVirtualTextureTilesPerFrame ?? VirtualTextureStreamingManager.DEFAULT_MAX_TILES_PER_FRAME;

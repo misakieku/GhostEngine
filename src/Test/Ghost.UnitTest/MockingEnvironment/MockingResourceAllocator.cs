@@ -44,6 +44,14 @@ internal class MockingResourceAllocator : IResourceAllocator
         return handle.AsTexture();
     }
 
+    public Handle<GPUBuffer> CreateReservedBuffer(scoped in BufferDesc desc, string? name = null)
+    {
+        var alignedDesc = desc;
+        alignedDesc.Size = Math.Max((desc.Size + 65535ul) & ~65535ul, 65536ul);
+        var handle = _database.AddMockResource(ResourceDesc.Buffer(alignedDesc), name);
+        return handle.AsBuffer();
+    }
+
     public Handle<GPUTexture> CreateReservedTexture(scoped in TextureDesc desc, out ResourceTilingInfo tilingInfo, string? name = null, AdditionalTextureDesc additionalDesc = default)
     {
         var tileW = desc.Format is TextureFormat.BC1_UNorm or TextureFormat.BC1_UNorm_SRGB or TextureFormat.BC4_UNorm or TextureFormat.BC4_SNorm ? 512u : 256u;

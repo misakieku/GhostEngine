@@ -163,18 +163,21 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
 
     private readonly IResourceAllocator _resourceAllocator;
     private readonly IResourceDatabase _resourceDatabase;
+    private readonly IRenderDevice? _renderDevice;
+    private readonly IFence? _pagePoolMappingFence;
     private readonly JobScheduler? _jobScheduler;
     private readonly AssetManager? _assetManager;
     private readonly GPUPagePool _pagePool;
     private readonly GPUPageTable _pageTable;
     private readonly Handle<GPUBuffer> _streamingRequestsGpuBuffer;
-    private readonly Handle<GPUBuffer> _streamingRequestsBitmaskGpuBuffer;
+    private Handle<GPUBuffer> _streamingRequestsBitmaskGpuBuffer;
     private readonly Handle<GPUBuffer> _residencyTouchBitmaskGpuBuffer;
     private UnsafeArray<Handle<GPUBuffer>> _streamingRequestsReadbackBuffers;
     private UnsafeArray<Handle<GPUBuffer>> _residencyTouchReadbackBuffers;
     private UnsafeArray<byte> _zeroBitmaskBuffer;
     private UnsafeArray<byte> _zeroTouchBitmaskBuffer;
-    private readonly ulong _bitmaskBufferSize;
+    private ulong _bitmaskBufferSize;
+    private uint _bitmaskTableCapacity;
     private readonly ulong _touchBitmaskBufferSize;
     private readonly uint _maxRequestsPerFrame;
     private readonly int _maxPagesPerFrame;
@@ -234,10 +237,12 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
     public int PendingRequestCount => _pendingRequests.Count;
     internal int InFlightBatchCount => _inFlightBatch.Count;
 
-    internal MeshletStreamingManager(IResourceAllocator resourceAllocator, IResourceDatabase resourceDatabase, uint frameBufferCount, uint pagePoolSlots = DEFAULT_PAGE_POOL_SLOTS, uint pageTableCapacity = DEFAULT_PAGE_TABLE_CAPACITY, uint maxRequestsPerFrame = DEFAULT_MAX_REQUESTS_PER_FRAME, int maxPagesPerFrame = DEFAULT_MAX_PAGES_PER_FRAME, JobScheduler? jobScheduler = null, AssetManager? assetManager = null)
+    internal MeshletStreamingManager(IResourceAllocator resourceAllocator, IResourceDatabase resourceDatabase, uint frameBufferCount, uint pagePoolSlots = DEFAULT_PAGE_POOL_SLOTS, uint pageTableCapacity = DEFAULT_PAGE_TABLE_CAPACITY, uint maxRequestsPerFrame = DEFAULT_MAX_REQUESTS_PER_FRAME, int maxPagesPerFrame = DEFAULT_MAX_PAGES_PER_FRAME, JobScheduler? jobScheduler = null, AssetManager? assetManager = null, IRenderDevice? renderDevice = null, IFence? pagePoolMappingFence = null)
     {
         _resourceAllocator = resourceAllocator;
         _resourceDatabase = resourceDatabase;
+        _renderDevice = renderDevice;
+        _pagePoolMappingFence = pagePoolMappingFence;
         _jobScheduler = jobScheduler;
         _assetManager = assetManager;
         _maxRequestsPerFrame = Math.Max(64u, maxRequestsPerFrame);
@@ -245,7 +250,8 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         _uploadRingSlotCount = Math.Max(2u, frameBufferCount);
         _frameQuarantineDepth = Math.Max(1u, frameBufferCount);
 
-        _pagePool = new GPUPagePool(resourceAllocator, resourceDatabase, pagePoolSlots);
+        var useReservedPool = renderDevice != null && renderDevice.DeviceFeture.TiledResourcesTier >= TiledResourcesTier.Tier1;
+        _pagePool = new GPUPagePool(resourceAllocator, resourceDatabase, pagePoolSlots, renderDevice?.CopyQueue, pagePoolMappingFence, useReservedPool);
         _pageTable = new GPUPageTable(resourceAllocator, resourceDatabase, pageTableCapacity);
 
         // Persistent Upload Ring for zero-copy parallel decode straight to HeapType.Upload (CopyBuffer + GPU transcode SRV).
@@ -276,7 +282,8 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         _streamingRequestsGpuBuffer = resourceAllocator.CreateBuffer(in requestDesc, "StreamingRequests_GPU");
 
         // GPU deduplication bitmask buffer (1 bit per global page ID, initialized to 0)
-        _bitmaskBufferSize = (pageTableCapacity + 31u) / 32u * 4u;
+        _bitmaskTableCapacity = _pageTable.Capacity;
+        _bitmaskBufferSize = (_bitmaskTableCapacity + 31u) / 32u * 4u;
         _zeroBitmaskBuffer = new UnsafeArray<byte>((int)_bitmaskBufferSize, AllocationHandle.Persistent, AllocationOption.Clear);
 
         var bitmaskDesc = new BufferDesc
@@ -694,9 +701,47 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         }
     }
 
+    private void EnsureRequestBitmaskCapacity()
+    {
+        var tableCapacity = _pageTable.Capacity;
+        if (tableCapacity <= _bitmaskTableCapacity)
+        {
+            return;
+        }
+
+        _bitmaskTableCapacity = tableCapacity;
+        _bitmaskBufferSize = (tableCapacity + 31u) / 32u * 4u;
+
+        _zeroBitmaskBuffer.Dispose();
+        _zeroBitmaskBuffer = new UnsafeArray<byte>((int)_bitmaskBufferSize, AllocationHandle.Persistent, AllocationOption.Clear);
+
+        if (_streamingRequestsBitmaskGpuBuffer.IsValid)
+        {
+            _resourceDatabase.ReleaseResource(_streamingRequestsBitmaskGpuBuffer.AsResource());
+        }
+
+        var bitmaskDesc = new BufferDesc
+        {
+            Size = _bitmaskBufferSize,
+            Stride = 4,
+            Usage = BufferUsage.Raw | BufferUsage.ShaderResource | BufferUsage.UnorderedAccess,
+            HeapType = HeapType.Default,
+        };
+
+        _streamingRequestsBitmaskGpuBuffer = _resourceAllocator.CreateBuffer(in bitmaskDesc, "StreamingRequests_Bitmask_GPU");
+        _streamingRequestsBitmaskInUav = false;
+    }
+
     internal void Update(scoped in RenderContext context, ICommandBuffer commandBuffer)
     {
         _currentFrame++;
+
+        if (_pagePoolMappingFence != null && _renderDevice != null && _pagePool.ConsumePendingMappingSync(out var mappingFenceVal))
+        {
+            _renderDevice.GraphicsQueue.Wait(_pagePoolMappingFence, mappingFenceVal);
+        }
+
+        EnsureRequestBitmaskCapacity();
 
         // Finalize previous CopyQueue page batch once its GPU copy has completed.
         if (_pendingCopySubmission.IsValid && context.FrameScheduler.IsComplete(_pendingCopySubmission))
@@ -1663,6 +1708,7 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
 
         _pagePool.Dispose();
         _pageTable.Dispose();
+        _pagePoolMappingFence?.Dispose();
 
         _slotInfos.Dispose();
         _pendingRequests.Dispose();

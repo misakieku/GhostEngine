@@ -66,4 +66,9 @@ public interface ICommandQueue : IRHIObject
     /// Updates virtual-to-physical 64 KB tile mappings for a reserved texture resource on this command queue.
     /// </summary>
     void UpdateTileMappings(Handle<GPUTexture> reservedTexture, ReadOnlySpan<TileMappingUpdate> updates);
+
+    /// <summary>
+    /// Updates virtual-to-physical 64 KB tile mappings for a reserved buffer resource on this command queue.
+    /// </summary>
+    void UpdateTileMappings(Handle<GPUBuffer> reservedBuffer, ReadOnlySpan<TileMappingUpdate> updates);
 }

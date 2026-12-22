@@ -155,6 +155,11 @@ public interface IResourceAllocator : IDisposable
     Identifier<Sampler> CreateSampler(scoped in SamplerDesc desc);
 
     /// <summary>
+    /// Creates a D3D12 reserved (tiled) buffer resource backed by 64 KB tiles without physical memory committed at creation.
+    /// </summary>
+    Handle<GPUBuffer> CreateReservedBuffer(scoped in BufferDesc desc, string? name = null);
+
+    /// <summary>
     /// Creates a D3D12 reserved (tiled) texture resource backed by 64 KB tiles without physical memory committed at creation.
     /// </summary>
     Handle<GPUTexture> CreateReservedTexture(scoped in TextureDesc desc, out ResourceTilingInfo tilingInfo, string? name = null, AdditionalTextureDesc additionalDesc = default);

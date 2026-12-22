@@ -13,12 +13,13 @@ namespace Ghost.Engine.Streaming;
 public sealed unsafe class GPUPageTable : IDisposable
 {
     public const uint PAGE_NOT_RESIDENT = 0xFFFFFFFFu;
+    public const uint MAX_CAPACITY = 16_777_216u; // 16M virtual pages (~2 TB virtual geometry)
 
     private readonly IResourceAllocator _resourceAllocator;
     private readonly IResourceDatabase _resourceDatabase;
 
     private Handle<GPUBuffer> _tableBuffer;
-    private readonly uint _capacity;
+    private uint _capacity;
     private uint _allocatedPages;
     private readonly List<(uint start, uint count)> _freeRanges = new();
     private UnsafeArray<uint> _cpuTable;
@@ -27,6 +28,7 @@ public sealed unsafe class GPUPageTable : IDisposable
     private int _dirtyWordMin = int.MaxValue;
     private int _dirtyWordMax;
     private bool _hasDirtyRange;
+    private bool _gpuResizePending;
     private bool _isInShaderResource;
 
     private const uint DIRTY_GAP_MERGE_THRESHOLD = 64u;
@@ -40,7 +42,7 @@ public sealed unsafe class GPUPageTable : IDisposable
     {
         _resourceAllocator = resourceAllocator;
         _resourceDatabase = resourceDatabase;
-        _capacity = Math.Max(initialCapacity, 1024u);
+        _capacity = Math.Clamp(initialCapacity, 1024u, MAX_CAPACITY);
 
         _cpuTable = new UnsafeArray<uint>((int)_capacity, AllocationHandle.Persistent);
         for (var i = 0; i < (int)_capacity; i++)
@@ -52,16 +54,61 @@ public sealed unsafe class GPUPageTable : IDisposable
         _dirtyWords = new UnsafeArray<uint>(dirtyWordCount, AllocationHandle.Persistent, AllocationOption.Clear);
         _dirtySubRanges = new UnsafeList<(uint start, uint count)>(16, AllocationHandle.Persistent);
 
+        _tableBuffer = CreateTableBuffer(_capacity);
+    }
+
+    private Handle<GPUBuffer> CreateTableBuffer(uint capacity)
+    {
         var desc = new BufferDesc
         {
-            Size = (ulong)_capacity * sizeof(uint),
+            Size = (ulong)capacity * sizeof(uint),
             Stride = sizeof(uint),
             Usage = BufferUsage.Raw | BufferUsage.ShaderResource | BufferUsage.UnorderedAccess,
             HeapType = HeapType.Default,
         };
 
-        _tableBuffer = _resourceAllocator.CreateBuffer(in desc, "GPU_Page_Table");
-        Logger.DebugAssert(_tableBuffer.IsValid, "Failed to create GPUPageTable buffer.");
+        var buffer = _resourceAllocator.CreateBuffer(in desc, "GPU_Page_Table");
+        Logger.DebugAssert(buffer.IsValid, "Failed to create GPUPageTable buffer.");
+        return buffer;
+    }
+
+    private void EnsureCapacity(uint requiredCapacity)
+    {
+        if (requiredCapacity <= _capacity)
+        {
+            return;
+        }
+
+        if (requiredCapacity > MAX_CAPACITY)
+        {
+            Logger.Error($"GPUPageTable capacity request ({requiredCapacity}) exceeds maximum ({MAX_CAPACITY}).");
+            return;
+        }
+
+        var newCapacity = _capacity;
+        while (newCapacity < requiredCapacity && newCapacity < MAX_CAPACITY)
+        {
+            newCapacity = newCapacity <= MAX_CAPACITY / 2u ? newCapacity * 2u : MAX_CAPACITY;
+        }
+
+        var newCpuTable = new UnsafeArray<uint>((int)newCapacity, AllocationHandle.Persistent);
+        _cpuTable.AsSpan().CopyTo(newCpuTable.AsSpan());
+        for (var i = (int)_capacity; i < (int)newCapacity; i++)
+        {
+            newCpuTable[i] = PAGE_NOT_RESIDENT;
+        }
+        _cpuTable.Dispose();
+        _cpuTable = newCpuTable;
+
+        var newDirtyWordCount = (int)((newCapacity + 31u) >> 5);
+        var newDirtyWords = new UnsafeArray<uint>(newDirtyWordCount, AllocationHandle.Persistent, AllocationOption.Clear);
+        _dirtyWords.AsSpan().CopyTo(newDirtyWords.AsSpan());
+        _dirtyWords.Dispose();
+        _dirtyWords = newDirtyWords;
+
+        _capacity = newCapacity;
+        _gpuResizePending = true;
+        _hasDirtyRange = true;
     }
 
     /// <summary>
@@ -97,7 +144,9 @@ public sealed unsafe class GPUPageTable : IDisposable
         }
 
         var startOffset = _allocatedPages;
-        _allocatedPages += pageCount;
+        var newAllocated = _allocatedPages + pageCount;
+        EnsureCapacity(newAllocated);
+        _allocatedPages = newAllocated;
         Logger.DebugAssert(_allocatedPages <= _capacity, "Page table capacity exceeded.");
         return startOffset;
     }
@@ -204,9 +253,22 @@ public sealed unsafe class GPUPageTable : IDisposable
     /// </summary>
     public void FlushUpdates(ResourceManager resourceManager, IResourceDatabase resourceDatabase, ICommandBuffer cmd)
     {
-        if (!_hasDirtyRange)
+        if (!_hasDirtyRange && !_gpuResizePending)
         {
             return;
+        }
+
+        if (_gpuResizePending)
+        {
+            var newBuffer = CreateTableBuffer(_capacity);
+            if (_tableBuffer.IsValid)
+            {
+                resourceDatabase.ReleaseResource(_tableBuffer.AsResource());
+            }
+
+            _tableBuffer = newBuffer;
+            _gpuResizePending = false;
+            _isInShaderResource = false;
         }
 
         if (!_isInShaderResource)

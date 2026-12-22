@@ -356,6 +356,35 @@ internal sealed unsafe partial class D3D12ResourceAllocator : IResourceAllocator
         return _resourceDatabase.AddSampler(in desc, samplerDescriptor.Value);
     }
 
+    public Handle<GPUBuffer> CreateReservedBuffer(scoped in BufferDesc desc, string? name = null)
+    {
+        Logger.DebugAssert(!_disposed);
+        CheckBufferSize(desc.Size);
+
+        var alignedSize = (desc.Size + 65535ul) & ~65535ul;
+        var alignedDesc = desc;
+        alignedDesc.Size = Math.Max(alignedSize, 65536ul);
+
+        var resourceDesc = alignedDesc.ToD3D12ResourceDesc();
+        resourceDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+
+        ID3D12Resource* pResource = default;
+        var hr = _device.NativeObject.Get()->CreateReservedResource2(
+            &resourceDesc,
+            D3D12_BARRIER_LAYOUT_UNDEFINED,
+            null,
+            null,
+            0u,
+            null,
+            __uuidof(pResource),
+            (void**)&pResource);
+        ThrowIfFailed(hr);
+
+        var resourceDescriptor = D3D12Utility.CreateResourceDescriptor(_device, _descriptorAllocator, ResourceDesc.Buffer(alignedDesc), pResource);
+        var resource = _resourceDatabase.ImportExternalResource(pResource, resourceDescriptor, ResourceDesc.Buffer(alignedDesc), name);
+        return resource.AsBuffer();
+    }
+
     public Handle<GPUTexture> CreateReservedTexture(scoped in TextureDesc desc, out ResourceTilingInfo tilingInfo, string? name = null, AdditionalTextureDesc additionalDesc = default)
     {
         Logger.DebugAssert(!_disposed);

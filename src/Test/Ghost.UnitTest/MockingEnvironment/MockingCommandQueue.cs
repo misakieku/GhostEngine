@@ -46,6 +46,7 @@ internal class MockingCommandQueue : ICommandQueue
 #if GHOST_UNITTEST
     public static List<RecordedQueueOp> GlobalRecordedOps { get; } = new();
     public List<(Handle<GPUTexture> texture, TileMappingUpdate[] updates)> RecordedTileMappings { get; } = new();
+    public List<(Handle<GPUBuffer> buffer, TileMappingUpdate[] updates)> RecordedBufferTileMappings { get; } = new();
 #endif
 
     public CommandQueueType Type
@@ -151,6 +152,13 @@ internal class MockingCommandQueue : ICommandQueue
     {
 #if GHOST_UNITTEST
         RecordedTileMappings.Add((reservedTexture, updates.ToArray()));
+#endif
+    }
+
+    public void UpdateTileMappings(Handle<GPUBuffer> reservedBuffer, ReadOnlySpan<TileMappingUpdate> updates)
+    {
+#if GHOST_UNITTEST
+        RecordedBufferTileMappings.Add((reservedBuffer, updates.ToArray()));
 #endif
     }
 
