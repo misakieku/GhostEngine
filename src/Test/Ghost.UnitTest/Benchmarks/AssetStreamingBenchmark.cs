@@ -25,15 +25,14 @@ public unsafe class AssetStreamingBenchmark
     private const int VT_BATCH_SIZE = 32;
     private const int VT_PENDING_COUNT = 4_096;
 
-    private sealed class BenchmarkPipelineSettings : IRenderPipelineSettings
+    private sealed class BenchmarkStreamingSettings : StreamingSettings
     {
-        public uint GetPagePoolSlotCount() => MESHLET_POOL_SLOTS;
-        public uint MaxStreamingRequestsPerFrame => 16_384u;
-        public int MaxStreamingPagesPerFrame => MESHLET_BATCH_SIZE;
-        public uint GetVirtualTextureTilePoolSlotCount() => VT_POOL_SLOTS;
-        public int MaxVirtualTextureTilesPerFrame => VT_BATCH_SIZE;
-        public int MaxVirtualTextureResolvesPerFrame => 64;
-        public IRenderPipeline CreatePipeline(RenderEngine renderEngine, AssetManager assetManager, JobScheduler jobScheduler) => throw new NotSupportedException();
+        public override uint GetPagePoolSlotCount() => MESHLET_POOL_SLOTS;
+        public override uint MaxStreamingRequestsPerFrame => 16_384u;
+        public override int MaxStreamingPagesPerFrame => MESHLET_BATCH_SIZE;
+        public override uint GetVirtualTextureTilePoolSlotCount() => VT_POOL_SLOTS;
+        public override int MaxVirtualTextureTilesPerFrame => VT_BATCH_SIZE;
+        public override int MaxVirtualTextureResolvesPerFrame => 64;
     }
 
     private MockingGraphicsEngine _engine = null!;
@@ -119,7 +118,7 @@ public unsafe class AssetStreamingBenchmark
         _resourceManager = new ResourceManager(_engine.Device, _engine.ResourceAllocator, _engine.ResourceDatabase);
         _jobScheduler = new JobScheduler(new JobSchedulerDesc { ThreadCount = 2, ThreadPriority = ThreadPriority.Normal, DependencyChainCapacity = 1024 });
         _contentProvider = new MockingContentProvider();
-        _assetManager = new AssetManager(_engine.ResourceDatabase, _resourceManager, _contentProvider, new ResourceStreamingProcessor(), _jobScheduler, _engine, _shaderLibrary, 2u, new BenchmarkPipelineSettings());
+        _assetManager = new AssetManager(_engine.ResourceDatabase, _resourceManager, _contentProvider, new ResourceStreamingProcessor(), _jobScheduler, _engine, _shaderLibrary, 2u, new BenchmarkStreamingSettings());
     }
 
     private void SetupPageTableBenchmark()

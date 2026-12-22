@@ -48,6 +48,11 @@ public struct GraphicsDesc
         get; set;
     }
 
+    public StreamingSettings? StreamingSettings
+    {
+        get; set;
+    }
+
     public string? ShaderCacheDirectory
     {
         get; set;
@@ -111,7 +116,7 @@ public sealed partial class EngineCore : IDisposable
         _renderEngine = new RenderEngine(renderingDesc);
         _streamingProcessor = new ResourceStreamingProcessor();
 
-        _assetManager = new AssetManager(_renderEngine, _contentProvider, _streamingProcessor, _jobScheduler, renderingDesc.FrameBufferCount, renderDesc.RenderPipelineSettings);
+        _assetManager = new AssetManager(_renderEngine, _contentProvider, _streamingProcessor, _jobScheduler, renderingDesc.FrameBufferCount, renderDesc.StreamingSettings);
 
         var pipeline = renderDesc.RenderPipelineSettings.CreatePipeline(_renderEngine, _assetManager, _jobScheduler);
         _renderEngine.SetRenderPipeline(pipeline);

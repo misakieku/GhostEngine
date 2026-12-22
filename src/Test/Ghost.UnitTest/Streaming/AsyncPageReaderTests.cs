@@ -61,6 +61,10 @@ public sealed class AsyncPageReaderTests
         CollectionAssert.AreEqual(_testData.AsSpan(4096, 4096).ToArray(), asyncBuf);
         Assert.AreEqual(8192L, reader.CachedBytes);
 
+        reader.SetCacheBudget(4096L);
+        Assert.AreEqual(4096L, reader.CacheBudgetBytes);
+        Assert.AreEqual(4096L, reader.CachedBytes);
+
         reader.ClearCache();
         Assert.AreEqual(0L, reader.CachedBytes);
     }

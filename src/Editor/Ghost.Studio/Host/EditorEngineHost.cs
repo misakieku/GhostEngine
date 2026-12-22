@@ -37,7 +37,6 @@ public sealed class EditorEngineHost : IDisposable
         MaxVisibleMeshletsOnScreen = 524_288,
         MeshletLodErrorThreshold = 1.0f,
         InstanceCullingThreshold = 2.0f,
-        VirtualTexturePoolSizeMB = 1024u,
         DebugMode = RenderPipelineDebugMode.None,
     };
 
@@ -145,6 +144,10 @@ public sealed class EditorEngineHost : IDisposable
             FrameBufferCount = FRAME_BUFFER_COUNT,
             GraphicsEngine = graphicsEngine,
             RenderPipelineSettings = _renderPipelineSettings,
+            StreamingSettings = new Ghost.Engine.Streaming.StreamingSettings
+            {
+                VirtualTexturePoolSizeMB = 1024u,
+            },
         };
 
         Engine = new EngineCore(in jobSchedulerDesc, in graphicsDesc, _contentProvider);

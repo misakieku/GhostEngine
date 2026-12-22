@@ -50,11 +50,11 @@ public sealed class RandomAccessPageReader : IAsyncPageReader
     private int _lruHead = -1; // Most recently used
     private int _lruTail = -1; // Least recently used
     private long _cachedBytes;
-    private readonly long _cacheBudgetBytes;
+    private long _cacheBudgetBytes;
 
     private bool _disposed;
 
-    public long CacheBudgetBytes => _cacheBudgetBytes;
+    public long CacheBudgetBytes => Volatile.Read(ref _cacheBudgetBytes);
     public long CachedBytes => Volatile.Read(ref _cachedBytes);
 
     public RandomAccessPageReader(long cacheBudgetBytes = DEFAULT_CACHE_BUDGET_BYTES)
@@ -261,6 +261,19 @@ public sealed class RandomAccessPageReader : IAsyncPageReader
             _lruHead = -1;
             _lruTail = -1;
             Volatile.Write(ref _cachedBytes, 0L);
+        }
+    }
+
+    public void SetCacheBudget(long cacheBudgetBytes)
+    {
+        var clamped = Math.Max(0L, cacheBudgetBytes);
+        lock (_cacheLock)
+        {
+            Volatile.Write(ref _cacheBudgetBytes, clamped);
+            while (_cachedBytes > clamped && _lruTail != -1)
+            {
+                EvictTail();
+            }
         }
     }
 

@@ -6,14 +6,6 @@ namespace Ghost.Engine.RenderPipeline;
 
 public interface IRenderPipelineSettings
 {
-    uint GetPagePoolSlotCount();
-    uint MaxStreamingRequestsPerFrame { get; }
-    int MaxStreamingPagesPerFrame { get; }
-
-    uint GetVirtualTextureTilePoolSlotCount();
-    int MaxVirtualTextureTilesPerFrame { get; }
-    int MaxVirtualTextureResolvesPerFrame { get; }
-
     IRenderPipeline CreatePipeline(RenderEngine renderEngine, AssetManager assetManager, JobScheduler jobScheduler);
 }
 

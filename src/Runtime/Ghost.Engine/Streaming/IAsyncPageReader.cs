@@ -64,4 +64,9 @@ public interface IAsyncPageReader : IDisposable
     /// Evicts all entries from the bounded CPU cache.
     /// </summary>
     void ClearCache();
+
+    /// <summary>
+    /// Updates the bounded CPU cache budget in bytes, evicting least-recently-used entries if needed.
+    /// </summary>
+    void SetCacheBudget(long cacheBudgetBytes) { }
 }

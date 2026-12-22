@@ -69,60 +69,6 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     } = 2_097_152;
 
     /// <summary>
-    /// Size of the GPU Page Pool in Megabytes. Default is 512 MB. Acceptable range is 128 MB to 2048 MB.
-    /// </summary>
-    public uint MeshletStreamingPoolSizeMB
-    {
-        get;
-        init => field = Math.Clamp(value, 128u, 2048u);
-    } = 512;
-
-    /// <summary>
-    /// Maximum number of page streaming requests emitted by the GPU per frame. Default is 16,384. Acceptable range is 1,024 to 65,536.
-    /// </summary>
-    public uint MaxStreamingRequestsPerFrame
-    {
-        get;
-        init => field = Math.Clamp(value, 1024u, 65_536u);
-    } = 16_384;
-
-    /// <summary>
-    /// Maximum number of 128KB meshlet pages uploaded per frame. Default is 64 (8 MB/frame). Acceptable range is 8 to 128 (1 MB/frame to 16 MB/frame).
-    /// </summary>
-    public int MaxStreamingPagesPerFrame
-    {
-        get;
-        init => field = Math.Clamp(value, 8, 128);
-    } = 64;
-
-    /// <summary>
-    /// Total memory size in megabytes for the GPU virtual texture physical tile pool (64 KB tiles). Default is 1024 MB (16384 tiles). Acceptable range is 64 MB to 4096 MB.
-    /// </summary>
-    public uint VirtualTexturePoolSizeMB
-    {
-        get;
-        init => field = Math.Clamp(value, 64u, 4096u);
-    } = 1024u;
-
-    /// <summary>
-    /// Maximum number of 64 KB virtual texture tiles uploaded per frame. Default is 64 (4 MB/frame). Acceptable range is 8 to 128.
-    /// </summary>
-    public int MaxVirtualTextureTilesPerFrame
-    {
-        get;
-        init => field = Math.Clamp(value, 8, 128);
-    } = 64;
-
-    /// <summary>
-    /// Maximum number of sampler feedback textures resolved and read back per frame. Default is 64. Acceptable range is 8 to 256.
-    /// </summary>
-    public int MaxVirtualTextureResolvesPerFrame
-    {
-        get;
-        init => field = Math.Clamp(value, 8, 256);
-    } = 64;
-
-    /// <summary>
     /// Enables or disables ray tracing support in the render pipeline. Default is false.
     /// </summary>
     public bool EnableRayTracing
@@ -282,22 +228,6 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
         get;
         set => field = Math.Clamp(value, 32u, 128u);
     } = 64u;
-
-    /// <summary>
-    /// Total number of 128KB physical page slots available in the GPU Page Pool.
-    /// </summary>
-    public uint GetPagePoolSlotCount()
-    {
-        return MeshletStreamingPoolSizeMB * 1024u * 1024u / 131072u;
-    }
-
-    /// <summary>
-    /// Total number of 64KB physical tile slots available in the virtual texture tile pool.
-    /// </summary>
-    public uint GetVirtualTextureTilePoolSlotCount()
-    {
-        return VirtualTexturePoolSizeMB * 1024u * 1024u / 65536u;
-    }
 
     public IRenderPipeline CreatePipeline(RenderEngine renderEngine, AssetManager assetManager, JobScheduler jobScheduler)
     {

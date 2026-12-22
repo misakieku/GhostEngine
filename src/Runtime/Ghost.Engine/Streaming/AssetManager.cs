@@ -160,13 +160,13 @@ public partial class AssetManager : IDisposable
     /// </summary>
     public VirtualTextureStreamingManager VirtualTextureStreamingManager => _virtualTextureStreamingManager;
 
-    internal AssetManager(RenderEngine renderEngine, IContentProvider contentProvider, ResourceStreamingProcessor streamingProcessor, JobScheduler jobScheduler, uint frameBufferCount, IRenderPipelineSettings? pipelineSettings = null)
-        : this(renderEngine.GraphicsEngine.ResourceDatabase, renderEngine.ResourceManager, contentProvider, streamingProcessor, jobScheduler, renderEngine.GraphicsEngine, renderEngine.ShaderLibrary, frameBufferCount, pipelineSettings)
+    internal AssetManager(RenderEngine renderEngine, IContentProvider contentProvider, ResourceStreamingProcessor streamingProcessor, JobScheduler jobScheduler, uint frameBufferCount, StreamingSettings? streamingSettings = null)
+        : this(renderEngine.GraphicsEngine.ResourceDatabase, renderEngine.ResourceManager, contentProvider, streamingProcessor, jobScheduler, renderEngine.GraphicsEngine, renderEngine.ShaderLibrary, frameBufferCount, streamingSettings)
     {
     }
 
     internal AssetManager(IResourceDatabase resourceDatabase, ResourceManager resourceManager, IContentProvider contentProvider, ResourceStreamingProcessor streamingProcessor, JobScheduler jobScheduler,
-        IGraphicsEngine graphicsEngine, ShaderLibrary shaderLibrary, uint frameBufferCount, IRenderPipelineSettings? pipelineSettings = null)
+        IGraphicsEngine graphicsEngine, ShaderLibrary shaderLibrary, uint frameBufferCount, StreamingSettings? streamingSettings = null)
     {
         _resourceDatabase = resourceDatabase;
         _resourceManager = resourceManager;
@@ -174,20 +174,25 @@ public partial class AssetManager : IDisposable
         _streamingProcessor = streamingProcessor;
         _jobScheduler = jobScheduler;
 
+        if (streamingSettings != null)
+        {
+            contentProvider.PageReader?.SetCacheBudget(streamingSettings.GetPageCacheBudgetBytes());
+        }
+
         _shaderVariants = new ShaderVariantRegistry(graphicsEngine, graphicsEngine.PipelineLibrary,
             shaderLibrary, resourceManager, contentProvider.ShaderCatalog);
 
-        var pagePoolSlots = pipelineSettings?.GetPagePoolSlotCount() ?? MeshletStreamingManager.DEFAULT_PAGE_POOL_SLOTS;
-        var maxRequestsPerFrame = pipelineSettings?.MaxStreamingRequestsPerFrame ?? MeshletStreamingManager.DEFAULT_MAX_REQUESTS_PER_FRAME;
-        var maxPagesPerFrame = pipelineSettings?.MaxStreamingPagesPerFrame ?? MeshletStreamingManager.DEFAULT_MAX_PAGES_PER_FRAME;
+        var pagePoolSlots = streamingSettings?.GetPagePoolSlotCount() ?? MeshletStreamingManager.DEFAULT_PAGE_POOL_SLOTS;
+        var maxRequestsPerFrame = streamingSettings?.MaxStreamingRequestsPerFrame ?? MeshletStreamingManager.DEFAULT_MAX_REQUESTS_PER_FRAME;
+        var maxPagesPerFrame = streamingSettings?.MaxStreamingPagesPerFrame ?? MeshletStreamingManager.DEFAULT_MAX_PAGES_PER_FRAME;
         var pagePoolMappingFence = graphicsEngine.Device.DeviceFeture.TiledResourcesTier >= TiledResourcesTier.Tier1 ? graphicsEngine.CreateFence(0ul) : null;
         _meshletStreamingManager = new MeshletStreamingManager(graphicsEngine.ResourceAllocator, resourceDatabase, frameBufferCount, pagePoolSlots,
             maxRequestsPerFrame: maxRequestsPerFrame, maxPagesPerFrame: maxPagesPerFrame, jobScheduler: jobScheduler, assetManager: this,
             renderDevice: graphicsEngine.Device, pagePoolMappingFence: pagePoolMappingFence, pageReader: contentProvider.PageReader);
 
-        var vtPoolSlots = pipelineSettings?.GetVirtualTextureTilePoolSlotCount() ?? VirtualTextureStreamingManager.DEFAULT_TILE_POOL_SLOTS;
-        var vtMaxTilesPerFrame = pipelineSettings?.MaxVirtualTextureTilesPerFrame ?? VirtualTextureStreamingManager.DEFAULT_MAX_TILES_PER_FRAME;
-        var vtMaxResolvesPerFrame = pipelineSettings?.MaxVirtualTextureResolvesPerFrame ?? VirtualTextureStreamingManager.DEFAULT_MAX_RESOLVES_PER_FRAME;
+        var vtPoolSlots = streamingSettings?.GetVirtualTextureTilePoolSlotCount() ?? VirtualTextureStreamingManager.DEFAULT_TILE_POOL_SLOTS;
+        var vtMaxTilesPerFrame = streamingSettings?.MaxVirtualTextureTilesPerFrame ?? VirtualTextureStreamingManager.DEFAULT_MAX_TILES_PER_FRAME;
+        var vtMaxResolvesPerFrame = streamingSettings?.MaxVirtualTextureResolvesPerFrame ?? VirtualTextureStreamingManager.DEFAULT_MAX_RESOLVES_PER_FRAME;
         _virtualTextureStreamingManager = new VirtualTextureStreamingManager(graphicsEngine.Device, graphicsEngine.ResourceAllocator, resourceDatabase, frameBufferCount,
             vtPoolSlots, maxTilesPerFrame: vtMaxTilesPerFrame, maxResolvesPerFrame: vtMaxResolvesPerFrame, jobScheduler: jobScheduler, pageReader: contentProvider.PageReader);
 

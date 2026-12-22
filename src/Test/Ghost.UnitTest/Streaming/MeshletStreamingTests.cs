@@ -21,24 +21,23 @@ namespace Ghost.UnitTest.Streaming;
 [DoNotParallelize]
 public unsafe class MeshletStreamingTests
 {
-    private sealed class DummySettings : IRenderPipelineSettings
+    private sealed class DummyStreamingSettings : StreamingSettings
     {
         private readonly uint _slots;
         private readonly int _maxPages;
 
-        public DummySettings(uint slots, int maxPages)
+        public DummyStreamingSettings(uint slots, int maxPages)
         {
             _slots = slots;
             _maxPages = maxPages;
         }
 
-        public uint GetPagePoolSlotCount() => _slots;
-        public uint MaxStreamingRequestsPerFrame => 1024;
-        public int MaxStreamingPagesPerFrame => _maxPages;
-        public uint GetVirtualTextureTilePoolSlotCount() => 64;
-        public int MaxVirtualTextureTilesPerFrame => 16;
-        public int MaxVirtualTextureResolvesPerFrame => 16;
-        public IRenderPipeline CreatePipeline(RenderEngine renderEngine, AssetManager assetManager, JobScheduler jobScheduler) => throw new NotSupportedException();
+        public override uint GetPagePoolSlotCount() => _slots;
+        public override uint MaxStreamingRequestsPerFrame => 1024;
+        public override int MaxStreamingPagesPerFrame => _maxPages;
+        public override uint GetVirtualTextureTilePoolSlotCount() => 64;
+        public override int MaxVirtualTextureTilesPerFrame => 16;
+        public override int MaxVirtualTextureResolvesPerFrame => 16;
     }
 
     private sealed class MeshletHarness : IDisposable
@@ -66,7 +65,7 @@ public unsafe class MeshletStreamingTests
             ResourceManager = new ResourceManager(engine.Device, engine.ResourceAllocator, engine.ResourceDatabase);
             JobScheduler = new JobScheduler(new JobSchedulerDesc { ThreadCount = 2, ThreadPriority = ThreadPriority.Normal, DependencyChainCapacity = 1024 });
             ContentProvider = new MockingContentProvider();
-            AssetManager = new AssetManager(engine.ResourceDatabase, ResourceManager, ContentProvider, new ResourceStreamingProcessor(), JobScheduler, engine, ShaderLibrary, frameBufferCount, new DummySettings(pagePoolSlots, maxPagesPerFrame));
+            AssetManager = new AssetManager(engine.ResourceDatabase, ResourceManager, ContentProvider, new ResourceStreamingProcessor(), JobScheduler, engine, ShaderLibrary, frameBufferCount, new DummyStreamingSettings(pagePoolSlots, maxPagesPerFrame));
         }
 
         public (MeshAssetEntry entry, nint payloadMem, uint baseGlobalPage) CreateAndRegisterSyntheticMesh(int pageCount, string name, ReadOnlySpan<byte> pageLodLevels = default)
