@@ -42,10 +42,12 @@ compute "Internal/ShadowCullGraph"
         struct MeshletGroupRecord
         {
             uint instanceIndex;
-            uint meshletStartIndex;
+            uint meshletStartIndex; // page-local meshlet index inside pageIndex
             uint meshletCount;
             uint rawBuffer;
-            uint meshletBufferOffset;
+            uint rootPageOffset;
+            uint pageIndex;
+            uint pagePhysicalSlot;
             uint shadowViewIndex;
             uint childGlobalPageID;
             uint childPageCount;
@@ -344,11 +346,12 @@ compute "Internal/ShadowCullGraph"
             {
                 MeshletGroup group = LoadMeshletGroup((uint)node.groupIndex, mesh);
 
+                uint physicalSlot = ROOT_PAGE_IN_MESH_BUFFER;
                 if (IS_VALID_BUFFER(g_FrameData.pageTableBuffer))
                 {
                     ByteAddressBuffer pageTable = GET_BUFFER(g_FrameData.pageTableBuffer);
                     uint globalPageID = mesh.globalPageTableOffset + group.pageIndex;
-                    uint physicalSlot = pageTable.Load(globalPageID * 4u);
+                    physicalSlot = pageTable.Load(globalPageID * 4u);
                     if (physicalSlot == 0xFFFFFFFFu)
                     {
                         return; // Non-resident shadow group: skip rendering
@@ -359,11 +362,13 @@ compute "Internal/ShadowCullGraph"
                 outGroup.Get().meshletStartIndex = group.meshletStartIndex;
                 outGroup.Get().meshletCount = group.meshletCount;
                 outGroup.Get().rawBuffer = mesh.rawBuffer;
-                outGroup.Get().meshletBufferOffset = mesh.meshletBufferOffset;
+                outGroup.Get().rootPageOffset = mesh.meshletVerticesBufferOffset;
+                outGroup.Get().pageIndex = group.pageIndex;
+                outGroup.Get().pagePhysicalSlot = physicalSlot;
                 outGroup.Get().shadowViewIndex = rec.shadowViewIndex;
-                uint childPage = group.childPageRange & 0xFFFFu;
-                uint childCount = (group.childPageRange >> 16u) & 0xFFFFu;
-                bool hasChild = (childPage != 0xFFFFu) && (childCount > 0u);
+                uint childPage = group.childPageIndex;
+                uint childCount = group.packedChildCountAndLod & 0xFFFFu;
+                bool hasChild = (childPage != 0xFFFFFFFFu) && (childCount > 0u);
                 outGroup.Get().childGlobalPageID = hasChild ? (mesh.globalPageTableOffset + childPage) : 0xFFFFFFFFu;
                 outGroup.Get().childPageCount = hasChild ? childCount : 0u;
                 outGroup.OutputComplete();
@@ -388,11 +393,12 @@ compute "Internal/ShadowCullGraph"
             }
 
             MeshletGroupRecord groupRec = inputRecords.Get(recordIndex);
-            uint meshletIndex = groupRec.meshletStartIndex + laneIndex;
+            uint localMeshletIndex = groupRec.meshletStartIndex + laneIndex;
+            uint meshletIndex = (groupRec.pageIndex << MESHLET_PAGE_SHIFT) | localMeshletIndex;
             bool isValid = (laneIndex < groupRec.meshletCount);
 
-            uint safeMeshletIndex = isValid ? meshletIndex : groupRec.meshletStartIndex;
-            Meshlet meshlet = LoadMeshlet(safeMeshletIndex, groupRec.rawBuffer, groupRec.meshletBufferOffset);
+            uint safeLocalMeshletIndex = isValid ? localMeshletIndex : groupRec.meshletStartIndex;
+            Meshlet meshlet = LoadMeshletFromPage(groupRec.pagePhysicalSlot, safeLocalMeshletIndex, groupRec.rawBuffer, groupRec.rootPageOffset);
 
             GPUShadowCullingData shadowCull = LoadDataAtOffset<GPUShadowCullingData>(g_Properties.shadowViewsBuffer, sizeof(GPUShadowViewData) * groupRec.shadowViewIndex); // Cull data at offset 0
 

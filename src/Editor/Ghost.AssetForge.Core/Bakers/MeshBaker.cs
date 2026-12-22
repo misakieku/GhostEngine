@@ -567,15 +567,10 @@ public unsafe partial class MeshBaker : IAssetBaker
             header.metadataCompressionMask |= MeshContentHeader.METADATA_MASK_GROUP;
         }
 
-        // Reordered Meshlets table
-        var meshletBytes = MemoryMarshal.AsBytes(reorderedMeshlets.AsSpan());
-        header.meshletOffset = stream.Position - assetStartOffset;
-        header.meshletUncompressedSize = meshletBytes.Length;
-        header.meshletSize = WriteCompressedBytes(stream, meshletBytes, compression, quality, ref scratch, out var meshletMethod);
-        if (meshletMethod == PageCompressionMethod.Zstd)
-        {
-            header.metadataCompressionMask |= MeshContentHeader.METADATA_MASK_MESHLET;
-        }
+        // Meshlet descriptors now live directly inside each 128 KB page (and embedded inside DPAG payloads).
+        header.meshletOffset = 0;
+        header.meshletUncompressedSize = 0;
+        header.meshletSize = 0;
 
         // Page Directory Table placeholder
         var pageDirStartPos = stream.Position;

@@ -44,14 +44,14 @@ public struct MeshletGroup
     public SphereBounds boundingSphere;         // 16 bytes
     public AABB boundingBox;                    // 24 bytes
     public float parentError;                   // 4 bytes
-    public uint meshletStartIndex;              // 4 bytes (contiguous meshlet range)
+    public uint meshletStartIndex;              // 4 bytes (page-local meshlet index inside pageIndex)
     public uint meshletCount;                   // 4 bytes (number of meshlets in the group)
     public uint pageIndex;                      // 4 bytes (page owning this group)
-    public ushort childPageIndex;               // 2 bytes (finer LOD child starting page index, 0xFFFF if finest/LOD 0)
+    public uint childPageIndex;                 // 4 bytes (finer LOD child starting page index, uint.MaxValue if finest/LOD 0)
     public ushort childPageCount;               // 2 bytes (number of finer LOD child pages, 0 if finest/LOD 0)
-    public uint lodLevel;                       // 4 bytes (group LOD level)
+    public ushort lodLevel;                     // 2 bytes (group LOD level)
 
-    public readonly uint PackedChildPageRange => childPageIndex | ((uint)childPageCount << 16);
+    public readonly uint PackedChildCountAndLod => childPageCount | ((uint)lodLevel << 16);
 }
 
 [StructLayout(LayoutKind.Sequential, Size = 32)]
@@ -104,7 +104,7 @@ public struct MeshletMeshData : IDisposable
 public struct MeshContentHeader
 {
     public const uint MAGIC = 0x48534D47; // GMSH
-    public const uint VERSION = 7;
+    public const uint VERSION = 8;
 
     public const byte METADATA_MASK_HIERARCHY = 1 << 0;
     public const byte METADATA_MASK_GROUP = 1 << 1;

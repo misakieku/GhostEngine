@@ -46,6 +46,10 @@ compute "Internal/MeshletPageTranscode"
             uint uniquePosOffset;
             uint uniqueAttrOffset;
             uint triangleOffset;
+            uint meshletOffset;
+            uint _reserved0;
+            uint _reserved1;
+            uint _reserved2;
         };
 
         struct DiskMeshletHeader
@@ -60,9 +64,9 @@ compute "Internal/MeshletPageTranscode"
         {
             uint diskPageByteOffset;
             uint dstPoolByteOffset;
-            uint meshletBufferOffset;
+            uint rootPageBufferOffset;
             uint meshRawBufferSrv;
-            uint pageMeshletStart;
+            uint pageIndex;
             uint meshletCount;
             uint parentTableOffset;
             uint parentPageCount;
@@ -117,6 +121,25 @@ compute "Internal/MeshletPageTranscode"
             uint byteAddr = arrayBase + index * 2u;
             uint word = buf.Load(byteAddr & ~3u);
             return ((byteAddr & 2u) != 0u) ? (word >> 16u) : (word & 0xFFFFu);
+        }
+
+        uint ExtractBitStreamRO(ByteAddressBuffer buf, uint byteBase, uint bitOffset, uint bitCount)
+        {
+            if (bitCount == 0u)
+            {
+                return 0u;
+            }
+
+            uint wordIndex = bitOffset >> 5u;
+            uint bitInWord = bitOffset & 31u;
+            uint wordAddr = byteBase + wordIndex * 4u;
+            uint val = buf.Load(wordAddr) >> bitInWord;
+            if (bitInWord + bitCount > 32u)
+            {
+                val |= buf.Load(wordAddr + 4u) << (32u - bitInWord);
+            }
+
+            return val & ((1u << bitCount) - 1u);
         }
 
         uint ExtractBitStreamRW(RWByteAddressBuffer buf, uint byteBase, uint bitOffset, uint bitCount)
@@ -201,8 +224,16 @@ compute "Internal/MeshletPageTranscode"
             uint mlHeaderOffset = diskBase + sizeof(DiskPageHeader) + localMlIdx * sizeof(DiskMeshletHeader);
             DiskMeshletHeader dm = diskBuf.Load<DiskMeshletHeader>(mlHeaderOffset);
 
-            Meshlet firstMl = rawMeshBuf.Load<Meshlet>(job.meshletBufferOffset + job.pageMeshletStart * sizeof(Meshlet));
-            Meshlet ml = rawMeshBuf.Load<Meshlet>(job.meshletBufferOffset + (job.pageMeshletStart + localMlIdx) * sizeof(Meshlet));
+            Meshlet firstMl = diskBuf.Load<Meshlet>(diskBase + header.meshletOffset);
+            Meshlet ml = diskBuf.Load<Meshlet>(diskBase + header.meshletOffset + localMlIdx * sizeof(Meshlet));
+
+            // Copy embedded Meshlet descriptor straight into destination page pool slot.
+            uint dstMlByteOffset = job.dstPoolByteOffset + MESHLET_PAGE_HEADER_SIZE + localMlIdx * sizeof(Meshlet);
+            uint mlWords = sizeof(Meshlet) / 4u;
+            if (tid < mlWords)
+            {
+                pagePool.Store(dstMlByteOffset + tid * 4u, diskBuf.Load(diskBase + header.meshletOffset + localMlIdx * sizeof(Meshlet) + tid * 4u));
+            }
 
             uint vertexCount = ml.packedCounts & 0xFFu;
             uint triangleCount = (ml.packedCounts >> 8u) & 0xFFu;
@@ -290,8 +321,17 @@ compute "Internal/MeshletPageTranscode"
                     uint depIdx = (packedRef >> 16u) & 0xFFu;
 
                     TranscodeParentEntry pe = parentsBuf.Load<TranscodeParentEntry>(g_Properties.parentsBaseOffsetBytes + (job.parentTableOffset + depIdx) * sizeof(TranscodeParentEntry));
-                    uint pPageBase = pe.physicalSlot * MESHLET_PAGE_SIZE;
-                    Meshlet pMl = rawMeshBuf.Load<Meshlet>(job.meshletBufferOffset + (pe.meshletStartIndex + pLocalMl) * sizeof(Meshlet));
+                    bool parentInRootBuffer = (pe.physicalSlot == ROOT_PAGE_IN_MESH_BUFFER);
+                    uint pPageBase = parentInRootBuffer ? job.rootPageBufferOffset : (pe.physicalSlot * MESHLET_PAGE_SIZE);
+                    Meshlet pMl;
+                    if (parentInRootBuffer)
+                    {
+                        pMl = rawMeshBuf.Load<Meshlet>(pPageBase + MESHLET_PAGE_HEADER_SIZE + pLocalMl * sizeof(Meshlet));
+                    }
+                    else
+                    {
+                        pMl = pagePool.Load<Meshlet>(pPageBase + MESHLET_PAGE_HEADER_SIZE + pLocalMl * sizeof(Meshlet));
+                    }
 
                     uint pBitsX = pMl.packedFormat & 0x1Fu;
                     uint pBitsY = (pMl.packedFormat >> 5u) & 0x1Fu;
@@ -301,19 +341,28 @@ compute "Internal/MeshletPageTranscode"
 
                     uint pPosBase = pPageBase + pMl.vertexOffset;
                     uint pBitOffset = pLocalVert * pTotalPosBits;
-                    qPos.x = pOrigin.x + ExtractBitStreamRW(pagePool, pPosBase, pBitOffset, pBitsX);
-                    qPos.y = pOrigin.y + ExtractBitStreamRW(pagePool, pPosBase, pBitOffset + pBitsX, pBitsY);
-                    qPos.z = pOrigin.z + ExtractBitStreamRW(pagePool, pPosBase, pBitOffset + pBitsX + pBitsY, pBitsZ);
+                    if (parentInRootBuffer)
+                    {
+                        qPos.x = pOrigin.x + ExtractBitStreamRO(rawMeshBuf, pPosBase, pBitOffset, pBitsX);
+                        qPos.y = pOrigin.y + ExtractBitStreamRO(rawMeshBuf, pPosBase, pBitOffset + pBitsX, pBitsY);
+                        qPos.z = pOrigin.z + ExtractBitStreamRO(rawMeshBuf, pPosBase, pBitOffset + pBitsX + pBitsY, pBitsZ);
+                    }
+                    else
+                    {
+                        qPos.x = pOrigin.x + ExtractBitStreamRW(pagePool, pPosBase, pBitOffset, pBitsX);
+                        qPos.y = pOrigin.y + ExtractBitStreamRW(pagePool, pPosBase, pBitOffset + pBitsX, pBitsY);
+                        qPos.z = pOrigin.z + ExtractBitStreamRW(pagePool, pPosBase, pBitOffset + pBitsX + pBitsY, pBitsZ);
+                    }
 
                     bool pHasColor = HasMeshletVertexColor(pMl.packedFormat);
                     uint pAttrStride = pHasColor ? 12u : 8u;
                     uint pAttrAddr = GetMeshletAttributeBase(pPageBase, pMl.packedFormat) + pLocalVert * pAttrStride;
-                    uint2 pAttr = pagePool.Load2(pAttrAddr);
+                    uint2 pAttr = parentInRootBuffer ? rawMeshBuf.Load2(pAttrAddr) : pagePool.Load2(pAttrAddr);
                     normal = pAttr.x;
                     uv = pAttr.y;
                     if (pHasColor)
                     {
-                        color = pagePool.Load(pAttrAddr + 8u);
+                        color = parentInRootBuffer ? rawMeshBuf.Load(pAttrAddr + 8u) : pagePool.Load(pAttrAddr + 8u);
                     }
                 }
 
@@ -371,13 +420,13 @@ compute "Internal/MeshletPageTranscode"
                 uint totalTris = 0u;
                 for (uint m = 0u; m < job.meshletCount; ++m)
                 {
-                    Meshlet mm = rawMeshBuf.Load<Meshlet>(job.meshletBufferOffset + (job.pageMeshletStart + m) * sizeof(Meshlet));
+                    Meshlet mm = diskBuf.Load<Meshlet>(diskBase + header.meshletOffset + m * sizeof(Meshlet));
                     totalTris += (mm.packedCounts >> 8u) & 0xFFu;
                 }
 
                 uint headerMeshletAndVert = (header.packedCounts & 0xFFFFu) | ((header.totalVertexRefCount & 0xFFFFu) << 16u);
-                pagePool.Store4(job.dstPoolByteOffset, uint4(PAGE_MAGIC, headerMeshletAndVert, totalTris, 0u));
-                pagePool.Store4(job.dstPoolByteOffset + 16u, uint4(32u, firstMl.triangleOffset, firstMl.pageIndex, GetMeshletAttributeBase(0u, firstMl.packedFormat)));
+                pagePool.Store4(job.dstPoolByteOffset, uint4(PAGE_MAGIC, headerMeshletAndVert, totalTris, MESHLET_PAGE_HEADER_SIZE));
+                pagePool.Store4(job.dstPoolByteOffset + 16u, uint4(firstMl.vertexOffset, firstMl.triangleOffset, job.pageIndex, GetMeshletAttributeBase(0u, firstMl.packedFormat)));
             }
         }
     }

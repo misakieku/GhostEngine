@@ -8,6 +8,9 @@ public static class MeshletPageConstants
     /// Fixed page size for meshlet streaming pages (128 KB).
     /// </summary>
     public const int PAGE_SIZE = 128 * 1024; // 131,072 bytes
+    public const int MESHLET_PAGE_SHIFT = 10; // 10 bits local meshlet index (max 1024/page), 22 bits page index (max 4M pages/mesh)
+    public const uint MESHLET_LOCAL_MASK = (1u << MESHLET_PAGE_SHIFT) - 1u;
+    public const uint ROOT_PAGE_IN_MESH_BUFFER = 0xFFFFFFFEu; // Sentinel for Root Page 0 stored compactly in Mesh_Buffer
 }
 
 /// <summary>
@@ -70,7 +73,7 @@ public struct PageDirectoryEntry
 /// <summary>
 /// Header stored at the start of a deduplicated disk meshlet page.
 /// </summary>
-[StructLayout(LayoutKind.Sequential, Size = 64)]
+[StructLayout(LayoutKind.Sequential, Size = 80)]
 public struct DiskPageHeader
 {
     public const uint MAGIC = 0x47415044; // 'DPAG'
@@ -85,13 +88,17 @@ public struct DiskPageHeader
     public uint pageMinY;               // 24
     public uint pageMinZ;               // 28
     public uint packedPosFormat;        // 32: bits 0..7 bytesX, 8..15 bytesY, 16..23 bytesZ, 24 hasAnyVertexColor
-    public uint parentTableOffset;      // 36 (DiskMeshletHeader[] starts immediately after header at offset 64)
+    public uint parentTableOffset;      // 36 (DiskMeshletHeader[] starts immediately after header at offset 80)
     public uint ctrlOffset;             // 40 (packed 2-bit control codes per vertex reference)
     public uint samePageRefOffset;      // 44 (ushort[] indices into unique vertices for code 01)
     public uint parentRefOffset;        // 48 (uint[] parent vertex refs for code 10)
     public uint uniquePosOffset;        // 52 (SoA byte-aligned dx[], dy[], dz[] delta arrays)
     public uint uniqueAttrOffset;       // 56 (SoA uint normals[], uint uvs[], optional uint colors[])
     public uint triangleOffset;         // 60 (concatenated per-meshlet 18-bit triangle bitstreams)
+    public uint meshletOffset;          // 64 (embedded Meshlet[meshletCount] descriptors)
+    private uint _reserved0;            // 68
+    private uint _reserved1;            // 72
+    private uint _reserved2;            // 76
 }
 
 /// <summary>

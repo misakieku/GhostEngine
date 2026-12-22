@@ -830,7 +830,7 @@ internal static unsafe partial class MeshProcessor
                 parentError = group.simplified.error,
                 meshletStartIndex = meshletStart,
                 meshletCount = (uint)totalClusters,
-                lodLevel = currentLod
+                lodLevel = (ushort)currentLod
             };
             meshletData->groups.Add(meshletGroup);
 
@@ -860,7 +860,7 @@ internal static unsafe partial class MeshProcessor
                     parentError = group.simplified.error,
                     meshletStartIndex = meshletStart,
                     meshletCount = (uint)chunkSize,
-                    lodLevel = currentLod
+                    lodLevel = (ushort)currentLod
                 };
                 meshletData->groups.Add(meshletGroup);
                 lastGroupIdx = (int)groupIndex;

@@ -56,9 +56,9 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
     {
         public uint diskPageByteOffset;
         public uint dstPoolByteOffset;
-        public uint meshletBufferOffset;
+        public uint rootPageBufferOffset;
         public uint meshRawBufferSrv;
-        public uint pageMeshletStart;
+        public uint pageIndex;
         public uint meshletCount;
         public uint parentTableOffset;
         public uint parentPageCount;
@@ -512,56 +512,64 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
         return false;
     }
 
-    internal uint RegisterMesh(MeshAssetEntry mesh, uint pageCount, ReadOnlySpan<byte> rootPage0Data, ResourceManager? resourceManager = null, ICommandBuffer? copyCommandBuffer = null)
+    internal uint RegisterMesh(MeshAssetEntry mesh, uint pageCount, ReadOnlySpan<byte> rootPage0Data, ResourceManager? resourceManager = null, ICommandBuffer? copyCommandBuffer = null, bool pinRootInPool = true)
     {
         lock (_registeredMeshes)
         {
             var baseOffset = _pageTable.AllocatePageRange(pageCount);
 
-            if (!_pagePool.TryAllocateSlot(out var rootSlot))
+            if (pinRootInPool)
             {
-                Logger.Error("GPUPagePool exhausted during Root Page 0 allocation!");
-                rootSlot = 0;
+                if (!_pagePool.TryAllocateSlot(out var rootSlot))
+                {
+                    Logger.Error("GPUPagePool exhausted during Root Page 0 allocation!");
+                    rootSlot = 0;
+                }
+
+                RemoveSlotFromLru(rootSlot);
+                _slotInfos[rootSlot] = new SlotInfo
+                {
+                    globalPageID = baseOffset,
+                    lastUsedFrame = ulong.MaxValue,
+                    lruPrev = INVALID_LRU_SLOT,
+                    lruNext = INVALID_LRU_SLOT,
+                    isPinned = true, // Permanently pinned!
+                    inFlight = false,
+                    inLru = false,
+                };
+
+                _pageTable.SetPageResidency(baseOffset, rootSlot);
+
+                if (!rootPage0Data.IsEmpty)
+                {
+                    if (copyCommandBuffer != null && copyCommandBuffer.Type == CommandBufferType.Copy && resourceManager != null)
+                    {
+                        var dstOffset = rootSlot * (uint)MeshletPageConstants.PAGE_SIZE;
+                        UploadBufferRange(resourceManager, _resourceDatabase, copyCommandBuffer, _pagePool.Buffer, rootPage0Data, dstOffset);
+                    }
+                    else
+                    {
+                        var copy = new UnsafeArray<byte>(rootPage0Data.Length, AllocationHandle.Persistent);
+                        copy.CopyFrom(rootPage0Data);
+
+                        _pendingRootUploads.Add(new PendingRootUpload
+                        {
+                            physicalSlot = rootSlot,
+                            meshHandle = mesh.MeshHandle,
+                            data = copy,
+                        });
+                    }
+                }
             }
-
-            RemoveSlotFromLru(rootSlot);
-            _slotInfos[rootSlot] = new SlotInfo
+            else
             {
-                globalPageID = baseOffset,
-                lastUsedFrame = ulong.MaxValue,
-                lruPrev = INVALID_LRU_SLOT,
-                lruNext = INVALID_LRU_SLOT,
-                isPinned = true, // Permanently pinned!
-                inFlight = false,
-                inLru = false,
-            };
-
-            _pageTable.SetPageResidency(baseOffset, rootSlot);
+                // Root Page 0 stays compactly inside Mesh_Buffer without pinning a 128 KB GPUPagePool slot.
+                _pageTable.SetPageResidency(baseOffset, MeshletPageConstants.ROOT_PAGE_IN_MESH_BUFFER);
+            }
 
             for (var p = 1u; p < pageCount; p++)
             {
                 _pageTable.SetPageResidency(baseOffset + p, GPUPageTable.PAGE_NOT_RESIDENT);
-            }
-
-            if (!rootPage0Data.IsEmpty)
-            {
-                if (copyCommandBuffer != null && copyCommandBuffer.Type == CommandBufferType.Copy && resourceManager != null)
-                {
-                    var dstOffset = rootSlot * (uint)MeshletPageConstants.PAGE_SIZE;
-                    UploadBufferRange(resourceManager, _resourceDatabase, copyCommandBuffer, _pagePool.Buffer, rootPage0Data, dstOffset);
-                }
-                else
-                {
-                    var copy = new UnsafeArray<byte>(rootPage0Data.Length, AllocationHandle.Persistent);
-                    copy.CopyFrom(rootPage0Data);
-
-                    _pendingRootUploads.Add(new PendingRootUpload
-                    {
-                        physicalSlot = rootSlot,
-                        meshHandle = mesh.MeshHandle,
-                        data = copy,
-                    });
-                }
             }
 
             var registered = new RegisteredMesh
@@ -623,10 +631,13 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
                         var slot = _pageTable.GetPhysicalSlot(globalPageID);
                         if (slot != GPUPageTable.PAGE_NOT_RESIDENT)
                         {
-                            RemoveSlotFromLru(slot);
-                            _slotInfos[slot].isPinned = false;
-                            _slotInfos[slot].globalPageID = GPUPageTable.PAGE_NOT_RESIDENT;
-                            _pagePool.FreeSlot(slot);
+                            if (slot < (uint)_slotInfos.Length)
+                            {
+                                RemoveSlotFromLru(slot);
+                                _slotInfos[slot].isPinned = false;
+                                _slotInfos[slot].globalPageID = GPUPageTable.PAGE_NOT_RESIDENT;
+                                _pagePool.FreeSlot(slot);
+                            }
                             _pageTable.SetPageResidency(globalPageID, GPUPageTable.PAGE_NOT_RESIDENT);
                         }
                     }
@@ -1144,9 +1155,9 @@ public sealed unsafe class MeshletStreamingManager : IDisposable
             {
                 diskPageByteOffset = (uint)task.uploadBufferOffsetBytes,
                 dstPoolByteOffset = dstSlot * (uint)MeshletPageConstants.PAGE_SIZE,
-                meshletBufferOffset = mesh.MeshletBufferOffset,
+                rootPageBufferOffset = mesh.RootPageBufferOffset,
                 meshRawBufferSrv = rawMeshSrv,
-                pageMeshletStart = mesh.GetPageMeshletStart(task.localPageIndex),
+                pageIndex = task.localPageIndex,
                 meshletCount = mlCount,
                 parentTableOffset = parentTableOffset,
                 parentPageCount = (uint)parents.Length,

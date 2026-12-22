@@ -24,7 +24,7 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
     private MeshContentHeader _header;
     private PageDirectoryEntry[] _pageDirectory = null!;
     private uint _globalPageTableOffset = uint.MaxValue;
-    private uint _meshletBufferOffset;
+    private uint _rootPageBufferOffset;
     private uint[]?[]? _pageParentIndices;
 
     internal Handle<Mesh> MeshHandle => _actualHandle;
@@ -206,7 +206,7 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
         return (_pageDirectory != null && pageIndex < (uint)_pageDirectory.Length) ? _pageDirectory[pageIndex].parentPageCount : (ushort)0;
     }
 
-    internal uint MeshletBufferOffset => _meshletBufferOffset;
+    internal uint RootPageBufferOffset => _rootPageBufferOffset;
 
     internal uint[]? GetCachedPageParentIndices(uint pageIndex)
     {
@@ -286,10 +286,10 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
 
     public int ReadPage(uint pageIndex, Span<byte> dst)
     {
-        return ReadPageInternal(pageIndex, default, dst);
+        return ReadPageInternal(pageIndex, dst);
     }
 
-    private int ReadPageInternal(uint pageIndex, ReadOnlySpan<Meshlet> meshlets, Span<byte> dst)
+    private int ReadPageInternal(uint pageIndex, Span<byte> dst)
     {
         if (!TryGetPageReadDesc(pageIndex, out var pSrc, out var compressedSize, out var uncompressedSize, out var compressionMethod, out var isDeduplicated))
         {
@@ -348,7 +348,7 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
                 return 0;
             }
 
-            if (DiskPageCodec.TryDecodeToMemoryPage(diskSpan, meshlets, GetPageMeshletStart(pageIndex), default, default, dst, out var decodedBytes))
+            if (DiskPageCodec.TryDecodeToMemoryPage(diskSpan, default, dst, out var decodedBytes))
             {
                 return decodedBytes;
             }
@@ -393,8 +393,7 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
     {
         var hierarchyBytes = (uint)_header.hierarchyUncompressedSize;
         var groupBytes = (uint)_header.groupUncompressedSize;
-        var meshletBytes = (uint)_header.meshletUncompressedSize;
-        var metaBytes = hierarchyBytes + groupBytes + meshletBytes;
+        var metaBytes = hierarchyBytes + groupBytes;
         var alignedMetaBytes = (metaBytes + 15u) & ~15u;
 
         var pageBufferBase = alignedMetaBytes;
@@ -413,7 +412,7 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
             HeapType = HeapType.Default,
         };
 
-        // Allocate staging memory to assemble GPU buffer
+        // Allocate staging memory to assemble GPU buffer (Meshlet[] now lives inside each 128 KB page; Root Page 0 lives compactly here).
         var pStaging = (byte*)NativeMemory.AllocZeroed((nuint)totalGpuBufferSize);
         try
         {
@@ -430,23 +429,16 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
                 return res;
             }
 
-            res = DecompressSection(_header.meshletOffset, _header.meshletSize, meshletBytes, (mask & MeshContentHeader.METADATA_MASK_MESHLET) != 0, new Span<byte>(pStaging + hierarchyBytes + groupBytes, (int)meshletBytes));
-            if (res.IsFailure)
-            {
-                return res;
-            }
-
             if (rootPageBytes > 0)
             {
-                var meshletSpan = new ReadOnlySpan<Meshlet>((Meshlet*)(pStaging + hierarchyBytes + groupBytes), _header.meshletCount);
-                var rootRead = ReadPageInternal(0, meshletSpan, new Span<byte>(pStaging + pageBufferBase, (int)rootPageBytes));
+                var rootRead = ReadPageInternal(0, new Span<byte>(pStaging + pageBufferBase, (int)rootPageBytes));
                 if (rootRead != (int)rootPageBytes)
                 {
                     return Result.Failure($"Failed to decode Root Page 0 for mesh '{AssetName}'.");
                 }
             }
 
-            _meshletBufferOffset = hierarchyBytes + groupBytes;
+            _rootPageBufferOffset = pageBufferBase;
 
             if (proxyBytes > 0)
             {
@@ -458,8 +450,7 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
             }
 
             var streamingManager = Manager.MeshletStreamingManager;
-            var rootPageSpan = new ReadOnlySpan<byte>(pStaging + pageBufferBase, (int)rootPageBytes);
-            var globalPageOffset = streamingManager.RegisterMesh(this, (uint)_header.pageCount, rootPageSpan, context.ResourceManager, copyCommandBuffer);
+            var globalPageOffset = streamingManager.RegisterMesh(this, (uint)_header.pageCount, ReadOnlySpan<byte>.Empty, context.ResourceManager, copyCommandBuffer, pinRootInPool: false);
             _globalPageTableOffset = globalPageOffset;
 
             var meshBuffer = ResourceUtility.CreateBuffer(
@@ -486,7 +477,7 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
                 rawBuffer = context.ResourceDatabase.GetBindlessIndex(meshBuffer.AsResource()),
                 meshletHierarchyBufferOffset = 0,
                 meshletGroupBufferOffset = hierarchyBytes,
-                meshletBufferOffset = hierarchyBytes + groupBytes,
+                meshletBufferOffset = pageBufferBase,
                 meshletVerticesBufferOffset = pageBufferBase,
                 meshletTrianglesBufferOffset = pageBufferBase,
                 meshletCount = (uint)_header.meshletCount,
@@ -534,7 +525,7 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
                     lodLevelCount = _header.lodLevelCount,
                     materialSlotCount = _header.materialSlotCount,
                 },
-                MeshletBufferOffset = hierarchyBytes + groupBytes,
+                MeshletBufferOffset = pageBufferBase,
                 MeshletVerticesBufferOffset = pageBufferBase,
                 MeshletTrianglesBufferOffset = pageBufferBase,
                 MeshletGroupBufferOffset = hierarchyBytes,
@@ -628,7 +619,7 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
             src._pageDirectory = null!;
             _pageParentIndices = src._pageParentIndices;
             src._pageParentIndices = null;
-            _meshletBufferOffset = src._meshletBufferOffset;
+            _rootPageBufferOffset = src._rootPageBufferOffset;
             _globalPageTableOffset = src._globalPageTableOffset;
             src._globalPageTableOffset = uint.MaxValue;
 

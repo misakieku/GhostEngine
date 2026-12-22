@@ -4,6 +4,10 @@
 #include "EngineResources/Shaders/Common.hlsl"
 
 #define MESHLET_PAGE_SIZE 131072u
+#define MESHLET_PAGE_HEADER_SIZE 32u
+#define MESHLET_PAGE_SHIFT 10u
+#define MESHLET_LOCAL_MASK 0x3FFu
+#define ROOT_PAGE_IN_MESH_BUFFER 0xFFFFFFFEu
 
 struct MeshData
 {
@@ -49,11 +53,11 @@ struct MeshletGroup
     float3 boundingBoxMin;
     float3 boundingBoxMax;
     float parentError;
-    uint meshletStartIndex;
+    uint meshletStartIndex; // page-local meshlet index inside pageIndex
     uint meshletCount;
     uint pageIndex;
-    uint childPageRange; // low 16 bits: childPageIndex, high 16 bits: childPageCount
-    uint lodLevel;
+    uint childPageIndex;    // 0xFFFFFFFFu if finest/LOD 0
+    uint packedChildCountAndLod; // low 16 bits: childPageCount, high 16 bits: lodLevel
 };
 
 struct MeshletHierarchyNode
@@ -65,16 +69,43 @@ struct MeshletHierarchyNode
     uint   childCount;
 };
 
-// Meshlet loaders
-Meshlet LoadMeshlet(uint meshletID, BYTE_ADDRESS_BUFFER rawBufferIndex, uint meshletBufferOffset)
+// Page Addressing Helper
+void GetMeshletPageBufferAndBase(in MeshData meshData, uint pageIndex, out BYTE_ADDRESS_BUFFER pageBuffer, out uint pageBase)
 {
-    ByteAddressBuffer rawBuffer = GET_BUFFER(rawBufferIndex);
-    return rawBuffer.Load<Meshlet>(meshletBufferOffset + meshletID * sizeof(Meshlet));
+    if (IS_VALID_BUFFER(g_FrameData.pagePoolBuffer) && IS_VALID_BUFFER(g_FrameData.pageTableBuffer))
+    {
+        ByteAddressBuffer pageTable = GET_BUFFER(g_FrameData.pageTableBuffer);
+        uint physicalSlot = pageTable.Load((meshData.globalPageTableOffset + pageIndex) * 4u);
+        if (physicalSlot < ROOT_PAGE_IN_MESH_BUFFER)
+        {
+            pageBuffer = g_FrameData.pagePoolBuffer;
+            pageBase = physicalSlot * MESHLET_PAGE_SIZE;
+            return;
+        }
+    }
+
+    pageBuffer = meshData.rawBuffer;
+    pageBase = meshData.meshletVerticesBufferOffset;
 }
 
-Meshlet LoadMeshlet(uint meshletID, MeshData meshData)
+// Meshlet loaders (in-page Meshlet descriptors addressed by packed (pageIndex << MESHLET_PAGE_SHIFT) | localMeshletIndex)
+Meshlet LoadMeshletFromPage(uint pagePhysicalSlot, uint localMeshletIndex, BYTE_ADDRESS_BUFFER rawBufferIndex, uint rootPageOffset)
 {
-    return LoadMeshlet(meshletID, meshData.rawBuffer, meshData.meshletBufferOffset);
+    bool inPool = (pagePhysicalSlot < ROOT_PAGE_IN_MESH_BUFFER) && IS_VALID_BUFFER(g_FrameData.pagePoolBuffer);
+    ByteAddressBuffer pageBuffer = GET_BUFFER(inPool ? g_FrameData.pagePoolBuffer : rawBufferIndex);
+    uint pageBase = inPool ? (pagePhysicalSlot * MESHLET_PAGE_SIZE) : rootPageOffset;
+    return pageBuffer.Load<Meshlet>(pageBase + MESHLET_PAGE_HEADER_SIZE + localMeshletIndex * sizeof(Meshlet));
+}
+
+Meshlet LoadMeshlet(uint packedMeshletID, MeshData meshData)
+{
+    uint pageIndex = packedMeshletID >> MESHLET_PAGE_SHIFT;
+    uint localMeshletIndex = packedMeshletID & MESHLET_LOCAL_MASK;
+    BYTE_ADDRESS_BUFFER pageBufferIndex;
+    uint pageBase;
+    GetMeshletPageBufferAndBase(meshData, pageIndex, pageBufferIndex, pageBase);
+    ByteAddressBuffer pageBuffer = GET_BUFFER(pageBufferIndex);
+    return pageBuffer.Load<Meshlet>(pageBase + MESHLET_PAGE_HEADER_SIZE + localMeshletIndex * sizeof(Meshlet));
 }
 
 // MeshletGroup loaders
@@ -99,25 +130,6 @@ MeshletHierarchyNode LoadMeshletHierarchyNode(uint nodeID, BYTE_ADDRESS_BUFFER r
 MeshletHierarchyNode LoadMeshletHierarchyNode(uint nodeID, MeshData meshData)
 {
     return LoadMeshletHierarchyNode(nodeID, meshData.rawBuffer, meshData.meshletHierarchyBufferOffset);
-}
-
-// Page Addressing Helper
-void GetMeshletPageBufferAndBase(in MeshData meshData, uint pageIndex, out BYTE_ADDRESS_BUFFER pageBuffer, out uint pageBase)
-{
-    if (IS_VALID_BUFFER(g_FrameData.pagePoolBuffer) && IS_VALID_BUFFER(g_FrameData.pageTableBuffer))
-    {
-        ByteAddressBuffer pageTable = GET_BUFFER(g_FrameData.pageTableBuffer);
-        uint physicalSlot = pageTable.Load((meshData.globalPageTableOffset + pageIndex) * 4u);
-        if (physicalSlot != 0xFFFFFFFFu)
-        {
-            pageBuffer = g_FrameData.pagePoolBuffer;
-            pageBase = physicalSlot * MESHLET_PAGE_SIZE;
-            return;
-        }
-    }
-
-    pageBuffer = meshData.rawBuffer;
-    pageBase = meshData.meshletVerticesBufferOffset;
 }
 
 // Bitstream & Cluster Quantization Helpers

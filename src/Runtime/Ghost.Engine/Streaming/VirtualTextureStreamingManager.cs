@@ -593,6 +593,7 @@ public sealed unsafe class VirtualTextureStreamingManager : IDisposable
 
     internal bool TryMapPackedMipTail(Handle<GPUTexture> reservedTexture, in ResourceTilingInfo tilingInfo, uint vtStandardMipCount, uint arraySize, out UnsafeArray<uint> allocatedSlots)
     {
+        // TODO: If scaling past ~8K-16K VTs or shrinking the pool below 512 MB, pack small mip tails into per-format 2D fallback atlases (sampled when minMip >= standardMipCount) to avoid 64 KB per-texture alignment waste without null-tile flashes.
         var slices = Math.Max(1u, arraySize);
         var extraDriverStandardMips = tilingInfo.StandardMipCount > vtStandardMipCount ? tilingInfo.StandardMipCount - vtStandardMipCount : 0u;
         var totalSubresourcesPerSlice = tilingInfo.StandardMipCount + tilingInfo.PackedMipCount;

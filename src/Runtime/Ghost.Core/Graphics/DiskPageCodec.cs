@@ -181,15 +181,12 @@ public static unsafe class DiskPageCodec
     }
 
     /// <summary>
-    /// Decodes a deduplicated disk page back into the exact self-contained runtime memory page layout.
-    /// Parent pages must already be decoded in memory format when <paramref name="parentPageCount"/> &gt; 0.
+    /// Decodes a self-contained deduplicated disk page (with embedded Meshlet descriptors) into the runtime memory page layout.
+    /// Parent pages must already be decoded in memory format when <c>parentPageCount &gt; 0</c>.
     /// </summary>
     public static bool TryDecodeToMemoryPage(
         ReadOnlySpan<byte> diskPage,
-        ReadOnlySpan<Meshlet> meshlets,
-        uint pageMeshletStart,
         ReadOnlySpan<nint> parentMemoryPages,
-        ReadOnlySpan<uint> parentMeshletStarts,
         Span<byte> dstMemoryPage,
         out int bytesWritten)
     {
@@ -201,7 +198,6 @@ public static unsafe class DiskPageCodec
 
         fixed (byte* pDisk = diskPage)
         fixed (byte* pDst = dstMemoryPage)
-        fixed (Meshlet* pMeshlets = meshlets)
         {
             var header = (DiskPageHeader*)pDisk;
             if (header->magic != DiskPageHeader.MAGIC)
@@ -215,12 +211,20 @@ public static unsafe class DiskPageCodec
             }
 
             var mlCount = (int)header->meshletCount;
-            if (pageMeshletStart + (uint)mlCount > (uint)meshlets.Length)
+            var meshletTableBytes = mlCount * sizeof(Meshlet);
+            if ((long)header->meshletOffset + meshletTableBytes > diskPage.Length || sizeof(PageHeader) + meshletTableBytes > (int)header->memoryPageSize)
             {
                 return false;
             }
 
             dstMemoryPage[..(int)header->memoryPageSize].Clear();
+
+            var pMeshlets = (Meshlet*)(pDisk + header->meshletOffset);
+            var pDstMeshlets = (Meshlet*)(pDst + sizeof(PageHeader));
+            if (meshletTableBytes > 0)
+            {
+                Buffer.MemoryCopy(pMeshlets, pDstMeshlets, meshletTableBytes, meshletTableBytes);
+            }
 
             var bytesX = (int)(header->packedPosFormat & 0xFFu);
             var bytesY = (int)((header->packedPosFormat >> 8) & 0xFFu);
@@ -245,7 +249,7 @@ public static unsafe class DiskPageCodec
 
             for (var m = 0; m < mlCount; m++)
             {
-                ref readonly var ml = ref pMeshlets[pageMeshletStart + (uint)m];
+                ref readonly var ml = ref pDstMeshlets[m];
                 ref readonly var dm = ref pMlHeaders[m];
 
                 var bitsX = (int)(ml.packedFormat & 0x1Fu);
@@ -293,19 +297,25 @@ public static unsafe class DiskPageCodec
                     {
                         var packedRef = pParentRefs[dm.parentRefStart + localParent++];
                         UnpackParentRef(packedRef, out var depIdx, out var parentLocalMl, out var parentLocalVert);
-                        if ((int)depIdx >= parentMemoryPages.Length || (int)depIdx >= parentMeshletStarts.Length)
+                        if ((int)depIdx >= parentMemoryPages.Length)
                         {
                             return false;
                         }
 
                         var pParentPage = (byte*)parentMemoryPages[(int)depIdx];
-                        var parentGlobalMl = parentMeshletStarts[(int)depIdx] + parentLocalMl;
-                        if (pParentPage == null || parentGlobalMl >= (uint)meshlets.Length)
+                        if (pParentPage == null)
                         {
                             return false;
                         }
 
-                        ref readonly var pMl = ref pMeshlets[parentGlobalMl];
+                        var pParentHeader = (PageHeader*)pParentPage;
+                        if (parentLocalMl >= pParentHeader->meshletCount)
+                        {
+                            return false;
+                        }
+
+                        var pParentMeshlets = (Meshlet*)(pParentPage + pParentHeader->meshletOffset);
+                        ref readonly var pMl = ref pParentMeshlets[parentLocalMl];
                         var pBitsX = (int)(pMl.packedFormat & 0x1Fu);
                         var pBitsY = (int)((pMl.packedFormat >> 5) & 0x1Fu);
                         var pBitsZ = (int)((pMl.packedFormat >> 10) & 0x1Fu);
@@ -361,11 +371,11 @@ public static unsafe class DiskPageCodec
             pHeader->meshletCount = header->meshletCount;
             pHeader->vertexCount = (ushort)header->totalVertexRefCount;
             pHeader->triangleCount = totalTriangles;
-            pHeader->meshletOffset = 0;
-            pHeader->vertexOffset = (uint)sizeof(PageHeader);
-            pHeader->triangleOffset = mlCount > 0 ? pMeshlets[pageMeshletStart].triangleOffset : (uint)sizeof(PageHeader);
-            pHeader->pageIndex = mlCount > 0 ? pMeshlets[pageMeshletStart].pageIndex : 0u;
-            pHeader->reserved = mlCount > 0 ? (((pMeshlets[pageMeshletStart].packedFormat >> 16) & 0x7FFFu) << 2) : (uint)sizeof(PageHeader);
+            pHeader->meshletOffset = (uint)sizeof(PageHeader);
+            pHeader->vertexOffset = mlCount > 0 ? pDstMeshlets[0].vertexOffset : (uint)(sizeof(PageHeader) + meshletTableBytes);
+            pHeader->triangleOffset = mlCount > 0 ? pDstMeshlets[0].triangleOffset : (uint)(sizeof(PageHeader) + meshletTableBytes);
+            pHeader->pageIndex = mlCount > 0 ? pDstMeshlets[0].pageIndex : 0u;
+            pHeader->reserved = mlCount > 0 ? (((pDstMeshlets[0].packedFormat >> 16) & 0x7FFFu) << 2) : (uint)(sizeof(PageHeader) + meshletTableBytes);
 
             bytesWritten = (int)header->memoryPageSize;
             return true;

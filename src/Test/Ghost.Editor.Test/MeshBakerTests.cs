@@ -906,7 +906,7 @@ dist + childNode.bounds.Radius, $"Parent bounding sphere does not enclose child 
             {
                 var pageHeader = MemoryMarshal.Read<PageHeader>(decoded);
                 Assert.AreEqual(PageHeader.MAGIC, pageHeader.magic);
-                Assert.AreEqual(0u, pageHeader.meshletOffset);
+                Assert.AreEqual(32u, pageHeader.meshletOffset);
             }
         }
     }
@@ -963,7 +963,7 @@ dist + childNode.bounds.Radius, $"Parent bounding sphere does not enclose child 
             if ((packed.pageDirectory[0].flags & PageFlags.Deduplicated) != 0)
             {
                 page = new byte[packed.pageDirectory[0].memoryPageSize];
-                Assert.IsTrue(DiskPageCodec.TryDecodeToMemoryPage(rawPage, packed.reorderedMeshlets.AsSpan(), packed.pageDirectory[0].meshletStartIndex, default, default, page, out var decodedBytes));
+                Assert.IsTrue(DiskPageCodec.TryDecodeToMemoryPage(rawPage, default, page, out var decodedBytes));
                 Assert.AreEqual((int)packed.pageDirectory[0].memoryPageSize, decodedBytes);
             }
 
@@ -1082,7 +1082,7 @@ dist + childNode.bounds.Radius, $"Parent bounding sphere does not enclose child 
                     boundingBox = new(center - radius, center + radius),
                     meshletStartIndex = mlStart,
                     meshletCount = (uint)meshletsInGroup,
-                    lodLevel = lod,
+                    lodLevel = (ushort)lod,
                 });
             }
 
@@ -1204,13 +1204,17 @@ dist + childNode.bounds.Radius, $"Parent bounding sphere does not enclose child 
                     boundingBox = bounds,
                     meshletStartIndex = startMl,
                     meshletCount = (uint)meshletsInGroup,
-                    lodLevel = lod,
+                    lodLevel = (ushort)lod,
                 });
             }
 
-            // Coarse LOD 1 fits in Root Page 0; fine LOD 0 overflows into bulk page(s) referencing Root Page 0.
+            // Coarse LOD 1 fits in Root Page 0; fine LOD 0 splits across realistic <= 32-meshlet groups overflowing into bulk page(s) referencing Root Page 0.
             AddGroup(1, 20, 0);
-            AddGroup(0, 140, 1);
+            for (var chunk = 0; chunk < 4; chunk++)
+            {
+                AddGroup(0, 32, 1 + chunk);
+            }
+            AddGroup(0, 12, 5);
 
             using var packed = PagePacker.PackPages(meshletData, bounds, 21, Misaki.HighPerformance.LowLevel.Buffer.AllocationHandle.Persistent);
             Assert.IsGreaterThan(1, packed.pageBuffers.Length, "Expected Root Page 0 plus at least one bulk page.");
@@ -1242,7 +1246,6 @@ dist + childNode.bounds.Radius, $"Parent bounding sphere does not enclose child 
                     }
 
                     var parentPtrs = new nint[parentCount];
-                    var parentStarts = new uint[parentCount];
                     var pins = new GCHandle[parentCount];
                     try
                     {
@@ -1252,14 +1255,14 @@ dist + childNode.bounds.Radius, $"Parent bounding sphere does not enclose child 
                             Assert.IsLessThan((uint)p, parentIdx, "Parent page must precede child page in DAG order.");
                             pins[i] = GCHandle.Alloc(decodedPages[parentIdx], GCHandleType.Pinned);
                             parentPtrs[i] = pins[i].AddrOfPinnedObject();
-                            parentStarts[i] = packed.pageDirectory[(int)parentIdx].meshletStartIndex;
                         }
 
                         var memPage = new byte[dir.memoryPageSize];
-                        Assert.IsTrue(DiskPageCodec.TryDecodeToMemoryPage(diskBytes, packed.reorderedMeshlets.AsSpan(), dir.meshletStartIndex, parentPtrs, parentStarts, memPage, out var written));
+                        Assert.IsTrue(DiskPageCodec.TryDecodeToMemoryPage(diskBytes, parentPtrs, memPage, out var written));
                         Assert.AreEqual((int)dir.memoryPageSize, written);
                         var ph = MemoryMarshal.Read<PageHeader>(memPage);
                         Assert.AreEqual(PageHeader.MAGIC, ph.magic);
+                        Assert.AreEqual((uint)sizeof(PageHeader), ph.meshletOffset);
                         Assert.AreEqual((ushort)dir.meshletCount, ph.meshletCount);
                         decodedPages[p] = memPage;
                     }

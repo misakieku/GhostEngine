@@ -210,34 +210,35 @@ public static unsafe class PagePacker
         }
 
         // Compute child page span for each group:
-        // Groups at LOD 0 have no finer LOD, so childPageIndex = 0xFFFF, childPageCount = 0.
+        // Groups at LOD 0 have no finer LOD, so childPageIndex = uint.MaxValue, childPageCount = 0.
         // For groups at LOD L > 0, find all groups at LOD L - 1 whose bounding sphere intersects or overlaps this group.
         for (var g = 0; g < groupCount; g++)
         {
             ref var grp = ref meshletData->groups[g];
             if (grp.lodLevel == 0)
             {
-                grp.childPageIndex = 0xFFFF;
+                grp.childPageIndex = uint.MaxValue;
                 grp.childPageCount = 0;
             }
             else
             {
                 var finerLod = grp.lodLevel - 1;
-                var grpMaterial = grp.meshletCount > 0 ? meshletData->meshlets[(int)grp.meshletStartIndex].localMaterialIndex : byte.MaxValue;
+                var reorderedStart = (int)pageDirectory[(int)grp.pageIndex].meshletStartIndex + (int)grp.meshletStartIndex;
+                var grpMaterial = grp.meshletCount > 0 ? reorderedMeshlets[reorderedStart].localMaterialIndex : byte.MaxValue;
                 var minChildPage = uint.MaxValue;
                 var maxChildPage = 0u;
 
                 // Match overlapping child groups from the same material part first so unrelated adjacent parts do not inflate childPageCount
-                var found = grpMaterial != byte.MaxValue && TryFindIntersectingChildPageSpan(meshletData, in grp, finerLod, grpMaterial, out minChildPage, out maxChildPage);
+                var found = grpMaterial != byte.MaxValue && TryFindIntersectingChildPageSpan(meshletData, pageDirectory.AsReadOnly(), reorderedMeshlets.AsReadOnly(), in grp, (uint)finerLod, grpMaterial, out minChildPage, out maxChildPage);
                 if (!found)
                 {
-                    found = TryFindIntersectingChildPageSpan(meshletData, in grp, finerLod, byte.MaxValue, out minChildPage, out maxChildPage);
+                    found = TryFindIntersectingChildPageSpan(meshletData, pageDirectory.AsReadOnly(), reorderedMeshlets.AsReadOnly(), in grp, (uint)finerLod, byte.MaxValue, out minChildPage, out maxChildPage);
                 }
 
                 if (!found)
                 {
                     var minDistanceSq = float.MaxValue;
-                    var bestChildPage = 0xFFFFu;
+                    var bestChildPage = uint.MaxValue;
 
                     for (var p = 0; p < meshletData->groups.Count; p++)
                     {
@@ -257,14 +258,14 @@ public static unsafe class PagePacker
                     maxChildPage = bestChildPage;
                 }
 
-                if (minChildPage != 0xFFFFu && minChildPage != uint.MaxValue)
+                if (minChildPage != uint.MaxValue)
                 {
-                    grp.childPageIndex = (ushort)minChildPage;
-                    grp.childPageCount = (ushort)(maxChildPage - minChildPage + 1u);
+                    grp.childPageIndex = minChildPage;
+                    grp.childPageCount = (ushort)Math.Min(maxChildPage - minChildPage + 1u, ushort.MaxValue);
                 }
                 else
                 {
-                    grp.childPageIndex = 0xFFFF;
+                    grp.childPageIndex = uint.MaxValue;
                     grp.childPageCount = 0;
                 }
             }
@@ -408,7 +409,7 @@ public static unsafe class PagePacker
         return v;
     }
 
-    private static bool TryFindIntersectingChildPageSpan(MeshletMeshData* meshletData, in MeshletGroup grp, uint finerLod, byte materialFilter, out uint minChildPage, out uint maxChildPage)
+    private static bool TryFindIntersectingChildPageSpan(MeshletMeshData* meshletData, ReadOnlyView<PageDirectoryEntry> pageDirectory, ReadOnlyView<Meshlet> reorderedMeshlets, in MeshletGroup grp, uint finerLod, byte materialFilter, out uint minChildPage, out uint maxChildPage)
     {
         minChildPage = uint.MaxValue;
         maxChildPage = 0u;
@@ -423,9 +424,13 @@ public static unsafe class PagePacker
                 continue;
             }
 
-            if (materialFilter != byte.MaxValue && cand.meshletCount > 0 && meshletData->meshlets[(int)cand.meshletStartIndex].localMaterialIndex != materialFilter)
+            if (materialFilter != byte.MaxValue && cand.meshletCount > 0)
             {
-                continue;
+                var candGlobalStart = (int)pageDirectory[(int)cand.pageIndex].meshletStartIndex + (int)cand.meshletStartIndex;
+                if (reorderedMeshlets[candGlobalStart].localMaterialIndex != materialFilter)
+                {
+                    continue;
+                }
             }
 
             var distSq = math.lengthsq(cand.boundingSphere.Center - grp.boundingSphere.Center);
@@ -444,7 +449,7 @@ public static unsafe class PagePacker
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int EstimateGroupBytes(in MeshletGroup grp, ReadOnlyView<MeshletEncodingInfo> encodingInfos)
     {
-        var bytes = 0;
+        var bytes = (int)grp.meshletCount * sizeof(Meshlet);
         for (var m = 0; m < (int)grp.meshletCount; m++)
         {
             bytes += encodingInfos[(int)grp.meshletStartIndex + m].TotalBytes;
@@ -565,6 +570,7 @@ public static unsafe class PagePacker
         uint memoryPageSize,
         MeshletMeshData* meshletData,
         ReadOnlySpan<int> pageOrigMeshletIndices,
+        ReadOnlySpan<Meshlet> pageMeshlets,
         ReadOnlyView<MeshletEncodingInfo> encodingInfos,
         float3 boundsMin,
         float quantStep,
@@ -765,7 +771,9 @@ public static unsafe class PagePacker
 
         var headerBytes = sizeof(DiskPageHeader);
         var meshletTableBytes = mlCount * sizeof(DiskMeshletHeader);
-        var parentTableOffset = DiskPageCodec.Align4(headerBytes + meshletTableBytes);
+        var meshletDescOffset = DiskPageCodec.Align4(headerBytes + meshletTableBytes);
+        var meshletDescBytes = mlCount * sizeof(Meshlet);
+        var parentTableOffset = DiskPageCodec.Align4(meshletDescOffset + meshletDescBytes);
         var parentTableBytes = parentPageList.Count * sizeof(uint);
         var ctrlOffset = DiskPageCodec.Align4(parentTableOffset + parentTableBytes);
         var ctrlBytes = ctrlWords.Count * sizeof(uint);
@@ -814,10 +822,12 @@ public static unsafe class PagePacker
             pHeader->uniquePosOffset = (uint)uniquePosOffset;
             pHeader->uniqueAttrOffset = (uint)uniqueAttrOffset;
             pHeader->triangleOffset = (uint)triangleOffset;
+            pHeader->meshletOffset = (uint)meshletDescOffset;
 
             if (mlCount > 0)
             {
                 MemoryMarshal.AsBytes(meshletHeaders.AsSpan()).CopyTo(new Span<byte>(pDisk + headerBytes, meshletTableBytes));
+                MemoryMarshal.AsBytes(pageMeshlets).CopyTo(new Span<byte>(pDisk + meshletDescOffset, meshletDescBytes));
             }
 
             if (parentPageList.Count > 0)
@@ -895,7 +905,7 @@ public static unsafe class PagePacker
             var origMeshletCount = (int)grp.meshletCount;
 
             grp.pageIndex = pageIndex;
-            grp.meshletStartIndex = pageMeshletGlobalStart + (uint)pageMeshlets.Count;
+            grp.meshletStartIndex = (uint)pageMeshlets.Count;
 
             for (var m = 0; m < origMeshletCount; m++)
             {
@@ -922,12 +932,15 @@ public static unsafe class PagePacker
         }
 
         // Layout inside page (all sections 4-byte aligned):
-        // [0 .. 32)                  : PageHeader (32 bytes)
-        // [posOffset .. attrOffset)  : Quantized position bitstreams
-        // [attrOffset .. triOffset)  : PackedAttribute (+ optional Color32) streams
-        // [triOffset .. totalBytes)  : 18-bit (6+6+6) triangle index bitstreams
+        // [0 .. 32)                        : PageHeader (32 bytes)
+        // [32 .. posOffset)                : Meshlet[pageMeshlets.Count] (96 bytes each)
+        // [posOffset .. attrOffset)        : Quantized position bitstreams
+        // [attrOffset .. triOffset)        : PackedAttribute (+ optional Color32) streams
+        // [triOffset .. totalPayloadBytes) : 18-bit (6+6+6) triangle index bitstreams
         var headerSize = (uint)sizeof(PageHeader);
-        var posOffset = headerSize;
+        var meshletOffset = headerSize;
+        var meshletBytes = (uint)(pageMeshlets.Count * sizeof(Meshlet));
+        var posOffset = meshletOffset + meshletBytes;
         var attrOffset = posOffset + totalPosBytes;
         var triOffset = attrOffset + totalAttrBytes;
         var totalPayloadBytes = triOffset + totalTriBytes;
@@ -954,11 +967,16 @@ public static unsafe class PagePacker
             pHeader->meshletCount = (ushort)pageMeshlets.Count;
             pHeader->vertexCount = (ushort)totalVertexCount;
             pHeader->triangleCount = totalTriangleCount;
-            pHeader->meshletOffset = 0;
+            pHeader->meshletOffset = meshletOffset;
             pHeader->vertexOffset = posOffset;
             pHeader->triangleOffset = triOffset;
             pHeader->pageIndex = pageIndex;
             pHeader->reserved = attrOffset;
+
+            if (pageMeshlets.Count > 0)
+            {
+                MemoryMarshal.AsBytes(pageMeshlets.AsSpan()).CopyTo(new Span<byte>(pDst + meshletOffset, (int)meshletBytes));
+            }
 
             for (var m = 0; m < pageMeshlets.Count; m++)
             {
@@ -1011,7 +1029,7 @@ public static unsafe class PagePacker
         var pageBounds = ComputePageBounds(meshletData, groupIndices);
         var diskBuffer = TryBuildDeduplicatedDiskPage(
             pageIndex, isRootPage, predominantLod, pageBounds, totalPayloadBytes,
-            meshletData, pageOrigMeshletIndices.AsSpan(), encodingInfos, boundsMin, quantStep, maxGrid,
+            meshletData, pageOrigMeshletIndices.AsSpan(), pageMeshlets.AsSpan(), encodingInfos, boundsMin, quantStep, maxGrid,
             packedPageIndices, out var parentPageCount, out var pageVertexIndex);
         packedPageIndices.Add(pageVertexIndex);
 

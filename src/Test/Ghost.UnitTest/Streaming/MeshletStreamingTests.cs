@@ -487,8 +487,9 @@ public unsafe class MeshletStreamingTests
             meshletCount = 1,
             parentPageCount = 1,
             memoryPageSize = MeshletPageConstants.PAGE_SIZE,
-            parentTableOffset = (uint)(sizeof(DiskPageHeader) + sizeof(DiskMeshletHeader)),
-            ctrlOffset = (uint)(sizeof(DiskPageHeader) + sizeof(DiskMeshletHeader) + sizeof(uint)),
+            meshletOffset = (uint)(sizeof(DiskPageHeader) + sizeof(DiskMeshletHeader)),
+            parentTableOffset = (uint)(sizeof(DiskPageHeader) + sizeof(DiskMeshletHeader) + sizeof(Meshlet)),
+            ctrlOffset = (uint)(sizeof(DiskPageHeader) + sizeof(DiskMeshletHeader) + sizeof(Meshlet) + sizeof(uint)),
         };
         *(DiskPageHeader*)pDisk = diskHeader;
         *(uint*)(pDisk + diskHeader.parentTableOffset) = 1u;
@@ -820,6 +821,30 @@ public unsafe class MeshletStreamingTests
             harness.Manager.UnregisterMesh(baseOffset);
             harness.ResourceManager.ReleaseMesh(meshEntry.MeshHandle);
             NativeMemory.Free((void*)pMem);
+        }
+    }
+
+    [TestMethod]
+    public void Test_RegisterMesh_UnpinnedRoot_UsesZeroPoolSlots()
+    {
+        using var mockEngine = new MockingGraphicsEngine();
+        using var harness = new MeshletHarness(mockEngine, pagePoolSlots: 4, maxPagesPerFrame: 2);
+        var meshEntry = new MeshAssetEntry(harness.AssetManager, mockEngine.ResourceDatabase, harness.ResourceManager, Guid.NewGuid(), Array.Empty<Guid>(), "UnpinnedRootMesh");
+        try
+        {
+            var baseOffset = harness.Manager.RegisterMesh(meshEntry, 4u, ReadOnlySpan<byte>.Empty, pinRootInPool: false);
+            Assert.AreEqual(0u, harness.Manager.PagePool.AllocatedCount, "Root Page 0 in Mesh_Buffer must not consume a GPUPagePool slot.");
+            Assert.AreEqual(MeshletPageConstants.ROOT_PAGE_IN_MESH_BUFFER, harness.Manager.PageTable.GetPhysicalSlot(baseOffset));
+            Assert.IsTrue(harness.Manager.PageTable.IsPageResident(baseOffset));
+            Assert.IsFalse(harness.Manager.PageTable.IsPageResident(baseOffset + 1u));
+
+            harness.Manager.UnregisterMesh(baseOffset);
+            Assert.AreEqual(0u, harness.Manager.PagePool.AllocatedCount);
+            Assert.AreEqual(GPUPageTable.PAGE_NOT_RESIDENT, harness.Manager.PageTable.GetPhysicalSlot(baseOffset));
+        }
+        finally
+        {
+            harness.ResourceManager.ReleaseMesh(meshEntry.MeshHandle);
         }
     }
 }
