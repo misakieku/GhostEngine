@@ -1,5 +1,4 @@
 using Ghost.Core;
-using Ghost.Core.Graphics;
 using Ghost.Core.Utilities;
 using Ghost.Engine.ShaderProperties;
 using Ghost.Engine.Volumes;
@@ -141,7 +140,7 @@ internal unsafe partial class GhostRenderPipeline
         var skyboxMipCount = skyDesc.mipLevels;
 
         var hTex = (uint)skyTextureHandle.ID | ((ulong)(uint)skyTextureHandle.Generation << 32);
-        var hDesc = (ulong)skyDesc.width | ((ulong)skyboxMipCount << 32) ^ ((ulong)(uint)skyDesc.format << 48);
+        var hDesc = skyDesc.width | ((ulong)skyboxMipCount << 32) ^ ((ulong)(uint)skyDesc.format << 48);
         var hIntensity = (ulong)BitConverter.SingleToUInt32Bits(skyIntensity);
         var hRotation = (ulong)BitConverter.SingleToUInt32Bits(skyRotation);
         var hTint = BitConverter.SingleToUInt32Bits(skyTint.x) ^

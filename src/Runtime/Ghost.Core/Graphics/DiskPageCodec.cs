@@ -1,5 +1,3 @@
-using System.Runtime.CompilerServices;
-
 namespace Ghost.Core.Graphics;
 
 /// <summary>
@@ -107,8 +105,8 @@ public static unsafe class DiskPageCodec
         return byteWidth switch
         {
             1 => ptr[0],
-            2 => (uint)ptr[0] | ((uint)ptr[1] << 8),
-            3 => (uint)ptr[0] | ((uint)ptr[1] << 8) | ((uint)ptr[2] << 16),
+            2 => ptr[0] | ((uint)ptr[1] << 8),
+            3 => ptr[0] | ((uint)ptr[1] << 8) | ((uint)ptr[2] << 16),
             _ => 0u,
         };
     }
@@ -164,7 +162,7 @@ public static unsafe class DiskPageCodec
                 return false;
             }
 
-            var tableEnd = (long)header->parentTableOffset + (long)parentCount * sizeof(uint);
+            var tableEnd = header->parentTableOffset + (long)parentCount * sizeof(uint);
             if (tableEnd > diskPage.Length)
             {
                 return false;
@@ -212,7 +210,7 @@ public static unsafe class DiskPageCodec
 
             var mlCount = (int)header->meshletCount;
             var meshletTableBytes = mlCount * sizeof(Meshlet);
-            if ((long)header->meshletOffset + meshletTableBytes > diskPage.Length || sizeof(PageHeader) + meshletTableBytes > (int)header->memoryPageSize)
+            if (header->meshletOffset + meshletTableBytes > diskPage.Length || sizeof(PageHeader) + meshletTableBytes > (int)header->memoryPageSize)
             {
                 return false;
             }

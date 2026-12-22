@@ -5,11 +5,6 @@ using Avalonia.Platform.Storage;
 using Ghost.AssetForge.Core.Utilities;
 using Ghost.Editor.Core.Services;
 using Ghost.Studio.Services;
-using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
-using System.Threading.Tasks;
 using TKCode.Arc;
 using TKCode.Arc.DesignTokens;
 
@@ -36,10 +31,10 @@ public static class OrmPackerDialog
         };
 
         var detected = OrmTexturePacker.DetectOrmGroups(selectedPaths);
-        string? initialAo = detected.Count > 0 ? detected[0].OcclusionPath : null;
-        string? initialRough = detected.Count > 0 ? detected[0].RoughnessPath : null;
+        var initialAo = detected.Count > 0 ? detected[0].OcclusionPath : null;
+        var initialRough = detected.Count > 0 ? detected[0].RoughnessPath : null;
         var initialInvertRough = detected.Count > 0 && detected[0].InvertRoughness;
-        string? initialMetal = detected.Count > 0 ? detected[0].MetallicPath : null;
+        var initialMetal = detected.Count > 0 ? detected[0].MetallicPath : null;
 
         if (detected.Count == 0 && selectedPaths.Count > 0)
         {
@@ -80,7 +75,7 @@ public static class OrmPackerDialog
             browseBtn.Click += async (_, _) =>
             {
                 var startDir = !string.IsNullOrWhiteSpace(box.Text) ? Path.GetDirectoryName(box.Text) : targetDirectory;
-                IStorageFolder? startFolder = !string.IsNullOrWhiteSpace(startDir) && Directory.Exists(startDir)
+                var startFolder = !string.IsNullOrWhiteSpace(startDir) && Directory.Exists(startDir)
                     ? await dialog.StorageProvider.TryGetFolderFromPathAsync(startDir)
                     : null;
 

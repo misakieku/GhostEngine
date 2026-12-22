@@ -1,7 +1,6 @@
 using BenchmarkDotNet.Attributes;
 using Ghost.Core;
 using Ghost.Core.Graphics;
-using Ghost.Engine.RenderPipeline;
 using Ghost.Engine.Streaming;
 using Ghost.Graphics;
 using Ghost.Graphics.RHI;
@@ -264,7 +263,7 @@ public unsafe class AssetStreamingBenchmark
         var meshEntry = new MeshAssetEntry(_assetManager, _engine.ResourceDatabase, _resourceManager, Guid.NewGuid(), Array.Empty<Guid>(), "BenchMesh");
         var payload = AssetPayload.FromMappedMemory(pMem, totalBytes);
         meshEntry.OnLoadContent(ref payload).ThrowIfFailed();
-        _meshBaseOffset = _assetManager.MeshletStreamingManager.RegisterMesh(meshEntry, (uint)pageCount, new ReadOnlySpan<byte>(pMem + header->rootPageOffset, MeshletPageConstants.PAGE_SIZE));
+        _meshBaseOffset = _assetManager.MeshletStreamingManager.RegisterMesh(meshEntry, pageCount, new ReadOnlySpan<byte>(pMem + header->rootPageOffset, MeshletPageConstants.PAGE_SIZE));
 
         _meshRequestBuffer = new uint[MESHLET_BATCH_SIZE];
         var manager = _assetManager.MeshletStreamingManager;
@@ -273,7 +272,7 @@ public unsafe class AssetStreamingBenchmark
         var filled = 1u;
         while (filled < MESHLET_POOL_SLOTS)
         {
-            var count = (int)Math.Min((uint)MESHLET_BATCH_SIZE, MESHLET_POOL_SLOTS - filled);
+            var count = (int)Math.Min(MESHLET_BATCH_SIZE, MESHLET_POOL_SLOTS - filled);
             for (var i = 0; i < count; i++)
             {
                 _meshRequestBuffer[i] = _meshBaseOffset + cursor++;
@@ -416,7 +415,7 @@ public unsafe class AssetStreamingBenchmark
         var manager = _assetManager.MeshletStreamingManager;
         // Pick 64 guaranteed non-resident pages cycling past the current resident working set.
         var assigned = 0;
-        var maxLocalPage = MESHLET_POOL_SLOTS + (uint)(MESHLET_BATCH_SIZE * 4);
+        var maxLocalPage = MESHLET_POOL_SLOTS + MESHLET_BATCH_SIZE * 4;
         while (assigned < MESHLET_BATCH_SIZE)
         {
             var local = _meshNextPageOffset++;

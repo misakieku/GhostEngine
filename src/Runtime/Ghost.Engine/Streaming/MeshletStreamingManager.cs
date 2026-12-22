@@ -1,17 +1,12 @@
 using Ghost.Core;
 using Ghost.Core.Graphics;
-using Ghost.Graphics;
 using Ghost.Graphics.Core;
 using Ghost.Graphics.FrameScheduling;
 using Ghost.Graphics.RHI;
-using Ghost.Graphics.Services;
 using Misaki.HighPerformance.Jobs;
 using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.LowLevel.Collections;
-using Misaki.HighPerformance.LowLevel.Utilities;
-using Misaki.HighPerformance.Mathematics;
 using System.IO.Compression;
-using System.Numerics;
 using System.Runtime.InteropServices;
 
 namespace Ghost.Engine.Streaming;
@@ -295,7 +290,7 @@ public sealed unsafe partial class MeshletStreamingManager : IDisposable
         _pageTable = new GPUPageTable(resourceAllocator, resourceDatabase, pageTableCapacity);
 
         // Persistent Upload Ring for zero-copy parallel decode straight to HeapType.Upload (CopyBuffer + GPU transcode SRV).
-        var uploadRingBytes = (ulong)_uploadRingSlotCount * (ulong)_maxPagesPerFrame * (ulong)MeshletPageConstants.PAGE_SIZE;
+        var uploadRingBytes = _uploadRingSlotCount * (ulong)_maxPagesPerFrame * MeshletPageConstants.PAGE_SIZE;
         _uploadRingBuffer = resourceAllocator.CreateBuffer(new BufferDesc
         {
             Size = uploadRingBytes,
@@ -306,9 +301,9 @@ public sealed unsafe partial class MeshletStreamingManager : IDisposable
 
         _transcodeParentsPerSlot = Math.Max(64, _maxPagesPerFrame * 16);
         _transcodeWorkItemsPerSlot = Math.Max(64, _maxPagesPerFrame * 16);
-        _transcodeJobsRingBuffer = CreateUploadSrvRingBuffer((ulong)_uploadRingSlotCount * (ulong)_maxPagesPerFrame * (ulong)sizeof(TranscodePageDesc), "MeshletTranscode_JobsRing");
-        _transcodeParentsRingBuffer = CreateUploadSrvRingBuffer((ulong)_uploadRingSlotCount * (ulong)_transcodeParentsPerSlot * (ulong)sizeof(TranscodeParentEntry), "MeshletTranscode_ParentsRing");
-        _transcodeWorkItemsRingBuffer = CreateUploadSrvRingBuffer((ulong)_uploadRingSlotCount * (ulong)_transcodeWorkItemsPerSlot * (ulong)sizeof(TranscodeWorkItem), "MeshletTranscode_WorkItemsRing");
+        _transcodeJobsRingBuffer = CreateUploadSrvRingBuffer(_uploadRingSlotCount * (ulong)_maxPagesPerFrame * (ulong)sizeof(TranscodePageDesc), "MeshletTranscode_JobsRing");
+        _transcodeParentsRingBuffer = CreateUploadSrvRingBuffer(_uploadRingSlotCount * (ulong)_transcodeParentsPerSlot * (ulong)sizeof(TranscodeParentEntry), "MeshletTranscode_ParentsRing");
+        _transcodeWorkItemsRingBuffer = CreateUploadSrvRingBuffer(_uploadRingSlotCount * (ulong)_transcodeWorkItemsPerSlot * (ulong)sizeof(TranscodeWorkItem), "MeshletTranscode_WorkItemsRing");
 
         // GPU feedback buffer written by culling shaders (offset 0: uint requestCount, followed by uint pageIDs[])
         var requestBufferSize = (ulong)(4 + _maxRequestsPerFrame * 4);

@@ -1,8 +1,6 @@
 using Ghost.Core;
 using Ghost.Core.Graphics;
 using Ghost.DSL.ShaderCompiler;
-using System;
-using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
 

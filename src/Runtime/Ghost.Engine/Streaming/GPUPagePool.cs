@@ -43,7 +43,7 @@ public sealed unsafe class GPUPagePool : IDisposable
     public uint AllocatedCount => _allocatedCount;
     public bool IsReserved => _isReserved;
     public ulong TotalSizeBytes => _totalSizeBytes;
-    public ulong CommittedSizeBytes => (ulong)_activeSlotCount * (ulong)MeshletPageConstants.PAGE_SIZE;
+    public ulong CommittedSizeBytes => _activeSlotCount * (ulong)MeshletPageConstants.PAGE_SIZE;
     public uint BindlessIndex => _resourceDatabase.GetBindlessIndex(_poolBuffer.AsResource());
 
     public GPUPagePool(IResourceAllocator resourceAllocator, IResourceDatabase resourceDatabase, uint slotCount, ICommandQueue? copyQueue = null, IFence? mappingFence = null, bool enableReservedBuffer = false)
@@ -120,7 +120,7 @@ public sealed unsafe class GPUPagePool : IDisposable
         var pagesInHeap = Math.Min(PAGES_PER_HEAP, _slotCount - baseSlot);
         var allocDesc = new AllocationDesc
         {
-            Size = (ulong)pagesInHeap * (ulong)MeshletPageConstants.PAGE_SIZE,
+            Size = pagesInHeap * (ulong)MeshletPageConstants.PAGE_SIZE,
             Alignment = D3D12_TILE_SIZE_BYTES,
             HeapType = HeapType.Default,
             HeapFlags = HeapFlags.AllowOnlyBuffers,

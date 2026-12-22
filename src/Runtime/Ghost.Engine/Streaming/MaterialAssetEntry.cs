@@ -181,7 +181,7 @@ internal unsafe class MaterialAssetEntry : AssetEntry, ILoadableAssetEntry
             fixed (byte* pBuffer = propBytes)
             {
                 var maxFixups = (int)header.textureFixupCount;
-                Span<uint> textureSrvs = maxFixups <= 32 ? stackalloc uint[Math.Max(1, maxFixups)] : new uint[maxFixups];
+                var textureSrvs = maxFixups <= 32 ? stackalloc uint[Math.Max(1, maxFixups)] : new uint[maxFixups];
                 var validSrvCount = 0;
 
                 for (var i = 0; i < header.textureFixupCount; i++)

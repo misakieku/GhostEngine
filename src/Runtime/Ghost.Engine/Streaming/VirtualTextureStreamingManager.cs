@@ -1,20 +1,13 @@
 using Ghost.Core;
 using Ghost.Core.Graphics;
-using Ghost.Graphics;
 using Ghost.Graphics.FrameScheduling;
 using Ghost.Graphics.RHI;
-using Ghost.Graphics.Services;
-using Ghost.Graphics.Utilities;
 using Misaki.HighPerformance.Jobs;
 using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.LowLevel.Collections;
-using Misaki.HighPerformance.LowLevel.Utilities;
-using System.Collections.Concurrent;
 using System.IO.Compression;
-using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Runtime.Intrinsics;
 
 namespace Ghost.Engine.Streaming;
 
@@ -369,7 +362,7 @@ public sealed unsafe partial class VirtualTextureStreamingManager : IDisposable
             return reg.mipInfos[(int)mip];
         }
 
-        return Unsafe.ReadUnaligned<VirtualTextureMipInfo>(reg.mappedBasePtr + reg.mipInfoOffset + (ulong)mip * (ulong)sizeof(VirtualTextureMipInfo));
+        return Unsafe.ReadUnaligned<VirtualTextureMipInfo>(reg.mappedBasePtr + reg.mipInfoOffset + mip * (ulong)sizeof(VirtualTextureMipInfo));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -380,7 +373,7 @@ public sealed unsafe partial class VirtualTextureStreamingManager : IDisposable
             return reg.tileEntries[(int)flatTileIndex];
         }
 
-        return Unsafe.ReadUnaligned<VirtualTextureTileEntry>(reg.mappedBasePtr + reg.tileDirectoryOffset + (ulong)flatTileIndex * (ulong)sizeof(VirtualTextureTileEntry));
+        return Unsafe.ReadUnaligned<VirtualTextureTileEntry>(reg.mappedBasePtr + reg.tileDirectoryOffset + flatTileIndex * (ulong)sizeof(VirtualTextureTileEntry));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -455,7 +448,7 @@ public sealed unsafe partial class VirtualTextureStreamingManager : IDisposable
 
         _tilePool = new VirtualTextureTilePool(resourceAllocator, resourceDatabase, tilePoolSlots, _uploadRingSlotCount);
 
-        var uploadRingBytes = (ulong)_uploadRingSlotCount * (ulong)_burstMaxTilesPerFrame * (ulong)VirtualTextureConstants.TILE_SIZE_BYTES;
+        var uploadRingBytes = _uploadRingSlotCount * (ulong)_burstMaxTilesPerFrame * VirtualTextureConstants.TILE_SIZE_BYTES;
         _uploadRingBuffer = resourceAllocator.CreateBuffer(new BufferDesc
         {
             Size = uploadRingBytes,

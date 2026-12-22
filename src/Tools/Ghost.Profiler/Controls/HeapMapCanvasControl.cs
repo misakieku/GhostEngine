@@ -199,7 +199,7 @@ public sealed class HeapMapCanvasControl : Control
         DrawPassHeaders(context, bodyX, headerTop, bodyW, displayPasses, colW);
 
         // Determine active address band for aliasing highlight
-        RenderGraphResourceSnapshot? activeBandRes = _hoveredResource;
+        var activeBandRes = _hoveredResource;
         if (!activeBandRes.HasValue && _viewModel.SelectedResourceId.HasValue)
         {
             for (var i = 0; i < visiblePlaced.Count; i++)

@@ -10,11 +10,7 @@ using Avalonia.Styling;
 using Avalonia.Threading;
 using Ghost.Core;
 using Ghost.Studio.Services;
-using System;
-using System.Collections.Generic;
 using System.Collections.ObjectModel;
-using System.Linq;
-using System.Threading;
 using TKCode.Arc;
 using TKCode.Arc.DesignTokens;
 

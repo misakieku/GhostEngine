@@ -1,20 +1,10 @@
 using Ghost.Core;
 using Ghost.Core.Graphics;
-using Ghost.Graphics;
-using Ghost.Graphics.FrameScheduling;
 using Ghost.Graphics.RHI;
 using Ghost.Graphics.Services;
-using Ghost.Graphics.Utilities;
-using Misaki.HighPerformance.Jobs;
 using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.LowLevel.Collections;
-using Misaki.HighPerformance.LowLevel.Utilities;
-using System.Collections.Concurrent;
-using System.IO.Compression;
-using System.Numerics;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
-using System.Runtime.Intrinsics;
 
 
 namespace Ghost.Engine.Streaming;
@@ -309,7 +299,7 @@ public sealed unsafe partial class VirtualTextureStreamingManager
             return;
         }
 
-        Span<uint> unique = textureSrvs.Length <= 32 ? stackalloc uint[textureSrvs.Length] : new uint[textureSrvs.Length];
+        var unique = textureSrvs.Length <= 32 ? stackalloc uint[textureSrvs.Length] : new uint[textureSrvs.Length];
         var count = 0;
         for (var i = 0; i < textureSrvs.Length; i++)
         {

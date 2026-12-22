@@ -83,7 +83,7 @@ public class StreamingSettings
     /// </summary>
     public virtual uint GetPagePoolSlotCount()
     {
-        return MeshletStreamingPoolSizeMB * 1024u * 1024u / (uint)MeshletPageConstants.PAGE_SIZE;
+        return MeshletStreamingPoolSizeMB * 1024u * 1024u / MeshletPageConstants.PAGE_SIZE;
     }
 
     /// <summary>
@@ -91,7 +91,7 @@ public class StreamingSettings
     /// </summary>
     public virtual uint GetVirtualTextureTilePoolSlotCount()
     {
-        return VirtualTexturePoolSizeMB * 1024u * 1024u / (uint)VirtualTextureConstants.TILE_SIZE_BYTES;
+        return VirtualTexturePoolSizeMB * 1024u * 1024u / VirtualTextureConstants.TILE_SIZE_BYTES;
     }
 
     /// <summary>
@@ -99,6 +99,6 @@ public class StreamingSettings
     /// </summary>
     public long GetPageCacheBudgetBytes()
     {
-        return (long)PageCacheBudgetMB * 1024L * 1024L;
+        return PageCacheBudgetMB * 1024L * 1024L;
     }
 }

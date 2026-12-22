@@ -1263,7 +1263,7 @@ dist + childNode.bounds.Radius, $"Parent bounding sphere does not enclose child 
                         var ph = MemoryMarshal.Read<PageHeader>(memPage);
                         Assert.AreEqual(PageHeader.MAGIC, ph.magic);
                         Assert.AreEqual((uint)sizeof(PageHeader), ph.meshletOffset);
-                        Assert.AreEqual((ushort)dir.meshletCount, ph.meshletCount);
+                        Assert.AreEqual(dir.meshletCount, ph.meshletCount);
                         decodedPages[p] = memPage;
                     }
                     finally

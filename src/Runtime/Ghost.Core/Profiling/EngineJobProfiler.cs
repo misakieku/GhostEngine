@@ -1,5 +1,4 @@
 using Misaki.HighPerformance.Jobs;
-using System.Runtime.CompilerServices;
 
 namespace Ghost.Core.Profiling;
 

@@ -1,9 +1,7 @@
 using Ghost.Core;
 using Ghost.DXGI;
 using Ghost.Win32;
-using System;
 using System.Runtime.InteropServices;
-using System.Threading;
 using static Ghost.DXGI.DXGI;
 using static Ghost.Win32.Windows;
 
@@ -263,7 +261,7 @@ internal sealed unsafe class D3D11KeyedMutexBridge : IDisposable
                 var iidDxgiResource1 = typeof(IDXGIResource1).GUID;
                 ThrowIfFailed(QueryInterfaceCom(dstTex, &iidDxgiResource1, (void**)&dxgiResource1));
                 void* sharedHandle = null;
-                ThrowIfFailed(dxgiResource1->CreateSharedHandle(null, DXGI_SHARED_RESOURCE_READ | (uint)DXGI_SHARED_RESOURCE_WRITE, null, &sharedHandle));
+                ThrowIfFailed(dxgiResource1->CreateSharedHandle(null, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, null, &sharedHandle));
                 slot.AvaloniaSharedNtHandle = (nint)sharedHandle;
 
                 return slot;

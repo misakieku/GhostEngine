@@ -77,7 +77,7 @@ internal unsafe class D3D12RenderDevice : D3D12Object<ID3D12Device14>, IRenderDe
             {
                 DXGI_ADAPTER_DESC1 desc = default;
                 pAdapter->GetDesc1(&desc);
-                ulong packedLuid = ((ulong)(uint)desc.AdapterLuid.HighPart << 32) | (ulong)desc.AdapterLuid.LowPart;
+                var packedLuid = ((ulong)(uint)desc.AdapterLuid.HighPart << 32) | desc.AdapterLuid.LowPart;
 
                 if (packedLuid == preferredAdapterLuid.Value && (desc.Flags & (uint)DXGI_ADAPTER_FLAG_SOFTWARE) == 0)
                 {
@@ -103,13 +103,13 @@ internal unsafe class D3D12RenderDevice : D3D12Object<ID3D12Device14>, IRenderDe
         {
             DXGI_ADAPTER_DESC1 desc = default;
             pAdapter->GetDesc1(&desc);
-            
+
             if ((desc.Flags & (uint)DXGI_ADAPTER_FLAG_SOFTWARE) == 0)
             {
                 if (D3D12CreateDevice((IUnknown*)pAdapter, D3D_FEATURE_LEVEL_12_0, __uuidof(pDevice), (void**)&pDevice).SUCCEEDED)
                 {
                     adapter = pAdapter;
-                    luid = ((ulong)(uint)desc.AdapterLuid.HighPart << 32) | (ulong)desc.AdapterLuid.LowPart;
+                    luid = ((ulong)(uint)desc.AdapterLuid.HighPart << 32) | desc.AdapterLuid.LowPart;
                     return pDevice;
                 }
             }

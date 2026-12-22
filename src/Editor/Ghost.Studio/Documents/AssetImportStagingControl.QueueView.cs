@@ -1,22 +1,11 @@
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Controls.Primitives;
-using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
-using Ghost.AssetForge.Core.Models;
 using Ghost.AssetForge.Core.Services;
-using Ghost.AssetForge.Core.Utilities;
 using Ghost.Core;
 using Ghost.Editor.Core.Services;
-using Ghost.Studio.Controls;
-using Ghost.Studio.Services;
-using System;
-using System.Collections.Generic;
-using System.Collections.ObjectModel;
-using System.IO;
-using System.Linq;
 using TKCode.Arc;
 using TKCode.Arc.DesignTokens;
 

@@ -9,7 +9,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Misaki.CommandLine.Args" Version="1.0.1" />
+    <PackageReference Include="Misaki.CommandLine.Args" Version="1.0.2" />
   </ItemGroup>
 
 </Project>

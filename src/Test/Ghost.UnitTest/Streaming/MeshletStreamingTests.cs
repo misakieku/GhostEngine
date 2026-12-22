@@ -1,6 +1,5 @@
 using Ghost.Core;
 using Ghost.Core.Graphics;
-using Ghost.Engine.RenderPipeline;
 using Ghost.Engine.Streaming;
 using Ghost.Graphics;
 using Ghost.Graphics.Core;
@@ -9,8 +8,6 @@ using Ghost.Graphics.RHI;
 using Ghost.Graphics.Services;
 using Ghost.UnitTest.MockingEnvironment;
 using Misaki.HighPerformance.Jobs;
-using Misaki.HighPerformance.LowLevel.Buffer;
-using Misaki.HighPerformance.LowLevel.Utilities;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 
@@ -492,7 +489,7 @@ public unsafe class MeshletStreamingTests
         };
         *(DiskPageHeader*)pDisk = diskHeader;
         *(uint*)(pDisk + diskHeader.parentTableOffset) = 1u;
-        var diskSize = (uint)(diskHeader.ctrlOffset + 4u);
+        var diskSize = diskHeader.ctrlOffset + 4u;
 
         pDirs[2] = new PageDirectoryEntry
         {
@@ -541,7 +538,7 @@ public unsafe class MeshletStreamingTests
             harness.Manager.UnregisterMesh(baseOffset);
             harness.ResourceManager.ReleaseMesh(meshEntry.MeshHandle);
             meshEntry.DisposeParentIndexCache();
-            NativeMemory.Free((void*)pMem);
+            NativeMemory.Free(pMem);
         }
     }
 

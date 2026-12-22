@@ -201,7 +201,7 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private PageDirectoryEntry ReadPageDirectoryEntry(uint pageIndex)
     {
-        var offset = _header.pageDirectoryOffset + (long)pageIndex * sizeof(PageDirectoryEntry);
+        var offset = _header.pageDirectoryOffset + pageIndex * sizeof(PageDirectoryEntry);
         return Unsafe.ReadUnaligned<PageDirectoryEntry>(_payload.Pointer + offset);
     }
 

@@ -1,5 +1,4 @@
 using Ghost.AssetForge.Core.Bakers;
-using Ghost.AssetForge.Core.Models;
 
 namespace Ghost.AssetForge.Core.Services;
 

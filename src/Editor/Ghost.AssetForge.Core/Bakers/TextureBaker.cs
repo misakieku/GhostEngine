@@ -2,7 +2,6 @@ using Ghost.Core;
 using Ghost.Core.Utilities;
 using Ghost.StbI;
 using Misaki.HighPerformance.Mathematics;
-using System.Runtime.InteropServices;
 
 namespace Ghost.AssetForge.Core.Bakers;
 
@@ -318,7 +317,7 @@ internal partial class TextureBaker : IAssetBaker
 
                 var bakeAsVirtual = false;
                 uint dxgiFormat = 0;
-                uint arraySize = dimension == TextureDimension.TextureCube ? 6u : 1u;
+                var arraySize = dimension == TextureDimension.TextureCube ? 6u : 1u;
                 if (DDSUtility.TryParseDdsHeader(ddsStream, ddsStream.Length, out var ddsHeader, out var dxt10, out _))
                 {
                     dxgiFormat = ResolveDxgiFormatFromDds(in ddsHeader, in dxt10);

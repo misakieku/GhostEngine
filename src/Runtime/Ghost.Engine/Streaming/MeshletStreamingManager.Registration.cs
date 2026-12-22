@@ -1,17 +1,10 @@
 using Ghost.Core;
 using Ghost.Core.Graphics;
-using Ghost.Graphics;
 using Ghost.Graphics.Core;
-using Ghost.Graphics.FrameScheduling;
 using Ghost.Graphics.RHI;
 using Ghost.Graphics.Services;
-using Misaki.HighPerformance.Jobs;
 using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.LowLevel.Collections;
-using Misaki.HighPerformance.LowLevel.Utilities;
-using Misaki.HighPerformance.Mathematics;
-using System.IO.Compression;
-using System.Numerics;
 using System.Runtime.InteropServices;
 
 namespace Ghost.Engine.Streaming;
@@ -98,7 +91,7 @@ public sealed unsafe partial class MeshletStreamingManager
                 {
                     if (copyCommandBuffer != null && copyCommandBuffer.Type == CommandBufferType.Copy && resourceManager != null)
                     {
-                        var dstOffset = rootSlot * (uint)MeshletPageConstants.PAGE_SIZE;
+                        var dstOffset = rootSlot * MeshletPageConstants.PAGE_SIZE;
                         UploadBufferRange(resourceManager, _resourceDatabase, copyCommandBuffer, _pagePool.Buffer, rootPage0Data, dstOffset);
                     }
                     else

@@ -8,8 +8,6 @@ using Ghost.Editor.Core.Commands;
 using Ghost.Editor.Core.Sync;
 using Ghost.Engine.Components;
 using Ghost.Studio.Controls;
-using System;
-using System.Collections.Generic;
 using TKCode.Arc;
 using TKCode.Arc.DesignTokens;
 using MenuEntry = TKCode.Arc.MenuEntry;

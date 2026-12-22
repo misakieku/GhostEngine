@@ -1,5 +1,4 @@
 using Ghost.Core;
-using Ghost.Core.Profiling;
 using Ghost.Engine.Core;
 using Ghost.Engine.Input;
 using Ghost.Engine.RenderPipeline;

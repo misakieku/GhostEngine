@@ -153,8 +153,8 @@ internal unsafe class VirtualTextureAssetEntry : AssetEntry, ILoadableAssetEntry
                 return Result.Failure($"Virtual texture '{AssetName}' is missing a valid tiled header.");
             }
 
-            var mipInfoBytes = (ulong)vtHeader.standardMipCount * (ulong)sizeof(VirtualTextureMipInfo);
-            var tileDirBytes = (ulong)vtHeader.totalTileCount * (ulong)sizeof(VirtualTextureTileEntry);
+            var mipInfoBytes = vtHeader.standardMipCount * (ulong)sizeof(VirtualTextureMipInfo);
+            var tileDirBytes = vtHeader.totalTileCount * (ulong)sizeof(VirtualTextureTileEntry);
 
             if ((long)(vtHeader.mipInfoOffset + mipInfoBytes) > payload.Size || (long)(vtHeader.tileDirectoryOffset + tileDirBytes) > payload.Size || (long)(vtHeader.tailDataOffset + vtHeader.tailCompressedSize) > payload.Size)
             {
@@ -225,7 +225,7 @@ internal unsafe class VirtualTextureAssetEntry : AssetEntry, ILoadableAssetEntry
 
         if (_vtHeader.tailMipCount > 0 && _vtHeader.tailUncompressedSize > 0)
         {
-            var pTail = _tailBuffer.IsCreated ? (void*)_tailBuffer.GetUnsafePtr() : _payload.Pointer + _vtHeader.tailDataOffset;
+            var pTail = _tailBuffer.IsCreated ? _tailBuffer.GetUnsafePtr() : _payload.Pointer + _vtHeader.tailDataOffset;
             var err = ResourceUtility.UploadTextureMipRange(context.ResourceManager, context.ResourceDatabase, copyCommandBuffer, reservedHandle, _vtHeader.standardMipCount, _vtHeader.tailMipCount, pTail, _vtHeader.tailUncompressedSize);
             if (err.IsFailure)
             {

@@ -1,38 +1,19 @@
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Controls.Presenters;
-using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
-using Avalonia.Markup.Xaml.MarkupExtensions;
-using Avalonia.Media;
 using Avalonia.Platform.Storage;
-using Avalonia.Styling;
-using Avalonia.Threading;
 using Avalonia.VisualTree;
-using Ghost.AssetForge.Core.Bakers;
 using Ghost.AssetForge.Core.Models;
 using Ghost.AssetForge.Core.Services;
-using Ghost.AssetForge.Core.Utilities;
 using Ghost.Core;
-using Ghost.Editor.Core.Icons;
-using Ghost.Editor.Core.Services;
 using Ghost.Engine;
-using Ghost.Studio.Controls;
 using Ghost.Studio.Dialogs;
 using Ghost.Studio.Services;
-using System;
-using System.Collections;
-using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.Diagnostics;
-using System.IO;
-using System.Linq;
-using System.Threading.Tasks;
 using TKCode.Arc;
-using TKCode.Arc.DesignTokens;
 
 namespace Ghost.Studio.Panels;
 
@@ -310,7 +291,7 @@ public sealed partial class ProjectBrowserPanelControl : UserControl
         }
 
         _selectedPaths.Clear();
-        string primary = string.Empty;
+        var primary = string.Empty;
         if (_assetListBox.SelectedItems != null)
         {
             foreach (var obj in _assetListBox.SelectedItems)

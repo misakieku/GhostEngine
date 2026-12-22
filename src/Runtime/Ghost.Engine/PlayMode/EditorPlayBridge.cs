@@ -1,7 +1,7 @@
 #if DEBUG || GHOST_EDITOR
+using Ghost.Core;
 using System.IO.Pipes;
 using System.Threading.Channels;
-using Ghost.Core;
 
 namespace Ghost.Engine.PlayMode;
 
@@ -29,7 +29,7 @@ internal sealed class EditorPlayBridge : IDisposable
             return;
         }
 
-        for (int i = 0; i < args.Length; i++)
+        for (var i = 0; i < args.Length; i++)
         {
             if (string.Equals(args[i], "--editor-pipe", StringComparison.Ordinal) && i + 1 < args.Length)
             {

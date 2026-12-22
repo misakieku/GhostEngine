@@ -4,8 +4,6 @@ using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using Avalonia.Media;
 using Ghost.AssetForge.Core.Services;
-using System;
-using System.IO;
 using TKCode.Arc;
 using TKCode.Arc.DesignTokens;
 

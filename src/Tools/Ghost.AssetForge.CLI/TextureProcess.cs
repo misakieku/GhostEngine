@@ -34,7 +34,7 @@ internal static unsafe class TextureProcess
     private static byte[] ToByteArray(ReadOnlySpan<float> values)
     {
         var byteArray = new byte[values.Length];
-        for (int i = 0; i < values.Length; i++)
+        for (var i = 0; i < values.Length; i++)
         {
             var v = Math.Clamp(values[i], 0.0f, 1.0f);
             byteArray[i] = (byte)Math.Round(v * 255);
@@ -161,7 +161,7 @@ internal static unsafe class TextureProcess
             }
 
             TextureProcessing.SetChannels(new Span<float>(texture, width * height * channels), values, indices, channels);
-            
+
             var bytes = ToByteArray(new ReadOnlySpan<float>(texture, width * height * channels));
             fixed (byte* bytesPtr = bytes)
             {

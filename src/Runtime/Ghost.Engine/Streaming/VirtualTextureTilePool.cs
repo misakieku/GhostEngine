@@ -142,7 +142,7 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
         var allocDesc = new AllocationDesc
         {
             Size = (ulong)tilesInHeap * VirtualTextureConstants.TILE_SIZE_BYTES,
-            Alignment = (ulong)VirtualTextureConstants.TILE_SIZE_BYTES,
+            Alignment = VirtualTextureConstants.TILE_SIZE_BYTES,
             HeapType = HeapType.Default,
             HeapFlags = HeapFlags.AllowOnlyTextures,
         };

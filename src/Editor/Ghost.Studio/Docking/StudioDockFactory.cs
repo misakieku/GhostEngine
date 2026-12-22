@@ -1,9 +1,6 @@
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Ghost.Studio.Documents;
-using System;
-using System.Collections.Generic;
-using System.IO;
 using TKCode.Arc;
 
 namespace Ghost.Studio.Docking;
@@ -69,7 +66,7 @@ public sealed class StudioDockFactory
         var documentGroup = new DockGroup(documentPanes.ToArray());
         documentGroup.ActivePane = scenePane;
 
-        DockNode root = preset switch
+        var root = preset switch
         {
             StudioLayoutPreset.TwoByThree => BuildTwoByThreeRoot(documentGroup, hierarchyPane, inspectorPane, projectPane, consolePane),
             StudioLayoutPreset.Wide => BuildWideRoot(documentGroup, hierarchyPane, inspectorPane, projectPane, consolePane),

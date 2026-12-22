@@ -1,11 +1,7 @@
-using Ghost.AssetForge.Core.Bakers;
 using Ghost.AssetForge.Core.Services;
 using Ghost.Core.Graphics;
 using Ghost.Editor.Core.Services;
 using Misaki.HighPerformance.Mathematics;
-using System;
-using System.Collections;
-using System.Collections.Generic;
 using System.Numerics;
 using System.Reflection;
 

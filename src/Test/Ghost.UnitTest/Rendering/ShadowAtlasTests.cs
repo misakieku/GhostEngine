@@ -1,9 +1,6 @@
 using Ghost.Engine.RenderPipeline;
-using Ghost.Engine.Utilities;
-using Ghost.Graphics.RHI;
 using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.Mathematics;
-using Misaki.HighPerformance.Mathematics.Geometry;
 
 namespace Ghost.UnitTest.Rendering;
 

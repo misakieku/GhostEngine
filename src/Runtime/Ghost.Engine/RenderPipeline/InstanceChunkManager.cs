@@ -315,7 +315,7 @@ internal unsafe class InstanceChunkManager : IDisposable
                 _resourceDatabase.UnmapResource(dataUpload.AsResource(), 0, null);
 
                 var pDstIdx = _resourceDatabase.MapResource(idxUpload.AsResource(), 0, null);
-                Buffer.MemoryCopy(_chunkInstanceIndices.GetUnsafePtr(), pDstIdx, (long)idxBytes, (long)idxBytes);
+                Buffer.MemoryCopy(_chunkInstanceIndices.GetUnsafePtr(), pDstIdx, idxBytes, idxBytes);
                 _resourceDatabase.UnmapResource(idxUpload.AsResource(), 0, null);
 
                 cmd.CopyBuffer(_chunksBuffer, dataUpload, 0, 0, dataBytes);
@@ -433,7 +433,7 @@ internal unsafe class InstanceChunkManager : IDisposable
 
                 var spanCount = cEnd - cStart + 1u;
                 var copyBytes = spanCount * idxBucketBytes;
-                Buffer.MemoryCopy((uint*)_chunkInstanceIndices.GetUnsafePtr() + cStart * CHUNK_INSTANCE_CAPACITY, pIdxUpload + idxUploadCursor, (long)copyBytes, (long)copyBytes);
+                Buffer.MemoryCopy((uint*)_chunkInstanceIndices.GetUnsafePtr() + cStart * CHUNK_INSTANCE_CAPACITY, pIdxUpload + idxUploadCursor, copyBytes, copyBytes);
                 cmd.CopyBuffer(_chunkInstanceIndicesBuffer, uploadIdxBuf, cStart * idxBucketBytes, idxUploadCursor, copyBytes);
                 idxUploadCursor += copyBytes;
 

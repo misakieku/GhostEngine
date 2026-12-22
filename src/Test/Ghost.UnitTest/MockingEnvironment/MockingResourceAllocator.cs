@@ -1,5 +1,4 @@
 using Ghost.Core;
-using Ghost.Core.Graphics;
 using Ghost.Graphics.RHI;
 
 namespace Ghost.UnitTest.MockingEnvironment;

@@ -1,8 +1,6 @@
-using Ghost.Core;
 using Misaki.HighPerformance.LowLevel;
 using Misaki.HighPerformance.Mathematics;
 using Misaki.HighPerformance.Mathematics.Geometry;
-using Misaki.HighPerformance.Utilities;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 

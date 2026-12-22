@@ -1,7 +1,5 @@
 using Ghost.Core;
 using Ghost.Editor.Core.Rendering;
-using Ghost.Editor.Core.Selection;
-using Ghost.Editor.Core.Sync;
 using Ghost.Engine.Components;
 using Ghost.Engine.RenderPipeline;
 using Ghost.Engine.Systems;

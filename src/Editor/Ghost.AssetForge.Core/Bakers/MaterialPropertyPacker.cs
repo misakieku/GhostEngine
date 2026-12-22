@@ -4,7 +4,6 @@ using Ghost.DSL.ShaderCompiler.Templates;
 using Misaki.HighPerformance.Mathematics;
 using System.Collections.Concurrent;
 using System.Globalization;
-using System.Reflection;
 using System.Text.Json;
 
 namespace Ghost.AssetForge.Core.Bakers;

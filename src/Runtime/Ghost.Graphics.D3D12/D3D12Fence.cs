@@ -110,7 +110,7 @@ internal unsafe class D3D12Fence : D3D12Object<ID3D12Fence>, IFence
 
         return state.Tcs.Task;
     }
-    
+
     public nint ExportSharedHandle(D3D12RenderDevice device)
     {
         if (!IsShared) throw new InvalidOperationException("Fence is not shared.");

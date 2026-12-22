@@ -1,7 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
-using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Ghost.AssetForge.Core.Bakers;
@@ -11,10 +10,6 @@ using Ghost.DSL.ShaderCompiler;
 using Ghost.Studio.Controls;
 using Ghost.Studio.Services;
 using Misaki.HighPerformance.Mathematics;
-using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
 using System.Text.Json;
 using TKCode.Arc;
 using TKCode.Arc.DesignTokens;

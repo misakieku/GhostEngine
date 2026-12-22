@@ -11,7 +11,6 @@ using Ghost.Entities;
 using Ghost.Graphics.Core;
 using Misaki.HighPerformance.Jobs;
 using Misaki.HighPerformance.Mathematics;
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;

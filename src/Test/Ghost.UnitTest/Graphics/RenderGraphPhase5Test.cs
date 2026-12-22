@@ -148,7 +148,7 @@ public partial class RenderGraphTest
     [TestMethod]
     public unsafe void TestPhase5_CrossFrameAsyncComputeWaitsForPreviousFrameGraphicsAndRotatesUploadBuffers()
     {
-        Handle<GPUBuffer> capturedUploadHandle = Handle<GPUBuffer>.Invalid;
+        var capturedUploadHandle = Handle<GPUBuffer>.Invalid;
 
         void BuildGraph(Handle<GPUBuffer>* pCapture)
         {

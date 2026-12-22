@@ -1,6 +1,5 @@
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -10,8 +9,6 @@ using Ghost.Editor.Core.Selection;
 using Ghost.Editor.Core.Services;
 using Ghost.Editor.Core.Sync;
 using Ghost.Studio.Services;
-using System;
-using System.Collections.Generic;
 using TKCode.Arc;
 
 namespace Ghost.Studio.Controls;

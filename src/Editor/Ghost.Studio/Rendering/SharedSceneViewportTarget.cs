@@ -6,11 +6,7 @@ using Ghost.Editor.Core.Rendering;
 using Ghost.Graphics;
 using Ghost.Graphics.RHI;
 using Misaki.HighPerformance.Mathematics;
-using System;
-using System.Collections.Generic;
 using System.Runtime.InteropServices;
-using System.Threading;
-using System.Threading.Tasks;
 
 namespace Ghost.Studio.Rendering;
 
@@ -340,7 +336,7 @@ public sealed class SharedSceneViewportTarget : ISceneViewportTarget, IDisposabl
             }
 
             D3D11KeyedMutexBridge.BridgeSlot? bridgeSlot = null;
-            nint avaloniaHandle = ntHandle;
+            var avaloniaHandle = ntHandle;
             if (_presentationMode == PresentationMode.KeyedMutexBridge)
             {
                 if (_d3d11Bridge == null)

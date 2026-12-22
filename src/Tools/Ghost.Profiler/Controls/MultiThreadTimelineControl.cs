@@ -249,7 +249,7 @@ public sealed class MultiThreadTimelineControl : Control
                 _hasViewWindow = true;
             }
 
-            var viewSpan = Math.Max(1.0, (double)(_viewEndTick - _viewStartTick));
+            var viewSpan = Math.Max(1.0, _viewEndTick - _viewStartTick);
             var ticksPerPx = viewSpan / timelineWidth;
 
             var layouts = ComputeTrackLayouts(_session, contentTop);
@@ -405,7 +405,7 @@ public sealed class MultiThreadTimelineControl : Control
 
         var timelineWidth = Math.Max(1.0, Bounds.Width - GUTTER_WIDTH);
         var anchorFrac = Math.Clamp((point.X - GUTTER_WIDTH) / timelineWidth, 0.0, 1.0);
-        var oldSpan = Math.Max(100.0, (double)(_viewEndTick - _viewStartTick));
+        var oldSpan = Math.Max(100.0, _viewEndTick - _viewStartTick);
         var zoomFactor = e.Delta.Y > 0 ? 0.80 : 1.25;
         var minSpan = Math.Max(10.0, _session.MsToTicks(0.02));
         var maxSpan = Math.Max(minSpan * 10, (_session.SessionEndTick - _session.SessionStartTick) * 4.0 + _session.MsToTicks(100.0));
@@ -427,7 +427,7 @@ public sealed class MultiThreadTimelineControl : Control
         }
 
         var timelineWidth = Math.Max(1.0, Bounds.Width - GUTTER_WIDTH);
-        var viewSpan = Math.Max(1.0, (double)(_viewEndTick - _viewStartTick));
+        var viewSpan = Math.Max(1.0, _viewEndTick - _viewStartTick);
         var clickTick = _viewStartTick + (long)((point.X - GUTTER_WIDTH) / timelineWidth * viewSpan);
 
         if (point.Y >= RULER_HEIGHT && point.Y < RULER_HEIGHT + FRAMES_TRACK_HEIGHT)
@@ -507,7 +507,7 @@ public sealed class MultiThreadTimelineControl : Control
         }
 
         var timelineWidth = Math.Max(1.0, Bounds.Width - GUTTER_WIDTH);
-        var viewSpan = Math.Max(1.0, (double)(_viewEndTick - _viewStartTick));
+        var viewSpan = Math.Max(1.0, _viewEndTick - _viewStartTick);
         var tick = _viewStartTick + (long)((point.X - GUTTER_WIDTH) / timelineWidth * viewSpan);
 
         lock (_session.SyncLock)

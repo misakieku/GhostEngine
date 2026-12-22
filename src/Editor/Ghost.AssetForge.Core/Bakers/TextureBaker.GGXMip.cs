@@ -301,14 +301,14 @@ internal partial class TextureBaker
             lutPtr = (nint)radicalInverse_VdCLut.GetUnsafePtr();
         }
 
-        int chunks = Math.Min(chunkCount, totalPixel);
-        int chunkSize = (totalPixel + chunks - 1) / chunks;
+        var chunks = Math.Min(chunkCount, totalPixel);
+        var chunkSize = (totalPixel + chunks - 1) / chunks;
         var tasks = new Task[chunks]; // Sometimes this is even faster than Parallel.For
 
-        for (int c = 0; c < chunks; c++)
+        for (var c = 0; c < chunks; c++)
         {
-            int start = c * chunkSize;
-            int end = Math.Min(start + chunkSize, totalPixel);
+            var start = c * chunkSize;
+            var end = Math.Min(start + chunkSize, totalPixel);
 
             tasks[c] = Task.Run(() =>
             {
@@ -318,7 +318,7 @@ internal partial class TextureBaker
                     var pMipLevels = (MipLevel*)mipPtr;
                     var pLut = (float*)lutPtr;
 
-                    for (int i = start; i < end; i++)
+                    for (var i = start; i < end; i++)
                     {
                         if (WideLane.IsSupported)
                         {

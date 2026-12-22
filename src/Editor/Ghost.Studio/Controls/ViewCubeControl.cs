@@ -3,7 +3,6 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
 using Misaki.HighPerformance.Mathematics;
-using System;
 using System.Globalization;
 
 namespace Ghost.Studio.Controls;

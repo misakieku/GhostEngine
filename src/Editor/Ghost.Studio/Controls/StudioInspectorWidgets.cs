@@ -5,7 +5,6 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
-using System;
 using System.Text;
 using TKCode.Arc;
 using TKCode.Arc.DesignTokens;

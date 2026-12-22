@@ -2,7 +2,6 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Ghost.Editor.Core.Menus;
 using System.Collections;
-using System.Collections.Generic;
 using TKCode.Arc;
 
 namespace Ghost.Studio.Services;

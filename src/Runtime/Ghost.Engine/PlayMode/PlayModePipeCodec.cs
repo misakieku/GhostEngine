@@ -1,7 +1,6 @@
-using System.Buffers.Binary;
-using System.IO;
-using System.Text;
 using Ghost.Core;
+using System.Buffers.Binary;
+using System.Text;
 
 namespace Ghost.Engine.PlayMode;
 
@@ -44,7 +43,7 @@ public static class PlayModePipeCodec
     /// </summary>
     public static async Task WriteReadyAsync(Stream stream, int processId, CancellationToken ct = default)
     {
-        byte[] buffer = new byte[HeaderLength + 4];
+        var buffer = new byte[HeaderLength + 4];
         WriteHeader(buffer, PlayModeMessageType.Ready, 4);
         BinaryPrimitives.WriteInt32LittleEndian(buffer.AsSpan(HeaderLength), processId);
         await stream.WriteAsync(buffer, ct).ConfigureAwait(false);
@@ -56,17 +55,17 @@ public static class PlayModePipeCodec
     /// </summary>
     public static async Task WriteLogAsync(Stream stream, LogLevel level, string message, string? stackTrace, CancellationToken ct = default)
     {
-        int msgByteCount = Encoding.UTF8.GetByteCount(message);
-        int stackByteCount = stackTrace != null ? Encoding.UTF8.GetByteCount(stackTrace) : 0;
-        int payloadLen = 1 + 4 + msgByteCount + 4 + stackByteCount;
+        var msgByteCount = Encoding.UTF8.GetByteCount(message);
+        var stackByteCount = stackTrace != null ? Encoding.UTF8.GetByteCount(stackTrace) : 0;
+        var payloadLen = 1 + 4 + msgByteCount + 4 + stackByteCount;
         if (payloadLen > MaxPayloadLength)
         {
             throw new InvalidDataException($"PlayMode log payload length {payloadLen} exceeds maximum {MaxPayloadLength}.");
         }
 
-        byte[] buffer = new byte[HeaderLength + payloadLen];
+        var buffer = new byte[HeaderLength + payloadLen];
         WriteHeader(buffer, PlayModeMessageType.Log, payloadLen);
-        Span<byte> payload = buffer.AsSpan(HeaderLength);
+        var payload = buffer.AsSpan(HeaderLength);
         payload[0] = (byte)level;
         BinaryPrimitives.WriteInt32LittleEndian(payload.Slice(1), msgByteCount);
         Encoding.UTF8.GetBytes(message, payload.Slice(5, msgByteCount));
@@ -85,7 +84,7 @@ public static class PlayModePipeCodec
     /// </summary>
     public static async Task WriteExitingAsync(Stream stream, int exitCode, CancellationToken ct = default)
     {
-        byte[] buffer = new byte[HeaderLength + 4];
+        var buffer = new byte[HeaderLength + 4];
         WriteHeader(buffer, PlayModeMessageType.Exiting, 4);
         BinaryPrimitives.WriteInt32LittleEndian(buffer.AsSpan(HeaderLength), exitCode);
         await stream.WriteAsync(buffer, ct).ConfigureAwait(false);
@@ -97,7 +96,7 @@ public static class PlayModePipeCodec
     /// </summary>
     public static async Task WriteStopAsync(Stream stream, CancellationToken ct = default)
     {
-        byte[] buffer = new byte[HeaderLength];
+        var buffer = new byte[HeaderLength];
         WriteHeader(buffer, PlayModeMessageType.Stop, 0);
         await stream.WriteAsync(buffer, ct).ConfigureAwait(false);
         await stream.FlushAsync(ct).ConfigureAwait(false);
@@ -108,7 +107,7 @@ public static class PlayModePipeCodec
     /// </summary>
     public static async Task WriteAssetReimportedAsync(Stream stream, Guid assetGuid, CancellationToken ct = default)
     {
-        byte[] buffer = new byte[HeaderLength + 16];
+        var buffer = new byte[HeaderLength + 16];
         WriteHeader(buffer, PlayModeMessageType.AssetReimported, 16);
         assetGuid.TryWriteBytes(buffer.AsSpan(HeaderLength, 16));
         await stream.WriteAsync(buffer, ct).ConfigureAwait(false);
@@ -120,7 +119,7 @@ public static class PlayModePipeCodec
     /// </summary>
     public static async Task<PlayModeMessage?> TryReadMessageAsync(Stream stream, CancellationToken ct = default)
     {
-        byte[] header = new byte[HeaderLength];
+        var header = new byte[HeaderLength];
         int headerRead;
         try
         {
@@ -146,13 +145,13 @@ public static class PlayModePipeCodec
         }
 
         var type = (PlayModeMessageType)header[0];
-        int payloadLen = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(1));
+        var payloadLen = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(1));
         if (payloadLen < 0 || payloadLen > MaxPayloadLength)
         {
             throw new InvalidDataException($"Invalid PlayMode pipe payload length: {payloadLen}.");
         }
 
-        byte[] payload = payloadLen > 0 ? new byte[payloadLen] : Array.Empty<byte>();
+        var payload = payloadLen > 0 ? new byte[payloadLen] : Array.Empty<byte>();
         if (payloadLen > 0)
         {
             int payloadRead;
@@ -237,14 +236,14 @@ public static class PlayModePipeCodec
                 }
 
                 var level = (LogLevel)payload[0];
-                int msgLen = BinaryPrimitives.ReadInt32LittleEndian(payload.Slice(1));
+                var msgLen = BinaryPrimitives.ReadInt32LittleEndian(payload.Slice(1));
                 if (msgLen < 0 || 5 + msgLen + 4 > payload.Length)
                 {
                     throw new InvalidDataException("Invalid Log message length.");
                 }
 
-                string msg = Encoding.UTF8.GetString(payload.Slice(5, msgLen));
-                int stackLen = BinaryPrimitives.ReadInt32LittleEndian(payload.Slice(5 + msgLen));
+                var msg = Encoding.UTF8.GetString(payload.Slice(5, msgLen));
+                var stackLen = BinaryPrimitives.ReadInt32LittleEndian(payload.Slice(5 + msgLen));
                 string? stack = null;
                 if (stackLen >= 0)
                 {
@@ -271,10 +270,10 @@ public static class PlayModePipeCodec
 
     private static async Task<int> ReadExactOrEofAsync(Stream stream, byte[] buffer, CancellationToken ct)
     {
-        int totalRead = 0;
+        var totalRead = 0;
         while (totalRead < buffer.Length)
         {
-            int read = await stream.ReadAsync(buffer.AsMemory(totalRead, buffer.Length - totalRead), ct).ConfigureAwait(false);
+            var read = await stream.ReadAsync(buffer.AsMemory(totalRead, buffer.Length - totalRead), ct).ConfigureAwait(false);
             if (read == 0)
             {
                 break;

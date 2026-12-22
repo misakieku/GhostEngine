@@ -58,8 +58,8 @@ public unsafe class D3D12TiledResourceTests
         // Allocate physical 64 KB tile pool heap (4 tiles = 256 KB)
         var heap = allocator.Allocate(new AllocationDesc
         {
-            Size = (ulong)(4 * VirtualTextureConstants.TILE_SIZE_BYTES),
-            Alignment = (ulong)VirtualTextureConstants.TILE_SIZE_BYTES,
+            Size = 4 * VirtualTextureConstants.TILE_SIZE_BYTES,
+            Alignment = VirtualTextureConstants.TILE_SIZE_BYTES,
             HeapType = HeapType.Default,
             HeapFlags = HeapFlags.AllowOnlyTextures,
         }, "VT_TestTilePool");
@@ -98,7 +98,7 @@ public unsafe class D3D12TiledResourceTests
         // Create upload buffer (1 tile = 64 KB) + resolve buffer (4x4 regions = 16 bytes)
         var uploadBuffer = allocator.CreateBuffer(new BufferDesc
         {
-            Size = (ulong)VirtualTextureConstants.TILE_SIZE_BYTES,
+            Size = VirtualTextureConstants.TILE_SIZE_BYTES,
             Stride = 1,
             Usage = BufferUsage.Upload,
             HeapType = HeapType.Upload,
@@ -189,7 +189,7 @@ public unsafe class D3D12TiledResourceTests
         var allocator = engine.ResourceAllocator;
         var database = engine.ResourceDatabase;
 
-        const ulong pageBytes = (ulong)MeshletPageConstants.PAGE_SIZE; // 128 KB (2 tiles)
+        const ulong pageBytes = MeshletPageConstants.PAGE_SIZE; // 128 KB (2 tiles)
         const ulong totalBytes = pageBytes * 2ul; // 256 KB (4 tiles)
 
         var reservedBuf = allocator.CreateReservedBuffer(new BufferDesc

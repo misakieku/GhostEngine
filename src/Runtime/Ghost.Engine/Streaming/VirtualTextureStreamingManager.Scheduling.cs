@@ -1,20 +1,7 @@
-using Ghost.Core;
 using Ghost.Core.Graphics;
 using Ghost.Graphics;
-using Ghost.Graphics.FrameScheduling;
 using Ghost.Graphics.RHI;
-using Ghost.Graphics.Services;
-using Ghost.Graphics.Utilities;
 using Misaki.HighPerformance.Jobs;
-using Misaki.HighPerformance.LowLevel.Buffer;
-using Misaki.HighPerformance.LowLevel.Collections;
-using Misaki.HighPerformance.LowLevel.Utilities;
-using System.Collections.Concurrent;
-using System.IO.Compression;
-using System.Numerics;
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
-using System.Runtime.Intrinsics;
 
 
 namespace Ghost.Engine.Streaming;
@@ -142,7 +129,7 @@ public sealed unsafe partial class VirtualTextureStreamingManager
         var blockedByPool = false;
         var blockedMip = 0u;
         var currentUploadSlot = _uploadRingCursor % _uploadRingSlotCount;
-        var ringBaseOffsetBytes = (ulong)currentUploadSlot * (ulong)_burstMaxTilesPerFrame * (ulong)VirtualTextureConstants.TILE_SIZE_BYTES;
+        var ringBaseOffsetBytes = currentUploadSlot * (ulong)_burstMaxTilesPerFrame * VirtualTextureConstants.TILE_SIZE_BYTES;
 
         _pendingMappings.Clear();
         _batchUniformSlots.Clear();
@@ -220,7 +207,7 @@ public sealed unsafe partial class VirtualTextureStreamingManager
                     tileX = req.tileX,
                     tileY = req.tileY,
                     physicalSlot = newUniformSlot,
-                    uploadBufferOffsetBytes = ringBaseOffsetBytes + (ulong)decodeCount * (ulong)VirtualTextureConstants.TILE_SIZE_BYTES,
+                    uploadBufferOffsetBytes = ringBaseOffsetBytes + (ulong)decodeCount * VirtualTextureConstants.TILE_SIZE_BYTES,
                     bytesPerBlock = reg.bytesPerBlock,
                     compressionMethod = VirtualTextureCompressionMethod.UniformBlock,
                     uniformKey = uniformKey,
@@ -256,7 +243,7 @@ public sealed unsafe partial class VirtualTextureStreamingManager
                 tileX = req.tileX,
                 tileY = req.tileY,
                 physicalSlot = physicalSlot,
-                uploadBufferOffsetBytes = ringBaseOffsetBytes + (ulong)decodeCount * (ulong)VirtualTextureConstants.TILE_SIZE_BYTES,
+                uploadBufferOffsetBytes = ringBaseOffsetBytes + (ulong)decodeCount * VirtualTextureConstants.TILE_SIZE_BYTES,
                 pSrc = reg.mappedBasePtr != null ? reg.mappedBasePtr + tileEntry.dataOffset : null,
                 fileId = reg.backingFileId,
                 fileOffset = reg.backingFileOffset + (long)tileEntry.dataOffset,

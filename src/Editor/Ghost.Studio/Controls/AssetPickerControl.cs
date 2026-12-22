@@ -1,6 +1,5 @@
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -10,9 +9,6 @@ using Ghost.AssetForge.Core.Bakers;
 using Ghost.Core;
 using Ghost.Editor.Core.Services;
 using Ghost.Studio.Services;
-using System;
-using System.Collections.Generic;
-using System.IO;
 using TKCode.Arc;
 
 namespace Ghost.Studio.Controls;

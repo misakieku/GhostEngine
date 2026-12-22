@@ -7,7 +7,6 @@ using Ghost.Graphics.Services;
 using Ghost.UnitTest.MockingEnvironment;
 using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.LowLevel.Collections;
-using Misaki.HighPerformance.LowLevel.Utilities;
 
 namespace Ghost.UnitTest.Streaming;
 
@@ -524,7 +523,7 @@ public unsafe class VirtualTextureStreamingTests
             // Unregister vtOld before FinalizeInFlightBatch runs, then immediately reuse the same vtId slot for vtNew.
             harness.Manager.UnregisterVirtualTexture(vtOld);
             var (vtNew, _, _, rawNewPtr) = harness.RegisterSyntheticTexture(512, 512, "TexNew");
-            pBaseNew = (nint)rawNewPtr;
+            pBaseNew = rawNewPtr;
             Assert.AreEqual(vtOld, vtNew, "Free vtId slot should be reused immediately.");
 
             // Finalize in-flight CopyQueue batch: vtNew must ignore vtOld's stale upload completion.

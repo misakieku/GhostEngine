@@ -1,8 +1,6 @@
 using Ghost.Core;
 using Ghost.Core.Graphics;
 using Ghost.Graphics;
-using Ghost.Graphics.Core;
-using Ghost.Graphics.FrameScheduling;
 using Ghost.Graphics.RHI;
 using Ghost.Graphics.Services;
 using Misaki.HighPerformance.Jobs;
@@ -10,9 +8,7 @@ using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.LowLevel.Collections;
 using Misaki.HighPerformance.LowLevel.Utilities;
 using Misaki.HighPerformance.Mathematics;
-using System.IO.Compression;
 using System.Numerics;
-using System.Runtime.InteropServices;
 
 namespace Ghost.Engine.Streaming;
 
@@ -268,7 +264,7 @@ public sealed unsafe partial class MeshletStreamingManager
         }
 
         var currentUploadSlot = _uploadRingCursor % _uploadRingSlotCount;
-        var ringBaseOffsetBytes = (ulong)currentUploadSlot * (ulong)_maxPagesPerFrame * (ulong)MeshletPageConstants.PAGE_SIZE;
+        var ringBaseOffsetBytes = currentUploadSlot * (ulong)_maxPagesPerFrame * MeshletPageConstants.PAGE_SIZE;
 
         _deferredParentRequestsScratch.Clear();
         var taskCount = 0;
@@ -334,7 +330,7 @@ public sealed unsafe partial class MeshletStreamingManager
                 meshHandle = mesh.MeshHandle,
                 generation = generation,
                 localPageIndex = localPageIndex,
-                uploadBufferOffsetBytes = ringBaseOffsetBytes + (ulong)taskCount * (ulong)MeshletPageConstants.PAGE_SIZE,
+                uploadBufferOffsetBytes = ringBaseOffsetBytes + (ulong)taskCount * MeshletPageConstants.PAGE_SIZE,
                 pSrc = pSrc,
                 fileId = fileId,
                 fileOffset = fileOffset,
@@ -494,7 +490,7 @@ public sealed unsafe partial class MeshletStreamingManager
             _transcodeJobsScratch.Add(new TranscodePageDesc
             {
                 diskPageByteOffset = (uint)task.uploadBufferOffsetBytes,
-                dstPoolByteOffset = dstSlot * (uint)MeshletPageConstants.PAGE_SIZE,
+                dstPoolByteOffset = dstSlot * MeshletPageConstants.PAGE_SIZE,
                 rootPageBufferOffset = mesh.RootPageBufferOffset,
                 meshRawBufferSrv = rawMeshSrv,
                 pageIndex = task.localPageIndex,
@@ -543,7 +539,7 @@ public sealed unsafe partial class MeshletStreamingManager
                 {
                     _resourceDatabase.ReleaseResource(_transcodeParentsRingBuffer.AsResource());
                 }
-                _transcodeParentsRingBuffer = CreateUploadSrvRingBuffer((ulong)_uploadRingSlotCount * (ulong)_transcodeParentsPerSlot * (ulong)sizeof(TranscodeParentEntry), "MeshletTranscode_ParentsRing");
+                _transcodeParentsRingBuffer = CreateUploadSrvRingBuffer(_uploadRingSlotCount * (ulong)_transcodeParentsPerSlot * (ulong)sizeof(TranscodeParentEntry), "MeshletTranscode_ParentsRing");
             }
 
             if (_transcodeWorkItemsScratch.Count > _transcodeWorkItemsPerSlot)
@@ -553,12 +549,12 @@ public sealed unsafe partial class MeshletStreamingManager
                 {
                     _resourceDatabase.ReleaseResource(_transcodeWorkItemsRingBuffer.AsResource());
                 }
-                _transcodeWorkItemsRingBuffer = CreateUploadSrvRingBuffer((ulong)_uploadRingSlotCount * (ulong)_transcodeWorkItemsPerSlot * (ulong)sizeof(TranscodeWorkItem), "MeshletTranscode_WorkItemsRing");
+                _transcodeWorkItemsRingBuffer = CreateUploadSrvRingBuffer(_uploadRingSlotCount * (ulong)_transcodeWorkItemsPerSlot * (ulong)sizeof(TranscodeWorkItem), "MeshletTranscode_WorkItemsRing");
             }
 
-            var jobsBaseOffset = (ulong)currentUploadSlot * (ulong)_maxPagesPerFrame * (ulong)sizeof(TranscodePageDesc);
-            var parentsBaseOffset = (ulong)currentUploadSlot * (ulong)_transcodeParentsPerSlot * (ulong)sizeof(TranscodeParentEntry);
-            var workItemsBaseOffset = (ulong)currentUploadSlot * (ulong)_transcodeWorkItemsPerSlot * (ulong)sizeof(TranscodeWorkItem);
+            var jobsBaseOffset = currentUploadSlot * (ulong)_maxPagesPerFrame * (ulong)sizeof(TranscodePageDesc);
+            var parentsBaseOffset = currentUploadSlot * (ulong)_transcodeParentsPerSlot * (ulong)sizeof(TranscodeParentEntry);
+            var workItemsBaseOffset = currentUploadSlot * (ulong)_transcodeWorkItemsPerSlot * (ulong)sizeof(TranscodeWorkItem);
 
             var jobsBytes = (nuint)(_transcodeJobsScratch.Count * sizeof(TranscodePageDesc));
             var pJobs = (byte*)context.ResourceDatabase.MapResource(_transcodeJobsRingBuffer.AsResource(), 0, null) + jobsBaseOffset;
