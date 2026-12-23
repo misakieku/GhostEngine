@@ -40,6 +40,7 @@
     <Project Path="src/ThirdParty/Ghost.DXC/Ghost.DXC.csproj" />
     <Project Path="src/ThirdParty/Ghost.DXGI/Ghost.DXGI.csproj" />
     <Project Path="src/ThirdParty/Ghost.FMOD/Ghost.FMOD.csproj" />
+    <Project Path="src/ThirdParty/Ghost.Jolt/Ghost.Jolt.csproj" />
     <Project Path="src/ThirdParty/Ghost.MeshOptimizer/Ghost.MeshOptimizer.csproj" />
     <Project Path="src/ThirdParty/Ghost.Nvtt/Ghost.Nvtt.csproj" />
     <Project Path="src/ThirdParty/Ghost.StbI/Ghost.StbI.csproj" Id="969a1d70-31ee-49e9-9449-ab96a47cb925" />

@@ -1,0 +1,156 @@
+{
+  "libraryName": "joltc",
+  "nativeNamespace": "Ghost.Jolt",
+  "outputNamespace": "Ghost.Jolt",
+  "nativeTypePrefix": "JPH_",
+  "skipTypes": [
+    "NativeAnnotationAttribute",
+    "NativeTypeNameAttribute"
+  ],
+  "skipFunctions": [],
+  "actions": [
+    {
+      "comment": "Dispose pattern: void JPH_<Type>_Destroy(JPH_<Type>*) -> IDisposable.Dispose on <Type>",
+      "filter": "EXTERN_API",
+      "conditions": [ "VOID_RETURN", "SELF_PTR", "NAME_CONDITION(JPH_$TBare_Destroy$)" ],
+      "targetType": "FIRST_PARAM_TYPE",
+      "apply": [
+        {
+          "type": "INSTANCE_METHOD",
+          "opts": {
+            "removeFirstParam": true,
+            "passAs": "($TSelf*)System.Runtime.CompilerServices.Unsafe.AsPointer(ref this)",
+            "name": {
+              "set": "Dispose"
+            }
+          }
+        },
+        {
+          "type": "INHERITANCE",
+          "opts": {
+            "baseType": [ "System.IDisposable" ]
+          }
+        }
+      ]
+    },
+    {
+      "comment": "Avoid hiding object.GetType() on JPH_Shape",
+      "filter": "EXTERN_API",
+      "conditions": [ "SELF_PTR", "NAME_CONDITION(^JPH_Shape_GetType$)" ],
+      "targetType": "FIRST_PARAM_TYPE",
+      "apply": {
+        "type": "INSTANCE_METHOD",
+        "opts": {
+          "removeFirstParam": true,
+          "passAs": "($TSelf*)System.Runtime.CompilerServices.Unsafe.AsPointer(ref this)",
+          "name": {
+            "set": "GetShapeType"
+          }
+        }
+      }
+    },
+    {
+      "comment": "Avoid hiding object.GetType() on JPH_Body",
+      "filter": "EXTERN_API",
+      "conditions": [ "SELF_PTR", "NAME_CONDITION(^JPH_Body_GetBodyType$)" ],
+      "targetType": "FIRST_PARAM_TYPE",
+      "apply": {
+        "type": "INSTANCE_METHOD",
+        "opts": {
+          "removeFirstParam": true,
+          "passAs": "($TSelf*)System.Runtime.CompilerServices.Unsafe.AsPointer(ref this)",
+          "name": {
+            "set": "GetBodyType"
+          }
+        }
+      }
+    },
+    {
+      "comment": "Avoid hiding object.GetType() on JPH_Constraint",
+      "filter": "EXTERN_API",
+      "conditions": [ "SELF_PTR", "NAME_CONDITION(^JPH_Constraint_GetType$)" ],
+      "targetType": "FIRST_PARAM_TYPE",
+      "apply": {
+        "type": "INSTANCE_METHOD",
+        "opts": {
+          "removeFirstParam": true,
+          "passAs": "($TSelf*)System.Runtime.CompilerServices.Unsafe.AsPointer(ref this)",
+          "name": {
+            "set": "GetConstraintType"
+          }
+        }
+      }
+    },
+    {
+      "comment": "Factory pattern: JPH_*_Create* returning a binding struct pointer -> static method on return type (keep JPH_BodyInterface instance methods on JPH_BodyInterface)",
+      "filter": "EXTERN_API",
+      "conditions": [ "RETURN_BINDING_TYPE", "NAME_CONDITION(JPH_.*_Create)", "!NAME_CONDITION(^JPH_BodyInterface_)" ],
+      "targetType": "RETURN_TYPE",
+      "apply": {
+        "type": "STATIC_METHOD",
+        "opts": {
+          "name": {
+            "remove": [
+              "PREFIX",
+              "$TBare"
+            ],
+            "style": "PascalCase"
+          }
+        }
+      }
+    },
+    {
+      "comment": "Instance method: first param is T* of a known binding struct -> method on T",
+      "filter": "EXTERN_API",
+      "conditions": [ "SELF_PTR" ],
+      "targetType": "FIRST_PARAM_TYPE",
+      "apply": {
+        "type": "INSTANCE_METHOD",
+        "opts": {
+          "removeFirstParam": true,
+          "passAs": "($TSelf*)System.Runtime.CompilerServices.Unsafe.AsPointer(ref this)",
+          "name": {
+            "remove": [
+              "PREFIX",
+              "$TBare"
+            ],
+            "style": "PascalCase"
+          }
+        }
+      }
+    },
+    {
+      "comment": "Static method: first param is NOT a known struct pointer, return type is T* -> static method on T",
+      "filter": "EXTERN_API",
+      "conditions": [ "FIRST_PARAM_OTHER_TYPE", "RETURN_BINDING_TYPE" ],
+      "targetType": "RETURN_TYPE",
+      "apply": {
+        "type": "STATIC_METHOD",
+        "opts": {
+          "name": {
+            "remove": [
+              "PREFIX",
+              "$TBare"
+            ],
+            "style": "PascalCase"
+          }
+        }
+      }
+    },
+    {
+      "filter": "EXTERN_API",
+      "targetType": "JoltApi",
+      "apply": {
+        "type": "STATIC_METHOD",
+        "opts": {
+          "name": {
+            "remove": [
+              "PREFIX"
+            ],
+            "style": "PascalCase"
+          }
+        }
+      }
+    }
+  ]
+}

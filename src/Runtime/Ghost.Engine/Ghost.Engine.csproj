@@ -6,13 +6,13 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\ThirdParty\Ghost.FMOD\Ghost.FMOD.csproj" />
+    <ProjectReference Include="..\..\ThirdParty\Ghost.Jolt\Ghost.Jolt.csproj" />
     <ProjectReference Include="..\Ghost.Core\Ghost.Core.csproj" />
     <ProjectReference Include="..\Ghost.Entities\Ghost.Entities.csproj" />
     <ProjectReference Include="..\Ghost.Graphics\Ghost.Graphics.csproj" />
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="BepuPhysics" Version="2.4.0" />
     <PackageReference Include="Misaki.HighPerformance.Analyzer" Version="1.1.4">
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>

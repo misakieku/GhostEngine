@@ -19,6 +19,7 @@
     <ProjectReference Include="..\..\ThirdParty\Ghost.DXC\Ghost.DXC.csproj" />
     <ProjectReference Include="..\..\ThirdParty\Ghost.DXGI\Ghost.DXGI.csproj" />
     <ProjectReference Include="..\..\ThirdParty\Ghost.Win32\Ghost.Win32.csproj" />
+    <ProjectReference Include="..\..\ThirdParty\Ghost.Jolt\Ghost.Jolt.csproj" />
     <ProjectReference Include="..\..\ThirdParty\Ghost.MeshOptimizer\Ghost.MeshOptimizer.csproj" />
     <ProjectReference Include="..\..\ThirdParty\Ghost.Nvtt\Ghost.Nvtt.csproj" />
     <ProjectReference Include="..\..\ThirdParty\Ghost.StbI\Ghost.StbI.csproj" />

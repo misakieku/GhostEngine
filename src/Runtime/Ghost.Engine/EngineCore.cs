@@ -1,6 +1,7 @@
 using Ghost.Core;
 using Ghost.Engine.Core;
 using Ghost.Engine.Input;
+using Ghost.Engine.Physics;
 using Ghost.Engine.RenderPipeline;
 using Ghost.Engine.Streaming;
 using Ghost.Engine.Systems;
@@ -142,8 +143,9 @@ public sealed partial class EngineCore : IDisposable
 
     /// <summary>
     /// Registers the standard ordered frame-phase system groups on <paramref name="world"/> and populates them with essential engine and render pipeline systems.
+    /// Pass a non-null <paramref name="physicsConfig"/> to enable physics (e.g., <see cref="PhysicsConfig.Default"/>).
     /// </summary>
-    public void SetupDefaultSystemGroups(World world, bool includeStaticTransforms = false)
+    public void SetupDefaultSystemGroups(World world, bool includeStaticTransforms = false, PhysicsConfig? physicsConfig = null)
     {
         var preSim = new PreSimulationSystemGroup();
         var sim = new SimulationSystemGroup();
@@ -152,6 +154,17 @@ public sealed partial class EngineCore : IDisposable
         _renderPipelineSettings.AddSystemsToGroup(render);
 
         world.SystemManager.AddSystem(preSim);
+
+        if (physicsConfig is { } resolvedPhysicsConfig)
+        {
+            if (!world.HasService<PhysicsWorld>())
+            {
+                world.AddService(new PhysicsWorld(world, in resolvedPhysicsConfig, _jobScheduler));
+            }
+
+            world.SystemManager.AddSystem(new PhysicsSystemGroup());
+        }
+
         world.SystemManager.AddSystem(sim);
         world.SystemManager.AddSystem(transform);
         world.SystemManager.AddSystem(render);

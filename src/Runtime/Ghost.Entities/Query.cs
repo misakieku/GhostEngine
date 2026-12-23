@@ -180,6 +180,14 @@ public readonly unsafe ref struct ChunkView
     /// <param name="version">The version number to compare against the current version of the component.</param>
     /// <returns>true if the component of space T has changed since the specified version; otherwise, false.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public readonly bool HasComponent<T>()
+        where T : unmanaged, IComponentData
+    {
+        var id = ComponentTypeID<T>.Value.Value;
+        return (uint)id < (uint)_layoutIndexLookup.Length && _layoutIndexLookup[id] != -1;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public readonly bool HasChanged<T>(uint version)
         where T : unmanaged, IComponentData
     {

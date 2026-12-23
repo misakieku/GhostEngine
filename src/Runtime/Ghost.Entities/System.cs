@@ -262,10 +262,25 @@ public class SystemGroup : ISystem
     private uint _version = 0;
     private uint _sortedVersion = 0;
 
+    public bool Parallelize
+    {
+        get; init;
+    }
+
     public World World
     {
         get; init;
     } = null!;
+
+    public SystemGroup()
+        : this(true)
+    {
+    }
+
+    public SystemGroup(bool parallelize)
+    {
+        Parallelize = parallelize;
+    }
 
     private static List<ISystem> Sort(List<ISystem> systems, out Dictionary<Type, HashSet<Type>> outDependencies)
     {
@@ -490,7 +505,7 @@ public class SystemGroup : ISystem
         var nodes = _compiledNodes!;
         var scheduler = systemAPI.World.JobScheduler;
 
-        if (scheduler == null)
+        if (!Parallelize || scheduler == null)
         {
             for (var i = 0; i < nodes.Length; i++)
             {
