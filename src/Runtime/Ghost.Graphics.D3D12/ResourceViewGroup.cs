@@ -16,6 +16,7 @@ internal struct ResourceViewGroup
     public Identifier<CbvSrvUavDescriptor> srv;
     public Identifier<CbvSrvUavDescriptor> cbv;
     public Identifier<CbvSrvUavDescriptor> uav;
+    public Identifier<CbvSrvUavDescriptor> cpuUav;
     public Identifier<SamplerDescriptor> sampler;
 
     public ushort rtvCount;
@@ -30,6 +31,7 @@ internal struct ResourceViewGroup
         srv = Identifier<CbvSrvUavDescriptor>.Invalid,
         cbv = Identifier<CbvSrvUavDescriptor>.Invalid,
         uav = Identifier<CbvSrvUavDescriptor>.Invalid,
+        cpuUav = Identifier<CbvSrvUavDescriptor>.Invalid,
         sampler = Identifier<SamplerDescriptor>.Invalid,
         rtvCount = 0,
         srvCount = 0,

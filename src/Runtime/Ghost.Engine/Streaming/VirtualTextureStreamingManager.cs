@@ -28,7 +28,9 @@ public sealed unsafe partial class VirtualTextureStreamingManager : IDisposable
     internal const uint DEFAULT_TILE_POOL_SLOTS = 4096u; // 256 MB (4096 * 64 KB)
     internal const int DEFAULT_MAX_TILES_PER_FRAME = 32; // 2 MB/frame upload budget
     internal const int DEFAULT_MAX_RESOLVES_PER_FRAME = 64;
-    internal const uint FEEDBACK_STAGING_SIZE_BYTES = 256u * 1024u;
+    internal const uint RESOLVE_SCRATCH_SIZE = 128u;
+    internal const int RESOLVE_WAVE_SIZE = 16;
+    internal const uint FEEDBACK_STAGING_SIZE_BYTES = 512u * 1024u;
     internal const uint INVALID_VT_ID = uint.MaxValue;
     internal const uint INVALID_MIN_MIP_OFFSET = uint.MaxValue;
     private const uint INITIAL_MIN_MIP_BUFFER_BYTES = 256u * 1024u; // 256 KB initial, grows on demand
@@ -196,7 +198,9 @@ public sealed unsafe partial class VirtualTextureStreamingManager : IDisposable
         public uint vtId;
         public uint vtGeneration;
         public uint byteOffset;
-        public uint byteCount;
+        public uint rowPitch;
+        public uint width;
+        public uint height;
         public uint slice;
     }
 
@@ -243,6 +247,7 @@ public sealed unsafe partial class VirtualTextureStreamingManager : IDisposable
         public UnsafeArray<byte> tileStates;
         public UnsafeArray<byte> minMipCpuData;
         public bool minMipDirty;
+        public bool feedbackNeedsClear;
         public bool isActive;
 
         public void Dispose()
@@ -272,11 +277,22 @@ public sealed unsafe partial class VirtualTextureStreamingManager : IDisposable
     private readonly Handle<GPUBuffer> _uploadRingBuffer;
     private uint _uploadRingCursor;
 
-    private readonly Handle<GPUBuffer> _resolveStagingBuffer;
+    private struct DeferredNullMapping
+    {
+        public uint vtId;
+        public uint vtGeneration;
+        public uint flatTileIndex;
+        public uint slice;
+        public uint mip;
+        public uint tileX;
+        public uint tileY;
+        public ulong readyFrame;
+    }
+
+    private UnsafeArray<Handle<GPUTexture>> _resolveScratchTextures;
     private UnsafeArray<Handle<GPUBuffer>> _readbackRingBuffers;
     private UnsafeArray<ResolvedFeedbackSpan> _readbackMetadataRing;
     private UnsafeArray<int> _readbackMetadataCounts;
-    private bool _resolveStagingInitialized;
 
     private Handle<GPUBuffer> _vtTableBuffer;
     private UnsafeArray<VirtualTextureGpuRecord> _vtTableCpu;
@@ -327,6 +343,8 @@ public sealed unsafe partial class VirtualTextureStreamingManager : IDisposable
     private UnsafeArray<TileDecodeTask> _decodeTasks;
     private UnsafeList<InFlightTileUpload> _inFlightBatch;
     private UnsafeList<uint> _dirtyMinMipVtIds;
+    private UnsafeList<uint> _pendingFeedbackClearVtIds;
+    private UnsafeList<DeferredNullMapping> _deferredNullMappings;
     private UnsafeList<PendingTileMapping> _pendingMappings;
     private UnsafeList<TileMappingUpdate> _flushMappingScratch;
 
@@ -457,13 +475,23 @@ public sealed unsafe partial class VirtualTextureStreamingManager : IDisposable
             HeapType = HeapType.Upload,
         }, "VT_UploadRing");
 
-        _resolveStagingBuffer = resourceAllocator.CreateBuffer(new BufferDesc
+        if (_samplerFeedbackSupported)
         {
-            Size = FEEDBACK_STAGING_SIZE_BYTES,
-            Stride = 4,
-            Usage = BufferUsage.Raw | BufferUsage.ShaderResource,
-            HeapType = HeapType.Default,
-        }, "VT_FeedbackResolveStaging");
+            _resolveScratchTextures = new UnsafeArray<Handle<GPUTexture>>(RESOLVE_WAVE_SIZE, AllocationHandle.Persistent, AllocationOption.Clear);
+            for (var i = 0; i < RESOLVE_WAVE_SIZE; i++)
+            {
+                _resolveScratchTextures[i] = resourceAllocator.CreateTexture(new TextureDesc
+                {
+                    Width = RESOLVE_SCRATCH_SIZE,
+                    Height = RESOLVE_SCRATCH_SIZE,
+                    MipLevels = 1,
+                    Slice = 1,
+                    Format = TextureFormat.R8_UInt,
+                    Dimension = TextureDimension.Texture2D,
+                    Usage = TextureUsage.None,
+                }, $"VT_FeedbackResolveScratch_{i}");
+            }
+        }
 
         _readbackRingBuffers = new UnsafeArray<Handle<GPUBuffer>>((int)_uploadRingSlotCount, AllocationHandle.Persistent, AllocationOption.Clear);
         _readbackMetadataRing = new UnsafeArray<ResolvedFeedbackSpan>((int)_uploadRingSlotCount * _maxResolvesPerFrame, AllocationHandle.Persistent, AllocationOption.Clear);
@@ -474,7 +502,7 @@ public sealed unsafe partial class VirtualTextureStreamingManager : IDisposable
             {
                 Size = FEEDBACK_STAGING_SIZE_BYTES,
                 Stride = 4,
-                Usage = BufferUsage.Raw | BufferUsage.ShaderResource,
+                Usage = BufferUsage.Raw,
                 HeapType = HeapType.Readback,
             }, $"VT_FeedbackReadback_{i}");
         }
@@ -522,6 +550,8 @@ public sealed unsafe partial class VirtualTextureStreamingManager : IDisposable
         _decodeTasks = new UnsafeArray<TileDecodeTask>(_burstMaxTilesPerFrame, AllocationHandle.Persistent, AllocationOption.Clear);
         _inFlightBatch = new UnsafeList<InFlightTileUpload>(_burstMaxTilesPerFrame, AllocationHandle.Persistent);
         _dirtyMinMipVtIds = new UnsafeList<uint>(64, AllocationHandle.Persistent);
+        _pendingFeedbackClearVtIds = new UnsafeList<uint>(64, AllocationHandle.Persistent);
+        _deferredNullMappings = new UnsafeList<DeferredNullMapping>(64, AllocationHandle.Persistent);
         _pendingMappings = new UnsafeList<PendingTileMapping>(_burstMaxTilesPerFrame * 2, AllocationHandle.Persistent);
         _flushMappingScratch = new UnsafeList<TileMappingUpdate>(_burstMaxTilesPerFrame * 2, AllocationHandle.Persistent);
     }
@@ -551,13 +581,19 @@ public sealed unsafe partial class VirtualTextureStreamingManager : IDisposable
             }
         }
 
+        if (_resolveScratchTextures.IsCreated)
+        {
+            for (var i = 0; i < _resolveScratchTextures.Length; i++)
+            {
+                if (_resolveScratchTextures[i].IsValid)
+                {
+                    _resourceDatabase.ReleaseResource(_resolveScratchTextures[i].AsResource());
+                }
+            }
+        }
         if (_uploadRingBuffer.IsValid)
         {
             _resourceDatabase.ReleaseResource(_uploadRingBuffer.AsResource());
-        }
-        if (_resolveStagingBuffer.IsValid)
-        {
-            _resourceDatabase.ReleaseResource(_resolveStagingBuffer.AsResource());
         }
         if (_vtTableBuffer.IsValid)
         {
@@ -597,6 +633,7 @@ public sealed unsafe partial class VirtualTextureStreamingManager : IDisposable
             }
         }
 
+        _resolveScratchTextures.Dispose();
         _readbackRingBuffers.Dispose();
         _touchedReadbackRingBuffers.Dispose();
         _zeroTouchedBitmaskBuffer.Dispose();
@@ -620,6 +657,8 @@ public sealed unsafe partial class VirtualTextureStreamingManager : IDisposable
         _decodeTasks.Dispose();
         _inFlightBatch.Dispose();
         _dirtyMinMipVtIds.Dispose();
+        _pendingFeedbackClearVtIds.Dispose();
+        _deferredNullMappings.Dispose();
         _pendingMappings.Dispose();
         _flushMappingScratch.Dispose();
 

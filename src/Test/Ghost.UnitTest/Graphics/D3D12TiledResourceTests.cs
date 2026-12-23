@@ -1,8 +1,11 @@
 using Ghost.Core;
 using Ghost.Core.Graphics;
+using Ghost.D3D12;
 using Ghost.Graphics.D3D12;
 using Ghost.Graphics.RHI;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using static Ghost.Win32.UUID;
 
 namespace Ghost.UnitTest.Graphics;
 
@@ -269,5 +272,175 @@ public unsafe class D3D12TiledResourceTests
         copyCmd.Dispose();
         copyAlloc.Dispose();
         fence.Dispose();
+    }
+
+    [TestMethod]
+    public void TestSamplerFeedbackClearAndResolveToReadbackBuffer()
+    {
+        var desc = new GraphicsEngineDesc
+        {
+            PreferredAdapterLuid = null,
+            PipelineLibraryPath = null,
+        };
+
+        using var engine = D3D12GraphicsEngineFactory.Create(desc, enableDebugLayer: true);
+        var features = engine.Device.DeviceFeture;
+        if (features.TiledResourcesTier < TiledResourcesTier.Tier1 || !features.SupportedFeatures.HasFlag(FeatureSupport.SamplerFeedback))
+        {
+            Assert.Inconclusive("GPU does not support D3D12 Tiled Resources and Sampler Feedback.");
+            return;
+        }
+
+        var allocator = engine.ResourceAllocator;
+        var database = engine.ResourceDatabase;
+        var pDevice = ((D3D12Object<ID3D12Device14>)engine.Device).NativeObject.Get();
+
+        List<string> DrainErrors()
+        {
+            var list = new List<string>();
+            ID3D12InfoQueue* pIq = default;
+            if (pDevice->QueryInterface(__uuidof(pIq), (void**)&pIq).SUCCEEDED)
+            {
+                var count = pIq->GetNumStoredMessages();
+                for (ulong i = 0; i < count; i++)
+                {
+                    nuint len = 0;
+                    pIq->GetMessageA(i, null, &len);
+                    if (len > 0)
+                    {
+                        var pMsg = (D3D12_MESSAGE*)NativeMemory.Alloc(len);
+                        pIq->GetMessageA(i, pMsg, &len);
+                        if (pMsg->Severity is D3D12_MESSAGE_SEVERITY.D3D12_MESSAGE_SEVERITY_ERROR or D3D12_MESSAGE_SEVERITY.D3D12_MESSAGE_SEVERITY_CORRUPTION or D3D12_MESSAGE_SEVERITY.D3D12_MESSAGE_SEVERITY_WARNING)
+                        {
+                            list.Add($"[{(int)pMsg->ID}] {Marshal.PtrToStringAnsi((nint)pMsg->pDescription)}");
+                        }
+                        NativeMemory.Free(pMsg);
+                    }
+                }
+                pIq->ClearStoredMessages();
+                pIq->Release();
+            }
+            return list;
+        }
+
+        var texDesc = new TextureDesc
+        {
+            Width = 1024,
+            Height = 1024,
+            MipLevels = 11,
+            Slice = 1,
+            Format = TextureFormat.BC7_UNorm,
+            Dimension = TextureDimension.Texture2D,
+            Usage = TextureUsage.ShaderResource,
+        };
+
+        var reservedA = allocator.CreateReservedTexture(in texDesc, out var tilingA, "VT_ResolveTest_A");
+        var reservedB = allocator.CreateReservedTexture(in texDesc, out var tilingB, "VT_ResolveTest_B");
+        var fbA = allocator.CreateSamplerFeedbackTexture(reservedA, tilingA.TileWidthInTexels, tilingA.TileHeightInTexels, "VT_FB_A");
+        var fbB = allocator.CreateSamplerFeedbackTexture(reservedB, tilingB.TileWidthInTexels, tilingB.TileHeightInTexels, "VT_FB_B");
+
+        var rbBuf = allocator.CreateBuffer(new BufferDesc { Size = 4096, Stride = 4, Usage = BufferUsage.Raw, HeapType = HeapType.Readback }, "VT_RB");
+        var r8TexA = allocator.CreateTexture(new TextureDesc { Width = 128, Height = 128, MipLevels = 1, Slice = 1, Format = TextureFormat.R8_UInt, Dimension = TextureDimension.Texture2D, Usage = TextureUsage.None }, "VT_R8_A");
+        var r8TexB = allocator.CreateTexture(new TextureDesc { Width = 128, Height = 128, MipLevels = 1, Slice = 1, Format = TextureFormat.R8_UInt, Dimension = TextureDimension.Texture2D, Usage = TextureUsage.None }, "VT_R8_B");
+
+        var gfxAlloc = engine.CreateCommandAllocator(CommandBufferType.Graphics);
+        var gfxCmd = engine.CreateCommandBuffer(CommandBufferType.Graphics);
+        var fence = engine.CreateFence(0);
+
+        // Pre-fill readback buffer with 0xAA to verify GPU wrote 0xFF into all resolved slices across two waves.
+        var pRb = (byte*)database.MapResource(rbBuf.AsResource(), 0, null);
+        new Span<byte>(pRb, 4096).Fill(0xAA);
+        database.UnmapResource(rbBuf.AsResource(), 0, null);
+
+        // Wave 1: clear + batch-resolve fbA & fbB into independent scratch textures, then copy back-to-back into disjoint offsets of rbBuf.
+        // Wave 2: reuse r8TexA to verify multi-wave CopySource -> ResolveDest transition with zero D3D12 errors.
+        gfxCmd.Begin(gfxAlloc);
+        gfxCmd.Barrier(
+            BarrierDesc.Texture(fbA, BarrierSync.None, BarrierSync.ClearUnorderedAccessView, BarrierAccess.NoAccess, BarrierAccess.UnorderedAccess, BarrierLayout.UnorderedAccess, BarrierLayout.UnorderedAccess),
+            BarrierDesc.Texture(fbB, BarrierSync.None, BarrierSync.ClearUnorderedAccessView, BarrierAccess.NoAccess, BarrierAccess.UnorderedAccess, BarrierLayout.UnorderedAccess, BarrierLayout.UnorderedAccess));
+        gfxCmd.ClearSamplerFeedback(fbA);
+        gfxCmd.ClearSamplerFeedback(fbB);
+
+        // Wave 1 pre-resolve batch barrier.
+        gfxCmd.Barrier(
+            BarrierDesc.Texture(r8TexA, BarrierSync.None, BarrierSync.Resolve, BarrierAccess.NoAccess, BarrierAccess.ResolveDest, BarrierLayout.Common, BarrierLayout.ResolveDest),
+            BarrierDesc.Texture(r8TexB, BarrierSync.None, BarrierSync.Resolve, BarrierAccess.NoAccess, BarrierAccess.ResolveDest, BarrierLayout.Common, BarrierLayout.ResolveDest),
+            BarrierDesc.Texture(fbA, BarrierSync.ClearUnorderedAccessView, BarrierSync.Resolve, BarrierAccess.UnorderedAccess, BarrierAccess.ResolveSource, BarrierLayout.UnorderedAccess, BarrierLayout.ResolveSource),
+            BarrierDesc.Texture(fbB, BarrierSync.ClearUnorderedAccessView, BarrierSync.Resolve, BarrierAccess.UnorderedAccess, BarrierAccess.ResolveSource, BarrierLayout.UnorderedAccess, BarrierLayout.ResolveSource));
+
+        gfxCmd.ResolveSamplerFeedback(r8TexA, 0, 0, 0, fbA, 0);
+        gfxCmd.ResolveSamplerFeedback(r8TexB, 0, 0, 0, fbB, 0);
+
+        // Wave 1 post-resolve / pre-copy+clear batch barrier.
+        gfxCmd.Barrier(
+            BarrierDesc.Texture(r8TexA, BarrierSync.Resolve, BarrierSync.Copy, BarrierAccess.ResolveDest, BarrierAccess.CopySource, BarrierLayout.ResolveDest, BarrierLayout.CopySource),
+            BarrierDesc.Texture(r8TexB, BarrierSync.Resolve, BarrierSync.Copy, BarrierAccess.ResolveDest, BarrierAccess.CopySource, BarrierLayout.ResolveDest, BarrierLayout.CopySource),
+            BarrierDesc.Texture(fbA, BarrierSync.Resolve, BarrierSync.ClearUnorderedAccessView, BarrierAccess.ResolveSource, BarrierAccess.UnorderedAccess, BarrierLayout.ResolveSource, BarrierLayout.UnorderedAccess),
+            BarrierDesc.Texture(fbB, BarrierSync.Resolve, BarrierSync.ClearUnorderedAccessView, BarrierAccess.ResolveSource, BarrierAccess.UnorderedAccess, BarrierLayout.ResolveSource, BarrierLayout.UnorderedAccess),
+            BarrierDesc.Buffer(rbBuf, BarrierSync.None, BarrierSync.Copy, BarrierAccess.NoAccess, BarrierAccess.CopyDest));
+
+        gfxCmd.ClearSamplerFeedback(fbA);
+        gfxCmd.ClearSamplerFeedback(fbB);
+        gfxCmd.CopyTextureToBuffer(rbBuf, 0ul, 256u, r8TexA, new TextureRegion { X = 0, Y = 0, Z = 0, Width = 4, Height = 4, Depth = 1, Subresource = default });
+        gfxCmd.CopyTextureToBuffer(rbBuf, 1024ul, 256u, r8TexB, new TextureRegion { X = 0, Y = 0, Z = 0, Width = 4, Height = 4, Depth = 1, Subresource = default });
+
+        gfxCmd.Barrier(
+            BarrierDesc.Texture(fbA, BarrierSync.ClearUnorderedAccessView, BarrierSync.AllShading, BarrierAccess.UnorderedAccess, BarrierAccess.UnorderedAccess, BarrierLayout.UnorderedAccess, BarrierLayout.UnorderedAccess),
+            BarrierDesc.Texture(fbB, BarrierSync.ClearUnorderedAccessView, BarrierSync.AllShading, BarrierAccess.UnorderedAccess, BarrierAccess.UnorderedAccess, BarrierLayout.UnorderedAccess, BarrierLayout.UnorderedAccess));
+
+        // Wave 2: reuse r8TexA for a third copy at offset 2048.
+        gfxCmd.Barrier(
+            BarrierDesc.Texture(r8TexA, BarrierSync.Copy, BarrierSync.Resolve, BarrierAccess.CopySource, BarrierAccess.ResolveDest, BarrierLayout.CopySource, BarrierLayout.ResolveDest),
+            BarrierDesc.Texture(fbA, BarrierSync.AllShading, BarrierSync.Resolve, BarrierAccess.UnorderedAccess, BarrierAccess.ResolveSource, BarrierLayout.UnorderedAccess, BarrierLayout.ResolveSource));
+        gfxCmd.ResolveSamplerFeedback(r8TexA, 0, 0, 0, fbA, 0);
+        gfxCmd.Barrier(
+            BarrierDesc.Texture(r8TexA, BarrierSync.Resolve, BarrierSync.Copy, BarrierAccess.ResolveDest, BarrierAccess.CopySource, BarrierLayout.ResolveDest, BarrierLayout.CopySource),
+            BarrierDesc.Texture(fbA, BarrierSync.Resolve, BarrierSync.ClearUnorderedAccessView, BarrierAccess.ResolveSource, BarrierAccess.UnorderedAccess, BarrierLayout.ResolveSource, BarrierLayout.UnorderedAccess));
+        gfxCmd.ClearSamplerFeedback(fbA);
+        gfxCmd.CopyTextureToBuffer(rbBuf, 2048ul, 256u, r8TexA, new TextureRegion { X = 0, Y = 0, Z = 0, Width = 4, Height = 4, Depth = 1, Subresource = default });
+        gfxCmd.Barrier(BarrierDesc.Texture(fbA, BarrierSync.ClearUnorderedAccessView, BarrierSync.AllShading, BarrierAccess.UnorderedAccess, BarrierAccess.UnorderedAccess, BarrierLayout.UnorderedAccess, BarrierLayout.UnorderedAccess));
+
+        // End-of-frame closing batch barrier.
+        gfxCmd.Barrier(
+            BarrierDesc.Texture(r8TexA, BarrierSync.Copy, BarrierSync.None, BarrierAccess.CopySource, BarrierAccess.NoAccess, BarrierLayout.CopySource, BarrierLayout.Common),
+            BarrierDesc.Texture(r8TexB, BarrierSync.Copy, BarrierSync.None, BarrierAccess.CopySource, BarrierAccess.NoAccess, BarrierLayout.CopySource, BarrierLayout.Common),
+            BarrierDesc.Buffer(rbBuf, BarrierSync.Copy, BarrierSync.None, BarrierAccess.CopyDest, BarrierAccess.NoAccess));
+
+        Assert.IsTrue(gfxCmd.End().IsSuccess);
+        engine.Device.GraphicsQueue.Submit(gfxCmd);
+        engine.Device.GraphicsQueue.Signal(fence, 1);
+        fence.WaitForValue(1);
+
+        var errors = DrainErrors();
+        pRb = (byte*)database.MapResource(rbBuf.AsResource(), 0, null);
+        var allA = true;
+        var allB = true;
+        var allW2 = true;
+        for (var y = 0; y < 4; y++)
+        {
+            for (var x = 0; x < 4; x++)
+            {
+                if (pRb[y * 256 + x] != 0xFF) allA = false;
+                if (pRb[1024 + y * 256 + x] != 0xFF) allB = false;
+                if (pRb[2048 + y * 256 + x] != 0xFF) allW2 = false;
+            }
+        }
+        database.UnmapResource(rbBuf.AsResource(), 0, null);
+
+        database.ReleaseResourceImmediately(r8TexA.AsResource());
+        database.ReleaseResourceImmediately(r8TexB.AsResource());
+        database.ReleaseResourceImmediately(rbBuf.AsResource());
+        database.ReleaseResourceImmediately(fbA.AsResource());
+        database.ReleaseResourceImmediately(fbB.AsResource());
+        database.ReleaseResourceImmediately(reservedA.AsResource());
+        database.ReleaseResourceImmediately(reservedB.AsResource());
+        gfxCmd.Dispose();
+        gfxAlloc.Dispose();
+        fence.Dispose();
+
+        Assert.IsEmpty(errors, $"D3D12 InfoQueue errors:\n{string.Join("\n", errors)}");
+        Assert.IsTrue(allA, "Cleared feedback texture A did not resolve to 0xFF at readback offset 0.");
+        Assert.IsTrue(allB, "Cleared feedback texture B did not resolve to 0xFF at readback offset 1024.");
+        Assert.IsTrue(allW2, "Wave 2 reused scratch texture did not resolve to 0xFF at readback offset 2048.");
     }
 }

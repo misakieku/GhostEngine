@@ -269,7 +269,8 @@ internal unsafe class VirtualTextureAssetEntry : AssetEntry, ILoadableAssetEntry
         var actualHandle = context.ResourceDatabase.Replace(_actualHandle.AsResource(), src._tempHandle.AsResource());
         Logger.DebugAssert(actualHandle.IsValid);
 
-        commandBuffer.Barrier(BarrierDesc.Texture(actualHandle.AsTexture(), BarrierSync.None, BarrierSync.AllShading, BarrierAccess.Common, BarrierAccess.ShaderResource, BarrierLayout.Common, BarrierLayout.ShaderResource));
+        // Keep reserved VTs in Common layout because CopyQueue writes tiles via CopyTiles while GraphicsQueue samples them.
+        commandBuffer.Barrier(BarrierDesc.Texture(actualHandle.AsTexture(), BarrierSync.None, BarrierSync.AllShading, BarrierAccess.Common, BarrierAccess.ShaderResource, BarrierLayout.Common, BarrierLayout.Common));
 
         _actualHandle = actualHandle.AsTexture();
         src._tempHandle = Handle<GPUTexture>.Invalid;

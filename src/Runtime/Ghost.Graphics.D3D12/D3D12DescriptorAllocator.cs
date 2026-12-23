@@ -13,6 +13,7 @@ internal unsafe class D3D12DescriptorAllocator : IDisposable
     private readonly D3D12DescriptorHeap _rtvHeap;
     private readonly D3D12DescriptorHeap _dsvHeap;
     private readonly D3D12DescriptorHeap _cbvSrvUavHeap;
+    private readonly D3D12DescriptorHeap _cpuCbvSrvUavHeap;
     private readonly D3D12DescriptorHeap _samplerHeap;
 
     private bool _disposed;
@@ -24,6 +25,7 @@ internal unsafe class D3D12DescriptorAllocator : IDisposable
         _rtvHeap = new D3D12DescriptorHeap("rtv", device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, initialRtvCount);
         _dsvHeap = new D3D12DescriptorHeap("dsv", device, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, initialDsvCount);
         _cbvSrvUavHeap = new D3D12DescriptorHeap("srv", device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, initialSrvCount, RESERVED_LOW_SRV_COUNT);
+        _cpuCbvSrvUavHeap = new D3D12DescriptorHeap("cpu_uav", device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 4096, forceNonShaderVisible: true);
         _samplerHeap = new D3D12DescriptorHeap("sampler", device, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, initialSamplerCount);
     }
 
@@ -248,6 +250,33 @@ internal unsafe class D3D12DescriptorAllocator : IDisposable
         return _cbvSrvUavHeap.GetCpuHandleShaderVisible(descriptor.Value + offset);
     }
 
+    public Identifier<CbvSrvUavDescriptor> AllocateCpuCbvSrvUav()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        var index = _cpuCbvSrvUavHeap.AllocateDescriptor();
+        if (index == -1)
+        {
+            throw new InvalidOperationException("Failed to allocate non-shader-visible CBV/SRV/UAV descriptor");
+        }
+
+        return new Identifier<CbvSrvUavDescriptor>(index);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public D3D12_CPU_DESCRIPTOR_HANDLE GetCpuOnlyHandle(Identifier<CbvSrvUavDescriptor> descriptor, int offset = 0)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return _cpuCbvSrvUavHeap.GetCpuHandle(descriptor.Value + offset);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void ReleaseCpuCbvSrvUav(Identifier<CbvSrvUavDescriptor> descriptor)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        _cpuCbvSrvUavHeap.ReleaseDescriptor(descriptor.Value);
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public D3D12_GPU_DESCRIPTOR_HANDLE GetGpuHandle(Identifier<CbvSrvUavDescriptor> descriptor, int offset = 0)
     {
@@ -387,6 +416,11 @@ internal unsafe class D3D12DescriptorAllocator : IDisposable
             Release(descriptor.uav, Math.Max(1, (int)descriptor.uavCount));
         }
 
+        if (descriptor.cpuUav.IsValid)
+        {
+            ReleaseCpuCbvSrvUav(descriptor.cpuUav);
+        }
+
         if (descriptor.sampler.IsValid)
         {
             Release(descriptor.sampler);
@@ -444,6 +478,7 @@ internal unsafe class D3D12DescriptorAllocator : IDisposable
         _rtvHeap.Dispose();
         _dsvHeap.Dispose();
         _cbvSrvUavHeap.Dispose();
+        _cpuCbvSrvUavHeap.Dispose();
         _samplerHeap.Dispose();
 
         _disposed = true;

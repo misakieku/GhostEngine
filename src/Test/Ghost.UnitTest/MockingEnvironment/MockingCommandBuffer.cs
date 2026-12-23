@@ -117,6 +117,12 @@ internal class MockingCommandBuffer : ICommandBuffer
         CopyCallCount++;
     }
 
+    public void CopyTextureToBuffer(Handle<GPUBuffer> dstBuffer, ulong dstOffsetBytes, uint dstRowPitch, Handle<GPUTexture> srcTexture, TextureRegion srcRegion)
+    {
+        _state.CommandCount++;
+        CopyCallCount++;
+    }
+
     public void DispatchCompute(uint threadGroupCountX, uint threadGroupCountY, uint threadGroupCountZ)
     {
         _state.CommandCount++;
@@ -278,8 +284,16 @@ internal class MockingCommandBuffer : ICommandBuffer
         _state.CommandCount++;
     }
 
+    public int ClearSamplerFeedbackCallCount { get; private set; }
+
     public void ResolveSamplerFeedback(Handle<GPUTexture> dstTexture, uint dstSubresource, uint dstX, uint dstY, Handle<GPUTexture> feedbackTexture, uint srcSubresource = 0)
     {
         _state.CommandCount++;
+    }
+
+    public void ClearSamplerFeedback(Handle<GPUTexture> feedbackTexture)
+    {
+        _state.CommandCount++;
+        ClearSamplerFeedbackCallCount++;
     }
 }

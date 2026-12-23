@@ -294,12 +294,15 @@ public sealed unsafe class VirtualTextureTilePool : IDisposable
         }
     }
 
-    internal bool TryAllocateFreeSlot(uint virtualTextureId, uint flatTileIndex, ulong currentFrame, bool isPinned, out uint physicalSlot, byte mip = 0)
+    internal bool TryAllocateFreeSlot(uint virtualTextureId, uint flatTileIndex, ulong currentFrame, bool isPinned, out uint physicalSlot, byte mip = 0, uint minFreeSlotsToKeep = 0u)
     {
-        if (_freeSlots.Count == 0 && !TryGrowOneHeap())
+        while ((uint)_freeSlots.Count <= minFreeSlotsToKeep)
         {
-            physicalSlot = INVALID_SLOT;
-            return false;
+            if (!TryGrowOneHeap())
+            {
+                physicalSlot = INVALID_SLOT;
+                return false;
+            }
         }
 
         physicalSlot = _freeSlots[_freeSlots.Count - 1];

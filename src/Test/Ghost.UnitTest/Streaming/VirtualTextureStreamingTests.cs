@@ -758,5 +758,41 @@ public unsafe class VirtualTextureStreamingTests
             System.Runtime.InteropServices.NativeMemory.Free((void*)ptrA);
         }
     }
+
+    [TestMethod]
+    public void Test_VT_TilePool_GrowsLazilyPastFirstHeapWhenStreaming()
+    {
+        using var harness = new VtTestHarness(tilePoolSlots: 2048, maxTilesPerFrame: 64, maxResolvesPerFrame: 4);
+        Assert.AreEqual(1024u, harness.Manager.TilePool.ActiveSlotCount);
+
+        var ptrs = new List<nint>();
+        try
+        {
+            // 16 textures x (64 + 16 + 4 + 1 = 85 tiles) = 1360 tiles (> 1024 initial heap capacity).
+            var feedback = new byte[8 * 8];
+            Array.Fill(feedback, (byte)0);
+            for (var i = 0; i < 16; i++)
+            {
+                var (vtId, _, _, ptr) = harness.RegisterSyntheticTexture(2048, 2048, $"VtGrow_{i}");
+                ptrs.Add(ptr);
+                harness.Manager.ProcessResolvedFeedback(vtId, feedback);
+            }
+
+            for (var f = 1; f <= 30; f++)
+            {
+                harness.StepFrame(f);
+            }
+
+            Assert.AreEqual(2048u, harness.Manager.TilePool.ActiveSlotCount, "Tile pool must grow to the second heap when FreeCount hits 0.");
+            Assert.IsGreaterThan(1024u, harness.Manager.TilePool.AllocatedCount, "Streaming must allocate tiles beyond the initial 1024-slot heap.");
+        }
+        finally
+        {
+            foreach (var ptr in ptrs)
+            {
+                System.Runtime.InteropServices.NativeMemory.Free((void*)ptr);
+            }
+        }
+    }
 }
 #endif

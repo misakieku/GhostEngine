@@ -11,6 +11,7 @@ public sealed unsafe partial class VirtualTextureStreamingManager
     internal void Update(scoped in RenderContext context, ICommandBuffer preludeCmd)
     {
         _currentFrame++;
+        FlushDeferredNullMappings();
         _tilePool.AdvanceFrame(_currentFrame);
 
         if (_reservedTailSlots > 0u && _currentFrame > _reservedTailExpireFrame)
@@ -51,7 +52,7 @@ public sealed unsafe partial class VirtualTextureStreamingManager
                     for (var i = 0; i < metaCount; i++)
                     {
                         var s = _readbackMetadataRing[ringBaseIdx + i];
-                        ProcessResolvedFeedbackSlice(s.vtId, s.vtGeneration, s.slice, new ReadOnlySpan<byte>(pReadback + s.byteOffset, (int)s.byteCount));
+                        ProcessResolvedFeedbackRegion(s.vtId, s.vtGeneration, s.slice, pReadback + s.byteOffset, s.rowPitch);
                     }
                     context.ResourceDatabase.UnmapResource(readbackBuf.AsResource(), 0, null);
                 }
@@ -69,6 +70,7 @@ public sealed unsafe partial class VirtualTextureStreamingManager
         FlushDirtyMinMipBuffer(context.ResourceManager, preludeCmd);
         FlushVtMetadataTable(context.ResourceManager, preludeCmd);
         FlushVtIndirectionTable(context.ResourceManager, preludeCmd);
+        ClearPendingFeedbackTextures(preludeCmd);
         ClearTouchedBitmaskForFrame(context.ResourceManager, preludeCmd);
     }
 
@@ -476,7 +478,7 @@ public sealed unsafe partial class VirtualTextureStreamingManager
 
     private bool TryAllocateOrEvictTileSlot(uint newVtId, uint newFlatTileIndex, byte mip, out uint physicalSlot)
     {
-        if (_tilePool.FreeCount > _reservedTailSlots && _tilePool.TryAllocateFreeSlot(newVtId, newFlatTileIndex, _currentFrame, isPinned: false, out physicalSlot, mip))
+        if (_tilePool.TryAllocateFreeSlot(newVtId, newFlatTileIndex, _currentFrame, isPinned: false, out physicalSlot, mip, _reservedTailSlots))
         {
             return true;
         }
@@ -501,6 +503,65 @@ public sealed unsafe partial class VirtualTextureStreamingManager
         return true;
     }
 
+    private void FlushDeferredNullMappings()
+    {
+        if (_deferredNullMappings.Count == 0)
+        {
+            return;
+        }
+
+        var textures = _textures.AsSpan();
+        var flushedAny = false;
+        for (var i = _deferredNullMappings.Count - 1; i >= 0; i--)
+        {
+            var entry = _deferredNullMappings[i];
+            if (entry.readyFrame > _currentFrame)
+            {
+                continue;
+            }
+
+            _deferredNullMappings.RemoveAtSwapBack(i);
+            if (entry.vtId >= (uint)textures.Length)
+            {
+                continue;
+            }
+
+            ref var reg = ref textures[(int)entry.vtId];
+            if (!reg.isActive || reg.generation != entry.vtGeneration || !reg.tileStates.IsCreated)
+            {
+                continue;
+            }
+
+            // Skip stale unmap if the tile was re-streamed while waiting out quarantine.
+            if (reg.tileStates[(int)entry.flatTileIndex] == TILE_STATE_RESIDENT || IsTileInFlight(entry.vtId, entry.vtGeneration, entry.flatTileIndex))
+            {
+                continue;
+            }
+
+            QueueTileMapping(ref reg, entry.slice, entry.mip, entry.tileX, entry.tileY, 0u, isNullMapping: true);
+            flushedAny = true;
+        }
+
+        if (flushedAny)
+        {
+            FlushTileMappings();
+        }
+    }
+
+    private bool IsTileInFlight(uint vtId, uint vtGeneration, uint flatTileIndex)
+    {
+        for (var i = 0; i < _inFlightBatch.Count; i++)
+        {
+            ref readonly var item = ref _inFlightBatch[i];
+            if (item.vtId == vtId && item.vtGeneration == vtGeneration && item.flatTileIndex == flatTileIndex)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private bool TryEvictUnusedTile(out uint physicalSlot)
     {
         if (!_tilePool.TrySelectEvictionCandidate(_currentFrame, out physicalSlot, out var evictedVtId, out var evictedFlatTileIndex))
@@ -508,7 +569,7 @@ public sealed unsafe partial class VirtualTextureStreamingManager
             return false;
         }
 
-        EvictResidentTile(physicalSlot, evictedVtId, evictedFlatTileIndex);
+        EvictResidentTile(physicalSlot, evictedVtId, evictedFlatTileIndex, deferNullMapping: false);
         return true;
     }
 
@@ -519,12 +580,12 @@ public sealed unsafe partial class VirtualTextureStreamingManager
             return false;
         }
 
-        EvictResidentTile(physicalSlot, evictedVtId, evictedFlatTileIndex);
+        EvictResidentTile(physicalSlot, evictedVtId, evictedFlatTileIndex, deferNullMapping: true);
         _tilePool.ReleaseSlot(physicalSlot, _currentFrame, immediateFree: false);
         return true;
     }
 
-    private void EvictResidentTile(uint physicalSlot, uint evictedVtId, uint evictedFlatTileIndex)
+    private void EvictResidentTile(uint physicalSlot, uint evictedVtId, uint evictedFlatTileIndex, bool deferNullMapping)
     {
         var textures = _textures.AsSpan();
         if (evictedVtId < (uint)textures.Length)
@@ -537,7 +598,24 @@ public sealed unsafe partial class VirtualTextureStreamingManager
                 evictedReg.tileStates[(int)evictedFlatTileIndex] = TILE_STATE_NOT_RESIDENT;
                 UpdateMinMipRegionForTile(ref evictedReg, evSlice, evMip, evTx, evTy);
                 MarkMinMipDirty(ref evictedReg);
-                QueueTileMapping(ref evictedReg, evSlice, evMip, evTx, evTy, 0u, isNullMapping: true);
+                if (deferNullMapping)
+                {
+                    _deferredNullMappings.Add(new DeferredNullMapping
+                    {
+                        vtId = evictedVtId,
+                        vtGeneration = evictedReg.generation,
+                        flatTileIndex = evictedFlatTileIndex,
+                        slice = evSlice,
+                        mip = evMip,
+                        tileX = evTx,
+                        tileY = evTy,
+                        readyFrame = _currentFrame + _tilePool.FrameQuarantineDepth + 1u,
+                    });
+                }
+                else
+                {
+                    QueueTileMapping(ref evictedReg, evSlice, evMip, evTx, evTy, 0u, isNullMapping: true);
+                }
             }
         }
     }

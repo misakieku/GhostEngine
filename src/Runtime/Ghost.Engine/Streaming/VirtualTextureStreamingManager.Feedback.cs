@@ -1,3 +1,4 @@
+using Ghost.Core;
 using Ghost.Graphics.RHI;
 using Ghost.Graphics.Services;
 using Misaki.HighPerformance.LowLevel.Buffer;
@@ -77,6 +78,45 @@ public sealed unsafe partial class VirtualTextureStreamingManager
         var thresholdByte = (byte)Math.Min(reg.standardMipCount, 255u);
         var thresholdVec = Vector128.Create(thresholdByte);
         ProcessSliceFeedbackInternal(textures, ref reg, slice, sliceFeedback[..(int)regionsPerSlice], thresholdByte, thresholdVec);
+    }
+
+    internal void ProcessResolvedFeedbackRegion(uint vtId, uint vtGeneration, uint slice, byte* pRegionBase, uint rowPitch)
+    {
+        if (vtId >= (uint)_textures.Count || pRegionBase == null)
+        {
+            return;
+        }
+
+        var textures = _textures.AsSpan();
+        ref var reg = ref textures[(int)vtId];
+        if (!reg.isActive || reg.generation != vtGeneration || reg.standardMipCount == 0u || slice >= reg.arraySize)
+        {
+            return;
+        }
+
+        var thresholdByte = (byte)Math.Min(reg.standardMipCount, 255u);
+        var thresholdVec = Vector128.Create(thresholdByte);
+        var rowWidth = (int)reg.regionWidth;
+
+        for (var ry = 0u; ry < reg.regionHeight; ry++)
+        {
+            var rowSpan = new ReadOnlySpan<byte>(pRegionBase + ry * rowPitch, rowWidth);
+            if (!ContainsByteLessThan(rowSpan, thresholdByte, thresholdVec))
+            {
+                continue;
+            }
+
+            for (var rx = 0u; rx < reg.regionWidth; rx++)
+            {
+                var desiredMip = rowSpan[(int)rx];
+                if (desiredMip >= reg.standardMipCount)
+                {
+                    continue;
+                }
+
+                RequestRegionAndCompanions(textures, ref reg, slice, rx, ry, desiredMip);
+            }
+        }
     }
 
     private void ProcessSliceFeedbackInternal(Span<RegisteredTexture> textures, ref RegisteredTexture reg, uint slice, ReadOnlySpan<byte> sliceSpan, byte thresholdByte, Vector128<byte> thresholdVec)
@@ -212,6 +252,50 @@ public sealed unsafe partial class VirtualTextureStreamingManager
         }
     }
 
+    private void ClearPendingFeedbackTextures(ICommandBuffer graphicsCmd)
+    {
+        if (!_samplerFeedbackSupported)
+        {
+            return;
+        }
+
+        lock (_groupLock)
+        {
+            if (_pendingFeedbackClearVtIds.Count == 0)
+            {
+                return;
+            }
+
+            var textures = _textures.AsSpan();
+            for (var i = 0; i < _pendingFeedbackClearVtIds.Count; i++)
+            {
+                var vtId = _pendingFeedbackClearVtIds[i];
+                if (vtId >= (uint)textures.Length)
+                {
+                    continue;
+                }
+
+                ref var reg = ref textures[(int)vtId];
+                if (!reg.isActive || !reg.feedbackNeedsClear || !reg.feedbackTexture.IsValid)
+                {
+                    continue;
+                }
+
+                reg.feedbackNeedsClear = false;
+                if (reg.groupAnchorVtId != INVALID_VT_ID)
+                {
+                    continue;
+                }
+
+                graphicsCmd.Barrier(BarrierDesc.Texture(reg.feedbackTexture, BarrierSync.None, BarrierSync.ClearUnorderedAccessView, BarrierAccess.NoAccess, BarrierAccess.UnorderedAccess, BarrierLayout.UnorderedAccess, BarrierLayout.UnorderedAccess));
+                graphicsCmd.ClearSamplerFeedback(reg.feedbackTexture);
+                graphicsCmd.Barrier(BarrierDesc.Texture(reg.feedbackTexture, BarrierSync.ClearUnorderedAccessView, BarrierSync.AllShading, BarrierAccess.UnorderedAccess, BarrierAccess.UnorderedAccess, BarrierLayout.UnorderedAccess, BarrierLayout.UnorderedAccess));
+            }
+
+            _pendingFeedbackClearVtIds.Clear();
+        }
+    }
+
     private void ClearTouchedBitmaskForFrame(ResourceManager resourceManager, ICommandBuffer graphicsCmd)
     {
         if (!_touchedBitmaskGpuBuffer.IsValid || _zeroTouchedBitmaskBuffer.Length == 0)
@@ -318,9 +402,18 @@ public sealed unsafe partial class VirtualTextureStreamingManager
         }
     }
 
+    private struct ResolveWaveEntry
+    {
+        public uint vtId;
+        public uint byteOffset;
+        public uint rowPitch;
+        public uint width;
+        public uint height;
+    }
+
     internal void RecordReadbackResolves(ICommandBuffer cmd, int frameIndex)
     {
-        if (!_samplerFeedbackSupported || _readbackRingBuffers.Length == 0 || _textures.Count == 0)
+        if (!_samplerFeedbackSupported || !_resolveScratchTextures.IsCreated || _readbackRingBuffers.Length == 0 || _textures.Count == 0)
         {
             return;
         }
@@ -340,8 +433,14 @@ public sealed unsafe partial class VirtualTextureStreamingManager
         var textures = _textures.AsSpan();
         var totalTexCount = textures.Length;
         var resolvedCount = 0;
-        var currentStagingOffset = 0u;
+        var currentReadbackOffset = 0u;
         var ringBaseIdx = readbackSlot * _maxResolvesPerFrame;
+        var readbackBuf = _readbackRingBuffers[readbackSlot];
+
+        Span<ResolveWaveEntry> waveEntries = stackalloc ResolveWaveEntry[RESOLVE_WAVE_SIZE];
+        var waveCount = 0;
+        var maxUsedScratchCount = 0;
+        var readbackAcquired = false;
 
         // Resolve GPU-touched anchor textures first (skipping off-screen textures).
         while (_touchedAnchorQueue.Count > 0 && resolvedCount < _maxResolvesPerFrame)
@@ -354,9 +453,15 @@ public sealed unsafe partial class VirtualTextureStreamingManager
                 _touchedAnchorQueuedMarks[(int)vtId] = 0;
             }
 
-            if (!TryResolveAnchorTexture(cmd, textures, vtId, ringBaseIdx, ref resolvedCount, ref currentStagingOffset))
+            if (!TryEnqueueAnchorForWave(textures, vtId, ringBaseIdx, waveEntries, ref waveCount, ref resolvedCount, ref currentReadbackOffset))
             {
                 break;
+            }
+
+            if (waveCount == RESOLVE_WAVE_SIZE)
+            {
+                FlushResolveWave(cmd, readbackBuf, textures, waveEntries[..waveCount], ref maxUsedScratchCount, ref readbackAcquired);
+                waveCount = 0;
             }
         }
 
@@ -369,25 +474,42 @@ public sealed unsafe partial class VirtualTextureStreamingManager
             var idx = (_resolveCursor + scanned) % totalTexCount;
             scanned++;
 
-            if (TryResolveAnchorTexture(cmd, textures, (uint)idx, ringBaseIdx, ref resolvedCount, ref currentStagingOffset))
+            if (TryEnqueueAnchorForWave(textures, (uint)idx, ringBaseIdx, waveEntries, ref waveCount, ref resolvedCount, ref currentReadbackOffset))
             {
                 swept++;
+                if (waveCount == RESOLVE_WAVE_SIZE)
+                {
+                    FlushResolveWave(cmd, readbackBuf, textures, waveEntries[..waveCount], ref maxUsedScratchCount, ref readbackAcquired);
+                    waveCount = 0;
+                }
             }
+        }
+
+        if (waveCount > 0)
+        {
+            FlushResolveWave(cmd, readbackBuf, textures, waveEntries[..waveCount], ref maxUsedScratchCount, ref readbackAcquired);
         }
 
         _resolveCursor = (_resolveCursor + scanned) % Math.Max(1, totalTexCount);
         _readbackMetadataCounts[readbackSlot] = resolvedCount;
 
-        if (resolvedCount == 0)
+        if (!readbackAcquired)
         {
             return;
         }
 
-        cmd.Barrier(BarrierDesc.Buffer(_resolveStagingBuffer, BarrierSync.Resolve, BarrierSync.Copy, BarrierAccess.ResolveDest, BarrierAccess.CopySource));
-        cmd.CopyBuffer(_readbackRingBuffers[readbackSlot], _resolveStagingBuffer, 0ul, 0ul, currentStagingOffset);
+        // Release all scratch textures used across waves back to Common and finalize readback buffer access.
+        Span<BarrierDesc> endBarriers = stackalloc BarrierDesc[RESOLVE_WAVE_SIZE + 1];
+        var endCount = 0;
+        for (var i = 0; i < maxUsedScratchCount; i++)
+        {
+            endBarriers[endCount++] = BarrierDesc.Texture(_resolveScratchTextures[i], BarrierSync.Copy, BarrierSync.None, BarrierAccess.CopySource, BarrierAccess.NoAccess, BarrierLayout.CopySource, BarrierLayout.Common);
+        }
+        endBarriers[endCount++] = BarrierDesc.Buffer(readbackBuf, BarrierSync.Copy, BarrierSync.None, BarrierAccess.CopyDest, BarrierAccess.NoAccess);
+        cmd.Barrier(endBarriers[..endCount]);
     }
 
-    private bool TryResolveAnchorTexture(ICommandBuffer cmd, Span<RegisteredTexture> textures, uint vtId, int ringBaseIdx, ref int resolvedCount, ref uint currentStagingOffset)
+    private bool TryEnqueueAnchorForWave(Span<RegisteredTexture> textures, uint vtId, int ringBaseIdx, Span<ResolveWaveEntry> waveEntries, ref int waveCount, ref int resolvedCount, ref uint currentReadbackOffset)
     {
         if (vtId >= (uint)textures.Length)
         {
@@ -395,43 +517,132 @@ public sealed unsafe partial class VirtualTextureStreamingManager
         }
 
         ref readonly var reg = ref textures[(int)vtId];
-        if (!reg.isActive || reg.groupAnchorVtId != INVALID_VT_ID || !reg.feedbackTexture.IsValid)
+        if (!reg.isActive || reg.groupAnchorVtId != INVALID_VT_ID || !reg.feedbackTexture.IsValid || reg.feedbackNeedsClear || reg.arraySize != 1u)
         {
             return false;
         }
 
-        var sliceBytes = reg.regionWidth * reg.regionHeight;
-        var alignedSliceBytes = (sliceBytes + 255u) & ~255u;
-        var totalAlignedBytes = alignedSliceBytes * reg.arraySize;
-        if (currentStagingOffset + totalAlignedBytes > FEEDBACK_STAGING_SIZE_BYTES || resolvedCount + (int)reg.arraySize > _maxResolvesPerFrame)
+        var w = reg.regionWidth;
+        var h = reg.regionHeight;
+        if (w == 0u || h == 0u || w > RESOLVE_SCRATCH_SIZE || h > RESOLVE_SCRATCH_SIZE || resolvedCount >= _maxResolvesPerFrame)
         {
             return false;
         }
 
-        if (resolvedCount == 0)
+        // Avoid resolving the same anchor twice in one frame (e.g., touched queue + idle sweep overlap).
+        for (var i = 0; i < resolvedCount; i++)
         {
-            var beforeSync = _resolveStagingInitialized ? BarrierSync.Copy : BarrierSync.None;
-            var beforeAccess = _resolveStagingInitialized ? BarrierAccess.CopySource : BarrierAccess.NoAccess;
-            cmd.Barrier(BarrierDesc.Buffer(_resolveStagingBuffer, beforeSync, BarrierSync.Resolve, beforeAccess, BarrierAccess.ResolveDest));
-            _resolveStagingInitialized = true;
-        }
-
-        cmd.Barrier(BarrierDesc.Texture(reg.feedbackTexture, BarrierSync.AllShading, BarrierSync.Resolve, BarrierAccess.UnorderedAccess, BarrierAccess.ResolveSource, BarrierLayout.UnorderedAccess, BarrierLayout.ResolveSource));
-        for (var slice = 0u; slice < reg.arraySize; slice++)
-        {
-            cmd.ResolveSamplerFeedback(_resolveStagingBuffer, currentStagingOffset, reg.feedbackTexture, slice);
-            _readbackMetadataRing[ringBaseIdx + resolvedCount] = new ResolvedFeedbackSpan
+            if (_readbackMetadataRing[ringBaseIdx + i].vtId == vtId)
             {
-                vtId = reg.vtId,
-                vtGeneration = reg.generation,
-                byteOffset = currentStagingOffset,
-                byteCount = sliceBytes,
-                slice = slice,
-            };
-            currentStagingOffset += alignedSliceBytes;
-            resolvedCount++;
+                return false;
+            }
         }
-        cmd.Barrier(BarrierDesc.Texture(reg.feedbackTexture, BarrierSync.Resolve, BarrierSync.AllShading, BarrierAccess.ResolveSource, BarrierAccess.UnorderedAccess, BarrierLayout.ResolveSource, BarrierLayout.UnorderedAccess));
+
+        // D3D12 placed footprint requires 256-byte RowPitch and 512-byte buffer Offset alignment.
+        var rowPitch = (w + 255u) & ~255u;
+        var alignedCopyBytes = ((rowPitch * h) + 511u) & ~511u;
+        if (currentReadbackOffset + alignedCopyBytes > FEEDBACK_STAGING_SIZE_BYTES)
+        {
+            return false;
+        }
+
+        waveEntries[waveCount++] = new ResolveWaveEntry
+        {
+            vtId = reg.vtId,
+            byteOffset = currentReadbackOffset,
+            rowPitch = rowPitch,
+            width = w,
+            height = h,
+        };
+        _readbackMetadataRing[ringBaseIdx + resolvedCount] = new ResolvedFeedbackSpan
+        {
+            vtId = reg.vtId,
+            vtGeneration = reg.generation,
+            byteOffset = currentReadbackOffset,
+            rowPitch = rowPitch,
+            width = w,
+            height = h,
+            slice = 0u,
+        };
+        currentReadbackOffset += alignedCopyBytes;
+        resolvedCount++;
         return true;
+    }
+
+    private void FlushResolveWave(ICommandBuffer cmd, Handle<GPUBuffer> readbackBuf, Span<RegisteredTexture> textures, ReadOnlySpan<ResolveWaveEntry> waveEntries, ref int maxUsedScratchCount, ref bool readbackAcquired)
+    {
+        var count = waveEntries.Length;
+        Span<BarrierDesc> barriers = stackalloc BarrierDesc[RESOLVE_WAVE_SIZE * 2 + 1];
+
+        // Transition all wave feedback maps to ResolveSource and scratch textures to ResolveDest in one batch.
+        var bCount = 0;
+        for (var i = 0; i < count; i++)
+        {
+            var scratch = _resolveScratchTextures[i];
+            if (i >= maxUsedScratchCount)
+            {
+                barriers[bCount++] = BarrierDesc.Texture(scratch, BarrierSync.None, BarrierSync.Resolve, BarrierAccess.NoAccess, BarrierAccess.ResolveDest, BarrierLayout.Common, BarrierLayout.ResolveDest);
+            }
+            else
+            {
+                barriers[bCount++] = BarrierDesc.Texture(scratch, BarrierSync.Copy, BarrierSync.Resolve, BarrierAccess.CopySource, BarrierAccess.ResolveDest, BarrierLayout.CopySource, BarrierLayout.ResolveDest);
+            }
+
+            barriers[bCount++] = BarrierDesc.Texture(textures[(int)waveEntries[i].vtId].feedbackTexture, BarrierSync.AllShading, BarrierSync.Resolve, BarrierAccess.UnorderedAccess, BarrierAccess.ResolveSource, BarrierLayout.UnorderedAccess, BarrierLayout.ResolveSource);
+        }
+        cmd.Barrier(barriers[..bCount]);
+
+        if (count > maxUsedScratchCount)
+        {
+            maxUsedScratchCount = count;
+        }
+
+        // Decode all feedback maps in the wave concurrently into independent scratch textures at (0, 0).
+        for (var i = 0; i < count; i++)
+        {
+            cmd.ResolveSamplerFeedback(_resolveScratchTextures[i], 0u, 0u, 0u, textures[(int)waveEntries[i].vtId].feedbackTexture, 0u);
+        }
+
+        // Transition scratch textures to CopySource, feedback maps to ClearUAV, and acquire readback buffer if needed.
+        bCount = 0;
+        for (var i = 0; i < count; i++)
+        {
+            barriers[bCount++] = BarrierDesc.Texture(_resolveScratchTextures[i], BarrierSync.Resolve, BarrierSync.Copy, BarrierAccess.ResolveDest, BarrierAccess.CopySource, BarrierLayout.ResolveDest, BarrierLayout.CopySource);
+            barriers[bCount++] = BarrierDesc.Texture(textures[(int)waveEntries[i].vtId].feedbackTexture, BarrierSync.Resolve, BarrierSync.ClearUnorderedAccessView, BarrierAccess.ResolveSource, BarrierAccess.UnorderedAccess, BarrierLayout.ResolveSource, BarrierLayout.UnorderedAccess);
+        }
+        if (!readbackAcquired)
+        {
+            barriers[bCount++] = BarrierDesc.Buffer(readbackBuf, BarrierSync.None, BarrierSync.Copy, BarrierAccess.NoAccess, BarrierAccess.CopyDest);
+            readbackAcquired = true;
+        }
+        cmd.Barrier(barriers[..bCount]);
+
+        // Clear all feedback maps back-to-back and pack each decoded scratch rect into the readback buffer.
+        for (var i = 0; i < count; i++)
+        {
+            cmd.ClearSamplerFeedback(textures[(int)waveEntries[i].vtId].feedbackTexture);
+        }
+        for (var i = 0; i < count; i++)
+        {
+            ref readonly var e = ref waveEntries[i];
+            cmd.CopyTextureToBuffer(readbackBuf, e.byteOffset, e.rowPitch, _resolveScratchTextures[i], new TextureRegion
+            {
+                X = 0,
+                Y = 0,
+                Z = 0,
+                Width = e.width,
+                Height = e.height,
+                Depth = 1,
+                Subresource = default,
+            });
+        }
+
+        // Return all feedback maps in the wave to AllShading in one batch.
+        bCount = 0;
+        for (var i = 0; i < count; i++)
+        {
+            barriers[bCount++] = BarrierDesc.Texture(textures[(int)waveEntries[i].vtId].feedbackTexture, BarrierSync.ClearUnorderedAccessView, BarrierSync.AllShading, BarrierAccess.UnorderedAccess, BarrierAccess.UnorderedAccess, BarrierLayout.UnorderedAccess, BarrierLayout.UnorderedAccess);
+        }
+        cmd.Barrier(barriers[..bCount]);
     }
 }

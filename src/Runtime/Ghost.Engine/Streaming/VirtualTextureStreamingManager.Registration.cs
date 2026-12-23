@@ -193,8 +193,14 @@ public sealed unsafe partial class VirtualTextureStreamingManager
                 tileStates = default,
                 minMipCpuData = minMipCpuData,
                 minMipDirty = false,
+                feedbackNeedsClear = feedbackTex.IsValid,
                 isActive = true,
             };
+
+            if (feedbackTex.IsValid)
+            {
+                _pendingFeedbackClearVtIds.Add(vtId);
+            }
 
             MarkMinMipDirty(ref _textures.AsSpan()[(int)vtId]);
 

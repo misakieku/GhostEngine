@@ -246,6 +246,11 @@ public interface ICommandBuffer : IRHIObject
     void CopyTexture(Handle<GPUTexture> dst, TextureRegion? dstRegion, Handle<GPUTexture> src, TextureRegion? srcRegion);
 
     /// <summary>
+    /// Copies a region of a source texture into a destination buffer using a linear row-major footprint.
+    /// </summary>
+    void CopyTextureToBuffer(Handle<GPUBuffer> dstBuffer, ulong dstOffsetBytes, uint dstRowPitch, Handle<GPUTexture> srcTexture, TextureRegion srcRegion);
+
+    /// <summary>
     /// Updates the subresources of a GPU resource using data from the specified intermediate resource and subresource data spans.
     /// </summary>
     /// <param name="resource">A handle to the destination GPU resource whose subresources will be updated.</param>
@@ -272,6 +277,11 @@ public interface ICommandBuffer : IRHIObject
     /// Decodes an opaque sampler feedback map into a non-opaque <c>R8_UInt</c> texture.
     /// </summary>
     void ResolveSamplerFeedback(Handle<GPUTexture> dstTexture, uint dstSubresource, uint dstX, uint dstY, Handle<GPUTexture> feedbackTexture, uint srcSubresource = 0);
+
+    /// <summary>
+    /// Clears an opaque sampler feedback map to its "no mip requested" state (<c>0xFF</c> on decode).
+    /// </summary>
+    void ClearSamplerFeedback(Handle<GPUTexture> feedbackTexture);
 
     /// <summary>
     /// Writes a GPU timestamp into the specified query heap slot.

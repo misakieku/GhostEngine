@@ -1355,6 +1355,59 @@ internal unsafe class D3D12CommandBuffer : D3D12Object<ID3D12GraphicsCommandList
         pNativeObject->CopyTextureRegion(&dstLocation, dstRegionV.X, dstRegionV.Y, dstRegionV.Z, &srcLocation, &srcBoc);
     }
 
+    public void CopyTextureToBuffer(Handle<GPUBuffer> dstBuffer, ulong dstOffsetBytes, uint dstRowPitch, Handle<GPUTexture> srcTexture, TextureRegion srcRegion)
+    {
+        AssertNotDisposed();
+        AssertRecording();
+
+        if (srcRegion.Width == 0 || srcRegion.Height == 0 || srcRegion.Depth == 0)
+        {
+            return;
+        }
+
+        IncrementCommandCount();
+
+        var pDstResource = _resourceDatabase.GetResource(dstBuffer.AsResource());
+        var pSrcResource = _resourceDatabase.GetResource(srcTexture.AsResource());
+        if (pDstResource == null || pSrcResource == null)
+        {
+            RecordError(nameof(CopyTextureToBuffer), Error.InvalidArgument);
+            return;
+        }
+
+        var srcDesc = pSrcResource.Get()->GetDesc();
+        var dstLocation = new D3D12_TEXTURE_COPY_LOCATION
+        {
+            pResource = pDstResource,
+            Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+        };
+        dstLocation.PlacedFootprint = new D3D12_PLACED_SUBRESOURCE_FOOTPRINT
+        {
+            Offset = dstOffsetBytes,
+            Footprint = new D3D12_SUBRESOURCE_FOOTPRINT
+            {
+                Format = srcDesc.Format,
+                Width = srcRegion.Width,
+                Height = srcRegion.Height,
+                Depth = srcRegion.Depth,
+                RowPitch = dstRowPitch,
+            },
+        };
+
+        var srcLocation = GetTextureCopyLocation(pSrcResource, srcRegion.Subresource);
+        var srcBox = new D3D12_BOX
+        {
+            left = srcRegion.X,
+            top = srcRegion.Y,
+            front = srcRegion.Z,
+            right = srcRegion.X + srcRegion.Width,
+            bottom = srcRegion.Y + srcRegion.Height,
+            back = srcRegion.Z + srcRegion.Depth,
+        };
+
+        pNativeObject->CopyTextureRegion(&dstLocation, 0u, 0u, 0u, &srcLocation, &srcBox);
+    }
+
     public void CopyTiles(Handle<GPUTexture> tiledTexture, uint subresource, uint tileX, uint tileY, uint tileCountX, uint tileCountY, Handle<GPUBuffer> buffer, ulong bufferOffsetBytes)
     {
         AssertNotDisposed();
@@ -1427,6 +1480,26 @@ internal unsafe class D3D12CommandBuffer : D3D12Object<ID3D12GraphicsCommandList
         }
 
         pNativeObject->ResolveSubresourceRegion(pDstResource, dstSubresource, dstX, dstY, pFeedbackResource, srcSubresource, null, DXGI_FORMAT_R8_UINT, D3D12_RESOLVE_MODE_DECODE_SAMPLER_FEEDBACK);
+    }
+
+    public void ClearSamplerFeedback(Handle<GPUTexture> feedbackTexture)
+    {
+        AssertNotDisposed();
+        AssertRecording();
+        IncrementCommandCount();
+
+        var recordResult = _resourceDatabase.GetResourceRecord(feedbackTexture.AsResource());
+        if (recordResult.IsFailure || !recordResult.Value.Allocated || !recordResult.Value.viewGroup.uav.IsValid || !recordResult.Value.viewGroup.cpuUav.IsValid)
+        {
+            RecordError(nameof(ClearSamplerFeedback), Error.InvalidArgument);
+            return;
+        }
+
+        ref readonly var record = ref recordResult.Value;
+        var gpuHandle = _descriptorAllocator.GetGpuHandle(record.viewGroup.uav);
+        var cpuHandle = _descriptorAllocator.GetCpuOnlyHandle(record.viewGroup.cpuUav);
+        var clearValues = stackalloc uint[4];
+        pNativeObject->ClearUnorderedAccessViewUint(gpuHandle, cpuHandle, record.ResourcePtr.Get(), clearValues, 0, null);
     }
 
     public void EndTimestamp(IGpuQueryHeap queryHeap, uint queryIndex)

@@ -34,7 +34,7 @@ public class TransformSystem : SystemBase
             standaloneBuilder.WithAbsent<StaticTransform>();
         }
 
-        _standaloneQueryID = standaloneBuilder.Build(systemAPI.World);
+        _standaloneQueryID = standaloneBuilder.Build(systemAPI.World, dispose: false);
 
         builder.Reset();
         ref var hierarchyBuilder = ref builder

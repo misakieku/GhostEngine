@@ -501,9 +501,15 @@ internal sealed unsafe partial class D3D12ResourceAllocator : IResourceAllocator
         var cpuHandle = _descriptorAllocator.GetCpuHandle(uavDescriptor);
         _device.NativeObject.Get()->CreateSamplerFeedbackUnorderedAccessView(pTargetResource, pFeedbackResource, cpuHandle);
 
+        // ClearUnorderedAccessViewUint requires a CPU handle in a non-shader-visible heap.
+        var cpuUavDescriptor = _descriptorAllocator.AllocateCpuCbvSrvUav();
+        var cpuOnlyHandle = _descriptorAllocator.GetCpuOnlyHandle(cpuUavDescriptor);
+        _device.NativeObject.Get()->CreateSamplerFeedbackUnorderedAccessView(pTargetResource, pFeedbackResource, cpuOnlyHandle);
+
         var viewGroup = new ResourceViewGroup
         {
             uav = uavDescriptor,
+            cpuUav = cpuUavDescriptor,
             uavCount = 1,
         };
 

@@ -56,7 +56,7 @@ internal unsafe class D3D12DescriptorHeap : IDisposable
     public ID3D12DescriptorHeap* Heap => _heap.Get();
     public ID3D12DescriptorHeap* ShaderVisibleHeap => _heap.Get();
 
-    public D3D12DescriptorHeap(string name, D3D12RenderDevice device, D3D12_DESCRIPTOR_HEAP_TYPE type, int numDescriptors, int reservedLowCount = 0)
+    public D3D12DescriptorHeap(string name, D3D12RenderDevice device, D3D12_DESCRIPTOR_HEAP_TYPE type, int numDescriptors, int reservedLowCount = 0, bool forceNonShaderVisible = false)
     {
         numDescriptors = Math.Max(64, numDescriptors);
 
@@ -64,7 +64,7 @@ internal unsafe class D3D12DescriptorHeap : IDisposable
 
         HeapType = type;
         NumDescriptors = numDescriptors;
-        ShaderVisible = type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV || type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER;
+        ShaderVisible = !forceNonShaderVisible && (type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV || type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
         Stride = device.NativeObject.Get()->GetDescriptorHandleIncrementSize(type);
 
         var success = AllocateResources(numDescriptors);
