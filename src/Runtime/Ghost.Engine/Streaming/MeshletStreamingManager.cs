@@ -26,6 +26,7 @@ public sealed unsafe partial class MeshletStreamingManager : IDisposable
     private struct SlotInfo
     {
         public uint globalPageID;
+        public uint residentChildCount;
         public ulong lastUsedFrame;
         public uint lruPrev;
         public uint lruNext;
@@ -119,6 +120,7 @@ public sealed unsafe partial class MeshletStreamingManager : IDisposable
         public ulong lastRequestedFrame;
         public ulong arrivalSeq;
         public byte lodLevel;
+        public byte priority;
     }
 
     private struct PageDecodeJob : IJobParallelFor
@@ -174,6 +176,9 @@ public sealed unsafe partial class MeshletStreamingManager : IDisposable
         }
     }
 
+    internal const uint SHADOW_REQUEST_FLAG = 0x80000000u;
+    internal const byte REQUEST_PRIORITY_CAMERA = 0;
+    internal const byte REQUEST_PRIORITY_SHADOW = 1;
     internal const uint DEFAULT_PAGE_POOL_SLOTS = 2048; // 256 MB physical pool (2048 * 128KB)
     internal const uint DEFAULT_PAGE_TABLE_CAPACITY = 65536; // 65536 virtual pages
     internal const uint DEFAULT_MAX_REQUESTS_PER_FRAME = 16_384; // Max page requests reported by GPU
@@ -375,6 +380,7 @@ public sealed unsafe partial class MeshletStreamingManager : IDisposable
             _slotInfos[i] = new SlotInfo
             {
                 globalPageID = GPUPageTable.PAGE_NOT_RESIDENT,
+                residentChildCount = 0u,
                 lastUsedFrame = 0,
                 lruPrev = INVALID_LRU_SLOT,
                 lruNext = INVALID_LRU_SLOT,
@@ -413,6 +419,11 @@ public sealed unsafe partial class MeshletStreamingManager : IDisposable
     private void MoveSlotToLruTail(uint slot)
     {
         ref var info = ref _slotInfos[(int)slot];
+        if (info.isPinned || info.inFlight || info.residentChildCount != 0u)
+        {
+            return;
+        }
+
         if (info.inLru)
         {
             if (_lruTail == slot)
@@ -481,7 +492,76 @@ public sealed unsafe partial class MeshletStreamingManager : IDisposable
             if (!info.isPinned && !info.inFlight && info.globalPageID != GPUPageTable.PAGE_NOT_RESIDENT)
             {
                 info.lastUsedFrame = _currentFrame;
-                MoveSlotToLruTail(slot);
+                if (info.residentChildCount == 0u)
+                {
+                    MoveSlotToLruTail(slot);
+                }
+            }
+        }
+    }
+
+    internal uint GetSlotResidentChildCount(uint slot)
+    {
+        return slot < (uint)_slotInfos.Length ? _slotInfos[(int)slot].residentChildCount : 0u;
+    }
+
+    internal void RetainParentReferences(uint baseGlobalPageOffset, ReadOnlySpan<uint> parentLocalPages)
+    {
+        for (var p = 0; p < parentLocalPages.Length; p++)
+        {
+            var parentSlot = _pageTable.GetPhysicalSlot(baseGlobalPageOffset + parentLocalPages[p]);
+            if (parentSlot >= (uint)_slotInfos.Length)
+            {
+                continue;
+            }
+
+            ref var parentInfo = ref _slotInfos[(int)parentSlot];
+            if (parentInfo.isPinned || parentInfo.globalPageID == GPUPageTable.PAGE_NOT_RESIDENT)
+            {
+                continue;
+            }
+
+            if (parentInfo.residentChildCount == 0u)
+            {
+                RemoveSlotFromLru(parentSlot);
+            }
+
+            parentInfo.residentChildCount++;
+        }
+    }
+
+    internal void ReleaseParentReferences(uint childGlobalPageID)
+    {
+        if (!TryResolvePage(childGlobalPageID, out var mesh, out var localPageIndex, out _))
+        {
+            return;
+        }
+
+        if (!mesh.TryGetCachedPageParentIndices(localPageIndex, out var parents) || parents.IsEmpty)
+        {
+            return;
+        }
+
+        var baseGlobalPageOffset = childGlobalPageID - localPageIndex;
+        for (var p = 0; p < parents.Length; p++)
+        {
+            var parentSlot = _pageTable.GetPhysicalSlot(baseGlobalPageOffset + parents[p]);
+            if (parentSlot >= (uint)_slotInfos.Length)
+            {
+                continue;
+            }
+
+            ref var parentInfo = ref _slotInfos[(int)parentSlot];
+            if (parentInfo.isPinned || parentInfo.residentChildCount == 0u)
+            {
+                continue;
+            }
+
+            parentInfo.residentChildCount--;
+            if (parentInfo.residentChildCount == 0u && !parentInfo.inFlight && parentInfo.globalPageID != GPUPageTable.PAGE_NOT_RESIDENT)
+            {
+                parentInfo.lastUsedFrame = _currentFrame;
+                MoveSlotToLruTail(parentSlot);
             }
         }
     }

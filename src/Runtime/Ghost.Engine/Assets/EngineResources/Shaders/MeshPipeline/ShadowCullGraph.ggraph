@@ -20,6 +20,12 @@ compute "Internal/ShadowCullGraph"
         uint transparentShadowViewCount;
         uint4 supportedTransparentVariantMask0;
         uint4 supportedTransparentVariantMask1;
+        uint streamingRequestsUav;
+        uint maxStreamingRequests;
+        uint streamingRequestsBitmaskUav;
+        uint residencyTouchBitmaskUav;
+        uint pagePoolSlotCount;
+        uint maxStreamingRequestCascadeCount;
     }
 
     includes
@@ -414,8 +420,48 @@ compute "Internal/ShadowCullGraph"
                     physicalSlot = pageTable.Load(globalPageID * 4u);
                     if (physicalSlot == 0xFFFFFFFFu)
                     {
+#if defined(SHADOWCULL_DIRECTIONAL)
+                        if (rec.shadowViewIndex < g_Properties.maxStreamingRequestCascadeCount && IS_VALID_BUFFER(g_Properties.streamingRequestsUav))
+                        {
+                            bool shouldAppend = true;
+                            if (IS_VALID_BUFFER(g_Properties.streamingRequestsBitmaskUav))
+                            {
+                                RWByteAddressBuffer bitmaskBuf = GET_BUFFER(g_Properties.streamingRequestsBitmaskUav);
+                                uint wordIndex = globalPageID / 32u;
+                                uint bitMask = 1u << (globalPageID % 32u);
+                                uint prevMask;
+                                bitmaskBuf.InterlockedOr(wordIndex * 4u, bitMask, prevMask);
+                                shouldAppend = ((prevMask & bitMask) == 0u);
+                            }
+
+                            if (shouldAppend)
+                            {
+                                RWByteAddressBuffer reqBuf = GET_BUFFER(g_Properties.streamingRequestsUav);
+                                uint reqSlot;
+                                reqBuf.InterlockedAdd(0u, 1u, reqSlot);
+                                if (reqSlot < g_Properties.maxStreamingRequests)
+                                {
+                                    // High bit tags this entry as shadow priority (0 = camera, 1 = shadow)
+                                    reqBuf.Store((1u + reqSlot) * 4u, globalPageID | 0x80000000u);
+                                }
+                            }
+                        }
+#endif
                         return; // Non-resident shadow group: skip rendering
                     }
+#if defined(SHADOWCULL_DIRECTIONAL)
+                    else if (physicalSlot < g_Properties.pagePoolSlotCount && IS_VALID_BUFFER(g_Properties.residencyTouchBitmaskUav))
+                    {
+                        RWByteAddressBuffer touchBuf = GET_BUFFER(g_Properties.residencyTouchBitmaskUav);
+                        uint touchWordByteOffset = (physicalSlot >> 5u) * 4u;
+                        uint touchBit = 1u << (physicalSlot & 31u);
+                        if ((touchBuf.Load(touchWordByteOffset) & touchBit) == 0u)
+                        {
+                            uint unusedPrev;
+                            touchBuf.InterlockedOr(touchWordByteOffset, touchBit, unusedPrev);
+                        }
+                    }
+#endif
                 }
                 ThreadNodeOutputRecords<MeshletGroupRecord> outGroup = groupQueue.GetThreadNodeOutputRecords(1u);
                 outGroup.Get().instanceIndex = rec.instanceIndex;

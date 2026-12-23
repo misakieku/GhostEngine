@@ -182,6 +182,7 @@ public sealed unsafe partial class MeshletStreamingManager
                             {
                                 RemoveSlotFromLru(slot);
                                 _slotInfos[slot].isPinned = false;
+                                _slotInfos[slot].residentChildCount = 0u;
                                 _slotInfos[slot].globalPageID = GPUPageTable.PAGE_NOT_RESIDENT;
                                 _pagePool.FreeSlot(slot);
                             }

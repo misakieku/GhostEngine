@@ -25,7 +25,9 @@ public sealed unsafe partial class MeshletStreamingManager
         {
             for (var i = 0; i < requestedGlobalPageIDs.Length; i++)
             {
-                var pageID = requestedGlobalPageIDs[i];
+                var rawRequest = requestedGlobalPageIDs[i];
+                var priority = (rawRequest & SHADOW_REQUEST_FLAG) != 0u ? REQUEST_PRIORITY_SHADOW : REQUEST_PRIORITY_CAMERA;
+                var pageID = rawRequest & ~SHADOW_REQUEST_FLAG;
                 var currentSlot = _pageTable.GetPhysicalSlot(pageID);
 
                 if (currentSlot != GPUPageTable.PAGE_NOT_RESIDENT)
@@ -39,6 +41,10 @@ public sealed unsafe partial class MeshletStreamingManager
                 {
                     ref var existing = ref _pendingRequests[existingIndex];
                     existing.lastRequestedFrame = _currentFrame;
+                    if (priority < existing.priority)
+                    {
+                        existing.priority = priority;
+                    }
                     continue;
                 }
 
@@ -53,6 +59,7 @@ public sealed unsafe partial class MeshletStreamingManager
                     lastRequestedFrame = _currentFrame,
                     arrivalSeq = ++_requestSequence,
                     lodLevel = lodLevel,
+                    priority = priority,
                 });
                 _pendingRequestIndices.Add(pageID, index);
             }
@@ -514,6 +521,7 @@ public sealed unsafe partial class MeshletStreamingManager
             _slotInfos[dstSlot] = new SlotInfo
             {
                 globalPageID = task.globalPageID,
+                residentChildCount = 0u,
                 lastUsedFrame = _currentFrame,
                 lruPrev = INVALID_LRU_SLOT,
                 lruNext = INVALID_LRU_SLOT,
@@ -521,6 +529,7 @@ public sealed unsafe partial class MeshletStreamingManager
                 inFlight = false,
                 inLru = false,
             };
+            RetainParentReferences(baseGlobal, parents);
             MoveSlotToLruTail(dstSlot);
         }
 
@@ -843,6 +852,11 @@ public sealed unsafe partial class MeshletStreamingManager
         for (var i = 0; i < count; i++)
         {
             ref readonly var candidate = ref _pendingRequests[i];
+            if (_isUnderPressure && candidate.priority != REQUEST_PRIORITY_CAMERA)
+            {
+                continue;
+            }
+
             if (skipLod0 && candidate.lodLevel == 0)
             {
                 continue;
@@ -920,6 +934,11 @@ public sealed unsafe partial class MeshletStreamingManager
 
     private static bool HasHigherPriority(in PendingRequest a, in PendingRequest b)
     {
+        if (a.priority != b.priority)
+        {
+            return a.priority < b.priority;
+        }
+
         if (a.lastRequestedFrame != b.lastRequestedFrame)
         {
             return a.lastRequestedFrame > b.lastRequestedFrame;
@@ -963,10 +982,12 @@ public sealed unsafe partial class MeshletStreamingManager
         var evictedPageID = _slotInfos[(int)victimSlot].globalPageID;
         if (evictedPageID != GPUPageTable.PAGE_NOT_RESIDENT)
         {
+            ReleaseParentReferences(evictedPageID);
             _pageTable.SetPageResidency(evictedPageID, GPUPageTable.PAGE_NOT_RESIDENT);
         }
 
         _slotInfos[(int)victimSlot].globalPageID = GPUPageTable.PAGE_NOT_RESIDENT;
+        _slotInfos[(int)victimSlot].residentChildCount = 0u;
         physicalSlot = victimSlot;
         return true;
     }

@@ -843,5 +843,137 @@ public unsafe class MeshletStreamingTests
             harness.ResourceManager.ReleaseMesh(meshEntry.MeshHandle);
         }
     }
+
+    [TestMethod]
+    public void Test_MeshletStreamingManager_ShadowRequestPriority_CameraPreemptsAndUpgrades()
+    {
+        using var mockEngine = new MockingGraphicsEngine();
+        using var harness = new MeshletHarness(mockEngine, pagePoolSlots: 8, maxPagesPerFrame: 1, frameBufferCount: 1);
+        Span<byte> lods = stackalloc byte[] { 3, 2, 1, 2 };
+        var (meshEntry, pMem, baseOffset) = harness.CreateAndRegisterSyntheticMesh(4, "ShadowPriorityMesh", lods);
+        try
+        {
+            // Camera requests LOD1 page 2 first, then shadow requests higher-LOD page 1 on a newer frame.
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 2 });
+            harness.StepFrame(0);
+            Assert.AreEqual(1, harness.Manager.InFlightBatchCount);
+            harness.StepFrame(1);
+            Assert.IsTrue(harness.Manager.PageTable.IsPageResident(baseOffset + 2));
+
+            // Queue two shadow requests (page 1 LOD2, page 3 LOD2), then upgrade page 3 to camera priority.
+            harness.Manager.EnqueueRequests(stackalloc uint[] { (baseOffset + 1) | MeshletStreamingManager.SHADOW_REQUEST_FLAG, (baseOffset + 3) | MeshletStreamingManager.SHADOW_REQUEST_FLAG });
+            Assert.AreEqual(2, harness.Manager.PendingRequestCount);
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 3 });
+            Assert.AreEqual(2, harness.Manager.PendingRequestCount, "Upgrading a pending shadow request to camera priority must not duplicate it.");
+
+            harness.StepFrame(2);
+            harness.StepFrame(3);
+            Assert.IsTrue(harness.Manager.PageTable.IsPageResident(baseOffset + 3), "Upgraded camera request must preempt the remaining shadow request.");
+            Assert.IsFalse(harness.Manager.PageTable.IsPageResident(baseOffset + 1));
+
+            harness.StepFrame(4);
+            Assert.IsTrue(harness.Manager.PageTable.IsPageResident(baseOffset + 1), "Shadow request must still stream once camera requests drain.");
+        }
+        finally
+        {
+            harness.Manager.UnregisterMesh(baseOffset);
+            harness.ResourceManager.ReleaseMesh(meshEntry.MeshHandle);
+            NativeMemory.Free((void*)pMem);
+        }
+    }
+
+    [TestMethod]
+    public void Test_MeshletStreamingManager_PressureGuard_ThrottlesShadowRequests()
+    {
+        using var mockEngine = new MockingGraphicsEngine();
+        using var harness = new MeshletHarness(mockEngine, pagePoolSlots: 3, maxPagesPerFrame: 1, frameBufferCount: 1);
+        Span<byte> lods = stackalloc byte[] { 3, 2, 2, 2, 2 };
+        var (meshEntry, pMem, baseOffset) = harness.CreateAndRegisterSyntheticMesh(5, "ShadowPressureMesh", lods);
+        try
+        {
+            harness.StepFrame(0);
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 1 });
+            harness.StepFrame(1);
+            harness.StepFrame(2);
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 2 });
+            harness.StepFrame(3);
+            harness.StepFrame(4);
+
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 3 });
+            harness.StepFrame(5);
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 4 });
+            harness.StepFrame(6);
+            Assert.IsTrue(harness.Manager.IsUnderOversubscriptionPressure);
+
+            // Non-LOD0 shadow request must still be throttled while under oversubscription pressure.
+            harness.Manager.EnqueueRequests(stackalloc uint[] { (baseOffset + 1) | MeshletStreamingManager.SHADOW_REQUEST_FLAG });
+            harness.StepFrame(7);
+            Assert.AreEqual(0, harness.Manager.InFlightBatchCount, "Shadow request must be throttled while under pressure.");
+        }
+        finally
+        {
+            harness.Manager.UnregisterMesh(baseOffset);
+            harness.ResourceManager.ReleaseMesh(meshEntry.MeshHandle);
+            NativeMemory.Free((void*)pMem);
+        }
+    }
+
+    [TestMethod]
+    public void Test_MeshletStreamingManager_ParentPageEvictionProtection_EvictsChildBeforeParent()
+    {
+        using var mockEngine = new MockingGraphicsEngine();
+        // Pool of 3 slots: slot 0 pinned root, slots 1..2 hold parent page 1 and child page 2.
+        using var harness = new MeshletHarness(mockEngine, pagePoolSlots: 3, maxPagesPerFrame: 1, frameBufferCount: 1);
+        Span<byte> lods = stackalloc byte[] { 2, 1, 0, 1 };
+        var (meshEntry, pMem, baseOffset) = harness.CreateAndRegisterSyntheticMesh(4, "ParentProtectMesh", lods);
+        try
+        {
+            harness.StepFrame(0);
+            // Install older parent page 1 first, then newer child page 2.
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 1 });
+            harness.StepFrame(1);
+            harness.StepFrame(2);
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 2 });
+            harness.StepFrame(3);
+            harness.StepFrame(4);
+
+            var parentSlot = harness.Manager.PageTable.GetPhysicalSlot(baseOffset + 1);
+            Assert.IsTrue(harness.Manager.PageTable.IsPageResident(baseOffset + 1));
+            Assert.IsTrue(harness.Manager.PageTable.IsPageResident(baseOffset + 2));
+
+            // Record parent dependency: page 2 depends on page 1.
+            Span<uint> parentPages = stackalloc uint[] { 1u };
+            meshEntry.CachePageParentIndices(2u, parentPages);
+            harness.Manager.RetainParentReferences(baseOffset, parentPages);
+            Assert.AreEqual(1u, harness.Manager.GetSlotResidentChildCount(parentSlot));
+
+            // Touching parent while it has a resident child must not re-add it to the evictable LRU head.
+            harness.Manager.ApplyResidencyTouches(stackalloc uint[] { 1u << (int)parentSlot });
+            Assert.AreEqual(1u, harness.Manager.GetSlotResidentChildCount(parentSlot));
+
+            // Advance past quarantine so child page 2 is eligible for eviction.
+            harness.StepFrame(5);
+            // Requesting page 3 must evict child page 2 instead of older parent page 1.
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 3 });
+            harness.StepFrame(6);
+            Assert.IsTrue(harness.Manager.PageTable.IsPageResident(baseOffset + 1), "Parent page with resident child must not be evicted.");
+            Assert.IsFalse(harness.Manager.PageTable.IsPageResident(baseOffset + 2), "Leaf child page must be evicted before its parent.");
+            Assert.AreEqual(0u, harness.Manager.GetSlotResidentChildCount(parentSlot), "Evicting the child must decrement parent refcount back to 0.");
+
+            // Wait past quarantine and confirm parent page 1 is now evictable again.
+            harness.StepFrame(7); // finalizes page 3
+            harness.StepFrame(8);
+            harness.Manager.EnqueueRequests(stackalloc uint[] { baseOffset + 2 });
+            harness.StepFrame(9);
+            Assert.IsFalse(harness.Manager.PageTable.IsPageResident(baseOffset + 1), "Parent page must become evictable again once all children are evicted.");
+        }
+        finally
+        {
+            harness.Manager.UnregisterMesh(baseOffset);
+            meshEntry.DisposeParentIndexCache();
+            harness.ResourceManager.ReleaseMesh(meshEntry.MeshHandle);
+            NativeMemory.Free((void*)pMem);
+        }
+    }
 }
 #endif

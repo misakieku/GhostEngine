@@ -94,6 +94,9 @@ internal unsafe partial class GhostRenderPipeline
         public Identifier<RGBuffer> counterBuffer;
         public Identifier<RGBuffer> transparentVisibleMeshlets;
         public Identifier<RGBuffer> transparentCounterBuffer;
+        public Identifier<RGBuffer> streamingRequestsBuffer;
+        public Identifier<RGBuffer> streamingRequestsBitmaskBuffer;
+        public Identifier<RGBuffer> residencyTouchBitmaskBuffer;
         public Identifier<RGTexture> occluderMap;
         public uint instanceCount;
         public uint instanceChunkCount;
@@ -104,6 +107,9 @@ internal unsafe partial class GhostRenderPipeline
         public uint directionalShadowViewsBufferSrv;
         public uint entrypointIndex;
         public uint maxVisibleMeshlets;
+        public uint maxStreamingRequests;
+        public uint pagePoolSlotCount;
+        public uint maxStreamingRequestCascadeCount;
         public uint counterBufferSize;
         public float cullingThreshold;
         public uint4 supportedTransparentVariantMask0;
@@ -853,6 +859,12 @@ internal unsafe partial class GhostRenderPipeline
                     transparentCounterBufferUav = RHIUtility.INVALID_BINDLESS_INDEX,
                     maxTransparentVisibleMeshlets = 0u,
                     transparentShadowViewCount = 0u,
+                    streamingRequestsUav = RHIUtility.INVALID_BINDLESS_INDEX,
+                    maxStreamingRequests = 0u,
+                    streamingRequestsBitmaskUav = RHIUtility.INVALID_BINDLESS_INDEX,
+                    residencyTouchBitmaskUav = RHIUtility.INVALID_BINDLESS_INDEX,
+                    pagePoolSlotCount = 0u,
+                    maxStreamingRequestCascadeCount = 0u,
                 };
 
                 computeCtx.SetWorkGraph(passData.cullWorkGraphProgram);
@@ -1341,7 +1353,7 @@ internal unsafe partial class GhostRenderPipeline
                     planes = shadowFrustum,
                     size = size,
                     lightPosRWSAndProj11 = new float4(lightPosRWS, projMat[1][1]),
-                    lodErrorThreshold = _settings.MeshletLodErrorThreshold * (dirRequest.shadowData.lodErrorScale > 0 ? dirRequest.shadowData.lodErrorScale : 1.0f),
+                    lodErrorThreshold = (_settings.MeshletLodErrorThreshold + _assetManager.MeshletStreamingManager.DynamicLodErrorBias) * (dirRequest.shadowData.lodErrorScale > 0 ? dirRequest.shadowData.lodErrorScale : 1.0f),
                     renderingLayerMask = dirRequest.shadowData.renderingLayerMask
                 },
                 samplingData = new GPUShadowSamplingData
@@ -1645,8 +1657,9 @@ internal unsafe partial class GhostRenderPipeline
         return occluderMap;
     }
 
-    private DirectionalShadowMapResult AddDirectionalShadowMapPass(
-        RenderGraph rg, uint instanceCount, Identifier<RGTexture> occluderMap, uint directionalShadowViewsBufferSrv, uint cascadeCount, uint atlasResolution, uint maxColoredShadowCascades)
+    private const uint MAX_DIRECTIONAL_SHADOW_STREAMING_CASCADES = 2u;
+
+    private DirectionalShadowMapResult AddDirectionalShadowMapPass(RenderGraph rg, uint instanceCount, Identifier<RGTexture> occluderMap, uint directionalShadowViewsBufferSrv, uint cascadeCount, uint atlasResolution, uint maxColoredShadowCascades, Identifier<RGBuffer> streamingRequests, Identifier<RGBuffer> streamingRequestsBitmask, Identifier<RGBuffer> residencyTouchBitmask)
     {
         if (cascadeCount == 0 || instanceCount == 0)
         {
@@ -1720,6 +1733,9 @@ internal unsafe partial class GhostRenderPipeline
             builder.AllowPassCulling(false);
             builder.UseBuffer(unbinnedMeshlets, AccessFlags.Write);
             builder.UseBuffer(counterBuffer, AccessFlags.Write);
+            builder.UseBuffer(streamingRequests, AccessFlags.ReadWrite);
+            builder.UseBuffer(streamingRequestsBitmask, AccessFlags.ReadWrite);
+            builder.UseBuffer(residencyTouchBitmask, AccessFlags.ReadWrite);
             if (coloredShadowCascadeCount > 0u)
             {
                 transUnbinnedMeshlets = builder.CreateBuffer(new BufferDesc
@@ -1741,6 +1757,9 @@ internal unsafe partial class GhostRenderPipeline
                 counterBuffer = counterBuffer,
                 transparentVisibleMeshlets = transUnbinnedMeshlets,
                 transparentCounterBuffer = transCounterBuffer,
+                streamingRequestsBuffer = streamingRequests,
+                streamingRequestsBitmaskBuffer = streamingRequestsBitmask,
+                residencyTouchBitmaskBuffer = residencyTouchBitmask,
                 occluderMap = occluderMap,
                 instanceCount = instanceCount,
                 instanceChunkCount = _gpuScene.InstanceChunkCount,
@@ -1751,6 +1770,9 @@ internal unsafe partial class GhostRenderPipeline
                 directionalShadowViewsBufferSrv = directionalShadowViewsBufferSrv,
                 entrypointIndex = entrypointIndex,
                 maxVisibleMeshlets = _settings.MaxVisibleMeshletsOnScreen,
+                maxStreamingRequests = _assetManager.MeshletStreamingManager.MaxStreamingRequestsPerFrame,
+                pagePoolSlotCount = _assetManager.MeshletStreamingManager.PagePoolSlotCount,
+                maxStreamingRequestCascadeCount = Math.Min(cascadeCount, MAX_DIRECTIONAL_SHADOW_STREAMING_CASCADES),
                 counterBufferSize = counterBufferSize,
                 cullingThreshold = _settings.InstanceCullingThreshold,
                 supportedTransparentVariantMask0 = new uint4(transMaskWords[0], transMaskWords[1], transMaskWords[2], transMaskWords[3]),
@@ -1763,6 +1785,9 @@ internal unsafe partial class GhostRenderPipeline
                 var counterUav = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.UnorderedAccess);
                 var transVisibleUav = computeCtx.GetActualBindlessIndex(passData.transparentVisibleMeshlets, BindlessAccess.UnorderedAccess);
                 var transCounterUav = computeCtx.GetActualBindlessIndex(passData.transparentCounterBuffer, BindlessAccess.UnorderedAccess);
+                var streamingRequestsUav = computeCtx.GetActualBindlessIndex(passData.streamingRequestsBuffer, BindlessAccess.UnorderedAccess);
+                var streamingRequestsBitmaskUav = computeCtx.GetActualBindlessIndex(passData.streamingRequestsBitmaskBuffer, BindlessAccess.UnorderedAccess);
+                var residencyTouchBitmaskUav = computeCtx.GetActualBindlessIndex(passData.residencyTouchBitmaskBuffer, BindlessAccess.UnorderedAccess);
                 var occluderHzbSrv = computeCtx.GetActualBindlessIndex(passData.occluderMap, BindlessAccess.ShaderResource);
 
                 var props = new InternalShadowCullGraphShaderProperties
@@ -1785,6 +1810,12 @@ internal unsafe partial class GhostRenderPipeline
                     transparentShadowViewCount = passData.coloredShadowCascadeCount,
                     supportedTransparentVariantMask0 = passData.supportedTransparentVariantMask0,
                     supportedTransparentVariantMask1 = passData.supportedTransparentVariantMask1,
+                    streamingRequestsUav = streamingRequestsUav,
+                    maxStreamingRequests = passData.maxStreamingRequests,
+                    streamingRequestsBitmaskUav = streamingRequestsBitmaskUav,
+                    residencyTouchBitmaskUav = residencyTouchBitmaskUav,
+                    pagePoolSlotCount = passData.pagePoolSlotCount,
+                    maxStreamingRequestCascadeCount = passData.maxStreamingRequestCascadeCount,
                 };
 
                 computeCtx.SetWorkGraph(passData.cullWorkGraphProgram);
@@ -2289,7 +2320,7 @@ internal unsafe partial class GhostRenderPipeline
 
     private readonly List<ShadowCacheKey> _dirtyShadowKeysScratch = new();
 
-    private void AddShadowPasses(RenderGraph renderGraph, scoped in ResourceContext ctx, in RenderRequest request, in Frustum frustum, in float4x4 projMatrix, GhostRenderPayload ghostPayload, ReadOnlyView<PunctualLightRequest> lights, in ShadowSettings shadowSettings, Identifier<RGTexture> depthTexture, uint2 renderSize, bool enableColoredShadow, uint pcssJitterFrameIndex)
+    private void AddShadowPasses(RenderGraph renderGraph, scoped in ResourceContext ctx, in RenderRequest request, in Frustum frustum, in float4x4 projMatrix, GhostRenderPayload ghostPayload, ReadOnlyView<PunctualLightRequest> lights, in ShadowSettings shadowSettings, Identifier<RGTexture> depthTexture, uint2 renderSize, bool enableColoredShadow, uint pcssJitterFrameIndex, Identifier<RGBuffer> streamingRequests, Identifier<RGBuffer> streamingRequestsBitmask, Identifier<RGBuffer> residencyTouchBitmask)
     {
         var shadowAtlas = Identifier<RGTexture>.Invalid;
         var evsmShadowAtlas = Identifier<RGTexture>.Invalid;
@@ -2349,7 +2380,7 @@ internal unsafe partial class GhostRenderPipeline
 
                 var maxColoredCascades = enableColoredShadow ? (uint)Math.Clamp(shadowSettings.coloredShadowMaxCascades.GetValueOrDefault(2), 1, 4) : 0u;
                 var occluderMap = AddCascadeOccluderMapPasses(renderGraph, depthTexture, directionalShadowViewsBufferSrv, renderSize, cascadeCount, cascadeSplits);
-                var shadowMapResult = AddDirectionalShadowMapPass(renderGraph, ghostPayload.InstanceCount, occluderMap, directionalShadowViewsBufferSrv, cascadeCount, setupResult.atlasResolution, maxColoredCascades);
+                var shadowMapResult = AddDirectionalShadowMapPass(renderGraph, ghostPayload.InstanceCount, occluderMap, directionalShadowViewsBufferSrv, cascadeCount, setupResult.atlasResolution, maxColoredCascades, streamingRequests, streamingRequestsBitmask, residencyTouchBitmask);
                 directionalShadowAtlas = shadowMapResult.directionalAtlas;
                 directionalTransmittanceAtlas = shadowMapResult.transmittanceAtlas;
                 directionalTransmittanceDepthAtlas = shadowMapResult.transmittanceDepthAtlas;
