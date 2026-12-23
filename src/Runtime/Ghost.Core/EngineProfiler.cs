@@ -757,8 +757,8 @@ public static class EngineProfiler
     {
 #if GHOST_ENABLE_PROFILING
         var enableProfile = false;
-        string? pipeName = Environment.GetEnvironmentVariable("GHOST_PROFILE_PIPE");
-        string? filePath = Environment.GetEnvironmentVariable("GHOST_PROFILE_FILE");
+        var pipeName = Environment.GetEnvironmentVariable("GHOST_PROFILE_PIPE");
+        var filePath = Environment.GetEnvironmentVariable("GHOST_PROFILE_FILE");
 
         if (!string.IsNullOrWhiteSpace(pipeName) || !string.IsNullOrWhiteSpace(filePath))
         {

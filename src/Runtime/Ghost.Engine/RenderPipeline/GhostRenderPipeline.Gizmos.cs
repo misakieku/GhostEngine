@@ -184,11 +184,11 @@ internal unsafe partial class GhostRenderPipeline
             return;
         }
 
-        uint depthLineCount = 0u;
-        uint xrayLineCount = 0u;
-        uint overlayLineCount = 0u;
-        uint depthTriCount = 0u;
-        uint overlayTriCount = 0u;
+        var depthLineCount = 0u;
+        var xrayLineCount = 0u;
+        var overlayLineCount = 0u;
+        var depthTriCount = 0u;
+        var overlayTriCount = 0u;
         var depthLinesSrv = hasLines ? UploadGizmoBuffer(in ctx, depthLines, "GizmoDepthLines", out depthLineCount) : RHIUtility.INVALID_BINDLESS_INDEX;
         var xrayLinesSrv = hasLines ? UploadGizmoBuffer(in ctx, xrayLines, "GizmoXRayLines", out xrayLineCount) : RHIUtility.INVALID_BINDLESS_INDEX;
         var overlayLinesSrv = hasLines ? UploadGizmoBuffer(in ctx, overlayLines, "GizmoOverlayLines", out overlayLineCount) : RHIUtility.INVALID_BINDLESS_INDEX;
@@ -373,7 +373,7 @@ internal unsafe partial class GhostRenderPipeline
             return RHIUtility.INVALID_BINDLESS_INDEX;
         }
 
-        var byteSize = (nuint)count * (nuint)sizeof(T);
+        var byteSize = count * (nuint)sizeof(T);
         var desc = new BufferDesc
         {
             Size = byteSize,
