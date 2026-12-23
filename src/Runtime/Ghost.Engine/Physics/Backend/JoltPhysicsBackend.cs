@@ -131,7 +131,7 @@ internal sealed unsafe class JoltPhysicsBackend : IDisposable
         _bodies = new UnsafeHashMap<uint, BodyMeta>(256, AllocationHandle.Persistent);
         _activeBodyBuffer = new UnsafeArray<uint>((int)Math.Max(64u, Math.Min(config.maxBodies, 4096u)), AllocationHandle.Persistent, AllocationOption.Clear);
 
-        _eventCollector = new JoltEventCollector(this, config.maxContactEvents, config.maxTriggerEvents);
+        _eventCollector = new JoltEventCollector(this, _jobBridge.ThreadLocalCount, config.maxContactEvents, config.maxTriggerEvents);
         _physicsSystem->SetContactListener(_eventCollector.NativeListener);
 
         _shapeCache = new JoltShapeCache();

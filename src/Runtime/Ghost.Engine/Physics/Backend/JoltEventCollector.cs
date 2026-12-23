@@ -1,4 +1,4 @@
-using Ghost.Core;
+using Ghost.Entities;
 using Ghost.Jolt;
 using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.LowLevel.Collections;
@@ -8,33 +8,50 @@ using System.Runtime.InteropServices;
 namespace Ghost.Engine.Physics.Backend;
 
 /// <summary>
-/// Thread-safe, zero-GC collector that receives Jolt contact callbacks and writes engine-native events into unmanaged buffers.
+/// Per-thread, lock-free, zero-atomic collector that gathers Jolt contact callbacks and merges them once per step.
 /// </summary>
 internal sealed unsafe class JoltEventCollector : IDisposable
 {
+    [StructLayout(LayoutKind.Sequential, Pack = 8)]
+    private struct ThreadBucket
+    {
+        public UnsafeList<ContactEvent> contacts;
+        public UnsafeList<TriggerEvent> triggers;
+        // Pad between adjacent buckets so per-thread list headers do not share a 64-byte cache line.
+        private ulong _pad0, _pad1, _pad2, _pad3, _pad4, _pad5, _pad6, _pad7;
+    }
+
     private GCHandle _selfHandle;
     private JPH_ContactListener* _listener;
-    private JoltPhysicsBackend _backend;
+    private readonly JoltPhysicsBackend _backend;
 
-    private UnsafeArray<ContactEvent> _contacts;
-    private UnsafeArray<TriggerEvent> _triggers;
-    private int _contactWriteCount;
-    private int _triggerWriteCount;
-    private int _contactCount;
-    private int _triggerCount;
-    private int _overflowWarned;
+    private UnsafeArray<ThreadBucket> _buckets;
+    private UnsafeList<ContactEvent> _contacts;
+    private UnsafeList<TriggerEvent> _triggers;
     private bool _disposed;
 
     public JPH_ContactListener* NativeListener => _listener;
 
-    public ReadOnlySpan<ContactEvent> Contacts => _contacts.IsCreated ? _contacts.AsSpan().Slice(0, _contactCount) : ReadOnlySpan<ContactEvent>.Empty;
-    public ReadOnlySpan<TriggerEvent> Triggers => _triggers.IsCreated ? _triggers.AsSpan().Slice(0, _triggerCount) : ReadOnlySpan<TriggerEvent>.Empty;
+    public ReadOnlySpan<ContactEvent> Contacts => _contacts.IsCreated ? _contacts.AsSpan() : ReadOnlySpan<ContactEvent>.Empty;
+    public ReadOnlySpan<TriggerEvent> Triggers => _triggers.IsCreated ? _triggers.AsSpan() : ReadOnlySpan<TriggerEvent>.Empty;
 
-    public JoltEventCollector(JoltPhysicsBackend backend, uint maxContactEvents, uint maxTriggerEvents)
+    public JoltEventCollector(JoltPhysicsBackend backend, int threadLocalCount, uint initialContactCapacity, uint initialTriggerCapacity)
     {
         _backend = backend;
-        _contacts = new UnsafeArray<ContactEvent>((int)Math.Max(1u, maxContactEvents), AllocationHandle.Persistent, AllocationOption.Clear);
-        _triggers = new UnsafeArray<TriggerEvent>((int)Math.Max(1u, maxTriggerEvents), AllocationHandle.Persistent, AllocationOption.Clear);
+
+        var bucketCount = Math.Max(1, threadLocalCount);
+        var perThreadContacts = Math.Max(32, (int)initialContactCapacity / bucketCount);
+        var perThreadTriggers = Math.Max(16, (int)initialTriggerCapacity / bucketCount);
+
+        _buckets = new UnsafeArray<ThreadBucket>(bucketCount, AllocationHandle.Persistent, AllocationOption.Clear);
+        for (var i = 0; i < bucketCount; i++)
+        {
+            _buckets[i].contacts = new UnsafeList<ContactEvent>(perThreadContacts, AllocationHandle.Persistent);
+            _buckets[i].triggers = new UnsafeList<TriggerEvent>(perThreadTriggers, AllocationHandle.Persistent);
+        }
+
+        _contacts = new UnsafeList<ContactEvent>(Math.Max(64, (int)initialContactCapacity), AllocationHandle.Persistent);
+        _triggers = new UnsafeList<TriggerEvent>(Math.Max(32, (int)initialTriggerCapacity), AllocationHandle.Persistent);
 
         _selfHandle = GCHandle.Alloc(this, GCHandleType.Normal);
         _listener = JPH_ContactListener.Create((void*)GCHandle.ToIntPtr(_selfHandle));
@@ -62,45 +79,50 @@ internal sealed unsafe class JoltEventCollector : IDisposable
 
     public void BeginStep()
     {
-        Volatile.Write(ref _contactWriteCount, 0);
-        Volatile.Write(ref _triggerWriteCount, 0);
-        _contactCount = 0;
-        _triggerCount = 0;
-        Volatile.Write(ref _overflowWarned, 0);
+        for (var i = 0; i < _buckets.Length; i++)
+        {
+            _buckets[i].contacts.Clear();
+            _buckets[i].triggers.Clear();
+        }
+
+        _contacts.Clear();
+        _triggers.Clear();
     }
 
     public void EndStep()
     {
-        _contactCount = Math.Min(Volatile.Read(ref _contactWriteCount), _contacts.Length);
-        _triggerCount = Math.Min(Volatile.Read(ref _triggerWriteCount), _triggers.Length);
+        for (var i = 0; i < _buckets.Length; i++)
+        {
+            ref var bucket = ref _buckets[i];
+            if (bucket.contacts.Count > 0)
+            {
+                _contacts.AddRange(bucket.contacts.AsSpan());
+            }
+
+            if (bucket.triggers.Count > 0)
+            {
+                _triggers.AddRange(bucket.triggers.AsSpan());
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int GetBucketIndex()
+    {
+        var idx = JoltJobSystemBridge.CurrentThreadIndex;
+        return (uint)idx < (uint)_buckets.Length ? idx : 0;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void PushContact(in ContactEvent evt)
     {
-        var idx = Interlocked.Increment(ref _contactWriteCount) - 1;
-        if ((uint)idx < (uint)_contacts.Length)
-        {
-            _contacts[idx] = evt;
-        }
-        else if (Interlocked.Exchange(ref _overflowWarned, 1) == 0)
-        {
-            Logger.Warning($"Physics contact event buffer overflow (capacity: {_contacts.Length}).");
-        }
+        _buckets[GetBucketIndex()].contacts.Add(in evt);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void PushTrigger(in TriggerEvent evt)
     {
-        var idx = Interlocked.Increment(ref _triggerWriteCount) - 1;
-        if ((uint)idx < (uint)_triggers.Length)
-        {
-            _triggers[idx] = evt;
-        }
-        else if (Interlocked.Exchange(ref _overflowWarned, 1) == 0)
-        {
-            Logger.Warning($"Physics trigger event buffer overflow (capacity: {_triggers.Length}).");
-        }
+        _buckets[GetBucketIndex()].triggers.Add(in evt);
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -215,6 +237,24 @@ internal sealed unsafe class JoltEventCollector : IDisposable
         if (_selfHandle.IsAllocated)
         {
             _selfHandle.Free();
+        }
+
+        if (_buckets.IsCreated)
+        {
+            for (var i = 0; i < _buckets.Length; i++)
+            {
+                if (_buckets[i].contacts.IsCreated)
+                {
+                    _buckets[i].contacts.Dispose();
+                }
+
+                if (_buckets[i].triggers.IsCreated)
+                {
+                    _buckets[i].triggers.Dispose();
+                }
+            }
+
+            _buckets.Dispose();
         }
 
         _contacts.Dispose();

@@ -33,7 +33,7 @@ internal readonly struct ShapeKey : IEquatable<ShapeKey>
 
     public override bool Equals(object? obj) => obj is ShapeKey key && Equals(key);
 
-    public override int GetHashCode() => HashCode.Combine(shapeType, dimensions.x, dimensions.y, dimensions.z, centerOffset.x, centerOffset.y, centerOffset.z, HashCode.Combine(rotationOffset.value.x, rotationOffset.value.y, rotationOffset.value.z, rotationOffset.value.w, convexRadius));
+    public override int GetHashCode() => HashCode.Combine(shapeType, dimensions, centerOffset, rotationOffset, convexRadius);
 }
 
 /// <summary>

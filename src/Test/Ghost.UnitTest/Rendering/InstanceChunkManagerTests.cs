@@ -162,5 +162,41 @@ public sealed class InstanceChunkManagerTests
             Assert.AreEqual(48ul, cmd.RecordedBufferCopies[0].numBytes);
         }
     }
+
+    [TestMethod]
+    public void Test_SwapBackDirtyLastChunk_StillFlushesMovedChunk()
+    {
+        var (db, alloc, cmd, mgr) = CreateHarness(256);
+        using (mgr)
+        {
+            var localMin = new float3(-0.5f, -0.5f, -0.5f);
+            var localMax = new float3(0.5f, 0.5f, 0.5f);
+
+            // Place instance 0 in cell (-1, 0, 0) (chunk 0) and instances 1, 2 in cell (0, 0, 0) (chunk 1).
+            var ltwA = Translation(-1.0f, 0.0f, 1.0f);
+            var ltwB = Translation(1.0f, 0.0f, 1.0f);
+            var ltwC = Translation(2.0f, 0.0f, 1.0f);
+            mgr.UpsertInstance(0u, in ltwA, in localMin, in localMax, 1u, (uint)ShadowCastingMode.On);
+            mgr.UpsertInstance(1u, in ltwB, in localMin, in localMax, 1u, (uint)ShadowCastingMode.On);
+            mgr.UpsertInstance(2u, in ltwC, in localMin, in localMax, 1u, (uint)ShadowCastingMode.On);
+
+            Assert.IsTrue(mgr.FlushDirtyChunks(cmd));
+            cmd.RecordedBufferCopies.Clear();
+
+            // Mark chunk 1 dirty, then move instance 0 across x = 0 so chunk 0 empties and swaps chunk 1 into slot 0.
+            var ltwBMoved = Translation(1.5f, 0.0f, 1.0f);
+            mgr.UpsertInstance(1u, in ltwBMoved, in localMin, in localMax, 1u, (uint)ShadowCastingMode.On);
+            var ltwACrossed = Translation(0.5f, 0.0f, 1.0f);
+            mgr.UpsertInstance(0u, in ltwACrossed, in localMin, in localMax, 1u, (uint)ShadowCastingMode.On);
+
+            Assert.AreEqual(1u, mgr.ChunkCount);
+            Assert.AreEqual(3u, mgr.GetChunk(0u).instanceCount);
+            Assert.IsTrue(mgr.FlushDirtyChunks(cmd));
+            Assert.HasCount(2, cmd.RecordedBufferCopies);
+
+            var indices = mgr.GetChunkInstanceIndices(0u);
+            Assert.AreEqual(3, indices.Length);
+        }
+    }
 }
 #endif

@@ -11,21 +11,28 @@ namespace Ghost.Engine.Physics.Backend;
 /// </summary>
 internal sealed unsafe class JoltJobSystemBridge : IDisposable
 {
+    [ThreadStatic]
+    private static int t_currentThreadIndex;
+
+    internal static int CurrentThreadIndex => t_currentThreadIndex;
+
     private struct JoltJob : IJob
     {
         public delegate* unmanaged[Cdecl]<void*, void> fn;
         public void* arg;
-        public nint bridgeHandle;
+        public JoltJobSystemBridge bridge;
 
         public void Execute(ref readonly JobExecutionContext ctx)
         {
-            var bridge = (JoltJobSystemBridge)GCHandle.FromIntPtr(bridgeHandle).Target!;
+            var prevThreadIndex = t_currentThreadIndex;
+            t_currentThreadIndex = ctx.ThreadIndex;
             try
             {
                 fn(arg);
             }
             finally
             {
+                t_currentThreadIndex = prevThreadIndex;
                 Interlocked.Decrement(ref bridge._inFlightJobs);
             }
         }
@@ -39,6 +46,7 @@ internal sealed unsafe class JoltJobSystemBridge : IDisposable
     private bool _disposed;
 
     public JPH_JobSystem* NativeJobSystem => _jobSystem;
+    public int ThreadLocalCount => _useScheduler ? _scheduler!.ThreadLocalCount : 1;
 
     public JoltJobSystemBridge(JobScheduler? scheduler, bool useJobScheduler, uint maxBarriers = 8)
     {
@@ -84,7 +92,7 @@ internal sealed unsafe class JoltJobSystemBridge : IDisposable
         {
             fn = job,
             arg = arg,
-            bridgeHandle = (nint)context,
+            bridge = bridge,
         };
 
         bridge._scheduler!.Schedule(in work, preferLocal: true, JobPriority.High);
@@ -103,7 +111,7 @@ internal sealed unsafe class JoltJobSystemBridge : IDisposable
             {
                 fn = job,
                 arg = args[i],
-                bridgeHandle = (nint)context,
+                bridge = bridge,
             };
 
             scheduler.Schedule(in work, preferLocal: true, JobPriority.High);

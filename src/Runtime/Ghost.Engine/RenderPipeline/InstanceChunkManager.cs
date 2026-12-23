@@ -353,6 +353,16 @@ internal unsafe class InstanceChunkManager : IDisposable
 
         _scratchSortChunks.AsSpan().Sort();
 
+        var uniqueCount = 1;
+        for (var i = 1; i < _scratchSortChunks.Count; i++)
+        {
+            if (_scratchSortChunks[i] != _scratchSortChunks[uniqueCount - 1])
+            {
+                _scratchSortChunks[uniqueCount++] = _scratchSortChunks[i];
+            }
+        }
+        _scratchSortChunks.UnsafeSetCount(uniqueCount);
+
         var totalDataChunks = 0u;
         var totalIndexChunks = 0u;
         for (var i = 0; i < _scratchSortChunks.Count; i++)
@@ -524,6 +534,8 @@ internal unsafe class InstanceChunkManager : IDisposable
             movedMeta.prevOpen = -1;
             movedMeta.nextOpen = -1;
             movedMeta.isInOpenList = 0;
+            // Clear isDataDirty because any queued entry for lastIdx will be discarded once _chunks shrinks.
+            movedMeta.isDataDirty = 0;
 
             _chunks[emptyIdx] = movedChunk;
             _chunkMeta[emptyIdx] = movedMeta;
