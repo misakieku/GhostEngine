@@ -43,8 +43,12 @@ public static class TransformUtility
                 worldMatrix = localMatrix;
             }
 
-            em.GetComponent<LocalToWorld>(entity).matrix = worldMatrix;
-            em.MarkChanged<LocalToWorld>(entity);
+            ref var ltw = ref em.GetComponent<LocalToWorld>(entity);
+            if (!MathUtility.MatrixEquals(in ltw.matrix, in worldMatrix))
+            {
+                ltw.matrix = worldMatrix;
+                em.MarkChanged<LocalToWorld>(entity);
+            }
         }
         else
         {
@@ -96,8 +100,12 @@ public static class TransformUtility
             if (em.HasComponent<LocalToWorld>(current))
             {
                 ref var ltw = ref em.GetComponent<LocalToWorld>(current);
-                ltw.matrix = childWorldMatrix;
-                em.MarkChanged<LocalToWorld>(current);
+                if (!MathUtility.MatrixEquals(in ltw.matrix, in childWorldMatrix))
+                {
+                    ltw.matrix = childWorldMatrix;
+                    em.MarkChanged<LocalToWorld>(current);
+                }
+
                 outUpdatedEntities?.Add(current);
             }
 

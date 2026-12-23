@@ -8,7 +8,12 @@ namespace Ghost.Engine.Systems;
 public sealed class TransformSystemGroup : SystemGroup
 {
     public TransformSystemGroup()
+        : this(false)
     {
-        AddSystem<TransformSystem>();
+    }
+
+    public TransformSystemGroup(bool includeStatic)
+    {
+        AddSystem(new TransformSystem(includeStatic));
     }
 }

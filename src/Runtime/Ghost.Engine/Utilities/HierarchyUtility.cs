@@ -47,7 +47,43 @@ public static class HierarchyUtility
         childHierarchy.nextSibling = parentHierarchy.firstChild;
         parentHierarchy.firstChild = child;
 
+        // A static entity cannot be parented under a dynamic entity; strip StaticTransform from the attached subtree.
+        if (!world.EntityManager.HasComponent<Components.StaticTransform>(parent))
+        {
+            RemoveStaticFromSubtree(world.EntityManager, child);
+        }
+
         return Error.None;
+    }
+
+    /// <summary>
+    /// Removes <see cref="Components.StaticTransform"/> from <paramref name="root"/> and any descendants that carry it.
+    /// </summary>
+    public static void RemoveStaticFromSubtree(EntityManager em, Entity root)
+    {
+        if (!root.IsValid || !em.Exists(root))
+        {
+            return;
+        }
+
+        var firstChild = Entity.Invalid;
+        if (em.HasComponent<Components.Hierarchy>(root))
+        {
+            firstChild = em.GetComponent<Components.Hierarchy>(root).firstChild;
+        }
+
+        if (em.HasComponent<Components.StaticTransform>(root))
+        {
+            em.RemoveComponent<Components.StaticTransform>(root);
+        }
+
+        var current = firstChild;
+        while (current.IsValid && em.Exists(current) && em.HasComponent<Components.Hierarchy>(current))
+        {
+            var nextSibling = em.GetComponent<Components.Hierarchy>(current).nextSibling;
+            RemoveStaticFromSubtree(em, current);
+            current = nextSibling;
+        }
     }
 
     public static Error RemoveParent(World world, Entity child)

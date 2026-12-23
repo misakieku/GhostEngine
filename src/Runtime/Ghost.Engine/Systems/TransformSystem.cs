@@ -10,16 +10,42 @@ public class TransformSystem : SystemBase
     private Identifier<EntityQuery> _standaloneQueryID;
     private Identifier<EntityQuery> _hierarchyQueryID;
 
+    public bool IncludeStatic { get; set; }
+
+    public TransformSystem()
+        : this(false)
+    {
+    }
+
+    public TransformSystem(bool includeStatic)
+    {
+        IncludeStatic = includeStatic;
+    }
+
     protected override void OnInitialize(scoped in SystemAPI systemAPI)
     {
-        _standaloneQueryID = QueryBuilder.New()
+        var builder = QueryBuilder.New();
+        ref var standaloneBuilder = ref builder
             .WithAll<LocalTransform, LocalToWorld>()
-            .WithAbsent<Hierarchy>()
-            .Build(systemAPI.World);
+            .WithAbsent<Hierarchy>();
 
-        _hierarchyQueryID = QueryBuilder.New()
-            .WithAll<LocalTransform, LocalToWorld, Hierarchy>()
-            .Build(systemAPI.World);
+        if (!IncludeStatic)
+        {
+            standaloneBuilder.WithAbsent<StaticTransform>();
+        }
+
+        _standaloneQueryID = standaloneBuilder.Build(systemAPI.World);
+
+        builder.Reset();
+        ref var hierarchyBuilder = ref builder
+            .WithAll<LocalTransform, LocalToWorld, Hierarchy>();
+
+        if (!IncludeStatic)
+        {
+            hierarchyBuilder.WithAbsent<StaticTransform>();
+        }
+
+        _hierarchyQueryID = hierarchyBuilder.Build(systemAPI.World);
     }
 
     protected override bool ShouldUpdate(scoped in SystemUpdateAPI systemAPI)
@@ -83,15 +109,25 @@ public class TransformSystem : SystemBase
             for (var i = 0; i < chunk.EntityCount; i++)
             {
                 ref readonly var hierarchy = ref hierarchies[i];
-                if (hierarchy.parent != Entity.Invalid)
+                var isRoot = hierarchy.parent == Entity.Invalid;
+                var hasStaticParent = !IncludeStatic && !isRoot && em.HasComponent<StaticTransform>(hierarchy.parent);
+                if (!isRoot && !hasStaticParent)
                 {
                     continue;
                 }
 
                 var entity = entities[i];
-                var worldMatrix = locals[i].ToMatrix();
-                em.GetComponent<LocalToWorld>(entity).matrix = worldMatrix;
-                em.MarkChanged<LocalToWorld>(entity);
+                var localMatrix = locals[i].ToMatrix();
+                var worldMatrix = hasStaticParent
+                    ? Misaki.HighPerformance.Mathematics.math.mul(em.GetComponent<LocalToWorld>(hierarchy.parent).matrix, localMatrix)
+                    : localMatrix;
+
+                ref var ltw = ref em.GetComponent<LocalToWorld>(entity);
+                if (!MathUtility.MatrixEquals(in ltw.matrix, in worldMatrix))
+                {
+                    ltw.matrix = worldMatrix;
+                    em.MarkChanged<LocalToWorld>(entity);
+                }
 
                 if (hierarchy.firstChild != Entity.Invalid)
                 {

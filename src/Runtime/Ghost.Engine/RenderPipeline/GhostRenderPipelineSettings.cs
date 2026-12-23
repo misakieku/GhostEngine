@@ -231,6 +231,11 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
         set => field = Math.Clamp(value, 32u, 128u);
     } = 64u;
 
+    /// <summary>
+    /// Includes entities tagged with <see cref="Components.StaticTransform"/> in GPU instance update sync (intended for editor mode). Default is false.
+    /// </summary>
+    public bool IncludeStaticTransforms { get; init; } = false;
+
     public IRenderPipeline CreatePipeline(RenderEngine renderEngine, AssetManager assetManager, JobScheduler jobScheduler)
     {
         return new GhostRenderPipeline(renderEngine, assetManager, jobScheduler, this);
@@ -239,7 +244,7 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     public void AddSystemsToGroup(SystemGroup renderSystemGroup)
     {
         renderSystemGroup.AddSystem<RemoveGPUInstanceSystem>();
-        renderSystemGroup.AddSystem<UpdateGPUInstanceSystem>();
+        renderSystemGroup.AddSystem(new UpdateGPUInstanceSystem(IncludeStaticTransforms));
         renderSystemGroup.AddSystem<AddGPUInstanceSystem>();
         renderSystemGroup.AddSystem<LightGatherSystem>();
         renderSystemGroup.AddSystem<RemoveGPUViewSystem>();

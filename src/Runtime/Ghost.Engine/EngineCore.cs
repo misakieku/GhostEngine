@@ -143,11 +143,11 @@ public sealed partial class EngineCore : IDisposable
     /// <summary>
     /// Registers the standard ordered frame-phase system groups on <paramref name="world"/> and populates them with essential engine and render pipeline systems.
     /// </summary>
-    public void SetupDefaultSystemGroups(World world)
+    public void SetupDefaultSystemGroups(World world, bool includeStaticTransforms = false)
     {
         var preSim = new PreSimulationSystemGroup();
         var sim = new SimulationSystemGroup();
-        var transform = new TransformSystemGroup();
+        var transform = new TransformSystemGroup(includeStaticTransforms);
         var render = new RenderSystemGroup();
         _renderPipelineSettings.AddSystemsToGroup(render);
 

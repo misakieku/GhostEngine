@@ -217,4 +217,42 @@ public class ShadowAtlasCacheTests
             Assert.AreEqual(f == 0u, dirty, $"Expected only +X face (0) to be dirty; face {f} dirty={dirty}.");
         }
     }
+
+    [TestMethod]
+    public void PunctualShadowCache_OnInstanceUpdated_UnchangedRecordDoesNotInvalidate()
+    {
+        using var cache = new PunctualShadowCache(1024);
+
+        var pos = new float3(0, 5, 0);
+        var dir = new float3(0, -1, 0);
+        var query = new ShadowViewCacheQuery
+        {
+            entityKey = 2002ul,
+            faceIndex = 0u,
+            positionWS = pos,
+            directionWS = dir,
+            range = 15.0f,
+            fovOrAngle = 1.0f,
+            nearPlane = 0.05f,
+            shadowSize = 256,
+            lodErrorScale = 1.0f,
+            worldFrustum = CreateSpotWorldFrustum(pos, dir, 15.0f),
+        };
+
+        var meshHandle = new Handle<Mesh>(1, 1);
+        var localBox = new AABB(new float3(-0.5f), new float3(0.5f));
+        var transform = float4x4.TRS(new float3(0, 1, 0), quaternion.identity, float3.one);
+
+        cache.BeginFrame(1);
+        Assert.IsTrue(cache.TryAcquireView(in query, out _, out var dirty1));
+        Assert.IsTrue(dirty1);
+        cache.OnInstanceUpdated(0u, in transform, meshHandle, in localBox, ShadowCastingMode.On);
+        cache.MarkRendered(2002ul, 0u);
+
+        // Re-submitting identical transform, mesh, and shadow casting mode must not invalidate the cached view.
+        cache.BeginFrame(2);
+        cache.OnInstanceUpdated(0u, in transform, meshHandle, in localBox, ShadowCastingMode.On);
+        Assert.IsTrue(cache.TryAcquireView(in query, out _, out var dirty2));
+        Assert.IsFalse(dirty2);
+    }
 }

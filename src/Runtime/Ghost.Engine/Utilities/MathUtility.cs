@@ -8,6 +8,12 @@ namespace Ghost.Engine.Utilities;
 
 public static class MathUtility
 {
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool MatrixEquals(in float4x4 a, in float4x4 b)
+    {
+        return math.all(a.c0 == b.c0) && math.all(a.c1 == b.c1) && math.all(a.c2 == b.c2) && math.all(a.c3 == b.c3);
+    }
+
     extension(float4x4 matrix)
     {
         /// <summary>

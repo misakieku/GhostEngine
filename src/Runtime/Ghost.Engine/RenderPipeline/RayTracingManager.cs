@@ -165,6 +165,15 @@ public sealed unsafe class RayTracingManager : IDisposable
 
     public void OnInstanceUpdated(uint instanceId, in float4x4 localToWorld, Handle<Mesh> mesh)
     {
+        if ((int)instanceId < _instances.Count)
+        {
+            ref readonly var existing = ref _instances[(int)instanceId];
+            if (existing.mesh == mesh && Utilities.MathUtility.MatrixEquals(in existing.localToWorld, in localToWorld))
+            {
+                return;
+            }
+        }
+
         if ((int)instanceId >= _instances.Capacity)
         {
             var newCap = Math.Max((int)instanceId + 1, _instances.Capacity * 2);

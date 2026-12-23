@@ -14,13 +14,31 @@ internal class UpdateGPUInstanceSystem : SystemBase
     private RenderEngine _renderEngine = null!;
     private Identifier<EntityQuery> _gpuInstanceQueryID;
 
+    public bool IncludeStatic { get; set; }
+
+    public UpdateGPUInstanceSystem()
+        : this(false)
+    {
+    }
+
+    public UpdateGPUInstanceSystem(bool includeStatic)
+    {
+        IncludeStatic = includeStatic;
+    }
+
     protected override void OnInitialize(scoped in SystemAPI systemAPI)
     {
         _renderEngine = systemAPI.World.GetService<RenderEngine>();
 
-        _gpuInstanceQueryID = QueryBuilder.New()
-            .WithAll<LocalToWorld, MeshInstance, GPUInstanceRef>()
-            .Build(systemAPI.World);
+        var builder = QueryBuilder.New();
+        ref var queryBuilder = ref builder.WithAll<LocalToWorld, MeshInstance, GPUInstanceRef>();
+
+        if (!IncludeStatic)
+        {
+            queryBuilder.WithAbsent<StaticTransform>();
+        }
+
+        _gpuInstanceQueryID = queryBuilder.Build(systemAPI.World);
 
         RequireQueryForUpdate(_gpuInstanceQueryID);
     }

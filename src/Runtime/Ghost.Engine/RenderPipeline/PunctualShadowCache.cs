@@ -132,6 +132,18 @@ internal sealed unsafe class PunctualShadowCache : IDisposable
     public void OnInstanceUpdated(uint instanceId, in float4x4 localToWorld, Handle<Mesh> mesh, in AABB localBounds, ShadowCastingMode shadowCastingMode)
     {
         var idx = (int)instanceId;
+        var castsShadow = shadowCastingMode != ShadowCastingMode.Off;
+        var castsShadowByte = (byte)(castsShadow ? 1 : 0);
+
+        if (idx < _instances.Count)
+        {
+            ref readonly var existing = ref _instances[idx];
+            if (existing.mesh == mesh && existing.castsShadow == castsShadowByte && Utilities.MathUtility.MatrixEquals(in existing.localToWorld, in localToWorld))
+            {
+                return;
+            }
+        }
+
         if (idx >= _instances.Capacity)
         {
             var newCap = Math.Max(idx + 1, _instances.Capacity * 2);
@@ -151,13 +163,12 @@ internal sealed unsafe class PunctualShadowCache : IDisposable
             InvalidateBounds(in record.worldBounds);
         }
 
-        var castsShadow = shadowCastingMode != ShadowCastingMode.Off;
         var worldBounds = Utilities.MathUtility.TransformAABB(in localBounds, in localToWorld);
 
         record.localToWorld = localToWorld;
         record.mesh = mesh;
         record.worldBounds = worldBounds;
-        record.castsShadow = (byte)(castsShadow ? 1 : 0);
+        record.castsShadow = castsShadowByte;
 
         if (castsShadow)
         {

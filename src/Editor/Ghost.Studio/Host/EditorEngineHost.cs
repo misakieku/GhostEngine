@@ -39,6 +39,7 @@ public sealed class EditorEngineHost : IDisposable
         MeshletLodErrorThreshold = 1.0f,
         InstanceCullingThreshold = 2.0f,
         DebugMode = RenderPipelineDebugMode.None,
+        IncludeStaticTransforms = true,
     };
 
     private readonly EditorContentProvider _contentProvider;
@@ -187,7 +188,7 @@ public sealed class EditorEngineHost : IDisposable
             EditorSyncBridge.Instance.RegisterScene(0, null);
         }
 
-        Engine.SetupDefaultSystemGroups(EditorWorld);
+        Engine.SetupDefaultSystemGroups(EditorWorld, includeStaticTransforms: true);
         EditorWorld.SystemManager.GetSystem<SimulationSystemGroup>().AddSystem(new EditorCameraControllerSystem(ViewportInputState));
         EditorWorld.SystemManager.GetSystem<RenderSystemGroup>().AddSystem(new EditorCameraRenderSystem(ViewportTarget));
 
