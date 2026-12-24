@@ -40,6 +40,14 @@ float HenyeyGreensteinPhase(float cosTheta, float g)
     return (1.0f - g2) / (4.0f * VOLUMETRIC_FOG_PI * denom * sqrt(denom));
 }
 
+float MultiOctaveHenyeyGreensteinPhase(float cosTheta, float g)
+{
+    float p0 = HenyeyGreensteinPhase(cosTheta, g);
+    float p1 = HenyeyGreensteinPhase(cosTheta, g * 0.5f);
+    float p2 = HenyeyGreensteinPhase(cosTheta, g * 0.25f);
+    return (p0 + 0.5f * p1 + 0.25f * p2) / 1.75f;
+}
+
 float4 SampleVolumetricFog(TEXTURE3D integratedFogSrv, float2 screenUV, float viewZ, float nearClip, float farClip, float distribution, float2 uvScale, uint sliceCount)
 {
     if (!IS_VALID_TEXTURE(integratedFogSrv) || sliceCount == 0u)

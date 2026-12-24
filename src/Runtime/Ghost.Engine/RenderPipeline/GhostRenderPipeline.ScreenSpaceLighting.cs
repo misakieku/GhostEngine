@@ -826,26 +826,34 @@ internal partial class GhostRenderPipeline
 
     private const uint LIT_COLOR_PYRAMID_MIP_COUNT = 5u;
 
-    private void AddBuildLitColorPyramidPass(RenderGraph rg, GhostRenderPayload payload, uint viewId, Identifier<RGTexture> litColor, uint2 renderSize)
+    private void AddBuildLitColorPyramidPass(RenderGraph rg, GhostRenderPayload payload, uint viewId, Identifier<RGTexture> litColor, uint2 renderSize, bool forceBuild = false)
     {
-        if (!_settings.EnableOit || renderSize.x == 0u || renderSize.y == 0u || !_lightingPipelineResource.buildColorPyramidShader.IsValid)
+        if (renderSize.x == 0u || renderSize.y == 0u || !_lightingPipelineResource.buildColorPyramidShader.IsValid)
         {
             return;
         }
 
-        ref readonly var transVis = ref rg.Blackboard.Get<TransparentVisibilityData>();
-        if (!transVis.isValid)
+        if (!forceBuild)
         {
-            return;
-        }
+            if (!_settings.EnableOit)
+            {
+                return;
+            }
 
-        ref readonly var ssrSettings = ref payload.GetViewVolumeData<ScreenSpaceReflectionSettings>(viewId);
-        var defaults = ScreenSpaceReflectionSettings.Default;
-        var ssrEnabled = ssrSettings.enabled.GetValueOrDefault(defaults.enabled!.Value);
-        var transparentSsrEnabled = ssrSettings.enableTransparentSSR.GetValueOrDefault(defaults.enableTransparentSSR!.Value);
-        if (!ssrEnabled || !transparentSsrEnabled)
-        {
-            return;
+            ref readonly var transVis = ref rg.Blackboard.Get<TransparentVisibilityData>();
+            if (!transVis.isValid)
+            {
+                return;
+            }
+
+            ref readonly var ssrSettings = ref payload.GetViewVolumeData<ScreenSpaceReflectionSettings>(viewId);
+            var defaults = ScreenSpaceReflectionSettings.Default;
+            var ssrEnabled = ssrSettings.enabled.GetValueOrDefault(defaults.enabled!.Value);
+            var transparentSsrEnabled = ssrSettings.enableTransparentSSR.GetValueOrDefault(defaults.enableTransparentSSR!.Value);
+            if (!ssrEnabled || !transparentSsrEnabled)
+            {
+                return;
+            }
         }
 
         var pyramidDesc = RGTextureDesc.Relative(1.0f, TextureFormat.R16G16B16A16_Float, mipLevels: LIT_COLOR_PYRAMID_MIP_COUNT, usage: TextureUsage.ShaderResource | TextureUsage.UnorderedAccess);

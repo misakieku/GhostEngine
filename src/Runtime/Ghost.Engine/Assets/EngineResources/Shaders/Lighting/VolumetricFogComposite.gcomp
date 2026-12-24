@@ -5,6 +5,7 @@ compute "Lighting/VolumetricFogComposite"
         uint depthTextureSrv;
         uint integratedFogSrv;
         uint litColorUav;
+        uint fogTransmittanceUav;
         uint persistentViewStateBufferSrv;
         uint skyboxTextureSrv;
         uint skyboxMipCount;
@@ -53,6 +54,11 @@ compute "Lighting/VolumetricFogComposite"
             bool isSky = (depth <= 0.0f);
             if (isSky && g_Properties.skyFogFactor <= 0.0f)
             {
+                if (IS_VALID_TEXTURE(g_Properties.fogTransmittanceUav))
+                {
+                    RWTexture2D<float> transmittanceTex = GET_TEXTURE2D(g_Properties.fogTransmittanceUav);
+                    transmittanceTex[px] = 1.0f;
+                }
                 return;
             }
 
@@ -103,6 +109,12 @@ compute "Lighting/VolumetricFogComposite"
             RWTexture2D<float4> litColor = GET_TEXTURE2D(g_Properties.litColorUav);
             float4 currentColor = litColor[px];
             litColor[px] = float4(currentColor.rgb * fog.a + fog.rgb, currentColor.a);
+
+            if (IS_VALID_TEXTURE(g_Properties.fogTransmittanceUav))
+            {
+                RWTexture2D<float> transmittanceTex = GET_TEXTURE2D(g_Properties.fogTransmittanceUav);
+                transmittanceTex[px] = saturate(fog.a);
+            }
         }
     }
 

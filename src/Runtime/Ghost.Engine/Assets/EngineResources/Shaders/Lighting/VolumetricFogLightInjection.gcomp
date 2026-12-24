@@ -424,7 +424,7 @@ compute "Lighting/VolumetricFogLightInjection"
 
                             if (any(lightColor > 0.0f))
                             {
-                                float phase = HenyeyGreensteinPhase(dot(-V, L), g_Properties.anisotropy);
+                                float phase = MultiOctaveHenyeyGreensteinPhase(dot(-V, L), g_Properties.anisotropy);
                                 scattering += lightColor * phase;
                             }
                         }
@@ -549,7 +549,7 @@ compute "Lighting/VolumetricFogLightInjection"
 
                         if (any(lightColor > 0.0f))
                         {
-                            float phase = HenyeyGreensteinPhase(dot(-V, L), g_Properties.anisotropy);
+                            float phase = MultiOctaveHenyeyGreensteinPhase(dot(-V, L), g_Properties.anisotropy);
                             scattering += lightColor * phase;
                         }
                     }

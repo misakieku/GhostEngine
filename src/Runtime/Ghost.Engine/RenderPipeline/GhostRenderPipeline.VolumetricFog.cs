@@ -81,6 +81,7 @@ internal partial class GhostRenderPipeline
         public Identifier<RGTexture> depthTexture;
         public Identifier<RGTexture> integratedFog;
         public Identifier<RGTexture> litColor;
+        public Identifier<RGTexture> fogTransmittance;
         public SkyContext skyContext;
         public Identifier<RGBuffer> persistentViewStateBuffer;
         public uint viewId;
@@ -94,6 +95,17 @@ internal partial class GhostRenderPipeline
         public float3 albedo;
         public float heightFalloff;
         public float baseHeight;
+    }
+
+    private struct VolumetricFogMultipleScatteringPassData
+    {
+        public Handle<ComputeShader> shader;
+        public Identifier<RGTexture> colorPyramid;
+        public Identifier<RGTexture> fogTransmittance;
+        public Identifier<RGTexture> litColor;
+        public uint2 renderSize;
+        public uint pyramidMipCount;
+        public float intensity;
     }
 
     private static float4 ResolveHeightFogParams(in VolumetricFogSettings fogSettings, float nearClipPlane, float farClipPlane)
@@ -151,6 +163,7 @@ internal partial class GhostRenderPipeline
         var ambientIntensity = math.max(fogSettings.ambientIntensity.GetValueOrDefault(defaults.ambientIntensity!.Value), 0.0f);
         var skyFogFactor = math.clamp(fogSettings.skyFogFactor.GetValueOrDefault(defaults.skyFogFactor!.Value), 0.0f, 1.0f);
         var temporalBlend = math.clamp(fogSettings.temporalBlend.GetValueOrDefault(defaults.temporalBlend!.Value), 0.0f, 0.98f);
+        var multipleScatteringIntensity = math.clamp(fogSettings.multipleScatteringIntensity.GetValueOrDefault(defaults.multipleScatteringIntensity!.Value), 0.0f, 2.0f);
 
         var fogResource = viewContext.GetOrCreateResource<VolumetricFogViewResource, VolumetricFogViewResource.Desc>(new VolumetricFogViewResource.Desc
         {
@@ -405,79 +418,147 @@ internal partial class GhostRenderPipeline
             albedo = albedo,
             extinction = extinction,
             heightFalloff = heightFalloff,
-            baseHeight = baseHeight
+            baseHeight = baseHeight,
+            multipleScatteringIntensity = multipleScatteringIntensity
         };
         renderGraph.Blackboard.Add(ref fogPassData);
     }
 
-    private void AddVolumetricFogCompositePass(RenderGraph renderGraph, in SkyContext skyContext, Identifier<RGBuffer> persistentViewStateBuffer, uint viewId, Identifier<RGTexture> litColor, Identifier<RGTexture> depthTexture, uint2 renderSize)
+    private Identifier<RGTexture> AddVolumetricFogCompositePass(RenderGraph renderGraph, in SkyContext skyContext, Identifier<RGBuffer> persistentViewStateBuffer, uint viewId, Identifier<RGTexture> litColor, Identifier<RGTexture> depthTexture, uint2 renderSize)
     {
         if (renderSize.x == 0u || renderSize.y == 0u || !_lightingPipelineResource.volumetricFogCompositeShader.IsValid)
         {
-            return;
+            return Identifier<RGTexture>.Invalid;
         }
 
         ref readonly var fogData = ref renderGraph.Blackboard.TryGet<VolumetricFogPassData>(out var hasFog);
         if (!hasFog || !fogData.integratedVolume.IsValid)
         {
+            return Identifier<RGTexture>.Invalid;
+        }
+
+        var fogTransmittance = Identifier<RGTexture>.Invalid;
+        if (fogData.multipleScatteringIntensity > 0.0f && _lightingPipelineResource.volumetricFogMultipleScatteringShader.IsValid && _lightingPipelineResource.buildColorPyramidShader.IsValid)
+        {
+            var transmittanceDesc = RGTextureDesc.Absolute(renderSize.x, renderSize.y, TextureFormat.R16_Float, clearAtFirstUse: false, discardAtLastUse: true,
+                usage: TextureUsage.UnorderedAccess | TextureUsage.ShaderResource);
+            fogTransmittance = renderGraph.CreateTexture(in transmittanceDesc, "VolumetricFogTransmittance");
+        }
+
+        using (var builder = renderGraph.AddComputeRenderPass<VolumetricFogCompositePassData>("VolumetricFogComposite"))
+        {
+            builder.UseTexture(depthTexture, AccessFlags.Read);
+            builder.UseTexture(fogData.integratedVolume, AccessFlags.Read);
+            builder.UseBuffer(persistentViewStateBuffer, AccessFlags.Read);
+            builder.UseTexture(litColor, AccessFlags.ReadWrite);
+            builder.UseTexture(fogTransmittance, AccessFlags.Write);
+            builder.UseTexture(skyContext.skyboxTexture, AccessFlags.Read);
+
+            builder.SetPassData(new VolumetricFogCompositePassData
+            {
+                shader = _lightingPipelineResource.volumetricFogCompositeShader,
+                depthTexture = depthTexture,
+                integratedFog = fogData.integratedVolume,
+                litColor = litColor,
+                fogTransmittance = fogTransmittance,
+                skyContext = skyContext,
+                persistentViewStateBuffer = persistentViewStateBuffer,
+                viewId = viewId,
+                renderSize = renderSize,
+                volumeDepth = fogData.volumeDepth,
+                maxDistance = fogData.maxDistance,
+                depthDistribution = fogData.depthDistribution,
+                uvScale = fogData.uvScale,
+                skyFogFactor = fogData.skyFogFactor,
+                extinction = fogData.extinction,
+                albedo = fogData.albedo,
+                heightFalloff = fogData.heightFalloff,
+                baseHeight = fogData.baseHeight
+            });
+
+            builder.SetRenderFunc<VolumetricFogCompositePassData>(static (ref readonly passData, computeCtx) =>
+            {
+                var skyboxSrv = computeCtx.GetActualBindlessIndex(passData.skyContext.skyboxTexture, BindlessAccess.ShaderResource);
+                var viewStateSrv = computeCtx.GetActualBindlessIndex(passData.persistentViewStateBuffer, BindlessAccess.ShaderResource);
+
+                var props = new LightingVolumetricFogCompositeShaderProperties
+                {
+                    depthTextureSrv = computeCtx.GetActualBindlessIndex(passData.depthTexture, BindlessAccess.ShaderResource),
+                    integratedFogSrv = computeCtx.GetActualBindlessIndex(passData.integratedFog, BindlessAccess.ShaderResource),
+                    litColorUav = computeCtx.GetActualBindlessIndex(passData.litColor, BindlessAccess.UnorderedAccess),
+                    fogTransmittanceUav = computeCtx.GetActualBindlessIndex(passData.fogTransmittance, BindlessAccess.UnorderedAccess),
+                    persistentViewStateBufferSrv = viewStateSrv,
+                    skyboxTextureSrv = skyboxSrv,
+                    skyboxMipCount = passData.skyContext.skyboxMipCount,
+                    viewId = passData.viewId,
+                    renderWidth = passData.renderSize.x,
+                    renderHeight = passData.renderSize.y,
+                    volumeDepth = passData.volumeDepth,
+                    maxDistance = passData.maxDistance,
+                    depthDistribution = passData.depthDistribution,
+                    uvScale = passData.uvScale,
+                    skyFogFactor = passData.skyFogFactor,
+                    extinction = passData.extinction,
+                    albedo = passData.albedo,
+                    heightFalloff = passData.heightFalloff,
+                    baseHeight = passData.baseHeight,
+                    skyboxRotationSinCos = passData.skyContext.skyRotationSinCos,
+                    skyboxTintAndIntensity = passData.skyContext.skyTintAndIntensity
+                };
+
+                computeCtx.SetActiveCompute(passData.shader, 0);
+                computeCtx.SetPassProperties(in props);
+                computeCtx.DispatchCompute((passData.renderSize.x + 7u) / 8u, (passData.renderSize.y + 7u) / 8u, 1u);
+            });
+        }
+
+        return fogTransmittance;
+    }
+
+    private void AddVolumetricFogMultipleScatteringPass(RenderGraph renderGraph, Identifier<RGTexture> litColor, Identifier<RGTexture> fogTransmittance, uint2 renderSize)
+    {
+        if (!fogTransmittance.IsValid || renderSize.x == 0u || renderSize.y == 0u || !_lightingPipelineResource.volumetricFogMultipleScatteringShader.IsValid)
+        {
             return;
         }
 
-        using var builder = renderGraph.AddComputeRenderPass<VolumetricFogCompositePassData>("VolumetricFogComposite");
-        builder.UseTexture(depthTexture, AccessFlags.Read);
-        builder.UseTexture(fogData.integratedVolume, AccessFlags.Read);
-        builder.UseBuffer(persistentViewStateBuffer, AccessFlags.Read);
-        builder.UseTexture(litColor, AccessFlags.ReadWrite);
-        builder.UseTexture(skyContext.skyboxTexture, AccessFlags.Read);
-
-        builder.SetPassData(new VolumetricFogCompositePassData
+        ref readonly var fogData = ref renderGraph.Blackboard.TryGet<VolumetricFogPassData>(out var hasFog);
+        ref readonly var colorPyramidData = ref renderGraph.Blackboard.TryGet<LitColorPyramidData>(out var hasColorPyramid);
+        if (!hasFog || fogData.multipleScatteringIntensity <= 0.0f || !hasColorPyramid || !colorPyramidData.colorPyramid.IsValid)
         {
-            shader = _lightingPipelineResource.volumetricFogCompositeShader,
-            depthTexture = depthTexture,
-            integratedFog = fogData.integratedVolume,
+            return;
+        }
+
+        // Scale the multiplier to keep the blur radius consistent across resolutions (matches HDRP).
+        var scaledIntensity = fogData.multipleScatteringIntensity * math.saturate(renderSize.y / 1080.0f);
+
+        using var builder = renderGraph.AddComputeRenderPass<VolumetricFogMultipleScatteringPassData>("VolumetricFogMultipleScattering");
+        builder.UseTexture(colorPyramidData.colorPyramid, AccessFlags.Read);
+        builder.UseTexture(fogTransmittance, AccessFlags.Read);
+        builder.UseTexture(litColor, AccessFlags.Write);
+
+        builder.SetPassData(new VolumetricFogMultipleScatteringPassData
+        {
+            shader = _lightingPipelineResource.volumetricFogMultipleScatteringShader,
+            colorPyramid = colorPyramidData.colorPyramid,
+            fogTransmittance = fogTransmittance,
             litColor = litColor,
-            skyContext = skyContext,
-            persistentViewStateBuffer = persistentViewStateBuffer,
-            viewId = viewId,
             renderSize = renderSize,
-            volumeDepth = fogData.volumeDepth,
-            maxDistance = fogData.maxDistance,
-            depthDistribution = fogData.depthDistribution,
-            uvScale = fogData.uvScale,
-            skyFogFactor = fogData.skyFogFactor,
-            extinction = fogData.extinction,
-            albedo = fogData.albedo,
-            heightFalloff = fogData.heightFalloff,
-            baseHeight = fogData.baseHeight
+            pyramidMipCount = colorPyramidData.mipCount,
+            intensity = scaledIntensity
         });
 
-        builder.SetRenderFunc<VolumetricFogCompositePassData>(static (ref readonly passData, computeCtx) =>
+        builder.SetRenderFunc<VolumetricFogMultipleScatteringPassData>(static (ref readonly passData, computeCtx) =>
         {
-            var skyboxSrv = computeCtx.GetActualBindlessIndex(passData.skyContext.skyboxTexture, BindlessAccess.ShaderResource);
-            var viewStateSrv = computeCtx.GetActualBindlessIndex(passData.persistentViewStateBuffer, BindlessAccess.ShaderResource);
-
-            var props = new LightingVolumetricFogCompositeShaderProperties
+            var props = new LightingVolumetricFogMultipleScatteringShaderProperties
             {
-                depthTextureSrv = computeCtx.GetActualBindlessIndex(passData.depthTexture, BindlessAccess.ShaderResource),
-                integratedFogSrv = computeCtx.GetActualBindlessIndex(passData.integratedFog, BindlessAccess.ShaderResource),
+                colorPyramidSrv = computeCtx.GetActualBindlessIndex(passData.colorPyramid, BindlessAccess.ShaderResource),
+                fogTransmittanceSrv = computeCtx.GetActualBindlessIndex(passData.fogTransmittance, BindlessAccess.ShaderResource),
                 litColorUav = computeCtx.GetActualBindlessIndex(passData.litColor, BindlessAccess.UnorderedAccess),
-                persistentViewStateBufferSrv = viewStateSrv,
-                skyboxTextureSrv = skyboxSrv,
-                skyboxMipCount = passData.skyContext.skyboxMipCount,
-                viewId = passData.viewId,
                 renderWidth = passData.renderSize.x,
                 renderHeight = passData.renderSize.y,
-                volumeDepth = passData.volumeDepth,
-                maxDistance = passData.maxDistance,
-                depthDistribution = passData.depthDistribution,
-                uvScale = passData.uvScale,
-                skyFogFactor = passData.skyFogFactor,
-                extinction = passData.extinction,
-                albedo = passData.albedo,
-                heightFalloff = passData.heightFalloff,
-                baseHeight = passData.baseHeight,
-                skyboxRotationSinCos = passData.skyContext.skyRotationSinCos,
-                skyboxTintAndIntensity = passData.skyContext.skyTintAndIntensity
+                pyramidMipCount = passData.pyramidMipCount,
+                intensity = passData.intensity
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);

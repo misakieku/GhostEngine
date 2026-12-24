@@ -88,6 +88,7 @@ internal partial class GhostRenderPipeline
         public float extinction;
         public float heightFalloff;
         public float baseHeight;
+        public float multipleScatteringIntensity;
     }
 
     private struct ScreenSpaceAoData

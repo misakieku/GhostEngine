@@ -197,6 +197,12 @@ public partial struct VolumetricFogSettings : IVolumeComponent<VolumetricFogSett
     [Slider(0.0, 0.98)]
     public float? temporalBlend;
 
+    /// <summary>
+    /// Intensity of screen-space multiple scattering blur driven by fog opacity (0 disables the pass).
+    /// </summary>
+    [Slider(0.0, 2.0)]
+    public float? multipleScatteringIntensity;
+
     public static VolumetricFogSettings Default => new VolumetricFogSettings
     {
         enabled = false,
@@ -209,6 +215,7 @@ public partial struct VolumetricFogSettings : IVolumeComponent<VolumetricFogSett
         heightFalloff = 0.1f,
         ambientIntensity = 1.0f,
         skyFogFactor = 0.5f,
-        temporalBlend = 0.9f
+        temporalBlend = 0.9f,
+        multipleScatteringIntensity = 0.0f
     };
 }

@@ -190,6 +190,9 @@ internal partial class LightingPipelineResource : IPipelineResource
     [ResolveAsset("EngineResources/Shaders/Lighting/VolumetricFogComposite")]
     public Handle<ComputeShader> volumetricFogCompositeShader;
 
+    [ResolveAsset("EngineResources/Shaders/Lighting/VolumetricFogMultipleScattering")]
+    public Handle<ComputeShader> volumetricFogMultipleScatteringShader;
+
     [ResolveAsset("EngineResources/Shaders/Lighting/ScreenSpaceDirectionalShadow")]
     public Handle<ComputeShader> screenSpaceDirectionalShadowShader;
 

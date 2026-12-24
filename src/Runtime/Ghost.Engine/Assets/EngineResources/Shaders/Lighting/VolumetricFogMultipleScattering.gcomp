@@ -1,0 +1,49 @@
+compute "Lighting/VolumetricFogMultipleScattering"
+{
+    properties
+    {
+        uint colorPyramidSrv;
+        uint fogTransmittanceSrv;
+        uint litColorUav;
+        uint renderWidth;
+        uint renderHeight;
+        uint pyramidMipCount;
+        float intensity;
+        uint _pad0;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/Properties.hlsl";
+    }
+
+    hlsl
+    {
+        [numthreads(8, 8, 1)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint2 px = dispatchThreadId.xy;
+            if (px.x >= g_Properties.renderWidth || px.y >= g_Properties.renderHeight)
+            {
+                return;
+            }
+
+            float2 uv = (float2(px) + 0.5f) / float2(float(g_Properties.renderWidth), float(g_Properties.renderHeight));
+            Texture2D<float> transmittanceTex = GET_TEXTURE2D(g_Properties.fogTransmittanceSrv);
+            SamplerState linearSamp = GET_SAMPLER(LINEAR_CLAMP_SAMPLER);
+            float transmittance = saturate(transmittanceTex.SampleLevel(linearSamp, uv, 0.0f));
+            float opacity = 1.0f - transmittance;
+
+            float maxMip = max(0.0f, float(g_Properties.pyramidMipCount) - 1.0f);
+            float lod = min(opacity * g_Properties.intensity, maxMip);
+
+            Texture2D<float4> colorPyramid = GET_TEXTURE2D(g_Properties.colorPyramidSrv);
+            SamplerState trilinearSamp = GET_SAMPLER(TRILINEAR_CLAMP_SAMPLER);
+            RWTexture2D<float4> litColor = GET_TEXTURE2D(g_Properties.litColorUav);
+            litColor[px] = colorPyramid.SampleLevel(trilinearSamp, uv, lod);
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

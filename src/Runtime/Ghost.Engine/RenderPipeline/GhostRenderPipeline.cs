@@ -533,8 +533,9 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
                 tlasBuffer, screenSpaceDirectionalShadow, request.viewId, viewPort.Size);
 
             AddSkyPass(renderGraph, in skyContext, litColor, depthTexture, request.viewId);
-            AddVolumetricFogCompositePass(renderGraph, in skyContext, persistentViewStateBuffer, request.viewId, litColor, depthTexture, viewPort.Size);
-            AddBuildLitColorPyramidPass(renderGraph, ghostPayload, request.viewId, litColor, viewPort.Size);
+            var fogTransmittance = AddVolumetricFogCompositePass(renderGraph, in skyContext, persistentViewStateBuffer, request.viewId, litColor, depthTexture, viewPort.Size);
+            AddBuildLitColorPyramidPass(renderGraph, ghostPayload, request.viewId, litColor, viewPort.Size, fogTransmittance.IsValid);
+            AddVolumetricFogMultipleScatteringPass(renderGraph, litColor, fogTransmittance, viewPort.Size);
             var postProcessDepth = AddOitPasses(renderGraph, request.viewId, ghostPayload, in skyContext, persistentViewStateBuffer, litColor, depthTexture, hzbContext,
                 gbuffer.MotionVectors, viewPort.Size);
             AddExtractPrevHdrColorPass(renderGraph, viewContext, ghostPayload, request.viewId, litColor, viewPort.Size);
