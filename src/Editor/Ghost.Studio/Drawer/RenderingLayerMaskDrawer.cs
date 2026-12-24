@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Ghost.Graphics.Core;
+using Ghost.Studio.SDK.Drawer;
 using System.Globalization;
 using System.Numerics;
 using TKCode.Arc;

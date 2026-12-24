@@ -8,19 +8,39 @@ using Ghost.Editor.Core.Commands;
 using Ghost.Editor.Core.Sync;
 using Ghost.Engine.Components;
 using Ghost.Studio.Controls;
+using Ghost.Studio.SDK.Editors;
 using TKCode.Arc;
 using TKCode.Arc.DesignTokens;
 using MenuEntry = TKCode.Arc.MenuEntry;
 
-namespace Ghost.Studio.Panels;
+namespace Ghost.Studio.Editors;
 
-public sealed partial class InspectorPanelControl
+/// <summary>
+/// Custom inspector editor for <see cref="RenderVolumeDataContainer"/> override stacks.
+/// </summary>
+[CustomEditor(typeof(RenderVolumeDataContainer))]
+public sealed class RenderVolumeDataContainerEditor : ComponentEditor
 {
-    private Control BuildVolumeOverridesSection(EntityNode entity, VolumeOverridesPropertyNode volumeProp)
+    public override Control BuildBody(ComponentEditorContext context)
     {
+        VolumeOverridesPropertyNode? volumeProp = null;
+        for (var i = 0; i < context.MatchingProperties.Count; i++)
+        {
+            if (context.MatchingProperties[i] is VolumeOverridesPropertyNode found)
+            {
+                volumeProp = found;
+                break;
+            }
+        }
+
+        if (volumeProp == null)
+        {
+            return context.DrawDefaultInspector();
+        }
+
         var container = new StackPanel { Spacing = 8 };
 
-        if (!HasComponentType(entity, typeof(RenderVolume)))
+        if (!HasComponentType(context.Entity, typeof(RenderVolume)))
         {
             var warnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
             var warnIcon = new ArcGlyph { Data = ArcIcons.TriangleAlert, Size = 13, VerticalAlignment = VerticalAlignment.Center };
@@ -56,7 +76,7 @@ public sealed partial class InspectorPanelControl
             var overridesList = new StackPanel { Spacing = 0 };
             for (var i = 0; i < volumeProp.Overrides.Count; i++)
             {
-                overridesList.Children.Add(BuildVolumeOverrideSection(volumeProp, volumeProp.Overrides[i], isLast: i == volumeProp.Overrides.Count - 1));
+                overridesList.Children.Add(BuildVolumeOverrideSection(context, volumeProp, volumeProp.Overrides[i], isLast: i == volumeProp.Overrides.Count - 1));
             }
 
             var listHost = new Border
@@ -75,7 +95,7 @@ public sealed partial class InspectorPanelControl
         return container;
     }
 
-    private Control BuildVolumeOverrideSection(VolumeOverridesPropertyNode volumeProp, VolumeOverrideEntry entry, bool isLast)
+    private static Control BuildVolumeOverrideSection(ComponentEditorContext context, VolumeOverridesPropertyNode volumeProp, VolumeOverrideEntry entry, bool isLast)
     {
         var activeCount = 0;
         for (var f = 0; f < entry.Fields.Count; f++)
@@ -96,7 +116,7 @@ public sealed partial class InspectorPanelControl
 
         var titleText = new TextBlock
         {
-            Text = HumanizeIdentifier(entry.DisplayName),
+            Text = StudioInspectorWidgets.HumanizeIdentifier(entry.DisplayName),
             FontSize = 12,
             FontWeight = FontWeight.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
@@ -206,13 +226,13 @@ public sealed partial class InspectorPanelControl
                 fieldsStack.Children.Add(new Border { Height = meta.SpaceHeight });
             }
 
-            var row = BuildVolumeFieldRow(volumeProp, entry, volField, meta);
+            var row = BuildVolumeFieldRow(context, volumeProp, entry, volField, meta);
             if (meta.ShowWhenConditions is { Count: > 0 })
             {
                 var capturedMeta = meta;
                 var capturedEntry = entry;
                 row.IsVisible = EvaluateVolumeShowWhen(capturedEntry, capturedMeta);
-                _liveRefreshers.Add(() => row.IsVisible = EvaluateVolumeShowWhen(capturedEntry, capturedMeta));
+                context.AddLiveRefresher(() => row.IsVisible = EvaluateVolumeShowWhen(capturedEntry, capturedMeta));
             }
 
             fieldsStack.Children.Add(row);
@@ -244,7 +264,7 @@ public sealed partial class InspectorPanelControl
         return sectionBorder;
     }
 
-    private Control BuildVolumeFieldRow(VolumeOverridesPropertyNode volumeProp, VolumeOverrideEntry entry, VolumeOverrideField field, InspectorPropertyMetadata meta)
+    private static Control BuildVolumeFieldRow(ComponentEditorContext context, VolumeOverridesPropertyNode volumeProp, VolumeOverrideEntry entry, VolumeOverrideField field, InspectorPropertyMetadata meta)
     {
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("22,38*,62*"), ColumnSpacing = 6 };
 
@@ -274,7 +294,7 @@ public sealed partial class InspectorPanelControl
             row.Children.Add(ovrCheck);
         }
 
-        var rawDisplay = string.IsNullOrEmpty(meta.DisplayName) ? HumanizeIdentifier(field.DisplayName) : meta.DisplayName;
+        var rawDisplay = string.IsNullOrEmpty(meta.DisplayName) ? StudioInspectorWidgets.HumanizeIdentifier(field.DisplayName) : meta.DisplayName;
         var label = new TextBlock
         {
             Text = rawDisplay,
@@ -294,7 +314,7 @@ public sealed partial class InspectorPanelControl
         {
             var picker = new AssetPickerControl
             {
-                Workspace = _workspace,
+                Workspace = context.Workspace,
                 ExpectedAssetType = assetField.ExpectedAssetType,
                 SelectedGuid = assetField.AssetGuid,
                 IsReadOnly = !field.IsOverridden || meta.IsReadOnly,
@@ -310,11 +330,11 @@ public sealed partial class InspectorPanelControl
         }
         else if (meta.IsReadOnly)
         {
-            valueEditor = BuildReadOnlyValueControl(() => field.ValueNode.Value ?? field.DefaultFieldValue);
+            valueEditor = context.DrawReadOnlyValue(() => field.ValueNode.Value ?? field.DefaultFieldValue);
         }
         else
         {
-            valueEditor = BuildTypedValueEditor(
+            valueEditor = context.DrawTypedValueEditor(
                 field.ValueType,
                 field.Name,
                 () => field.ValueNode.Value ?? field.DefaultFieldValue,
@@ -327,7 +347,7 @@ public sealed partial class InspectorPanelControl
                     }
                 },
                 field.ValueNode,
-                metadata: meta);
+                field.Field);
         }
 
         valueEditor.IsEnabled = field.IsOverridden;
@@ -345,7 +365,7 @@ public sealed partial class InspectorPanelControl
         });
     }
 
-    private Control BuildAddVolumeOverrideButton(VolumeOverridesPropertyNode volumeProp)
+    private static Control BuildAddVolumeOverrideButton(VolumeOverridesPropertyNode volumeProp)
     {
         var btn = new ArcButton
         {
@@ -393,7 +413,7 @@ public sealed partial class InspectorPanelControl
 
                 if (string.IsNullOrWhiteSpace(query)
                     || accessor.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase)
-                    || HumanizeIdentifier(accessor.DisplayName).Contains(query, StringComparison.OrdinalIgnoreCase)
+                    || StudioInspectorWidgets.HumanizeIdentifier(accessor.DisplayName).Contains(query, StringComparison.OrdinalIgnoreCase)
                     || accessor.SettingsType.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
                 {
                     items.Add(accessor);
@@ -412,7 +432,7 @@ public sealed partial class InspectorPanelControl
 
             return new TextBlock
             {
-                Text = HumanizeIdentifier(accessor.DisplayName),
+                Text = StudioInspectorWidgets.HumanizeIdentifier(accessor.DisplayName),
                 FontSize = 12,
                 Margin = new Thickness(2, 1),
             };
@@ -468,5 +488,18 @@ public sealed partial class InspectorPanelControl
         }
 
         return boxed;
+    }
+
+    private static bool HasComponentType(EntityNode entity, Type componentType)
+    {
+        for (var i = 0; i < entity.Components.Count; i++)
+        {
+            if (entity.Components[i].ComponentType == componentType)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

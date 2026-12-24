@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.2.2" />
+    <PackageReference Include="TKCode.Arc" Version="1.3.5" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Runtime\Ghost.Core\Ghost.Core.csproj" />
+    <ProjectReference Include="..\Ghost.AssetForge.Core\Ghost.AssetForge.Core.csproj" />
+    <ProjectReference Include="..\Ghost.Editor.Core\Ghost.Editor.Core.csproj" />
+  </ItemGroup>
+
+</Project>

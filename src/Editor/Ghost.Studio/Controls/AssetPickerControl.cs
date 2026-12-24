@@ -8,6 +8,7 @@ using Avalonia.Media;
 using Ghost.AssetForge.Core.Bakers;
 using Ghost.Core;
 using Ghost.Editor.Core.Services;
+using Ghost.Studio.SDK;
 using Ghost.Studio.Services;
 using TKCode.Arc;
 
@@ -31,12 +32,12 @@ public sealed class AssetPickerControl : UserControl
     private readonly ArcButton _clearButton;
     private readonly List<EditorAssetCatalog.Entry> _catalogScratch = new List<EditorAssetCatalog.Entry>();
 
-    private StudioWorkspaceContext? _workspace;
+    private IEditorWorkspace? _workspace;
     private AssetType _expectedAssetType;
     private Guid _selectedGuid;
     private bool _isReadOnly;
 
-    public StudioWorkspaceContext? Workspace
+    public IEditorWorkspace? Workspace
     {
         get => _workspace;
         set

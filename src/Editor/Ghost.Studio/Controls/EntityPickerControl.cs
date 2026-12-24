@@ -8,6 +8,7 @@ using Avalonia.Media;
 using Ghost.Editor.Core.Selection;
 using Ghost.Editor.Core.Services;
 using Ghost.Editor.Core.Sync;
+using Ghost.Studio.SDK;
 using Ghost.Studio.Services;
 using TKCode.Arc;
 
@@ -30,11 +31,11 @@ public sealed class EntityPickerControl : UserControl
     private readonly ArcButton _pickButton;
     private readonly ArcButton _clearButton;
 
-    private StudioWorkspaceContext? _workspace;
+    private IEditorWorkspace? _workspace;
     private Guid _selectedEntityGuid;
     private bool _isReadOnly;
 
-    public StudioWorkspaceContext? Workspace
+    public IEditorWorkspace? Workspace
     {
         get => _workspace;
         set

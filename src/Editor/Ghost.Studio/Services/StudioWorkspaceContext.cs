@@ -6,13 +6,14 @@ using Ghost.Editor.Core.Services;
 using Ghost.Editor.Core.Sync;
 using Ghost.Engine;
 using Ghost.Studio.Host;
+using Ghost.Studio.SDK;
 
 namespace Ghost.Studio.Services;
 
 /// <summary>
 /// Shared editor workspace service locator and cross-panel action hub for <c>Ghost.Studio</c>.
 /// </summary>
-public sealed class StudioWorkspaceContext
+public sealed class StudioWorkspaceContext : IEditorWorkspace
 {
     public const string ASSET_PATH_FORMAT = "Ghost.ProjectAssetPath";
     public const string HIERARCHY_ENTITY_FORMAT = "Ghost.HierarchyEntityId";

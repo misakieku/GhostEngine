@@ -1,7 +1,7 @@
-namespace Ghost.Core;
+namespace Ghost.Editor.Core.Gizmos;
 
 /// <summary>
-/// Marks an editor gizmo drawer class as targeting a specific component type so <c>EditorGizmoRegistry</c>
+/// Marks an editor gizmo drawer class as targeting a specific component type so <see cref="EditorGizmoRegistry"/>
 /// can discover it automatically across assemblies and dispatch it only on entities containing that component.
 /// </summary>
 [AttributeUsage(AttributeTargets.Class, AllowMultiple = true, Inherited = false)]

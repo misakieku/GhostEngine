@@ -8,7 +8,7 @@ using Ghost.Core.Graphics;
 using Ghost.Editor.Core.Sync;
 using Ghost.Graphics.Core;
 using Ghost.Studio.Controls;
-using Ghost.Studio.Drawer;
+using Ghost.Studio.SDK.Drawer;
 using Misaki.HighPerformance.Mathematics;
 using System.Numerics;
 using System.Reflection;
@@ -980,7 +980,7 @@ public sealed partial class InspectorPanelControl
         return scrub;
     }
 
-    private Control BuildReadOnlyValueControl(Func<object?> getter)
+    internal Control BuildReadOnlyValueControl(Func<object?> getter)
     {
         var text = new TextBlock
         {

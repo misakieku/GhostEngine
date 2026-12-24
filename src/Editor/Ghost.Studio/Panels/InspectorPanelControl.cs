@@ -11,6 +11,8 @@ using Ghost.Editor.Core.Selection;
 using Ghost.Editor.Core.Sync;
 using Ghost.Engine.Components;
 using Ghost.Studio.Controls;
+using Ghost.Studio.SDK;
+using Ghost.Studio.SDK.Editors;
 using Ghost.Studio.Services;
 using Misaki.HighPerformance.Mathematics;
 using System.Numerics;
@@ -25,7 +27,7 @@ namespace Ghost.Studio.Panels;
 /// Renders Scene and Entity property inspectors with flat collapsible component sections, custom &amp; recursive property
 /// drawers, <see cref="ScrubInput"/> vector/scalar editing with Undo/Redo, and Volume Overrides.
 /// </summary>
-public sealed partial class InspectorPanelControl : UserControl
+public sealed partial class InspectorPanelControl : UserControl, IInspectorControlHost
 {
     private readonly ScrollViewer _scrollViewer;
     private readonly StackPanel _rootContent;
@@ -677,17 +679,18 @@ public sealed partial class InspectorPanelControl : UserControl
         };
         ArcTokens.Bind(summaryPreview, TextBlock.ForegroundProperty, ArcDesignTokenKind.TextMuted);
 
-        if (comp.ComponentType == typeof(LocalToWorld) && comp.Properties.Count > 0)
+        var customEditor = ComponentEditorRegistry.Default.GetEditor(comp.ComponentType);
+        var hasHeaderSummary = customEditor?.FormatHeaderSummary(comp) != null;
+        if (hasHeaderSummary)
         {
-            var matProp = comp.Properties[0];
-            void UpdateMatrixPreview()
+            void UpdateSummaryPreview()
             {
                 summaryPreview.IsVisible = !isExpanded;
-                summaryPreview.Text = FormatReadOnlyValue(matProp.Value);
+                summaryPreview.Text = customEditor!.FormatHeaderSummary(comp) ?? string.Empty;
             }
 
-            UpdateMatrixPreview();
-            _liveRefreshers.Add(UpdateMatrixPreview);
+            UpdateSummaryPreview();
+            _liveRefreshers.Add(UpdateSummaryPreview);
         }
         else
         {
@@ -740,39 +743,14 @@ public sealed partial class InspectorPanelControl : UserControl
             IsVisible = isExpanded,
         };
 
-        string? currentGroup = null;
-        for (var i = 0; i < matchingProps.Count; i++)
+        if (customEditor != null)
         {
-            var prop = matchingProps[i];
-            if (prop is VolumeOverridesPropertyNode volumeProp)
-            {
-                body.Children.Add(BuildVolumeOverridesSection(entity, volumeProp));
-                continue;
-            }
-
-            var meta = InspectorPropertyMetadata.FromMember(prop.FieldInfo, prop.PropertyType);
-            if (!string.IsNullOrEmpty(prop.GroupName) && !string.Equals(prop.GroupName, currentGroup, StringComparison.Ordinal))
-            {
-                currentGroup = prop.GroupName;
-                var groupHeader = StudioInspectorWidgets.CreateGroupHeader(currentGroup, new Thickness(0, i == 0 ? 0 : 4, 0, 1));
-                body.Children.Add(groupHeader);
-            }
-
-            if (meta.SpaceHeight > 0.0)
-            {
-                body.Children.Add(new Border { Height = meta.SpaceHeight });
-            }
-
-            var row = BuildPropertyRow(prop, meta);
-            if (meta.ShowWhenConditions is { Count: > 0 })
-            {
-                var capturedMeta = meta;
-                var capturedComp = comp;
-                row.IsVisible = EvaluateComponentShowWhen(capturedComp, capturedMeta);
-                _liveRefreshers.Add(() => row.IsVisible = EvaluateComponentShowWhen(capturedComp, capturedMeta));
-            }
-
-            body.Children.Add(row);
+            var editorContext = new ComponentEditorContext(entity, comp, matchingProps, query, _workspace, this, refresher => _liveRefreshers.Add(refresher));
+            body.Children.Add(customEditor.BuildBody(editorContext));
+        }
+        else
+        {
+            PopulateDefaultComponentBody(body, comp, matchingProps);
         }
 
         headerBorder.PointerPressed += (_, e) =>
@@ -786,7 +764,7 @@ public sealed partial class InspectorPanelControl : UserControl
             _componentExpandedStates[comp.ComponentType] = isExpanded;
             body.IsVisible = isExpanded;
             chevronGlyph.Data = isExpanded ? ArcIcons.ChevronDown : ArcIcons.ChevronRight;
-            if (comp.ComponentType == typeof(LocalToWorld))
+            if (hasHeaderSummary)
             {
                 summaryPreview.IsVisible = !isExpanded;
             }
@@ -840,7 +818,49 @@ public sealed partial class InspectorPanelControl : UserControl
         return menu;
     }
 
-    private Control BuildPropertyRow(PropertyNode prop, InspectorPropertyMetadata? meta = null)
+    void IInspectorControlHost.PopulateDefaultComponentBody(StackPanel body, ComponentNode component, IReadOnlyList<PropertyNode> matchingProperties) => PopulateDefaultComponentBody(body, component, matchingProperties);
+
+    Control IInspectorControlHost.BuildPropertyRow(PropertyNode property) => BuildPropertyRow(property);
+
+    Control IInspectorControlHost.BuildPropertyEditorControl(PropertyNode property) => BuildPropertyEditorControl(property, InspectorPropertyMetadata.FromMember(property.FieldInfo, property.PropertyType));
+
+    Control IInspectorControlHost.BuildReadOnlyValueControl(Func<object?> getter) => BuildReadOnlyValueControl(getter);
+
+    Control IInspectorControlHost.BuildTypedValueEditor(Type valueType, string fieldName, Func<object?> getter, Action<object?> applyLive, Action<object?, object?> commitChange, PropertyNode? cacheKey, MemberInfo? member) => BuildTypedValueEditor(valueType, fieldName, getter, applyLive, commitChange, cacheKey, metadata: InspectorPropertyMetadata.FromMember(member, valueType));
+
+    internal void PopulateDefaultComponentBody(StackPanel body, ComponentNode comp, IReadOnlyList<PropertyNode> matchingProps)
+    {
+        string? currentGroup = null;
+        for (var i = 0; i < matchingProps.Count; i++)
+        {
+            var prop = matchingProps[i];
+            var meta = InspectorPropertyMetadata.FromMember(prop.FieldInfo, prop.PropertyType);
+            if (!string.IsNullOrEmpty(prop.GroupName) && !string.Equals(prop.GroupName, currentGroup, StringComparison.Ordinal))
+            {
+                currentGroup = prop.GroupName;
+                var groupHeader = StudioInspectorWidgets.CreateGroupHeader(currentGroup, new Thickness(0, i == 0 ? 0 : 4, 0, 1));
+                body.Children.Add(groupHeader);
+            }
+
+            if (meta.SpaceHeight > 0.0)
+            {
+                body.Children.Add(new Border { Height = meta.SpaceHeight });
+            }
+
+            var row = BuildPropertyRow(prop, meta);
+            if (meta.ShowWhenConditions is { Count: > 0 })
+            {
+                var capturedMeta = meta;
+                var capturedComp = comp;
+                row.IsVisible = EvaluateComponentShowWhen(capturedComp, capturedMeta);
+                _liveRefreshers.Add(() => row.IsVisible = EvaluateComponentShowWhen(capturedComp, capturedMeta));
+            }
+
+            body.Children.Add(row);
+        }
+    }
+
+    internal Control BuildPropertyRow(PropertyNode prop, InspectorPropertyMetadata? meta = null)
     {
         if (prop is MaterialPalettePropertyNode paletteProp)
         {
@@ -869,7 +889,7 @@ public sealed partial class InspectorPanelControl : UserControl
         return row;
     }
 
-    private Control BuildPropertyEditorControl(PropertyNode prop, InspectorPropertyMetadata meta)
+    internal Control BuildPropertyEditorControl(PropertyNode prop, InspectorPropertyMetadata meta)
     {
         if (prop is AssetPropertyNode assetProp)
         {
@@ -1303,7 +1323,7 @@ public sealed partial class InspectorPanelControl : UserControl
         });
     }
 
-    private static string FormatReadOnlyValue(object? val)
+    internal static string FormatReadOnlyValue(object? val)
     {
         if (val == null)
         {

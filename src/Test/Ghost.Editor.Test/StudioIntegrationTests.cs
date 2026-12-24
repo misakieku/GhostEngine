@@ -10,6 +10,9 @@ using Ghost.Editor.Core.Services;
 using Ghost.Editor.Core.Sync;
 using Ghost.Engine.Components;
 using Ghost.Entities;
+using Ghost.Studio.Editors;
+using Ghost.Studio.SDK.Editors;
+using Avalonia.Controls;
 using Misaki.HighPerformance.Jobs;
 using System.Numerics;
 using System.Text.Json;
@@ -270,5 +273,34 @@ public class StudioIntegrationTests
                 Directory.Delete(tempRootB, recursive: true);
             }
         }
+    }
+
+    private sealed class DummyEditorTarget
+    {
+    }
+
+    [CustomEditor(typeof(DummyEditorTarget), priority: 1)]
+    private sealed class LowPriorityDummyEditor : ComponentEditor
+    {
+        public override Control BuildBody(ComponentEditorContext context) => new Border();
+    }
+
+    [CustomEditor(typeof(DummyEditorTarget), priority: 10)]
+    private sealed class HighPriorityDummyEditor : ComponentEditor
+    {
+        public override Control BuildBody(ComponentEditorContext context) => new Border();
+    }
+
+    [TestMethod]
+    public void ComponentEditorRegistry_DiscoversBuiltInEditorsAndRespectsPriority()
+    {
+        var registry = ComponentEditorRegistry.Default;
+        Assert.IsInstanceOfType<RenderVolumeDataContainerEditor>(registry.GetEditor(typeof(RenderVolumeDataContainer)));
+        Assert.IsInstanceOfType<LocalToWorldEditor>(registry.GetEditor(typeof(LocalToWorld)));
+
+        var localRegistry = new ComponentEditorRegistry();
+        localRegistry.Register(new HighPriorityDummyEditor());
+        localRegistry.Register(new LowPriorityDummyEditor());
+        Assert.IsInstanceOfType<HighPriorityDummyEditor>(localRegistry.GetEditor(typeof(DummyEditorTarget)));
     }
 }
