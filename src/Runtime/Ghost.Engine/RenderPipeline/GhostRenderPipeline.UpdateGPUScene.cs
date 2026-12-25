@@ -82,7 +82,7 @@ internal partial class GhostRenderPipeline
                 var localMax = localBounds.Max;
                 _gpuScene.UpsertInstanceBounds(addRequest.instanceId, in addRequest.localToWorld, in localMin, in localMax, addRequest.meshInstance.renderingLayerMask, (uint)addRequest.meshInstance.shadowCastingMode);
                 _punctualShadowCache.OnInstanceUpdated(addRequest.instanceId, in addRequest.localToWorld, addRequest.meshInstance.mesh, in localBounds, addRequest.meshInstance.shadowCastingMode);
-                OnVsmInstanceUpdated(addRequest.instanceId, in addRequest.localToWorld, in localBounds, addRequest.meshInstance.shadowCastingMode);
+                OnVsmInstanceUpdated(addRequest.instanceId, in addRequest.localToWorld, addRequest.meshInstance.mesh, in localBounds, addRequest.meshInstance.shadowCastingMode);
 
                 i++;
             }

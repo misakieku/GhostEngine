@@ -45,6 +45,14 @@ compute "Lighting/VolumetricFogLightInjection"
         float heightFalloff;
         float ambientIntensity;
         float temporalBlend;
+        uint vsmPhysicalPagePoolSrv;
+        uint vsmPageTableSrv;
+        uint vsmDynamicPageTableSrv;
+        uint vsmProjectionBufferSrv;
+        uint vsmClipmapCount;
+        float vsmFirstLevelExtent;
+        float vsmLodBias;
+        uint _vsmPad0;
     }
 
     keywords
@@ -61,6 +69,7 @@ compute "Lighting/VolumetricFogLightInjection"
         "EngineResources/Shaders/Lighting/SphericalHarmonics.hlsl";
         "EngineResources/Shaders/Lighting/LightGridCommon.hlsl";
         "EngineResources/Shaders/Lighting/ShadowSampling.hlsl";
+        "EngineResources/Shaders/Lighting/VsmCommon.hlsl";
         "EngineResources/Shaders/Lighting/VolumetricFogCommon.hlsl";
         "EngineResources/Shaders/Generated/GPULightData.hlsl";
     }
@@ -202,6 +211,33 @@ compute "Lighting/VolumetricFogLightInjection"
 
         float3 VolumetricSampleDirectionalShadow(float3 positionRWS, float sampleViewZ, uint3 voxelCoord)
         {
+            // Fast single-tap VSM lookup when VSM is active (avoids PCF cost inside froxel volume).
+            if (g_Properties.vsmClipmapCount > 0u && IS_VALID_TEXTURE(g_Properties.vsmPhysicalPagePoolSrv)
+                && IS_VALID_BUFFER(g_Properties.vsmPageTableSrv) && IS_VALID_BUFFER(g_Properties.vsmProjectionBufferSrv))
+            {
+                uint level = VsmComputeClipmapLevel(positionRWS, g_Properties.vsmClipmapCount, g_Properties.vsmFirstLevelExtent, g_Properties.vsmLodBias);
+                ByteAddressBuffer projBuf = GET_BUFFER(g_Properties.vsmProjectionBufferSrv);
+                VSMProjectionData proj = projBuf.Load<VSMProjectionData>(level * sizeof(VSMProjectionData));
+                float4 clipPos = mul(proj.worldToShadowViewProj, float4(positionRWS, 1.0f));
+                float2 uv = clipPos.xy * float2(0.5f, -0.5f) + 0.5f;
+                if (all(uv >= 0.0f) && all(uv < 1.0f))
+                {
+                    int2 virtPx = (int2)(uv * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY);
+                    ByteAddressBuffer staticPT = GET_BUFFER(g_Properties.vsmPageTableSrv);
+                    ByteAddressBuffer dynPT = GET_BUFFER(g_Properties.vsmDynamicPageTableSrv);
+                    uint2 physPx;
+                    bool fromDyn;
+                    if (VsmTryResolveCompositePhysicalPixel(staticPT, dynPT, proj.meta0.x, proj.cornerOffset.xy, virtPx, physPx, fromDyn))
+                    {
+                        Texture2D<float> physPool = GET_TEXTURE2D(g_Properties.vsmPhysicalPagePoolSrv);
+                        float storedDepth = physPool.Load(int3(physPx, 0));
+                        float s = (storedDepth <= clipPos.z + (1.0f / 65536.0f)) ? 1.0f : 0.0f;
+                        return float3(s, s, s);
+                    }
+                }
+                return float3(1.0f, 1.0f, 1.0f);
+            }
+
             uint activeCascades = min(g_Properties.cascadeCount, MAX_FOG_CASCADES);
             if (!IS_VALID_TEXTURE(g_Properties.directionalShadowAtlasSrv) || !IS_VALID_BUFFER(g_Properties.directionalShadowViewsBufferSrv) || activeCascades == 0u)
             {

@@ -441,7 +441,7 @@ ShadowType GetPunctualShadowAttenuation(float3 positionRWS, float3 N, float3 L, 
     uint lightIndex, BYTE_ADDRESS_BUFFER shadowIndicesBuffer, BYTE_ADDRESS_BUFFER shadowViewsBuffer, TEXTURE2D shadowAtlas)
 {
     ShadowType shadow = (ShadowType)1.0f;
-#if defined(_SHADOW_SHADOWMAP_LOW) || defined(_SHADOW_SHADOWMAP_HIGH)
+#if defined(_SHADOW_SHADOWMAP_LOW) || defined(_SHADOW_SHADOWMAP_HIGH) || defined(_SHADOW_VIRTUALSHADOWMAP)
     int shadowIndex = -1;
 
     if (IS_VALID_BUFFER(shadowIndicesBuffer))
@@ -465,7 +465,6 @@ ShadowType GetPunctualShadowAttenuation(float3 positionRWS, float3 N, float3 L, 
         shadow = SamplePunctualShadowView(positionRWS, N, distance, clampedSlope, (uint)shadowIndex, shadowViewsBuf, shadowAtlasTex);
     }
 #elif defined(_SHADOW_RAYTRACED)
-#elif defined(_SHADOW_VIRTUALSHADOWMAP)
 #endif
 
     return shadow;
@@ -514,7 +513,7 @@ float SampleShadow_EVSM_1tap(Texture2D<float2> evsmAtlasTex, SamplerState samp, 
 ShadowType GetAreaShadowAttenuation(float3 positionRWS, uint lightIndex, BYTE_ADDRESS_BUFFER shadowIndicesBuffer, BYTE_ADDRESS_BUFFER shadowViewsBuffer, TEXTURE2D evsmShadowAtlas)
 {
     ShadowType shadow = (ShadowType)1.0f;
-#if defined(_SHADOW_SHADOWMAP_LOW) || defined(_SHADOW_SHADOWMAP_HIGH)
+#if defined(_SHADOW_SHADOWMAP_LOW) || defined(_SHADOW_SHADOWMAP_HIGH) || defined(_SHADOW_VIRTUALSHADOWMAP)
     int shadowIndex = -1;
     if (IS_VALID_BUFFER(shadowIndicesBuffer))
     {
@@ -549,7 +548,6 @@ ShadowType GetAreaShadowAttenuation(float3 positionRWS, uint lightIndex, BYTE_AD
         shadow = (ShadowType)lerp(1.0f, evsmShadow, shadowSampling.shadowFade);
     }
 #elif defined(_SHADOW_RAYTRACED)
-#elif defined(_SHADOW_VIRTUALSHADOWMAP)
 #endif
 
     return shadow;

@@ -8,6 +8,7 @@ using Ghost.Graphics;
 using Ghost.Graphics.Core;
 using Ghost.Graphics.RenderGraphModule;
 using Ghost.Graphics.RHI;
+using Ghost.Graphics.Services;
 using Ghost.Graphics.Utilities;
 using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.LowLevel.Collections;
@@ -22,6 +23,7 @@ internal unsafe partial class GhostRenderPipeline
 {
     private const uint VSM_PROMOTE_MOVING_STREAK = 2u;
     private const uint VSM_DEMOTE_STILL_FRAMES = 32u;
+    private const int VSM_MAX_STREAMING_INVALIDATIONS_PER_FRAME = 16;
 
     [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/VsmConstants.hlsl")]
     private struct VsmConstants
@@ -78,6 +80,7 @@ internal unsafe partial class GhostRenderPipeline
     private struct VsmInstanceBoundsRecord
     {
         public float4x4 localToWorld;
+        public Handle<Mesh> mesh;
         public AABB worldBounds;
         public byte castsShadow;
         public byte isDynamic;
@@ -299,6 +302,7 @@ internal unsafe partial class GhostRenderPipeline
     private UnsafeList<VsmInstanceBoundsRecord> _vsmInstances = new(256, AllocationHandle.Persistent);
     private UnsafeList<VsmDirtyBounds> _vsmPendingDirtyBounds = new(64, AllocationHandle.Persistent);
     private readonly List<uint> _vsmDynamicInstanceIds = new(64);
+    private readonly Queue<VsmDirtyBounds> _vsmStreamingInvalidationQueue = new(64);
     private uint[] _vsmDynamicBitmaskCpu = new uint[VsmViewResource.DYNAMIC_BITMASK_WORDS];
     private bool _vsmDisposed;
 
@@ -334,7 +338,7 @@ internal unsafe partial class GhostRenderPipeline
         });
     }
 
-    private void OnVsmInstanceUpdated(uint instanceId, in float4x4 localToWorld, in AABB localBounds, ShadowCastingMode shadowCastingMode)
+    private void OnVsmInstanceUpdated(uint instanceId, in float4x4 localToWorld, Handle<Mesh> mesh, in AABB localBounds, ShadowCastingMode shadowCastingMode)
     {
         var idx = (int)instanceId;
         var castsShadow = shadowCastingMode != ShadowCastingMode.Off;
@@ -343,7 +347,7 @@ internal unsafe partial class GhostRenderPipeline
         if (idx < _vsmInstances.Count)
         {
             ref readonly var existing = ref _vsmInstances[idx];
-            if (existing.castsShadow == castsShadowByte && MathUtility.MatrixEquals(in existing.localToWorld, in localToWorld))
+            if (existing.mesh == mesh && existing.castsShadow == castsShadowByte && MathUtility.MatrixEquals(in existing.localToWorld, in localToWorld))
             {
                 return;
             }
@@ -393,6 +397,7 @@ internal unsafe partial class GhostRenderPipeline
 
         var worldBounds = MathUtility.TransformAABB(in localBounds, in localToWorld);
         record.localToWorld = localToWorld;
+        record.mesh = mesh;
         record.worldBounds = worldBounds;
         record.castsShadow = castsShadowByte;
 
@@ -429,6 +434,62 @@ internal unsafe partial class GhostRenderPipeline
         }
 
         record = default;
+    }
+
+    private void OnVsmMeshesStreamed(ResourceManager resourceManager, ReadOnlySpan<Handle<Mesh>> streamedMeshes)
+    {
+        if (streamedMeshes.IsEmpty || _vsmInstances.Count == 0)
+        {
+            return;
+        }
+
+        for (var i = 0; i < _vsmInstances.Count; i++)
+        {
+            ref var record = ref _vsmInstances[i];
+            if (record.castsShadow == 0 || !record.mesh.IsValid)
+            {
+                continue;
+            }
+
+            var matched = false;
+            for (var m = 0; m < streamedMeshes.Length; m++)
+            {
+                if (streamedMeshes[m] == record.mesh)
+                {
+                    matched = true;
+                    break;
+                }
+            }
+
+            if (!matched)
+            {
+                continue;
+            }
+
+            var (meshRef, err) = resourceManager.GetMeshReference(record.mesh);
+            if (err.IsSuccess)
+            {
+                var localBounds = meshRef.Get().BoundingBox;
+                record.worldBounds = MathUtility.TransformAABB(in localBounds, in record.localToWorld);
+            }
+
+            var flags = record.isDynamic != 0 ? 1u : 0u;
+            var radius = math.length(record.worldBounds.Max - record.worldBounds.Min) * 0.5f;
+            _vsmStreamingInvalidationQueue.Enqueue(new VsmDirtyBounds
+            {
+                worldMin = new float4(record.worldBounds.Min, Unsafe.As<uint, float>(ref flags)),
+                worldMax = new float4(record.worldBounds.Max, radius)
+            });
+        }
+    }
+
+    private void DrainVsmStreamingInvalidations()
+    {
+        var budget = VSM_MAX_STREAMING_INVALIDATIONS_PER_FRAME;
+        while (budget-- > 0 && _vsmStreamingInvalidationQueue.TryDequeue(out var bounds))
+        {
+            _vsmPendingDirtyBounds.Add(bounds);
+        }
     }
 
     private void UpdateVsmDynamicDemotions()
@@ -1025,6 +1086,7 @@ internal unsafe partial class GhostRenderPipeline
         }
 
         UpdateVsmDynamicDemotions();
+        DrainVsmStreamingInvalidations();
 
         var projBufferSrv = ComputeVsmClipmapViewsAndScroll(ctx, in dirRequest, in request, vsmResource, out var scrollRectsSrv, out var scrollRectCount, out var maxStripPages, out var didFullReset);
         var dirtyBoundsSrv = UploadDirtyBounds(ctx, out var dirtyBoundsCount);

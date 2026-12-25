@@ -52,6 +52,13 @@ internal partial class GhostRenderPipeline
         public float heightFalloff;
         public float ambientIntensity;
         public float temporalBlend;
+        public Identifier<RGTexture> vsmPhysicalPagePool;
+        public Identifier<RGBuffer> vsmPageTable;
+        public Identifier<RGBuffer> vsmDynamicPageTable;
+        public uint vsmProjectionBufferSrv;
+        public uint vsmClipmapCount;
+        public float vsmFirstLevelExtent;
+        public float vsmLodBias;
     }
 
     private struct VolumetricFogIntegratePassData
@@ -179,6 +186,8 @@ internal partial class GhostRenderPipeline
 
         ref readonly var clusterLightData = ref renderGraph.Blackboard.Get<ClusterLightData>();
         ref readonly var shadowMap = ref renderGraph.Blackboard.TryGet<ShadowMapPassData>(out var hasShadowMap);
+        ref readonly var vsmData = ref renderGraph.Blackboard.TryGet<VsmPassData>(out var hasVsm);
+        var hasVsmDir = hasVsm && vsmData.physicalPagePool.IsValid && vsmData.clipmapCount > 0u;
 
         var stbnTexture = _lightingPipelineResource.stbnTexture.IsValid
             ? renderGraph.ImportTexture(_lightingPipelineResource.stbnTexture, ResourceBarrierData.ShaderResource, ResourceBarrierData.ShaderResource)
@@ -206,6 +215,12 @@ internal partial class GhostRenderPipeline
             builder.UseTexture(directionalTransmittanceAtlas, AccessFlags.Read);
             builder.UseTexture(directionalTransmittanceDepthAtlas, AccessFlags.Read);
             builder.UseTexture(hzbContext.texture, AccessFlags.Read);
+            if (hasVsmDir)
+            {
+                builder.UseTexture(vsmData.physicalPagePool, AccessFlags.Read);
+                builder.UseBuffer(vsmData.pageTable, AccessFlags.Read);
+                builder.UseBuffer(vsmData.dynamicPageTable, AccessFlags.Read);
+            }
 
             builder.SetPassData(new VolumetricFogLightInjectionPassData
             {
@@ -248,7 +263,14 @@ internal partial class GhostRenderPipeline
                 baseHeight = baseHeight,
                 heightFalloff = heightFalloff,
                 ambientIntensity = ambientIntensity,
-                temporalBlend = temporalBlend
+                temporalBlend = temporalBlend,
+                vsmPhysicalPagePool = hasVsmDir ? vsmData.physicalPagePool : Identifier<RGTexture>.Invalid,
+                vsmPageTable = hasVsmDir ? vsmData.pageTable : Identifier<RGBuffer>.Invalid,
+                vsmDynamicPageTable = hasVsmDir ? vsmData.dynamicPageTable : Identifier<RGBuffer>.Invalid,
+                vsmProjectionBufferSrv = hasVsmDir ? vsmData.projectionDataBufferSrv : RHIUtility.INVALID_BINDLESS_INDEX,
+                vsmClipmapCount = hasVsmDir ? vsmData.clipmapCount : 0u,
+                vsmFirstLevelExtent = hasVsmDir ? vsmData.firstLevelExtent : 0.0f,
+                vsmLodBias = hasVsmDir ? vsmData.lodBias : 0.0f
             });
 
             builder.SetRenderFunc<VolumetricFogLightInjectionPassData>(static (ref readonly passData, computeCtx) =>
@@ -309,7 +331,14 @@ internal partial class GhostRenderPipeline
                     baseHeight = passData.baseHeight,
                     heightFalloff = passData.heightFalloff,
                     ambientIntensity = passData.ambientIntensity,
-                    temporalBlend = passData.temporalBlend
+                    temporalBlend = passData.temporalBlend,
+                    vsmPhysicalPagePoolSrv = computeCtx.GetActualBindlessIndex(passData.vsmPhysicalPagePool, BindlessAccess.ShaderResource),
+                    vsmPageTableSrv = computeCtx.GetActualBindlessIndex(passData.vsmPageTable, BindlessAccess.ShaderResource),
+                    vsmDynamicPageTableSrv = computeCtx.GetActualBindlessIndex(passData.vsmDynamicPageTable, BindlessAccess.ShaderResource),
+                    vsmProjectionBufferSrv = passData.vsmProjectionBufferSrv,
+                    vsmClipmapCount = passData.vsmClipmapCount,
+                    vsmFirstLevelExtent = passData.vsmFirstLevelExtent,
+                    vsmLodBias = passData.vsmLodBias
                 };
 
                 computeCtx.SetActiveCompute(passData.shader, 0);

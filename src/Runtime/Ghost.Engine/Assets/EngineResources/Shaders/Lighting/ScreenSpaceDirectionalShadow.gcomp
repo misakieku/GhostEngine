@@ -146,7 +146,59 @@ compute "Lighting/ScreenSpaceDirectionalShadow"
                 vsmProjBuf, vsmPageTable, vsmDynamicPageTable, vsmPhysPool,
                 g_Properties.vsmClipmapCount, g_Properties.vsmFirstLevelExtent, g_Properties.vsmLodBias,
                 sampledLevel, wasMapped);
-            return float3(vsmShadow, vsmShadow, vsmShadow);
+            float3 vsmResult = float3(vsmShadow, vsmShadow, vsmShadow);
+#if defined(COLORED_SHADOW)
+            // Option A colored transparent shadows: reuse near-range colored transmittance cascades depth-gated against receiver depth.
+            if (vsmShadow > 0.0f && g_Properties.coloredShadowCascadeCount > 0u && IS_VALID_BUFFER(g_Properties.directionalShadowViewsBufferSrv)
+                && IS_VALID_TEXTURE(g_Properties.directionalTransmittanceAtlasSrv) && IS_VALID_TEXTURE(g_Properties.directionalTransmittanceDepthAtlasSrv)
+                && g_Properties.coloredShadowAtlasTexelSize > 0.0f && zView <= g_Properties.maxShadowDistance)
+            {
+                uint cIdx = 0u;
+                [unroll]
+                for (uint cc = 0u; cc < 4u; ++cc)
+                {
+                    if (cc < g_Properties.coloredShadowCascadeCount && zView > g_Properties.cascadeSplits[cc])
+                    {
+                        cIdx = cc + 1u;
+                    }
+                }
+                if (cIdx < g_Properties.coloredShadowCascadeCount)
+                {
+                    ByteAddressBuffer dirViewsBuf = GET_BUFFER(g_Properties.directionalShadowViewsBufferSrv);
+                    uint sampOffset = sizeof(GPUShadowViewData) * cIdx + sizeof(GPUShadowCullingData);
+                    GPUShadowSamplingData shadowSampling = dirViewsBuf.Load<GPUShadowSamplingData>(sampOffset);
+                    float4 transClipPos = mul(shadowSampling.shadowViewProj, float4(positionRWS, 1.0f));
+                    float2 transUv = transClipPos.xy * float2(0.5f, -0.5f) + 0.5f;
+                    if (all(transUv >= 0.0f) && all(transUv <= 1.0f))
+                    {
+                        float4 tileOS = shadowSampling.tileOffsetScale;
+                        float transAtlasRes = rcp(g_Properties.coloredShadowAtlasTexelSize);
+                        float2 transAtlasUV = tileOS.xy + transUv * tileOS.zw;
+                        float2 tileMinUV = tileOS.xy + 0.5f * g_Properties.coloredShadowAtlasTexelSize;
+                        float2 tileMaxUV = max(tileMinUV, tileOS.xy + tileOS.zw - 0.501f * g_Properties.coloredShadowAtlasTexelSize);
+                        float2 clampedUV = clamp(transAtlasUV, tileMinUV, tileMaxUV);
+                        float2 f = frac(clampedUV * transAtlasRes - 0.5f);
+
+                        Texture2D<float4> transAtlasTex = GET_TEXTURE2D(g_Properties.directionalTransmittanceAtlasSrv);
+                        Texture2D<float> transDepthTex = GET_TEXTURE2D(g_Properties.directionalTransmittanceDepthAtlasSrv);
+                        SamplerState ptSamp = GET_SAMPLER(POINT_CLAMP_SAMPLER);
+
+                        float depthThreshold = saturate(transClipPos.z) + (1.0f / 65536.0f) + abs(shadowSampling.slopeBias);
+                        float4 gate = select(transDepthTex.GatherRed(ptSamp, clampedUV) > depthThreshold, float4(1.0f, 1.0f, 1.0f, 1.0f), float4(0.0f, 0.0f, 0.0f, 0.0f));
+                        float4 extR = max(transAtlasTex.GatherRed(ptSamp, clampedUV), 0.0f) * gate;
+                        float4 extG = max(transAtlasTex.GatherGreen(ptSamp, clampedUV), 0.0f) * gate;
+                        float4 extB = max(transAtlasTex.GatherBlue(ptSamp, clampedUV), 0.0f) * gate;
+
+                        float3 tW = exp(-float3(extR.w, extG.w, extB.w));
+                        float3 tZ = exp(-float3(extR.z, extG.z, extB.z));
+                        float3 tX = exp(-float3(extR.x, extG.x, extB.x));
+                        float3 tY = exp(-float3(extR.y, extG.y, extB.y));
+                        vsmResult *= lerp(lerp(tW, tZ, f.x), lerp(tX, tY, f.x), f.y);
+                    }
+                }
+            }
+#endif
+            return vsmResult;
 #else
             if (!IS_VALID_TEXTURE(g_Properties.directionalShadowAtlasSrv) || !IS_VALID_BUFFER(g_Properties.directionalShadowViewsBufferSrv) || g_Properties.cascadeCount == 0u)
             {

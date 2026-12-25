@@ -132,7 +132,7 @@ internal unsafe partial class GhostRenderPipeline
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool IsColoredShadowActive(GhostRenderPayload ghostPayload, in ShadowSettings shadowSettings)
     {
-        if (!shadowSettings.enableColoredShadows.GetValueOrDefault(true) || !_settings.EnableOit || shadowSettings.shadowMode != ShadowMode.ShadowMap ||
+        if (!shadowSettings.enableColoredShadows.GetValueOrDefault(true) || !_settings.EnableOit || shadowSettings.shadowMode is not (ShadowMode.ShadowMap or ShadowMode.VirtualShadowMap) ||
             ghostPayload.InstanceCount == 0 || ghostPayload.PrimaryDirectionalLightIndex < 0 ||
             _assetManager.ShaderVariants.GetVariants(PassSemantic.TransparentShadow).Length == 0)
         {
@@ -174,6 +174,10 @@ internal unsafe partial class GhostRenderPipeline
                 break;
             case ShadowMode.VirtualShadowMap:
                 viewKeywords = viewKeywords.Set(s_kwShadowVirtualShadowMap.Id);
+                if (enableColoredShadow)
+                {
+                    viewKeywords = viewKeywords.Set(s_kwColoredShadow.Id);
+                }
                 break;
         }
 

@@ -233,6 +233,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         if (_streamedMeshesScratch.Count > 0)
         {
             _punctualShadowCache.OnMeshesStreamed(ctx.ResourceManager, CollectionsMarshal.AsSpan(_streamedMeshesScratch));
+            OnVsmMeshesStreamed(ctx.ResourceManager, CollectionsMarshal.AsSpan(_streamedMeshesScratch));
         }
 
         if (_hardwareFeatures.useRayTracing)
@@ -528,6 +529,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             {
                 if (shadowSettings.shadowMode == ShadowMode.VirtualShadowMap)
                 {
+                    AddShadowPasses(renderGraph, ctx, in request, in frustum, in projMatrix, ghostPayload, frameData.punctualLights, shadowSettings, depthTexture, viewPort.Size.y, enableColoredShadow, pcssJitterFrameIndex, streamingRequests, streamingRequestsBitmask, residencyTouchBitmask);
                     var vsmDesc = new VsmViewResource.Desc
                     {
                         maxPhysicalPages = _settings.VsmMaxPhysicalPages,

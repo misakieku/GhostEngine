@@ -1655,7 +1655,7 @@ internal unsafe partial class GhostRenderPipeline
 
     private const uint MAX_DIRECTIONAL_SHADOW_STREAMING_CASCADES = 2u;
 
-    private DirectionalShadowMapResult AddDirectionalShadowMapPass(RenderGraph rg, uint instanceCount, Identifier<RGTexture> occluderMap, uint directionalShadowViewsBufferSrv, uint cascadeCount, uint atlasResolution, uint maxColoredShadowCascades, Identifier<RGBuffer> streamingRequests, Identifier<RGBuffer> streamingRequestsBitmask, Identifier<RGBuffer> residencyTouchBitmask)
+    private DirectionalShadowMapResult AddDirectionalShadowMapPass(RenderGraph rg, uint instanceCount, Identifier<RGTexture> occluderMap, uint directionalShadowViewsBufferSrv, uint cascadeCount, uint atlasResolution, uint maxColoredShadowCascades, Identifier<RGBuffer> streamingRequests, Identifier<RGBuffer> streamingRequestsBitmask, Identifier<RGBuffer> residencyTouchBitmask, bool skipOpaqueRaster = false)
     {
         if (cascadeCount == 0 || instanceCount == 0)
         {
@@ -1824,6 +1824,9 @@ internal unsafe partial class GhostRenderPipeline
             });
         }
 
+        var directionalAtlas = Identifier<RGTexture>.Invalid;
+        if (!skipOpaqueRaster)
+        {
         Identifier<RGBuffer> indirectArgs;
         Identifier<RGBuffer> binOffsets;
         Identifier<RGBuffer> binScatterCounters;
@@ -1931,8 +1934,7 @@ internal unsafe partial class GhostRenderPipeline
             builder.SetRenderFunc<ScatterMeshletsPassData>(static (ref readonly passData, computeCtx) => ExecuteScatterMeshletsPass(in passData, computeCtx));
         }
 
-        Identifier<RGTexture> directionalAtlas;
-        using (var builder = rg.AddComputeRenderPass<ClearShadowAtlasPassData>("ClearDirectionalShadowAtlas"))
+            using (var builder = rg.AddComputeRenderPass<ClearShadowAtlasPassData>("ClearDirectionalShadowAtlas"))
         {
             var atlasDesc = RGTextureDesc.Absolute(
                 atlasResolution,
@@ -2059,6 +2061,7 @@ internal unsafe partial class GhostRenderPipeline
                 computeCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, passData.swIndirectOffset);
             });
         }
+        } // !skipOpaqueRaster
 
         var transmittanceAtlas = Identifier<RGTexture>.Invalid;
         var transmittanceDepthAtlas = Identifier<RGTexture>.Invalid;
@@ -2323,7 +2326,7 @@ internal unsafe partial class GhostRenderPipeline
         var shadowViewsBufferSrv = RHIUtility.INVALID_BINDLESS_INDEX;
         var shadowIndicesBufferSrv = RHIUtility.INVALID_BINDLESS_INDEX;
 
-        if (shadowSettings.shadowMode == ShadowMode.ShadowMap)
+        if (shadowSettings.shadowMode is ShadowMode.ShadowMap or ShadowMode.VirtualShadowMap)
         {
             var setup = ExecutePerViewShadowSetup(ctx, in frustum, renderHeight, lights, request.view.localToWorld.c3.xyz, _dirtyShadowKeysScratch);
             shadowViewsBufferSrv = setup.shadowViewsBufferSrv;
@@ -2357,7 +2360,8 @@ internal unsafe partial class GhostRenderPipeline
         var pcssBlockerSampleCount = 0u;
         var pcssFilterSampleCount = 0u;
 
-        if (ghostPayload.PrimaryDirectionalLightIndex >= 0 && shadowSettings.shadowMode == ShadowMode.ShadowMap)
+        var wantsColoredVsm = shadowSettings.shadowMode == ShadowMode.VirtualShadowMap && enableColoredShadow;
+        if (ghostPayload.PrimaryDirectionalLightIndex >= 0 && (shadowSettings.shadowMode == ShadowMode.ShadowMap || wantsColoredVsm))
         {
             ref readonly var dirRequest = ref ghostPayload.DirectionalLightRequests[ghostPayload.PrimaryDirectionalLightIndex];
             if (dirRequest.light.castShadows != 0 && dirRequest.light.shadowDimmer > 0.0f)
@@ -2376,7 +2380,7 @@ internal unsafe partial class GhostRenderPipeline
 
                 var maxColoredCascades = enableColoredShadow ? (uint)Math.Clamp(shadowSettings.coloredShadowMaxCascades.GetValueOrDefault(2), 1, 4) : 0u;
                 var occluderMap = AddCascadeOccluderMapPasses(renderGraph, depthTexture, directionalShadowViewsBufferSrv, cascadeCount, cascadeSplits);
-                var shadowMapResult = AddDirectionalShadowMapPass(renderGraph, ghostPayload.InstanceCount, occluderMap, directionalShadowViewsBufferSrv, cascadeCount, setupResult.atlasResolution, maxColoredCascades, streamingRequests, streamingRequestsBitmask, residencyTouchBitmask);
+                var shadowMapResult = AddDirectionalShadowMapPass(renderGraph, ghostPayload.InstanceCount, occluderMap, directionalShadowViewsBufferSrv, cascadeCount, setupResult.atlasResolution, maxColoredCascades, streamingRequests, streamingRequestsBitmask, residencyTouchBitmask, skipOpaqueRaster: wantsColoredVsm);
                 directionalShadowAtlas = shadowMapResult.directionalAtlas;
                 directionalTransmittanceAtlas = shadowMapResult.transmittanceAtlas;
                 directionalTransmittanceDepthAtlas = shadowMapResult.transmittanceDepthAtlas;
