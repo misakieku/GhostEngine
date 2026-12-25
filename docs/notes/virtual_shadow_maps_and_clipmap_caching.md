@@ -163,8 +163,17 @@ Key lessons from the intermediate `vsm2.csv` regression (`88,610` samples):
 
 ---
 
-## 8. Potential Future Follow-Ups
+## 8. Known Open-World Limitations & Potential Follow-Ups
 
+- **Meshlet streaming invalidations (`OnVsmMeshesStreamed`):**
+  - Currently queues every instance of a newly streamed mesh (shared meshes can amplify a single page upload into hundreds of entries), re-queues without deduplication across progressive `LOD3 → LOD0` uploads, and consumes the `16`/frame instance budget even for off-screen/unmapped instances.
+  - Invalidates all clipmaps passing `radius / worldTexelSize >= 1.5f` instead of skipping coarse clipmaps whose `lodErrorThreshold` is already satisfied by the previous LOD.
+  - The budget caps **instance count**, not **dirty-page count** — 16 huge buildings arriving together still trigger a spike.
+  - Changes to `MeshletStreamingManager.DynamicLodErrorBias` without new page uploads leave cached static pages at their previous LOD until scrolled out, evicted, or invalidated.
+  - Fix order for open worlds: deduplicate & distance-prioritize the queue → pass streamed LOD error to skip coarse clipmaps → add a per-frame dirty-page re-render budget (keeping old LOD depth until refreshed).
+- **Large-triangle HW overdraw:** Tier 1 (`SV_ClipDistance0` dirty-rect clipping + per-triangle `cullPrim` in `VsmRaster.hlsl`) is implemented; for giant triangles spanning opposite dirty corners, consider Tier 3 (`(meshlet, dirtyPage)` expansion in `VsmCullGraph.ggraph` + constant physical page coord to drop per-pixel `pageTable.Load()`).
+- **`ensureDynamicOnly` scaling:** Re-uploading all active dynamic instance bounds every frame from `BeginVsmFrame()` works for dozens of movers; move to a GPU-resident dynamic bounds buffer if dynamic/WPO caster count reaches hundreds or thousands.
+- **Border marking width vs. PCSS radius:** `VsmMarkPages.gcomp` marks neighbors within `4–5 px` while PCSS clamps search radius at `48 px`; near mapped→unmapped page boundaries, `VsmQuadPageCache` renormalizes and narrows the penumbra.
 - Add a large-scale **`VsmStressTestScene`** (`500m–1km` world, dense static casters, moving dynamic casters, off-screen casters) to benchmark VSM vs. CSM on **total frame time**.
 - Optional **per-light `ShadowTechnique`** (`CachedAtlas` vs `VirtualShadowMap`) on `PunctualLight` if a scene ever hits `PunctualShadowCache` resolution or VRAM limits.
 - Optional **colored transparent shadows in `VolumetricFogLightInjection.gcomp`** under VSM (reusing Option A transmittance cascades).
