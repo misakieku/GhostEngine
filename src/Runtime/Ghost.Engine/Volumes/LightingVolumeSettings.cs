@@ -17,6 +17,10 @@ public enum ShadowMode
     /// Shadows are rendered using ray tracing.
     /// </summary>
     RayTraced,
+    /// <summary>
+    /// Shadows are rendered using virtual shadow maps.
+    /// </summary>
+    VirtualShadowMap,
 }
 
 [VolumeComponent]

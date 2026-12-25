@@ -172,6 +172,9 @@ internal unsafe partial class GhostRenderPipeline
             case ShadowMode.RayTraced:
                 viewKeywords = viewKeywords.Set(s_kwShadowRayTraced.Id);
                 break;
+            case ShadowMode.VirtualShadowMap:
+                viewKeywords = viewKeywords.Set(s_kwShadowVirtualShadowMap.Id);
+                break;
         }
 
         return viewKeywords;

@@ -14,6 +14,11 @@ public enum RenderPipelineDebugMode : uint
     None,
     Meshlet,
     TileLightHeatmap,
+    VsmPageStateHeatmap,
+    VsmClipmapLevels,
+    VsmStaticDynamicLayer,
+    VsmReceiverMask,
+    VsmInvalidation,
 }
 
 public enum DirectLightingMode : uint
@@ -230,6 +235,60 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
         get;
         set => field = Math.Clamp(value, 32u, 128u);
     } = 64u;
+
+    /// <summary>
+    /// Maximum number of physical 128x128 pages allocated for Virtual Shadow Maps. Default is 4096 (256 MB per R32 layer). Acceptable range is 1024 to 8192.
+    /// </summary>
+    public uint VsmMaxPhysicalPages
+    {
+        get;
+        set => field = Math.Clamp(value, 1024u, 8192u);
+    } = 4096u;
+
+    /// <summary>
+    /// Number of directional clipmap levels for Virtual Shadow Maps. Default is 16. Acceptable range is 8 to 22.
+    /// </summary>
+    public uint VsmClipmapLevelCount
+    {
+        get;
+        set => field = Math.Clamp(value, 8u, 22u);
+    } = 16u;
+
+    /// <summary>
+    /// World-space extent (in meters) covered by the finest directional clipmap level. Default is 4.0f.
+    /// </summary>
+    public float VsmClipmapFirstLevelExtent
+    {
+        get;
+        set => field = Math.Clamp(value, 1.0f, 32.0f);
+    } = 4.0f;
+
+    /// <summary>
+    /// Resolution LOD bias applied during Virtual Shadow Map page marking. Default is 0.0f.
+    /// </summary>
+    public float VsmResolutionLodBias
+    {
+        get;
+        set => field = Math.Clamp(value, -4.0f, 4.0f);
+    } = 0.0f;
+
+    /// <summary>
+    /// Separates static and dynamic geometry into distinct Virtual Shadow Map caching layers. Default is true.
+    /// </summary>
+    public bool VsmEnableSeparateStaticDynamic
+    {
+        get;
+        set;
+    } = true;
+
+    /// <summary>
+    /// Tracks per-page camera receiver masks to skip unreceived Virtual Shadow Map invalidations and rasterization. Default is true.
+    /// </summary>
+    public bool VsmEnableReceiverMask
+    {
+        get;
+        set;
+    } = true;
 
     /// <summary>
     /// Includes entities tagged with <see cref="Components.StaticTransform"/> in GPU instance update sync (intended for editor mode). Default is false.

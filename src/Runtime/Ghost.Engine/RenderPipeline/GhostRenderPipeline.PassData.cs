@@ -70,6 +70,16 @@ internal partial class GhostRenderPipeline
         public uint pcssJitterFrameIndex;
     }
 
+    private struct VsmPassData
+    {
+        public Identifier<RGTexture> physicalPagePool;
+        public Identifier<RGBuffer> pageTable;
+        public Identifier<RGBuffer> pageFlags;
+        public Identifier<RGBuffer> projectionDataBuffer;
+        public uint clipmapCount;
+        public uint maxPhysicalPages;
+    }
+
     private struct RisPassData
     {
         public Identifier<RGTexture> resolvedDiffuse;

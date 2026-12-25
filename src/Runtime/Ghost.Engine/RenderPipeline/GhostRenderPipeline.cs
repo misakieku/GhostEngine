@@ -83,6 +83,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
     private static readonly PipelineKeyword s_kwShadowShadowMapLow = PipelineKeywordRegistry.GetOrRegister("_SHADOW_SHADOWMAP_LOW");
     private static readonly PipelineKeyword s_kwShadowShadowMapHigh = PipelineKeywordRegistry.GetOrRegister("_SHADOW_SHADOWMAP_HIGH");
     private static readonly PipelineKeyword s_kwShadowRayTraced = PipelineKeywordRegistry.GetOrRegister("_SHADOW_RAYTRACED");
+    private static readonly PipelineKeyword s_kwShadowVirtualShadowMap = PipelineKeywordRegistry.GetOrRegister("_SHADOW_VIRTUALSHADOWMAP");
     private static readonly PipelineKeyword s_kwColoredShadow = PipelineKeywordRegistry.GetOrRegister("COLORED_SHADOW");
 
     private readonly RenderEngine _renderEngine;
@@ -145,6 +146,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         InitializeClassification(renderEngine, assetManager);
         InitializeDeferredTexturing(renderEngine);
         InitializeOit();
+        InitializeDebugViews();
 #if GHOST_EDITOR
         InitializePicking(assetManager);
         InitializeGizmos(assetManager);
@@ -521,8 +523,24 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             }
             else // FPTL
             {
-                AddShadowPasses(renderGraph, ctx, in request, in frustum, in projMatrix, ghostPayload, frameData.punctualLights, shadowSettings, depthTexture, viewPort.Size.y, enableColoredShadow, pcssJitterFrameIndex, streamingRequests, streamingRequestsBitmask, residencyTouchBitmask);
-                screenSpaceDirectionalShadow = AddScreenSpaceDirectionalShadowPass(renderGraph, ghostPayload, depthTexture, hzbContext, request.viewId, enableColoredShadow);
+                if (shadowSettings.shadowMode == ShadowMode.VirtualShadowMap)
+                {
+                    var vsmDesc = new VsmViewResource.Desc
+                    {
+                        maxPhysicalPages = _settings.VsmMaxPhysicalPages,
+                        clipmapLevelCount = _settings.VsmClipmapLevelCount,
+                        enableSeparateStaticDynamic = _settings.VsmEnableSeparateStaticDynamic,
+                        enableReceiverMask = _settings.VsmEnableReceiverMask
+                    };
+
+                    var vsmResource = viewContext.GetOrCreateResource<VsmViewResource, VsmViewResource.Desc>(in vsmDesc);
+                    AddVsmPasses(renderGraph, vsmResource, ghostPayload, in shadowSettings, depthTexture);
+                }
+                else
+                {
+                    AddShadowPasses(renderGraph, ctx, in request, in frustum, in projMatrix, ghostPayload, frameData.punctualLights, shadowSettings, depthTexture, viewPort.Size.y, enableColoredShadow, pcssJitterFrameIndex, streamingRequests, streamingRequestsBitmask, residencyTouchBitmask);
+                    screenSpaceDirectionalShadow = AddScreenSpaceDirectionalShadowPass(renderGraph, ghostPayload, depthTexture, hzbContext, request.viewId, enableColoredShadow);
+                }
             }
 
             // Sky, SSR & Lighting
@@ -554,6 +572,8 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
 
             var post = AddPostProcessPass(renderGraph, viewContext, in request, ghostPayload, viewPort.Size, request.viewId, litColor, postProcessDepth,
                 gbuffer.MotionVectors, persistentViewStateBuffer, frameNumber, needsDither);
+
+            post = AddDebugViewPass(renderGraph, post, depthTexture, viewPort.Size);
 
             // Presentation
             var blitDitherScale = needsDither ? 1.0f / 255.0f : 0.0f;

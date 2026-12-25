@@ -465,6 +465,7 @@ ShadowType GetPunctualShadowAttenuation(float3 positionRWS, float3 N, float3 L, 
         shadow = SamplePunctualShadowView(positionRWS, N, distance, clampedSlope, (uint)shadowIndex, shadowViewsBuf, shadowAtlasTex);
     }
 #elif defined(_SHADOW_RAYTRACED)
+#elif defined(_SHADOW_VIRTUALSHADOWMAP)
 #endif
 
     return shadow;
@@ -548,6 +549,7 @@ ShadowType GetAreaShadowAttenuation(float3 positionRWS, uint lightIndex, BYTE_AD
         shadow = (ShadowType)lerp(1.0f, evsmShadow, shadowSampling.shadowFade);
     }
 #elif defined(_SHADOW_RAYTRACED)
+#elif defined(_SHADOW_VIRTUALSHADOWMAP)
 #endif
 
     return shadow;
@@ -636,6 +638,7 @@ ShadowType GetDirectionalShadowAttenuation(float3 positionRWS, float3 N, float3 
         }
     }
 #elif defined(_SHADOW_RAYTRACED)
+#elif defined(_SHADOW_VIRTUALSHADOWMAP)
 #endif
 
     return shadow;

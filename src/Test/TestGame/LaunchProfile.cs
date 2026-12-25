@@ -1,9 +1,11 @@
 using Ghost.Core;
 using Ghost.Engine;
+using Ghost.Engine.Components;
 using Ghost.Engine.Input;
 using Ghost.Engine.RenderPipeline;
 using Ghost.Engine.Streaming;
 using Ghost.Engine.Systems;
+using Ghost.Engine.Volumes;
 using Ghost.Entities;
 using Ghost.Graphics.D3D12;
 using Ghost.Graphics.RHI;
@@ -19,6 +21,12 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
 {
     private EngineCore _engine = null!;
     private World _world = null!;
+    private EngineWindow? _window;
+    private Identifier<EntityQuery> _volumeQueryId;
+    private ShadowMode _currentShadowMode = ShadowMode.ShadowMap;
+
+    private static readonly RenderPipelineDebugMode[] s_debugModes = Enum.GetValues<RenderPipelineDebugMode>();
+    private static readonly ShadowMode[] s_shadowModes = Enum.GetValues<ShadowMode>();
 
     // Swap between RenderingTestScene, PhysicsTestScene, or any new ITestScene implementation here.
     private readonly ITestScene _scene = new PhysicsTestScene();
@@ -97,18 +105,29 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
 
         _scene.Setup(engine, _world);
         engine.InputManager.RelativeMouseMode = true;
+
+        _volumeQueryId = QueryBuilder.New()
+            .WithAll<RenderVolume, RenderVolumeDataContainer>()
+            .Build(_world);
+
+        SyncCurrentShadowModeFromVolume();
+        UpdateWindowTitle();
+    }
+
+    public void OnWindowCreated(EngineWindow window)
+    {
+        _window = window;
+        UpdateWindowTitle();
     }
 
     public void ProcessEvent(SDL_Event e)
     {
         if (e.Type == SDL_EventType.SDL_EVENT_KEY_DOWN && !e.key.repeat)
         {
+            var isShiftDown = (e.key.mod & SDL_Keymod.SDL_KMOD_SHIFT) != 0;
             if (e.key.key == SDL_Keycode.SDLK_F1)
             {
-                _renderPipelineSettings.DebugMode = _renderPipelineSettings.DebugMode == RenderPipelineDebugMode.TileLightHeatmap
-                    ? RenderPipelineDebugMode.None
-                    : RenderPipelineDebugMode.TileLightHeatmap;
-                Logger.Info($"[TestGame] Toggled DebugMode: {_renderPipelineSettings.DebugMode}");
+                CycleDebugMode(isShiftDown ? -1 : 1);
             }
             else if (e.key.key == SDL_Keycode.SDLK_F2)
             {
@@ -118,12 +137,88 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
                     : DirectLightingMode.Standard;
 #pragma warning restore Ghsot501 // Type is for evaluation purposes only and is subject to change or removal in future updates. Suppress this diagnostic to proceed.
                 Logger.Info($"[TestGame] Toggled DirectLightingMode: {_renderPipelineSettings.DirectLightingMode}");
+                UpdateWindowTitle();
+            }
+            else if (e.key.key == SDL_Keycode.SDLK_F3)
+            {
+                CycleShadowMode(isShiftDown ? -1 : 1);
             }
             else
             {
                 _scene.OnKeyDown(_engine, _world, e.key.key);
             }
         }
+    }
+
+    private void CycleDebugMode(int direction)
+    {
+        var currentIndex = Array.IndexOf(s_debugModes, _renderPipelineSettings.DebugMode);
+        if (currentIndex < 0)
+        {
+            currentIndex = 0;
+        }
+
+        var nextIndex = (currentIndex + direction + s_debugModes.Length) % s_debugModes.Length;
+        _renderPipelineSettings.DebugMode = s_debugModes[nextIndex];
+        Logger.Info($"[TestGame] DebugMode: {_renderPipelineSettings.DebugMode}");
+        UpdateWindowTitle();
+    }
+
+    private void CycleShadowMode(int direction)
+    {
+        var currentIndex = Array.IndexOf(s_shadowModes, _currentShadowMode);
+        if (currentIndex < 0)
+        {
+            currentIndex = 0;
+        }
+
+        var nextIndex = (currentIndex + direction + s_shadowModes.Length) % s_shadowModes.Length;
+        _currentShadowMode = s_shadowModes[nextIndex];
+
+        ref var query = ref _world.ComponentManager.GetEntityQueryReference(_volumeQueryId);
+        foreach (var chunk in query.GetChunkIterator())
+        {
+            var volumes = chunk.GetComponentData<RenderVolume>();
+            var containers = chunk.GetComponentDataRW<RenderVolumeDataContainer>();
+            for (var i = 0; i < chunk.EntityCount; i++)
+            {
+                if (!volumes[i].isGlobal)
+                {
+                    continue;
+                }
+
+                ref var container = ref containers[i];
+                var shadowSettings = container.TryGet<ShadowSettings>(out var existing) ? existing : ShadowSettings.Default;
+                shadowSettings.shadowMode = _currentShadowMode;
+                container.Set(in shadowSettings);
+            }
+        }
+
+        Logger.Info($"[TestGame] ShadowMode: {_currentShadowMode}");
+        UpdateWindowTitle();
+    }
+
+    private void SyncCurrentShadowModeFromVolume()
+    {
+        ref var query = ref _world.ComponentManager.GetEntityQueryReference(_volumeQueryId);
+        foreach (var chunk in query.GetChunkIterator())
+        {
+            var volumes = chunk.GetComponentData<RenderVolume>();
+            var containers = chunk.GetComponentData<RenderVolumeDataContainer>();
+            for (var i = 0; i < chunk.EntityCount; i++)
+            {
+                if (volumes[i].isGlobal && containers[i].TryGet<ShadowSettings>(out var existing) && existing.shadowMode.HasValue)
+                {
+                    _currentShadowMode = existing.shadowMode.Value;
+                    return;
+                }
+            }
+        }
+    }
+
+    private void UpdateWindowTitle()
+    {
+        _window?.SetTitle($"TestGame | Shadow: {_currentShadowMode} | Debug: {_renderPipelineSettings.DebugMode} | Lighting: {_renderPipelineSettings.DirectLightingMode}");
     }
 
     public void OnEngineShutdown(EngineCore engine)
