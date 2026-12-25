@@ -1387,22 +1387,7 @@ internal unsafe partial class GhostRenderPipeline
 
         var directionalShadowViewsBufferSrv = ctx.ResourceDatabase.GetBindlessIndex(shadowViewsBuffer.AsResource());
 
-        // Precompute light-side HDRP directional PCSS parameters once per frame; cascade depth-to-radial scale is derived in HLSL.
-        var lightAngularDiameter = math.clamp(dirRequest.light.angularDiameter, 1e-4f, 0.5f * MathF.PI);
-        var halfAngularDiameterTan = math.max(math.tan(0.5f * lightAngularDiameter), 1e-5f);
-        var minFilterAngularDiameter = math.max(math.max(DIR_LIGHT_PCSS_BLOCKER_SEARCH_ANGULAR_DIAMETER, DIR_LIGHT_PCSS_MIN_FILTER_MAX_ANGULAR_DIAMETER), lightAngularDiameter);
-        var halfMinFilterAngularDiameterTan = math.max(math.tan(0.5f * minFilterAngularDiameter), 1e-5f);
-        var blockerSearchAngularDiameter = math.max(DIR_LIGHT_PCSS_BLOCKER_SEARCH_ANGULAR_DIAMETER, lightAngularDiameter);
-        var halfBlockerSearchAngularDiameterTan = math.max(math.tan(0.5f * blockerSearchAngularDiameter), 1e-5f);
-
-        var maxPenumbraSize = math.max(dirRequest.pcssMaxPenumbraSize, 0.0f);
-        var maxSamplingDistance = math.max(dirRequest.pcssMaxSamplingDistance, 0.0f);
-        var minFilterSizeTexels = math.max(dirRequest.pcssMinFilterSizeTexels, 0.0f);
-        var blockerSampleCount = dirRequest.pcssBlockerSampleCount > 0u ? math.clamp(dirRequest.pcssBlockerSampleCount, 1u, 64u) : 24u;
-        var filterSampleCount = dirRequest.pcssFilterSampleCount > 0u ? math.clamp(dirRequest.pcssFilterSampleCount, 1u, 64u) : 16u;
-
-        var dirPcssParams0 = new float4(halfAngularDiameterTan, 1.0f / halfAngularDiameterTan, maxPenumbraSize / (2.0f * halfAngularDiameterTan), maxSamplingDistance);
-        var dirPcssParams1 = new float4(minFilterSizeTexels, 1.0f / halfMinFilterAngularDiameterTan, 1.0f / halfBlockerSearchAngularDiameterTan, 0.5f * DIR_LIGHT_PCSS_BLOCKER_SAMPLING_CLUMP_EXPONENT);
+        ComputeDirectionalPcssParams(in dirRequest, out var dirPcssParams0, out var dirPcssParams1, out var blockerSampleCount, out var filterSampleCount);
 
         return new DirectionalShadowSetupResult
         {
@@ -1419,6 +1404,26 @@ internal unsafe partial class GhostRenderPipeline
             pcssBlockerSampleCount = blockerSampleCount,
             pcssFilterSampleCount = filterSampleCount
         };
+    }
+
+    private static void ComputeDirectionalPcssParams(in DirectionalLightRequest dirRequest, out float4 dirPcssParams0, out float4 dirPcssParams1, out uint blockerSampleCount, out uint filterSampleCount)
+    {
+        // Precompute light-side HDRP directional PCSS parameters once per frame; depth-to-radial scale is derived in HLSL.
+        var lightAngularDiameter = math.clamp(dirRequest.light.angularDiameter, 1e-4f, 0.5f * MathF.PI);
+        var halfAngularDiameterTan = math.max(math.tan(0.5f * lightAngularDiameter), 1e-5f);
+        var minFilterAngularDiameter = math.max(math.max(DIR_LIGHT_PCSS_BLOCKER_SEARCH_ANGULAR_DIAMETER, DIR_LIGHT_PCSS_MIN_FILTER_MAX_ANGULAR_DIAMETER), lightAngularDiameter);
+        var halfMinFilterAngularDiameterTan = math.max(math.tan(0.5f * minFilterAngularDiameter), 1e-5f);
+        var blockerSearchAngularDiameter = math.max(DIR_LIGHT_PCSS_BLOCKER_SEARCH_ANGULAR_DIAMETER, lightAngularDiameter);
+        var halfBlockerSearchAngularDiameterTan = math.max(math.tan(0.5f * blockerSearchAngularDiameter), 1e-5f);
+
+        var maxPenumbraSize = math.max(dirRequest.pcssMaxPenumbraSize, 0.0f);
+        var maxSamplingDistance = math.max(dirRequest.pcssMaxSamplingDistance, 0.0f);
+        var minFilterSizeTexels = math.max(dirRequest.pcssMinFilterSizeTexels, 0.0f);
+        blockerSampleCount = dirRequest.pcssBlockerSampleCount > 0u ? math.clamp(dirRequest.pcssBlockerSampleCount, 1u, 64u) : 24u;
+        filterSampleCount = dirRequest.pcssFilterSampleCount > 0u ? math.clamp(dirRequest.pcssFilterSampleCount, 1u, 64u) : 16u;
+
+        dirPcssParams0 = new float4(halfAngularDiameterTan, 1.0f / halfAngularDiameterTan, maxPenumbraSize / (2.0f * halfAngularDiameterTan), maxSamplingDistance);
+        dirPcssParams1 = new float4(minFilterSizeTexels, 1.0f / halfMinFilterAngularDiameterTan, 1.0f / halfBlockerSearchAngularDiameterTan, 0.5f * DIR_LIGHT_PCSS_BLOCKER_SAMPLING_CLUMP_EXPONENT);
     }
 
     private void AddGenerateShadowOccludersPass(RenderGraph rg, Identifier<RGTexture> depthTexture, Identifier<RGTexture> occluderMap, uint directionalShadowViewsBufferSrv, uint cascadeCount, float4 cascadeSplits)

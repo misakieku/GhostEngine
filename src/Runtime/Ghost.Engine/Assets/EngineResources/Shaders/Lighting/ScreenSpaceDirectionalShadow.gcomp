@@ -139,13 +139,21 @@ compute "Lighting/ScreenSpaceDirectionalShadow"
             float vsmSlope = sqrt(saturate(1.0f - vsmNdotL * vsmNdotL)) / max(vsmNdotL, 0.1f);
             float vsmClampedSlope = min(vsmSlope, 2.0f);
 
+            DirectionalPcssParams vsmPcssParams;
+            vsmPcssParams.params0 = g_Properties.dirPcssParams0;
+            vsmPcssParams.params1 = g_Properties.dirPcssParams1;
+            vsmPcssParams.blockerSampleCount = g_Properties.pcssBlockerSampleCount;
+            vsmPcssParams.filterSampleCount = g_Properties.pcssFilterSampleCount;
+            vsmPcssParams.jitterFrameIndex = g_Properties.pcssJitterFrameIndex;
+            vsmPcssParams.pixelCoord = float2(pixelCoord) + 0.5f;
+
             uint sampledLevel;
             bool wasMapped;
-            float vsmShadow = SampleVsmDirectionalPCF3x3(
+            float vsmShadow = SampleVsmDirectionalPCSS(
                 positionRWS, normalWS, vsmClampedSlope,
                 vsmProjBuf, vsmPageTable, vsmDynamicPageTable, vsmPhysPool,
                 g_Properties.vsmClipmapCount, g_Properties.vsmFirstLevelExtent, g_Properties.vsmLodBias,
-                sampledLevel, wasMapped);
+                vsmPcssParams, sampledLevel, wasMapped);
             float3 vsmResult = float3(vsmShadow, vsmShadow, vsmShadow);
 #if defined(COLORED_SHADOW)
             // Option A colored transparent shadows: reuse near-range colored transmittance cascades depth-gated against receiver depth.

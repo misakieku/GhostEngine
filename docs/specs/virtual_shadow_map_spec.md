@@ -300,8 +300,8 @@ Each milestone produces a runnable, testable checkpoint. Do **not** start the ne
 - **Exit Criteria**: Full scene lit by directional + punctual/area lights under `ShadowMode.VirtualShadowMap` with matching/better quality and bounded GPU cost; fog, transparents, and colored transparent shadows work without missing-resource errors.
 
 ### Milestone 5 — Filtering & Quality Polish
-- **Scope**: SMRT or multi-page PCSS filtering for directional/local lights, tuned clipmap-scaled normal/slope bias, edge-case hardening (huge casters, moving directional light, camera teleport cuts, VRAM pressure throttling), and Nsight GPU Trace profiling pass.
-- **Exit Criteria**: Contact quality and penumbra softness match or beat `_SHADOW_SHADOWMAP_HIGH` across near-field and far-field geometry with verified GPU Trace frame budgets.
+- **Scope**: Cross-page bilinear comparison with page-interior fast path + multi-page PCSS filtering reusing `DirectionalPcssParams` and Fibonacci spiral disk (SMRT deferred as a future upgrade once a temporal shadow denoiser is added), clipmap-scaled reversed-Z normal/slope bias tuning, expanded neighbor page-border marking, edge-case hardening (huge casters, moving directional light, camera teleport cuts, full-reset `PhysicalPageMetaBuffer` initialization), and optional Nsight GPU Trace profiling pass.
+- **Exit Criteria**: Contact quality and penumbra softness match or beat `_SHADOW_SHADOWMAP_HIGH` across near-field and far-field geometry with smooth edges across page boundaries and verified GPU Trace frame budgets.
 
 ---
 
@@ -311,6 +311,8 @@ Each milestone produces a runnable, testable checkpoint. Do **not** start the ne
 |---|---|---|
 | Multi-directional VSMs | **Locked: Out of Scope** | Strictly single primary directional light |
 | Colored shadows under VSM | **Locked: Option A (Near Cascade Hybrid)** | Opaque = VSM; colored transparents reuse existing 1–2 near cascades (`transmittanceAtlas` + `transmittanceDepthAtlas`) |
-| Static/Dynamic pool layout (M3) | Open (Default: Lazy dual-slot inside one shared `PhysicalPagePool`, single-layer in M1–M2) | Saves VRAM on mostly-static worlds vs. simpler 2-slice `Texture2DArray` indexing |
-| Multi-page primitive handling in rasterization | Open (Default: Evaluate per-page clip loop vs. per-page work-item emission in M1) | Loop avoids culling-graph explosion for huge triangles; per-page dispatch improves occupancy for dense pages |
-| `VsmMaxPhysicalPages` default | Open (Default: `4096` = `256 MB` per `R32` layer) | Balance between 1440p/4K clipmap coverage and VRAM budget alongside `512 MB` meshlet pool |
+| Static/Dynamic pool layout (M3) | **Implemented: Lazy dual-slot in shared `PhysicalPagePool`** | Saves VRAM on mostly-static worlds with unified LRU eviction |
+| Multi-page primitive handling in rasterization | **Implemented: Per-page writable lookup in HW/SW raster** | Simple, cache-friendly, avoids culling-graph explosion |
+| Local light shadows (M4) | **Deferred: Keep `PunctualShadowCache` for now** | Optional later migration to unified mipmapped local VSMs |
+| Directional soft filtering (M5) | **Locked: Cross-page bilinear + multi-page PCSS** | Zero extra denoiser pass or history buffer; reuses `_SHADOW_SHADOWMAP_HIGH` parameters; SMRT optional later if a denoiser is added |
+| `VsmMaxPhysicalPages` default | **Locked: `4096` (`256 MB` per `R32` layer)** | Balance between 1440p/4K clipmap coverage and VRAM budget alongside `512 MB` meshlet pool |

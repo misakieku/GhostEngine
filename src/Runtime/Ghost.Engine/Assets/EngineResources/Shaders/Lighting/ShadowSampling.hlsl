@@ -23,7 +23,7 @@ struct DirectionalPcssParams
     float2 pixelCoord;
 };
 
-#if defined(_SHADOW_SHADOWMAP_HIGH)
+#if defined(_SHADOW_SHADOWMAP_HIGH) || defined(_SHADOW_VIRTUALSHADOWMAP)
 #define PCSS_DISK_SAMPLE_COUNT 64
 
 static const float2 s_pcssFibonacciSpiralDir[PCSS_DISK_SAMPLE_COUNT] =
@@ -105,7 +105,9 @@ float2 ComputePcssSpiralSampleUniform(uint sampleIndex, float sampleCountInv, fl
     sampleDistNorm = sqrt((float)sampleIndex * sampleCountInv + sampleBias);
     return s_pcssFibonacciSpiralDir[sampleIndex] * sampleDistNorm;
 }
+#endif
 
+#if defined(_SHADOW_SHADOWMAP_HIGH)
 bool BlockerSearch_Directional(inout float averageBlocker, float filterSize, float3 posTCAtlas, float2 tileOffset, float2 tileScale, float2 minCoord, float2 maxCoord,
     float2 sampleJitter, Texture2D<float> shadowMap, SamplerState pointSampler, uint sampleCount, float radial2DepthScale, float minFilterRadius, float minFilterRadial2DepthScale, float blockerClumpSampleExponent)
 {

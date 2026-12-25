@@ -539,7 +539,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
                     };
 
                     var vsmResource = viewContext.GetOrCreateResource<VsmViewResource, VsmViewResource.Desc>(in vsmDesc);
-                    AddVsmPasses(renderGraph, ctx, in request, ghostPayload, vsmResource, in shadowSettings, depthTexture);
+                    AddVsmPasses(renderGraph, ctx, in request, ghostPayload, vsmResource, in shadowSettings, depthTexture, pcssJitterFrameIndex);
                     screenSpaceDirectionalShadow = AddScreenSpaceDirectionalShadowPass(renderGraph, ghostPayload, depthTexture, hzbContext, request.viewId, enableColoredShadow);
                 }
                 else

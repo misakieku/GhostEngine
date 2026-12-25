@@ -87,6 +87,11 @@ internal partial class GhostRenderPipeline
         public float slopeBias;
         public uint poolWidthPages;
         public uint poolHeightPages;
+        public float4 dirPcssParams0;
+        public float4 dirPcssParams1;
+        public uint pcssBlockerSampleCount;
+        public uint pcssFilterSampleCount;
+        public uint pcssJitterFrameIndex;
     }
 
     private struct RisPassData

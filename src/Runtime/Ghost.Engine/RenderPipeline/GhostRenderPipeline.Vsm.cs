@@ -1070,7 +1070,7 @@ internal unsafe partial class GhostRenderPipeline
         }
     }
 
-    private void AddVsmPasses(RenderGraph renderGraph, scoped in ResourceContext ctx, in RenderRequest request, GhostRenderPayload ghostPayload, VsmViewResource vsmResource, in ShadowSettings shadowSettings, Identifier<RGTexture> depthTexture)
+    private void AddVsmPasses(RenderGraph renderGraph, scoped in ResourceContext ctx, in RenderRequest request, GhostRenderPayload ghostPayload, VsmViewResource vsmResource, in ShadowSettings shadowSettings, Identifier<RGTexture> depthTexture, uint pcssJitterFrameIndex)
     {
         _ = shadowSettings;
 
@@ -1662,6 +1662,8 @@ internal unsafe partial class GhostRenderPipeline
             });
         }
 
+        ComputeDirectionalPcssParams(in dirRequest, out var dirPcssParams0, out var dirPcssParams1, out var pcssBlockerSampleCount, out var pcssFilterSampleCount);
+
         var vsmData = new VsmPassData
         {
             physicalPagePool = physPool,
@@ -1678,7 +1680,12 @@ internal unsafe partial class GhostRenderPipeline
             normalBias = dirRequest.shadowData.normalBias,
             slopeBias = dirRequest.shadowData.depthBias,
             poolWidthPages = vsmResource.PoolWidthPages,
-            poolHeightPages = vsmResource.PoolHeightPages
+            poolHeightPages = vsmResource.PoolHeightPages,
+            dirPcssParams0 = dirPcssParams0,
+            dirPcssParams1 = dirPcssParams1,
+            pcssBlockerSampleCount = pcssBlockerSampleCount,
+            pcssFilterSampleCount = pcssFilterSampleCount,
+            pcssJitterFrameIndex = pcssJitterFrameIndex
         };
 
         renderGraph.Blackboard.Add(ref vsmData);

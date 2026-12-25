@@ -89,9 +89,9 @@ compute "Lighting/VsmMarkPages"
             RWByteAddressBuffer receiverMask = GET_BUFFER(g_Properties.receiverMaskUav);
             MarkVirtualPage(pageFlags, receiverMask, proj.meta0.x, proj.cornerOffset.xy, vPage, localPx, true);
 
-            // Also mark immediate neighbor pages near a page border so PCF 3x3 stays seamless.
-            int offX = (localPx.x <= 2) ? -1 : ((localPx.x >= (int)VSM_PAGE_SIZE - 3) ? 1 : 0);
-            int offY = (localPx.y <= 2) ? -1 : ((localPx.y >= (int)VSM_PAGE_SIZE - 3) ? 1 : 0);
+            // Also mark immediate neighbor pages near a page border so cross-page bilinear/PCSS stays seamless.
+            int offX = (localPx.x <= 4) ? -1 : ((localPx.x >= (int)VSM_PAGE_SIZE - 5) ? 1 : 0);
+            int offY = (localPx.y <= 4) ? -1 : ((localPx.y >= (int)VSM_PAGE_SIZE - 5) ? 1 : 0);
             if (offX != 0)
             {
                 MarkVirtualPage(pageFlags, receiverMask, proj.meta0.x, proj.cornerOffset.xy, vPage + int2(offX, 0), int2(offX < 0 ? 127 : 0, localPx.y), true);
