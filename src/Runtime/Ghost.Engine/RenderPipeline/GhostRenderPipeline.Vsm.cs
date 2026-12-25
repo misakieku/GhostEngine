@@ -381,6 +381,7 @@ internal unsafe partial class GhostRenderPipeline
 
         var camX = math.dot(cameraPosWS, lightRight);
         var camY = math.dot(cameraPosWS, lightUp);
+        var camZ = math.dot(cameraPosWS, lightDir);
         Span<uint4> scrollRects = stackalloc uint4[(int)clipmapCount * 2];
 
         for (var level = 0u; level < clipmapCount; level++)
@@ -444,10 +445,11 @@ internal unsafe partial class GhostRenderPipeline
             state.cornerOffset = newCorner;
             state.isInitialized = true;
 
-            var halfExtent = extent * 0.5f;
-            var nearExtrusion = Math.Max(200.0f, extent);
-            var farPlane = extent + nearExtrusion * 2.0f;
-            var lightPosRWS = snappedCenterRWS - lightDir * (halfExtent + nearExtrusion);
+            // Anchor orthographic depth at world-space Z = 0 along lightDir so cached page depths stay invariant as the camera moves.
+            var halfDepthRange = Math.Max(2000.0f, extent * 2.0f);
+            var farPlane = halfDepthRange * 2.0f;
+            var anchoredCenterRWS = snappedCenterRWS - lightDir * camZ;
+            var lightPosRWS = anchoredCenterRWS - lightDir * halfDepthRange;
 
             var viewMat = CreateLookAtMatrix(lightPosRWS, lightDir, lightUp);
             var projMat = CreateOrthographicReversedZ(extent, extent, 0.05f, farPlane);
@@ -459,7 +461,7 @@ internal unsafe partial class GhostRenderPipeline
             {
                 worldToShadowViewProj = viewProj,
                 planes = frustum,
-                clipmapCenterAndExtent = new float4(snappedCenterRWS, extent),
+                clipmapCenterAndExtent = new float4(anchoredCenterRWS, extent),
                 lightDirAndProj11 = new float4(lightDir, projMat[1][1]),
                 params0 = new float4(
                     worldTexelSize,
