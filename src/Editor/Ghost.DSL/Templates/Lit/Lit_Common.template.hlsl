@@ -30,7 +30,7 @@ $GHOST_USER_HLSL$
 // Injection point fallbacks (suppressed when user overrides)
 // ============================================================
 
-#if defined(GHOST_PASS_VISIBILITY) || defined(GHOST_PASS_SHADOW)
+#if defined(GHOST_PASS_VISIBILITY) || defined(GHOST_PASS_SHADOW) || defined(GHOST_PASS_VSMSHADOW)
 #ifndef ALPHA_STRATEGY
 #define ALPHA_STRATEGY DefaultAlphaStrategy
 struct DefaultAlphaStrategy

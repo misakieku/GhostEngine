@@ -1,0 +1,206 @@
+compute "Lighting/VsmRasterizeSw"
+{
+    properties
+    {
+        uint physPoolUav;
+        uint pageTableSrv;
+        uint binnedMeshletsBuffer;
+        uint binOffsetsBuffer;
+        uint projBufferSrv;
+        uint pad0;
+        uint pad1;
+        uint pad2;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Utilities/SpaceTransforms.hlsl";
+        "EngineResources/Shaders/Mesh.hlsl";
+        "EngineResources/Shaders/Utilities/CullCommon.hlsl";
+        "EngineResources/Shaders/MaterialPipeline/MaterialEncoding.hlsl";
+        "EngineResources/Shaders/Lighting/VsmCommon.hlsl";
+        "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl";
+    }
+
+    hlsl
+    {
+        #define VSM_SW_THREADS 64
+
+        groupshared float4 s_VsmSwVerts[MAX_VERTICES_PER_MESHLET];
+
+        float EdgeFunction(float2 a, float2 b, float2 c)
+        {
+            return (c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x);
+        }
+
+        [numthreads(VSM_SW_THREADS, 1, 1)]
+        void CSMain(uint3 groupID : SV_GroupID, uint groupThreadID : SV_GroupThreadID)
+        {
+            float4 wvp0 = 0.0f;
+            float4 wvp1 = 0.0f;
+            float4 wvp2 = 0.0f;
+            float4 wvp3 = 0.0f;
+            uint pageTableOffset = 0u;
+            uint pageBufferIndex = 0u;
+            uint pageBase = 0u;
+            uint vertexOffset = 0u;
+            uint triangleOffset = 0u;
+            uint packedQuantOrigin0 = 0u;
+            uint packedQuantOrigin1 = 0u;
+            uint packedFormat = 0u;
+            float3 worldBoundsMin = 0.0f;
+            float positionQuantStep = 0.0f;
+            uint packedCounts = 0u;
+            uint flags = 0u;
+
+            if (WaveIsFirstLane())
+            {
+                ByteAddressBuffer binOffsets = GET_BUFFER(g_Properties.binOffsetsBuffer);
+                uint swBaseOffset = binOffsets.Load(1u * 4u);
+                uint binnedSlot = swBaseOffset + groupID.x;
+
+                StructuredBuffer<UnbinnedMeshletEntry> binnedMeshlets = GET_BUFFER(g_Properties.binnedMeshletsBuffer);
+                UnbinnedMeshletEntry visible = binnedMeshlets[binnedSlot];
+
+                uint clipmapIndex = visible.variantIndex & 0xFFFFu;
+                VSMProjectionData proj = LoadData<VSMProjectionData>(g_Properties.projBufferSrv, clipmapIndex);
+
+                InstanceData instanceData = LoadData<InstanceData>(g_FrameData.sceneBuffer, visible.instanceIndex);
+                MeshData meshData = LoadData<MeshData>(instanceData.meshBuffer, 0);
+                Meshlet meshlet = LoadMeshlet(visible.meshletIndex, meshData);
+
+                float4x4 localToRWS = ApplyCameraTranslationToMatrix(instanceData.localToWorld);
+                float4x4 worldViewProj = mul(proj.worldToShadowViewProj, localToRWS);
+                wvp0 = worldViewProj[0];
+                wvp1 = worldViewProj[1];
+                wvp2 = worldViewProj[2];
+                wvp3 = worldViewProj[3];
+                pageTableOffset = proj.meta0.x;
+
+                float det3x3 = determinant((float3x3)localToRWS);
+                bool reverseWinding = (det3x3 < 0.0f);
+
+                uint localMaterialIndex = (meshlet.packedCounts >> 16) & 0xFFu;
+                uint packedMaterial = LoadMaterialBindlessIndex(g_FrameData.paletteOffsetBuffer, g_FrameData.materialIndexBuffer, instanceData.materialPaletteIndex, localMaterialIndex);
+                uint materialBufferIndex = UnpackMaterialByteOffset(packedMaterial);
+                ByteAddressBuffer matBuf = GET_BUFFER(g_FrameData.materialBuffer);
+                float doubleSided = asfloat(matBuf.Load(materialBufferIndex + 12u));
+                bool backfaceCull = (doubleSided == 0.0f);
+
+                GetMeshletPageBufferAndBase(meshData, meshlet.pageIndex, pageBufferIndex, pageBase);
+                vertexOffset = meshlet.vertexOffset;
+                triangleOffset = meshlet.triangleOffset;
+                packedQuantOrigin0 = meshlet.packedQuantOrigin0;
+                packedQuantOrigin1 = meshlet.packedQuantOrigin1;
+                packedFormat = meshlet.packedFormat;
+                worldBoundsMin = meshData.worldBoundsMin;
+                positionQuantStep = meshData.positionQuantStep;
+                packedCounts = meshlet.packedCounts;
+                flags = (reverseWinding ? 1u : 0u) | (backfaceCull ? 2u : 0u);
+            }
+
+            wvp0 = WaveReadLaneFirst(wvp0);
+            wvp1 = WaveReadLaneFirst(wvp1);
+            wvp2 = WaveReadLaneFirst(wvp2);
+            wvp3 = WaveReadLaneFirst(wvp3);
+            float4x4 worldViewProj = float4x4(wvp0, wvp1, wvp2, wvp3);
+            pageTableOffset = WaveReadLaneFirst(pageTableOffset);
+            pageBufferIndex = WaveReadLaneFirst(pageBufferIndex);
+            pageBase = WaveReadLaneFirst(pageBase);
+            vertexOffset = WaveReadLaneFirst(vertexOffset);
+            triangleOffset = WaveReadLaneFirst(triangleOffset);
+            packedQuantOrigin0 = WaveReadLaneFirst(packedQuantOrigin0);
+            packedQuantOrigin1 = WaveReadLaneFirst(packedQuantOrigin1);
+            packedFormat = WaveReadLaneFirst(packedFormat);
+            worldBoundsMin = WaveReadLaneFirst(worldBoundsMin);
+            positionQuantStep = WaveReadLaneFirst(positionQuantStep);
+            packedCounts = WaveReadLaneFirst(packedCounts);
+            flags = WaveReadLaneFirst(flags);
+
+            uint vertexCount = packedCounts & 0xFFu;
+            uint triangleCount = (packedCounts >> 8) & 0xFFu;
+            bool reverseWinding = (flags & 1u) != 0u;
+            bool backfaceCull = (flags & 2u) != 0u;
+
+            if (groupThreadID < vertexCount)
+            {
+                ByteAddressBuffer pageBuffer = GET_BUFFER(pageBufferIndex);
+                float3 pos = UnpackMeshletPosition(pageBuffer, pageBase, vertexOffset, packedQuantOrigin0, packedQuantOrigin1, packedFormat, worldBoundsMin, positionQuantStep, groupThreadID);
+                float4 clipPos = mul(worldViewProj, float4(pos, 1.0f));
+                float invW = rcp(max(clipPos.w, 1e-6f));
+                float2 ndc = clipPos.xy * invW;
+                float2 virtPx = float2(ndc.x * 0.5f + 0.5f, -ndc.y * 0.5f + 0.5f) * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY;
+                s_VsmSwVerts[groupThreadID] = float4(virtPx, saturate(clipPos.z * invW), clipPos.w);
+            }
+
+            GroupMemoryBarrierWithGroupSync();
+
+            ByteAddressBuffer pageBuffer = GET_BUFFER(pageBufferIndex);
+            ByteAddressBuffer pageTable = GET_BUFFER(g_Properties.pageTableSrv);
+            RWTexture2D<uint> physPool = GET_TEXTURE2D(g_Properties.physPoolUav);
+
+            for (uint primId = groupThreadID; primId < triangleCount; primId += VSM_SW_THREADS)
+            {
+                uint3 indices = UnpackMeshletTriangleIndices(pageBuffer, pageBase, triangleOffset, primId);
+                float4 v0 = s_VsmSwVerts[indices.x];
+                float4 v1 = reverseWinding ? s_VsmSwVerts[indices.y] : s_VsmSwVerts[indices.z];
+                float4 v2 = reverseWinding ? s_VsmSwVerts[indices.z] : s_VsmSwVerts[indices.y];
+
+                if (min(v0.w, min(v1.w, v2.w)) <= 0.0f)
+                {
+                    continue;
+                }
+
+                float area = EdgeFunction(v0.xy, v1.xy, v2.xy);
+                if (backfaceCull && area <= 0.0f)
+                {
+                    continue;
+                }
+                if (abs(area) < 1e-5f)
+                {
+                    continue;
+                }
+
+                int2 minPx = max((int2)floor(min(v0.xy, min(v1.xy, v2.xy))), int2(0, 0));
+                int2 maxPx = min((int2)floor(max(v0.xy, max(v1.xy, v2.xy))), int2((int)VSM_VIRTUAL_MAX_RESOLUTION_XY - 1, (int)VSM_VIRTUAL_MAX_RESOLUTION_XY - 1));
+                if (any(minPx > maxPx))
+                {
+                    continue;
+                }
+
+                float invArea = rcp(area);
+                float z0 = v0.z;
+                float z10 = v1.z - z0;
+                float z20 = v2.z - z0;
+
+                for (int y = minPx.y; y <= maxPx.y; ++y)
+                {
+                    for (int x = minPx.x; x <= maxPx.x; ++x)
+                    {
+                        float2 p = float2((float)x + 0.5f, (float)y + 0.5f);
+                        float w0 = EdgeFunction(v1.xy, v2.xy, p) * invArea;
+                        float w1 = EdgeFunction(v2.xy, v0.xy, p) * invArea;
+                        float w2 = EdgeFunction(v0.xy, v1.xy, p) * invArea;
+
+                        if (w0 >= 0.0f && w1 >= 0.0f && w2 >= 0.0f)
+                        {
+                            uint2 physPx;
+                            if (VsmTryResolvePhysicalPixel(pageTable, pageTableOffset, int2(x, y), physPx))
+                            {
+                                float depth = saturate(z0 + w1 * z10 + w2 * z20);
+                                uint depthInt = asuint(depth);
+                                if (depthInt > physPool[physPx])
+                                {
+                                    InterlockedMax(physPool[physPx], depthInt);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

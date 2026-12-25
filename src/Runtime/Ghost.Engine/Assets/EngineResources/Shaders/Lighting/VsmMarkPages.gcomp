@@ -1,0 +1,101 @@
+compute "Lighting/VsmMarkPages"
+{
+    properties
+    {
+        uint depthTextureSrv;
+        uint projBufferSrv;
+        uint pageFlagsUav;
+        uint clipmapCount;
+        float firstLevelExtent;
+        float lodBias;
+        uint pad0;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Utilities/SpaceTransforms.hlsl";
+        "EngineResources/Shaders/Lighting/VsmCommon.hlsl";
+    }
+
+    hlsl
+    {
+        void MarkVirtualPage(RWByteAddressBuffer pageFlags, uint pageTableOffset, int2 vPage)
+        {
+            if (any(vPage < 0) || any(vPage >= (int)VSM_LEVEL0_DIM_PAGES_XY))
+            {
+                return;
+            }
+
+            uint byteOffset = VsmGetPageIndex(pageTableOffset, (uint2)vPage) * 4u;
+            uint prev;
+            pageFlags.InterlockedOr(byteOffset, VSM_REQ_ALLOCATE_STATIC | VSM_FLAG_ALLOCATED, prev);
+        }
+
+        [numthreads(8, 8, 1)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint2 pixelCoord = dispatchThreadId.xy;
+            uint2 screenSize = uint2(g_ViewData.screenSize.xy);
+            if (pixelCoord.x >= screenSize.x || pixelCoord.y >= screenSize.y)
+            {
+                return;
+            }
+
+            Texture2D<float> depthTexture = GET_TEXTURE2D(g_Properties.depthTextureSrv);
+            float depth = depthTexture[pixelCoord];
+            if (depth <= 0.0f)
+            {
+                return;
+            }
+
+            float n = g_ViewData.nearClip;
+            float f = g_ViewData.farClip;
+            float zView = (n * f) / ((f - n) * depth + n);
+
+            float m00 = g_ViewData.projectionMatrix[0][0];
+            float m11 = g_ViewData.projectionMatrix[1][1];
+            float2 ndc = float2(
+                ((float(pixelCoord.x) + 0.5f) * g_ViewData.screenSize.z) * 2.0f - 1.0f,
+                1.0f - ((float(pixelCoord.y) + 0.5f) * g_ViewData.screenSize.w) * 2.0f);
+            ndc -= float2(g_ViewData.projectionMatrix[0][2], g_ViewData.projectionMatrix[1][2]);
+
+            float3 posVS = float3((ndc.x / m00) * zView, (ndc.y / m11) * zView, zView);
+            float3 positionRWS = TransformViewToWorld(posVS);
+
+            uint level = VsmComputeClipmapLevel(positionRWS, g_Properties.clipmapCount, g_Properties.firstLevelExtent, g_Properties.lodBias);
+            VSMProjectionData proj = LoadData<VSMProjectionData>(g_Properties.projBufferSrv, level);
+            float2 uv = VsmProjectToVirtualUV(positionRWS, proj);
+            if (any(uv < 0.0f) || any(uv >= 1.0f))
+            {
+                return;
+            }
+
+            int2 virtPx = (int2)(uv * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY);
+            int2 vPage = virtPx >> VSM_LOG2_PAGE_SIZE;
+            int2 localPx = virtPx & (int)(VSM_PAGE_SIZE - 1u);
+
+            RWByteAddressBuffer pageFlags = GET_BUFFER(g_Properties.pageFlagsUav);
+            MarkVirtualPage(pageFlags, proj.meta0.x, vPage);
+
+            // Also mark immediate neighbor pages when near a page border so PCF 3x3 stays seamless.
+            int offX = (localPx.x <= 2) ? -1 : ((localPx.x >= (int)VSM_PAGE_SIZE - 3) ? 1 : 0);
+            int offY = (localPx.y <= 2) ? -1 : ((localPx.y >= (int)VSM_PAGE_SIZE - 3) ? 1 : 0);
+            if (offX != 0)
+            {
+                MarkVirtualPage(pageFlags, proj.meta0.x, vPage + int2(offX, 0));
+            }
+            if (offY != 0)
+            {
+                MarkVirtualPage(pageFlags, proj.meta0.x, vPage + int2(0, offY));
+            }
+            if (offX != 0 && offY != 0)
+            {
+                MarkVirtualPage(pageFlags, proj.meta0.x, vPage + int2(offX, offY));
+            }
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

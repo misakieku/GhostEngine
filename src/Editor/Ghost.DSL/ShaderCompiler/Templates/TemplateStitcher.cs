@@ -222,6 +222,7 @@ public static class TemplateStitcher
              passDef.semantic == PassSemantic.TransparentShadow ||
              passDef.semantic == PassSemantic.TransparentPicking ||
              passDef.semantic == PassSemantic.TransparentDepthPostpass ||
+             passDef.semantic == PassSemantic.VsmShadow ||
              hasStrategy);
         var propertiesStruct = needsProperties
             ? BuildPropertiesStruct(template, semantics)

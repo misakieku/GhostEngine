@@ -97,6 +97,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
     private readonly LightingPipelineResource _lightingPipelineResource;
     private readonly PostProcessPipelineResource _postProcessPipelineResource;
     private readonly OitPipelineResource _oitPipelineResource;
+    private readonly VsmPipelineResource _vsmPipelineResource;
 
     private readonly GPUScene _gpuScene;
     private readonly GPUViewManager _gpuViewManager;
@@ -128,6 +129,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         _lightingPipelineResource = new LightingPipelineResource(assetManager);
         _postProcessPipelineResource = new PostProcessPipelineResource(assetManager);
         _oitPipelineResource = new OitPipelineResource(assetManager);
+        _vsmPipelineResource = new VsmPipelineResource(assetManager);
 
         _gpuScene = new GPUScene(renderEngine.GraphicsEngine.ResourceAllocator, renderEngine.GraphicsEngine.ResourceDatabase, settings.MaxVisibleMeshletsOnScreen / 64);
         _gpuViewManager = new GPUViewManager(renderEngine.GraphicsEngine.ResourceAllocator, renderEngine.GraphicsEngine.ResourceDatabase, renderEngine.GraphicsEngine.PipelineLibrary, renderEngine.ResourceManager, renderEngine.ShaderLibrary);
@@ -140,6 +142,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         _lightingPipelineResource.Resolve();
         _postProcessPipelineResource.Resolve();
         _oitPipelineResource.Resolve();
+        _vsmPipelineResource.Resolve();
 
         InitializeCulling(renderEngine, assetManager);
         InitializeVisibility(renderEngine, assetManager);
@@ -534,7 +537,8 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
                     };
 
                     var vsmResource = viewContext.GetOrCreateResource<VsmViewResource, VsmViewResource.Desc>(in vsmDesc);
-                    AddVsmPasses(renderGraph, vsmResource, ghostPayload, in shadowSettings, depthTexture);
+                    AddVsmPasses(renderGraph, ctx, in request, ghostPayload, vsmResource, in shadowSettings, depthTexture);
+                    screenSpaceDirectionalShadow = AddScreenSpaceDirectionalShadowPass(renderGraph, ghostPayload, depthTexture, hzbContext, request.viewId, enableColoredShadow);
                 }
                 else
                 {
@@ -662,6 +666,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         _lightingPipelineResource.Dispose();
         _postProcessPipelineResource.Dispose();
         _oitPipelineResource.Dispose();
+        _vsmPipelineResource.Dispose();
 
         _gpuScene.Dispose();
         _gpuViewManager.Dispose();

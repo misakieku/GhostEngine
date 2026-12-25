@@ -56,6 +56,25 @@ internal sealed class LitTemplate : IShaderTemplate
         },
         new TemplatePassDef
         {
+            name = "VsmShadow",
+            semantic = PassSemantic.VsmShadow,
+            strategy = "ALPHA_STRATEGY",
+            pipeline = new PipelineSemantic
+            {
+                zTest = ZTest.Disabled,
+                zWrite = ZWrite.Off,
+                cull = Cull.Off,
+                blend = Blend.Opaque,
+                colorMask = ColorWriteMask.None
+            },
+            stages = new List<TemplateStage>
+            {
+                new() { templateFile = "Common/VsmShadow.template.hlsl", entryPoint = "MSMain", stage = ShaderStage.MeshShader },
+                new() { templateFile = "Common/VsmShadow.template.hlsl", entryPoint = "PSMain", stage = ShaderStage.PixelShader },
+            }
+        },
+        new TemplatePassDef
+        {
             name = "DeferredTexturing",
             semantic = PassSemantic.DeferredTexturing,
             strategy = "DEFERREDTEXTURING_STRATEGY",

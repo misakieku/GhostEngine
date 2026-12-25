@@ -1,0 +1,479 @@
+compute "Internal/VsmCullGraph"
+{
+    properties
+    {
+        uint visibleMeshletsUav;
+        uint counterBufferUav;
+        uint counterBufferDwordCount;
+        uint maxVisibleMeshlets;
+        uint instanceCount;
+        uint instanceChunkCount;
+        uint instanceChunksBuffer;
+        uint chunkInstanceIndicesBuffer;
+        uint projBufferSrv;
+        uint pageFlagsSrv;
+        uint clipmapCount;
+        float cullingThreshold;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Utilities/SpaceTransforms.hlsl";
+        "EngineResources/Shaders/Mesh.hlsl";
+        "EngineResources/Shaders/Utilities/CullCommon.hlsl";
+        "EngineResources/Shaders/MaterialPipeline/MaterialEncoding.hlsl";
+        "EngineResources/Shaders/Lighting/VsmCommon.hlsl";
+        "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl";
+    }
+
+    hlsl
+    {
+        struct VsmHierarchyNodeRecord
+        {
+            uint instanceIndex;
+            uint nodeIndex;
+            uint clipmapIndex;
+        };
+
+        struct VsmMeshletGroupRecord
+        {
+            uint instanceIndex;
+            uint meshletStartIndex;
+            uint meshletCount;
+            uint rawBuffer;
+            uint rootPageOffset;
+            uint pageIndex;
+            uint pagePhysicalSlot;
+            uint clipmapIndex;
+            uint childGlobalPageID;
+            uint childPageCount;
+        };
+
+        struct VsmInstanceChunkRecord
+        {
+            uint chunkIndex;
+            uint clipmapIndex;
+        };
+
+        struct WorkGraphDispatchGridRecord
+        {
+            uint3 dispatchGrid : SV_DispatchGrid;
+        };
+
+        struct ClearAndCullRecord
+        {
+            uint3 instanceCullGrid;
+        };
+
+        bool VsmOverlapsAnyAllocatedPage(float3 rwsMin, float3 rwsMax, VSMProjectionData proj, uint pageFlagsSrv)
+        {
+            float3 center = (rwsMin + rwsMax) * 0.5f;
+            float3 extents = (rwsMax - rwsMin) * 0.5f;
+
+            float3 clipCenter = mul(proj.worldToShadowViewProj, float4(center, 1.0f)).xyz;
+            float3 clipExtents = abs(proj.worldToShadowViewProj._m00_m10_m20) * extents.x +
+                                 abs(proj.worldToShadowViewProj._m01_m11_m21) * extents.y +
+                                 abs(proj.worldToShadowViewProj._m02_m12_m22) * extents.z;
+
+            float3 clipMin = clipCenter - clipExtents;
+            float3 clipMax = clipCenter + clipExtents;
+
+            float2 minUV = float2(clipMin.x * 0.5f + 0.5f, clipMax.y * -0.5f + 0.5f);
+            float2 maxUV = float2(clipMax.x * 0.5f + 0.5f, clipMin.y * -0.5f + 0.5f);
+
+            if (any(maxUV < 0.0f) || any(minUV > 1.0f))
+            {
+                return false;
+            }
+
+            minUV = saturate(minUV);
+            maxUV = saturate(maxUV);
+
+            int2 minPage = clamp((int2)floor(minUV * (float)VSM_LEVEL0_DIM_PAGES_XY), int2(0, 0), int2((int)VSM_LEVEL0_DIM_PAGES_XY - 1, (int)VSM_LEVEL0_DIM_PAGES_XY - 1));
+            int2 maxPage = clamp((int2)floor(maxUV * (float)VSM_LEVEL0_DIM_PAGES_XY), minPage, int2((int)VSM_LEVEL0_DIM_PAGES_XY - 1, (int)VSM_LEVEL0_DIM_PAGES_XY - 1));
+
+            // For very large bounds in Milestone 1 (before hierarchical flag mips exist in M2), conservatively accept.
+            if ((maxPage.x - minPage.x) > 15 || (maxPage.y - minPage.y) > 15)
+            {
+                return true;
+            }
+
+            ByteAddressBuffer pageFlags = GET_BUFFER(pageFlagsSrv);
+            for (int y = minPage.y; y <= maxPage.y; ++y)
+            {
+                for (int x = minPage.x; x <= maxPage.x; ++x)
+                {
+                    if ((pageFlags.Load(VsmGetPageIndex(proj.meta0.x, uint2(x, y)) * 4u) & VSM_FLAG_ALLOCATED) != 0u)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        [Shader("node")]
+        [NodeLaunch("broadcasting")]
+        [NodeIsProgramEntry]
+        [NodeDispatchGrid(1, 1, 1)]
+        [NumThreads(256, 1, 1)]
+        void ClearCountersNode(
+            DispatchNodeInputRecord<ClearAndCullRecord> inputRecord,
+            uint3 groupThreadId : SV_GroupThreadID,
+            [NodeId("InstanceChunkCullNode")] [MaxRecords(1)] NodeOutput<WorkGraphDispatchGridRecord> instanceChunkCullQueue)
+        {
+            globallycoherent RWByteAddressBuffer counterBuf = GET_BUFFER(g_Properties.counterBufferUav);
+            for (uint i = groupThreadId.x; i < g_Properties.counterBufferDwordCount; i += 256u)
+            {
+                counterBuf.Store(i * 4u, 0u);
+            }
+
+            Barrier(UAV_MEMORY, DEVICE_SCOPE | GROUP_SYNC);
+
+            uint3 chunkGrid = inputRecord.Get().instanceCullGrid;
+            uint emitCount = (groupThreadId.x == 0u && chunkGrid.x > 0u && chunkGrid.y > 0u) ? 1u : 0u;
+            GroupNodeOutputRecords<WorkGraphDispatchGridRecord> outRec = instanceChunkCullQueue.GetGroupNodeOutputRecords(emitCount);
+            if (emitCount > 0u)
+            {
+                outRec.Get().dispatchGrid = chunkGrid;
+            }
+            outRec.OutputComplete();
+        }
+
+        [Shader("node")]
+        [NodeLaunch("broadcasting")]
+        [NodeMaxDispatchGrid(65535, 32, 1)]
+        [NumThreads(64, 1, 1)]
+        void InstanceChunkCullNode(
+            DispatchNodeInputRecord<WorkGraphDispatchGridRecord> inputRecord,
+            uint3 dispatchThreadId : SV_DispatchThreadID,
+            [NodeId("InstanceCullNode")] [MaxRecords(64)] NodeOutput<VsmInstanceChunkRecord> instanceCullQueue)
+        {
+            uint chunkIndex = dispatchThreadId.x;
+            uint clipmapIndex = dispatchThreadId.y;
+            bool isChunkVisible = false;
+
+            if (chunkIndex < g_Properties.instanceChunkCount && clipmapIndex < g_Properties.clipmapCount)
+            {
+                VSMProjectionData proj = LoadData<VSMProjectionData>(g_Properties.projBufferSrv, clipmapIndex);
+                InstanceChunkData chunk = LoadData<InstanceChunkData>(g_Properties.instanceChunksBuffer, chunkIndex);
+                if (chunk.instanceCount > 0u
+                    && HAS_FLAG(proj.meta0.z, chunk.renderingLayerMask)
+                    && ((chunk.shadowCastingFlags & 2u) != 0u))
+                {
+                    float3 rwsMin = chunk.boundsMin - g_ViewData.cameraPositionWS;
+                    float3 rwsMax = chunk.boundsMax - g_ViewData.cameraPositionWS;
+                    if (AABBIntersectFrustum(rwsMin, rwsMax, proj.planes))
+                    {
+                        isChunkVisible = VsmOverlapsAnyAllocatedPage(rwsMin, rwsMax, proj, g_Properties.pageFlagsSrv);
+                    }
+                }
+            }
+
+            ThreadNodeOutputRecords<VsmInstanceChunkRecord> outChunk = instanceCullQueue.GetThreadNodeOutputRecords(isChunkVisible ? 1u : 0u);
+            if (isChunkVisible)
+            {
+                outChunk.Get().chunkIndex = chunkIndex;
+                outChunk.Get().clipmapIndex = clipmapIndex;
+            }
+            outChunk.OutputComplete();
+        }
+
+        [Shader("node")]
+        [NodeLaunch("broadcasting")]
+        [NodeDispatchGrid(1, 1, 1)]
+        [NumThreads(64, 1, 1)]
+        void InstanceCullNode(
+            DispatchNodeInputRecord<VsmInstanceChunkRecord> inputRecord,
+            uint3 groupThreadId : SV_GroupThreadID,
+            [NodeId("HierarchyTraverseNode")] [MaxRecords(64)] NodeOutput<VsmHierarchyNodeRecord> hierarchyQueue)
+        {
+            VsmInstanceChunkRecord rec = inputRecord.Get();
+            InstanceChunkData chunk = LoadData<InstanceChunkData>(g_Properties.instanceChunksBuffer, rec.chunkIndex);
+            uint localIndex = groupThreadId.x;
+            uint clipmapIndex = rec.clipmapIndex;
+
+            uint instanceIndex = 0u;
+            bool isVisible = false;
+            if (localIndex < chunk.instanceCount && clipmapIndex < g_Properties.clipmapCount)
+            {
+                VSMProjectionData proj = LoadData<VSMProjectionData>(g_Properties.projBufferSrv, clipmapIndex);
+                instanceIndex = LoadData<uint>(g_Properties.chunkInstanceIndicesBuffer, chunk.instanceStart + localIndex);
+                InstanceData instance = LoadData<InstanceData>(g_FrameData.sceneBuffer, instanceIndex);
+                if (HAS_FLAG(proj.meta0.z, instance.renderingLayerMask)
+                    && !HAS_FLAG(instance.shadowCastingMode, 1u)
+                    && IS_VALID_BUFFER(instance.meshBuffer))
+                {
+                    MeshData mesh = LoadData<MeshData>(instance.meshBuffer, 0);
+                    float4x4 localToRWS = ApplyCameraTranslationToMatrix(instance.localToWorld);
+                    WorldBox worldBox = ComputeWorldBox(mesh.worldBoundsMin, mesh.worldBoundsMax, localToRWS);
+                    float3 worldExtents = abs(worldBox.dXWorld) + abs(worldBox.dYWorld) + abs(worldBox.dZWorld);
+                    float3 worldMin = worldBox.centerWorld - worldExtents;
+                    float3 worldMax = worldBox.centerWorld + worldExtents;
+
+                    if (AABBIntersectFrustum(worldMin, worldMax, proj.planes))
+                    {
+                        isVisible = VsmOverlapsAnyAllocatedPage(worldMin, worldMax, proj, g_Properties.pageFlagsSrv);
+                    }
+                }
+            }
+
+            ThreadNodeOutputRecords<VsmHierarchyNodeRecord> outRec = hierarchyQueue.GetThreadNodeOutputRecords(isVisible ? 1u : 0u);
+            if (isVisible)
+            {
+                outRec.Get().instanceIndex = instanceIndex;
+                outRec.Get().nodeIndex = 0u;
+                outRec.Get().clipmapIndex = clipmapIndex;
+            }
+            outRec.OutputComplete();
+        }
+
+        [Shader("node")]
+        [NodeLaunch("thread")]
+        [NodeMaxRecursionDepth(16)]
+        void HierarchyTraverseNode(
+            ThreadNodeInputRecord<VsmHierarchyNodeRecord> inputRecord,
+            [NodeId("HierarchyTraverseNode")] [MaxRecords(7)] NodeOutput<VsmHierarchyNodeRecord> selfQueue,
+            [NodeId("MeshletCullNode")] [MaxRecords(1)] NodeOutput<VsmMeshletGroupRecord> groupQueue)
+        {
+            VsmHierarchyNodeRecord rec = inputRecord.Get();
+
+            InstanceData instance = LoadData<InstanceData>(g_FrameData.sceneBuffer, rec.instanceIndex);
+            MeshData mesh = LoadData<MeshData>(instance.meshBuffer, 0);
+            MeshletHierarchyNode node = LoadMeshletHierarchyNode(rec.nodeIndex, mesh);
+
+            float4x4 localToRWS = ApplyCameraTranslationToMatrix(instance.localToWorld);
+            float3 scale3 = float3(
+                length(localToRWS._m00_m10_m20),
+                length(localToRWS._m01_m11_m21),
+                length(localToRWS._m02_m12_m22));
+            float maxScale = max(scale3.x, max(scale3.y, scale3.z));
+
+            float3 worldCenter = mul(localToRWS, float4(node.bounds.xyz, 1.0f)).xyz;
+            float worldRadius = node.bounds.w * maxScale;
+
+            VSMProjectionData proj = LoadData<VSMProjectionData>(g_Properties.projBufferSrv, rec.clipmapIndex);
+            if (!SphereIntersectFrustum(worldCenter, worldRadius, proj.planes))
+            {
+                return;
+            }
+
+            if (node.groupIndex < 0 && rec.nodeIndex != 0u)
+            {
+                bool isParentDetailSufficient = (node.error < 3.4e38f) && EvaluateOrthoLODDetailSufficient(
+                    node.error * maxScale,
+                    proj.lightDirAndProj11.w,
+                    (float)VSM_VIRTUAL_MAX_RESOLUTION_XY,
+                    proj.lodErrorThreshold);
+                if (isParentDetailSufficient)
+                {
+                    return;
+                }
+            }
+
+            if (node.groupIndex < 0)
+            {
+                uint childCount = min(node.childCount, 7u);
+                if (childCount > 0u)
+                {
+                    ThreadNodeOutputRecords<VsmHierarchyNodeRecord> outChildren = selfQueue.GetThreadNodeOutputRecords(childCount);
+                    for (uint c = 0u; c < childCount; ++c)
+                    {
+                        outChildren[c].instanceIndex = rec.instanceIndex;
+                        outChildren[c].nodeIndex = node.childOffset + c;
+                        outChildren[c].clipmapIndex = rec.clipmapIndex;
+                    }
+                    outChildren.OutputComplete();
+                }
+            }
+            else
+            {
+                MeshletGroup group = LoadMeshletGroup((uint)node.groupIndex, mesh);
+                uint physicalSlot = ROOT_PAGE_IN_MESH_BUFFER;
+                if (IS_VALID_BUFFER(g_FrameData.pageTableBuffer))
+                {
+                    ByteAddressBuffer pageTable = GET_BUFFER(g_FrameData.pageTableBuffer);
+                    uint globalPageID = mesh.globalPageTableOffset + group.pageIndex;
+                    physicalSlot = pageTable.Load(globalPageID * 4u);
+                    if (physicalSlot == 0xFFFFFFFFu)
+                    {
+                        return;
+                    }
+                }
+
+                ThreadNodeOutputRecords<VsmMeshletGroupRecord> outGroup = groupQueue.GetThreadNodeOutputRecords(1u);
+                outGroup.Get().instanceIndex = rec.instanceIndex;
+                outGroup.Get().meshletStartIndex = group.meshletStartIndex;
+                outGroup.Get().meshletCount = group.meshletCount;
+                outGroup.Get().rawBuffer = mesh.rawBuffer;
+                outGroup.Get().rootPageOffset = mesh.meshletVerticesBufferOffset;
+                outGroup.Get().pageIndex = group.pageIndex;
+                outGroup.Get().pagePhysicalSlot = physicalSlot;
+                outGroup.Get().clipmapIndex = rec.clipmapIndex;
+                uint childPage = group.childPageIndex;
+                uint childCount = group.packedChildCountAndLod & 0xFFFFu;
+                bool hasChild = (childPage != 0xFFFFFFFFu) && (childCount > 0u);
+                outGroup.Get().childGlobalPageID = hasChild ? (mesh.globalPageTableOffset + childPage) : 0xFFFFFFFFu;
+                outGroup.Get().childPageCount = hasChild ? childCount : 0u;
+                outGroup.OutputComplete();
+            }
+        }
+
+        [Shader("node")]
+        [NodeLaunch("coalescing")]
+        [NumThreads(128, 1, 1)]
+        [WaveSize(32)]
+        void MeshletCullNode(
+            [MaxRecords(4)] GroupNodeInputRecords<VsmMeshletGroupRecord> inputRecords,
+            uint groupThreadId : SV_GroupThreadID)
+        {
+            uint recordIndex = groupThreadId / 32u;
+            uint laneIndex = groupThreadId % 32u;
+            if (recordIndex >= inputRecords.Count())
+            {
+                return;
+            }
+
+            VsmMeshletGroupRecord groupRec = inputRecords.Get(recordIndex);
+            uint localMeshletIndex = groupRec.meshletStartIndex + laneIndex;
+            uint meshletIndex = (groupRec.pageIndex << MESHLET_PAGE_SHIFT) | localMeshletIndex;
+            bool isValid = (laneIndex < groupRec.meshletCount);
+
+            uint safeLocalMeshletIndex = isValid ? localMeshletIndex : groupRec.meshletStartIndex;
+            Meshlet meshlet = LoadMeshletFromPage(groupRec.pagePhysicalSlot, safeLocalMeshletIndex, groupRec.rawBuffer, groupRec.rootPageOffset);
+            VSMProjectionData proj = LoadData<VSMProjectionData>(g_Properties.projBufferSrv, groupRec.clipmapIndex);
+
+            float4 row0 = 0.0f;
+            float4 row1 = 0.0f;
+            float4 row2 = 0.0f;
+            float4 row3 = 0.0f;
+            float maxScale = 1.0f;
+            uint materialPaletteIndex = 0u;
+            bool canRefine = false;
+
+            if (WaveIsFirstLane())
+            {
+                InstanceData instanceData = LoadData<InstanceData>(g_FrameData.sceneBuffer, groupRec.instanceIndex);
+                float4x4 mat = ApplyCameraTranslationToMatrix(instanceData.localToWorld);
+                row0 = mat[0];
+                row1 = mat[1];
+                row2 = mat[2];
+                row3 = mat[3];
+                materialPaletteIndex = instanceData.materialPaletteIndex;
+
+                float3 scale3 = float3(length(mat._m00_m10_m20), length(mat._m01_m11_m21), length(mat._m02_m12_m22));
+                maxScale = max(scale3.x, max(scale3.y, scale3.z));
+
+                if (groupRec.childGlobalPageID != 0xFFFFFFFFu && IS_VALID_BUFFER(g_FrameData.pageTableBuffer))
+                {
+                    ByteAddressBuffer pageTable = GET_BUFFER(g_FrameData.pageTableBuffer);
+                    canRefine = true;
+                    for (uint cp = 0u; cp < groupRec.childPageCount; ++cp)
+                    {
+                        if (pageTable.Load((groupRec.childGlobalPageID + cp) * 4u) == 0xFFFFFFFFu)
+                        {
+                            canRefine = false;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            row0 = WaveReadLaneFirst(row0);
+            row1 = WaveReadLaneFirst(row1);
+            row2 = WaveReadLaneFirst(row2);
+            row3 = WaveReadLaneFirst(row3);
+            float4x4 localToRWS = float4x4(row0, row1, row2, row3);
+            maxScale = WaveReadLaneFirst(maxScale);
+            materialPaletteIndex = WaveReadLaneFirst(materialPaletteIndex);
+            canRefine = WaveReadLaneFirst(canRefine);
+
+            bool isVisible = false;
+            uint cullBin = 0u;
+
+            if (isValid)
+            {
+                bool isParentDetailSufficient = (meshlet.parentError < 3.4e38f) && EvaluateOrthoLODDetailSufficient(
+                    meshlet.parentError * maxScale,
+                    proj.lightDirAndProj11.w,
+                    (float)VSM_VIRTUAL_MAX_RESOLUTION_XY,
+                    proj.lodErrorThreshold);
+
+                bool isClusterDetailSufficient = !canRefine || (meshlet.clusterError <= 0.0f) || EvaluateOrthoLODDetailSufficient(
+                    meshlet.clusterError * maxScale,
+                    proj.lightDirAndProj11.w,
+                    (float)VSM_VIRTUAL_MAX_RESOLUTION_XY,
+                    proj.lodErrorThreshold);
+
+                if (!isParentDetailSufficient && isClusterDetailSufficient)
+                {
+                    float3 worldBoxMin, worldBoxMax;
+                    TransformAABB(meshlet.boundingBoxMin, meshlet.boundingBoxMax, localToRWS, worldBoxMin, worldBoxMax);
+                    if (AABBIntersectFrustum(worldBoxMin, worldBoxMax, proj.planes) &&
+                        VsmOverlapsAnyAllocatedPage(worldBoxMin, worldBoxMax, proj, g_Properties.pageFlagsSrv))
+                    {
+                        uint localMaterialIndex = (meshlet.packedCounts >> 16) & 0xFFu;
+                        uint packedMaterial = LoadMaterialBindlessIndex(g_FrameData.paletteOffsetBuffer, g_FrameData.materialIndexBuffer, materialPaletteIndex, localMaterialIndex);
+                        uint variantIndex = UnpackMaterialVariantIndex(packedMaterial);
+                        uint surfaceType = UnpackMaterialSurfaceType(packedMaterial);
+                        if (surfaceType == MATERIAL_SURFACE_OPAQUE)
+                        {
+                            isVisible = true;
+                            float worldMaxEdge = meshlet.maxEdgeLength * maxScale;
+                            float projectedEdgePx = worldMaxEdge * proj.lightDirAndProj11.w * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY * 0.5f;
+                            cullBin = (projectedEdgePx < SW_MAX_EDGE_PIXELS) ? 1u : 0u;
+                        }
+                        else if (surfaceType < MATERIAL_SURFACE_TRANSPARENT)
+                        {
+                            isVisible = true;
+                            cullBin = 2u + variantIndex;
+                        }
+                    }
+                }
+            }
+
+            uint waveVisibleCount = WaveActiveCountBits(isVisible);
+            uint localVisibleOffset = WavePrefixCountBits(isVisible);
+
+            globallycoherent RWByteAddressBuffer counterBuf = GET_BUFFER(g_Properties.counterBufferUav);
+            uint waveVisibleBase = 0u;
+            if (WaveIsFirstLane() && waveVisibleCount > 0u)
+            {
+                counterBuf.InterlockedAdd(0u, waveVisibleCount, waveVisibleBase);
+            }
+            waveVisibleBase = WaveReadLaneFirst(waveVisibleBase);
+
+            if (isVisible)
+            {
+                uint slot = waveVisibleBase + localVisibleOffset;
+                if (slot < g_Properties.maxVisibleMeshlets)
+                {
+                    RWStructuredBuffer<UnbinnedMeshletEntry> visibleBuffer = GET_BUFFER(g_Properties.visibleMeshletsUav);
+                    UnbinnedMeshletEntry entry;
+                    entry.instanceIndex = groupRec.instanceIndex;
+                    entry.meshletIndex = meshletIndex;
+                    entry.variantIndex = (cullBin << 16u) | (groupRec.clipmapIndex & 0xFFFFu);
+                    visibleBuffer[slot] = entry;
+                }
+            }
+
+            uint activeMask = WaveActiveBallot(isVisible).x;
+            while (activeMask != 0u)
+            {
+                uint firstLane = firstbitlow(activeMask);
+                uint v = WaveReadLaneAt(cullBin, firstLane);
+                bool match = isVisible && (cullBin == v);
+                uint count = WaveActiveCountBits(match);
+                if (WaveGetLaneIndex() == firstLane && v < MAX_CULL_VARIANTS)
+                {
+                    counterBuf.InterlockedAdd(OFFSET_PASS1_VARIANT_COUNTS + v * 4u, count);
+                }
+                activeMask &= ~WaveActiveBallot(match).x;
+            }
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

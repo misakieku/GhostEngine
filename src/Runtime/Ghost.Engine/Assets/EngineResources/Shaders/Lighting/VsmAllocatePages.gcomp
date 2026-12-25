@@ -1,0 +1,64 @@
+compute "Lighting/VsmAllocatePages"
+{
+    properties
+    {
+        uint pageFlagsSrv;
+        uint pageTableUav;
+        uint statsUav;
+        uint pagesToClearUav;
+        uint totalVirtualPages;
+        uint maxPhysicalPages;
+        uint poolWidthPages;
+        uint pad0;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Lighting/VsmCommon.hlsl";
+    }
+
+    hlsl
+    {
+        [numthreads(64, 1, 1)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint pageIndex = dispatchThreadId.x;
+            if (pageIndex >= g_Properties.totalVirtualPages)
+            {
+                return;
+            }
+
+            ByteAddressBuffer pageFlags = GET_BUFFER(g_Properties.pageFlagsSrv);
+            uint flags = pageFlags.Load(pageIndex * 4u);
+            if ((flags & VSM_REQ_ALLOCATE_STATIC) == 0u)
+            {
+                return;
+            }
+
+            RWByteAddressBuffer stats = GET_BUFFER(g_Properties.statsUav);
+            uint unusedReq;
+            stats.InterlockedAdd(8u, 1u, unusedReq);
+
+            uint physSlot;
+            stats.InterlockedAdd(0u, 1u, physSlot);
+            if (physSlot >= g_Properties.maxPhysicalPages)
+            {
+                uint unusedOverflow;
+                stats.InterlockedAdd(4u, 1u, unusedOverflow);
+                return;
+            }
+
+            uint2 physPageXY = uint2(physSlot % g_Properties.poolWidthPages, physSlot / g_Properties.poolWidthPages);
+
+            RWByteAddressBuffer pageTable = GET_BUFFER(g_Properties.pageTableUav);
+            pageTable.Store(pageIndex * 4u, VsmPackPageTableEntry(physPageXY));
+
+            RWByteAddressBuffer pagesToClear = GET_BUFFER(g_Properties.pagesToClearUav);
+            pagesToClear.Store(physSlot * 4u, VsmPackPageCoord(physPageXY));
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

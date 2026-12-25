@@ -38,6 +38,14 @@ compute "Lighting/ScreenSpaceDirectionalShadow"
         uint pcssFilterSampleCount;
         uint pcssJitterFrameIndex;
         uint _pad5;
+        uint vsmPhysicalPagePoolSrv;
+        uint vsmPageTableSrv;
+        uint vsmProjectionBufferSrv;
+        uint vsmClipmapCount;
+        float vsmFirstLevelExtent;
+        float vsmLodBias;
+        uint _pad6;
+        uint _pad7;
     }
 
     keywords
@@ -53,6 +61,7 @@ compute "Lighting/ScreenSpaceDirectionalShadow"
         "EngineResources/Shaders/Utilities/Random.hlsl";
         "EngineResources/Shaders/MaterialPipeline/GBufferPacking.hlsl";
         "EngineResources/Shaders/Lighting/ShadowSampling.hlsl";
+        "EngineResources/Shaders/Lighting/VsmCommon.hlsl";
         "EngineResources/Shaders/Generated/GPULightData.hlsl";
     }
 
@@ -115,6 +124,29 @@ compute "Lighting/ScreenSpaceDirectionalShadow"
                 }
             }
 
+#if defined(_SHADOW_VIRTUALSHADOWMAP)
+            if (!IS_VALID_TEXTURE(g_Properties.vsmPhysicalPagePoolSrv) || !IS_VALID_BUFFER(g_Properties.vsmPageTableSrv) || !IS_VALID_BUFFER(g_Properties.vsmProjectionBufferSrv) || g_Properties.vsmClipmapCount == 0u)
+            {
+                return float3(1.0f, 1.0f, 1.0f);
+            }
+
+            ByteAddressBuffer vsmProjBuf = GET_BUFFER(g_Properties.vsmProjectionBufferSrv);
+            ByteAddressBuffer vsmPageTable = GET_BUFFER(g_Properties.vsmPageTableSrv);
+            Texture2D<float> vsmPhysPool = GET_TEXTURE2D(g_Properties.vsmPhysicalPagePoolSrv);
+
+            float vsmNdotL = saturate(dot(normalWS, L));
+            float vsmSlope = sqrt(saturate(1.0f - vsmNdotL * vsmNdotL)) / max(vsmNdotL, 0.1f);
+            float vsmClampedSlope = min(vsmSlope, 2.0f);
+
+            uint sampledLevel;
+            bool wasMapped;
+            float vsmShadow = SampleVsmDirectionalPCF3x3(
+                positionRWS, normalWS, vsmClampedSlope,
+                vsmProjBuf, vsmPageTable, vsmPhysPool,
+                g_Properties.vsmClipmapCount, g_Properties.vsmFirstLevelExtent, g_Properties.vsmLodBias,
+                sampledLevel, wasMapped);
+            return float3(vsmShadow, vsmShadow, vsmShadow);
+#else
             if (!IS_VALID_TEXTURE(g_Properties.directionalShadowAtlasSrv) || !IS_VALID_BUFFER(g_Properties.directionalShadowViewsBufferSrv) || g_Properties.cascadeCount == 0u)
             {
                 return float3(1.0f, 1.0f, 1.0f);
@@ -194,6 +226,7 @@ compute "Lighting/ScreenSpaceDirectionalShadow"
             }
 
             return shadow;
+#endif
         }
 
         [numthreads(8, 8, 1)]

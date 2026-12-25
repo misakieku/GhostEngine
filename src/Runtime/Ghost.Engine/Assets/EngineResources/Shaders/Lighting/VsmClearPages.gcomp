@@ -1,0 +1,43 @@
+compute "Lighting/VsmClearPages"
+{
+    properties
+    {
+        uint physPoolUav;
+        uint pagesToClearSrv;
+        uint statsSrv;
+        uint maxPhysicalPages;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Lighting/VsmCommon.hlsl";
+    }
+
+    hlsl
+    {
+        [numthreads(16, 16, 1)]
+        void CSMain(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
+        {
+            ByteAddressBuffer stats = GET_BUFFER(g_Properties.statsSrv);
+            uint allocCount = min(stats.Load(0u), g_Properties.maxPhysicalPages);
+            if (groupId.x >= allocCount)
+            {
+                return;
+            }
+
+            ByteAddressBuffer pagesToClear = GET_BUFFER(g_Properties.pagesToClearSrv);
+            uint packedCoord = pagesToClear.Load(groupId.x * 4u);
+            uint2 physPageXY = VsmUnpackPageCoord(packedCoord);
+
+            uint2 localPx = groupId.yz * 16u + groupThreadId.xy;
+            uint2 physPx = (physPageXY << VSM_LOG2_PAGE_SIZE) | localPx;
+
+            RWTexture2D<uint> physPool = GET_TEXTURE2D(g_Properties.physPoolUav);
+            physPool[physPx] = 0u;
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

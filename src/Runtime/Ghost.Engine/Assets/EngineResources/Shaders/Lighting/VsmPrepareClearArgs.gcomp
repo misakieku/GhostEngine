@@ -1,0 +1,31 @@
+compute "Lighting/VsmPrepareClearArgs"
+{
+    properties
+    {
+        uint statsSrv;
+        uint clearIndirectArgsUav;
+        uint maxPhysicalPages;
+        uint pad0;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/Properties.hlsl";
+    }
+
+    hlsl
+    {
+        [numthreads(1, 1, 1)]
+        void CSMain()
+        {
+            ByteAddressBuffer stats = GET_BUFFER(g_Properties.statsSrv);
+            uint allocCount = min(stats.Load(0u), g_Properties.maxPhysicalPages);
+
+            RWByteAddressBuffer indirectArgs = GET_BUFFER(g_Properties.clearIndirectArgsUav);
+            indirectArgs.Store3(0u, uint3(allocCount, 8u, 8u));
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

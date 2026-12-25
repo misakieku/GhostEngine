@@ -21,4 +21,18 @@
 #define VSM_REQ_INVALIDATE_STATIC 0x04u
 #define VSM_REQ_INVALIDATE_DYNAMIC 0x08u
 #define VSM_REQ_WPO_FORCE_DYNAMIC 0x10u
+struct VSMProjectionData
+{
+    float4x4 worldToShadowViewProj;
+    float4 planes[6];
+    float4 clipmapCenterAndExtent;
+    float4 lightDirAndProj11;
+    float4 params0;
+    uint4 meta0;
+    float lodErrorThreshold;
+    uint pad0;
+    uint pad1;
+    uint pad2;
+};
+
 #endif // ENGINERESOURCES_SHADERS_GENERATED_VSMCONSTANTS_HLSL

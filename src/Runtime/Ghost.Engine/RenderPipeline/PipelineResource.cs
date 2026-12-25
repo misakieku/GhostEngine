@@ -229,6 +229,55 @@ internal partial class LightingPipelineResource : IPipelineResource
     public bool IsConvolveSkyIrradianceShaderReady => _entry_convolveSkyIrradianceShader?.State == AssetState.Ready;
 }
 
+internal partial class VsmPipelineResource : IPipelineResource
+{
+    [ResolveAsset("EngineResources/Shaders/MeshPipeline/VsmCullGraph")]
+    public IAssetEntry vsmCullWorkGraphEntry = null!;
+
+    [ResolveAsset("EngineResources/Shaders/Lighting/VsmMarkPages")]
+    public Handle<ComputeShader> vsmMarkPagesShader;
+
+    [ResolveAsset("EngineResources/Shaders/Lighting/VsmAllocatePages")]
+    public Handle<ComputeShader> vsmAllocatePagesShader;
+
+    [ResolveAsset("EngineResources/Shaders/Lighting/VsmPrepareClearArgs")]
+    public Handle<ComputeShader> vsmPrepareClearArgsShader;
+
+    [ResolveAsset("EngineResources/Shaders/Lighting/VsmClearPages")]
+    public Handle<ComputeShader> vsmClearPagesShader;
+
+    [ResolveAsset("EngineResources/Shaders/Lighting/VsmRasterizeSw")]
+    public Handle<ComputeShader> vsmRasterizeSwShader;
+
+    [ResolveAsset("EngineResources/Shaders/Lighting/VsmDebugVisualize")]
+    public Handle<ComputeShader> vsmDebugVisualizeShader;
+
+    public IWorkGraphProgram? vsmCullWorkGraphProgram;
+
+    public void EnsureWorkGraphProgram(RenderEngine renderEngine, AssetManager? assetManager = null, KeywordMask128 keywords = default)
+    {
+        if (assetManager != null)
+        {
+            if (vsmCullWorkGraphEntry is WorkGraphAssetEntry wg && !wg.Bytecode.IsEmpty)
+            {
+                vsmCullWorkGraphProgram = assetManager.ShaderVariants.ResolveWorkGraphProgram(vsmCullWorkGraphEntry, keywords);
+            }
+            return;
+        }
+
+        if (vsmCullWorkGraphProgram == null && vsmCullWorkGraphEntry is WorkGraphAssetEntry wgEntry && !wgEntry.Bytecode.IsEmpty)
+        {
+            vsmCullWorkGraphProgram = renderEngine.GraphicsEngine.CreateWorkGraphProgram(wgEntry.Bytecode, "VsmCullGraph");
+        }
+    }
+
+    partial void OnDisposing()
+    {
+        vsmCullWorkGraphProgram?.Dispose();
+        vsmCullWorkGraphProgram = null;
+    }
+}
+
 
 internal partial class PostProcessPipelineResource : IPipelineResource
 {

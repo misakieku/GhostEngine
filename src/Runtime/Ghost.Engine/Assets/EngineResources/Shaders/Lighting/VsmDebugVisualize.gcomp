@@ -1,0 +1,182 @@
+compute "Lighting/VsmDebugVisualize"
+{
+    properties
+    {
+        uint targetUav;
+        uint depthTextureSrv;
+        uint vsmPhysicalPagePoolSrv;
+        uint vsmPageTableSrv;
+        uint vsmPageFlagsSrv;
+        uint vsmProjectionBufferSrv;
+        uint vsmStatsSrv;
+        uint debugMode;
+        uint clipmapCount;
+        uint maxPhysicalPages;
+        float firstLevelExtent;
+        float lodBias;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Utilities/SpaceTransforms.hlsl";
+        "EngineResources/Shaders/Lighting/VsmCommon.hlsl";
+        "EngineResources/Shaders/S2H/s2h.hlsl";
+    }
+
+    hlsl
+    {
+        // Matches RenderPipelineDebugMode enum values for VSM modes.
+        #define VSM_DBG_PAGE_STATE      3u
+        #define VSM_DBG_CLIPMAP_LEVELS  4u
+        #define VSM_DBG_STATIC_DYNAMIC  5u
+        #define VSM_DBG_RECEIVER_MASK   6u
+        #define VSM_DBG_INVALIDATION    7u
+
+        [numthreads(8, 8, 1)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint2 pixelCoord = dispatchThreadId.xy;
+            uint2 screenSize = uint2(g_ViewData.screenSize.xy);
+            if (pixelCoord.x >= screenSize.x || pixelCoord.y >= screenSize.y)
+            {
+                return;
+            }
+
+            RWTexture2D<float4> target = GET_TEXTURE2D(g_Properties.targetUav);
+            float4 baseColor = target[pixelCoord];
+            float3 overlayRgb = baseColor.rgb;
+            float overlayAlpha = 0.0f;
+
+            Texture2D<float> depthTexture = GET_TEXTURE2D(g_Properties.depthTextureSrv);
+            float depth = depthTexture[pixelCoord];
+            if (depth > 0.0f && g_Properties.clipmapCount > 0u && IS_VALID_BUFFER(g_Properties.vsmProjectionBufferSrv))
+            {
+                float n = g_ViewData.nearClip;
+                float f = g_ViewData.farClip;
+                float zView = (n * f) / ((f - n) * depth + n);
+
+                float m00 = g_ViewData.projectionMatrix[0][0];
+                float m11 = g_ViewData.projectionMatrix[1][1];
+                float2 ndc = float2(
+                    ((float(pixelCoord.x) + 0.5f) * g_ViewData.screenSize.z) * 2.0f - 1.0f,
+                    1.0f - ((float(pixelCoord.y) + 0.5f) * g_ViewData.screenSize.w) * 2.0f);
+                ndc -= float2(g_ViewData.projectionMatrix[0][2], g_ViewData.projectionMatrix[1][2]);
+                float3 posVS = float3((ndc.x / m00) * zView, (ndc.y / m11) * zView, zView);
+                float3 positionRWS = TransformViewToWorld(posVS);
+
+                uint level = VsmComputeClipmapLevel(positionRWS, g_Properties.clipmapCount, g_Properties.firstLevelExtent, g_Properties.lodBias);
+                VSMProjectionData proj = LoadData<VSMProjectionData>(g_Properties.vsmProjectionBufferSrv, level);
+                float2 uv = VsmProjectToVirtualUV(positionRWS, proj);
+
+                if (g_Properties.debugMode == VSM_DBG_CLIPMAP_LEVELS)
+                {
+                    overlayRgb = s2h_indexToColor(level + 1u);
+                    overlayAlpha = 0.45f;
+                }
+                else if (g_Properties.debugMode == VSM_DBG_PAGE_STATE && all(uv >= 0.0f) && all(uv < 1.0f))
+                {
+                    uint2 virtPx = (uint2)(uv * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY);
+                    uint2 vPage = virtPx >> VSM_LOG2_PAGE_SIZE;
+                    uint2 localPx = virtPx & (VSM_PAGE_SIZE - 1u);
+
+                    uint pageIndex = VsmGetPageIndex(proj.meta0.x, vPage);
+                    ByteAddressBuffer pageTable = GET_BUFFER(g_Properties.vsmPageTableSrv);
+                    ByteAddressBuffer pageFlags = GET_BUFFER(g_Properties.vsmPageFlagsSrv);
+                    uint entry = pageTable.Load(pageIndex * 4u);
+                    uint flags = pageFlags.Load(pageIndex * 4u);
+
+                    uint2 physPageXY;
+                    bool mapped = VsmUnpackPageTableEntry(entry, physPageXY);
+                    bool isBorder = (localPx.x == 0u || localPx.y == 0u);
+
+                    if (mapped)
+                    {
+                        overlayRgb = (flags & VSM_FLAG_DIRTY) != 0u ? float3(0.95f, 0.25f, 0.15f) : float3(0.15f, 0.45f, 0.95f);
+                        overlayAlpha = isBorder ? 0.85f : 0.40f;
+                    }
+                    else if ((flags & VSM_REQ_ALLOCATE_STATIC) != 0u)
+                    {
+                        // Requested but unmapped means physical page pool overflow.
+                        overlayRgb = float3(1.0f, 0.0f, 1.0f);
+                        overlayAlpha = 0.65f;
+                    }
+                    else
+                    {
+                        overlayRgb = float3(0.25f, 0.25f, 0.25f);
+                        overlayAlpha = 0.35f;
+                    }
+                }
+            }
+
+            float3 composited = lerp(baseColor.rgb, overlayRgb, overlayAlpha);
+
+            // Top-left S2H HUD panel reading live GPU page stats without CPU readback.
+            float2 pxPos = float2(pixelCoord) + 0.5f;
+            if (pxPos.x < 340.0f && pxPos.y < 110.0f)
+            {
+                ContextGather ui;
+                s2h_init(ui, pxPos);
+                s2h_setScale(ui, 1.5f);
+                ui.frameFillColor = float4(0.02f, 0.02f, 0.04f, 0.72f);
+                ui.frameBorderColor = float4(0.5f, 0.7f, 1.0f, 0.9f);
+                ui.textColor = float4(0.95f, 0.95f, 0.95f, 1.0f);
+
+                s2h_setCursor(ui, float2(12.0f, 12.0f));
+                s2h_printTxt(ui, 86, 83, 77, 32); // "VSM "
+                if (g_Properties.debugMode == VSM_DBG_CLIPMAP_LEVELS)
+                {
+                    s2h_printTxt(ui, 67, 76, 73, 80, 77, 65); // "CLIPMA"
+                    s2h_printTxt(ui, 80); // "P"
+                }
+                else if (g_Properties.debugMode == VSM_DBG_PAGE_STATE)
+                {
+                    s2h_printTxt(ui, 80, 65, 71, 69, 83); // "PAGES"
+                }
+                else
+                {
+                    s2h_printTxt(ui, 77, 79, 68, 69, 32); // "MODE "
+                    s2h_printInt(ui, (int)g_Properties.debugMode);
+                }
+
+                uint allocCount = 0u;
+                uint overflowCount = 0u;
+                uint reqCount = 0u;
+                if (IS_VALID_BUFFER(g_Properties.vsmStatsSrv))
+                {
+                    ByteAddressBuffer stats = GET_BUFFER(g_Properties.vsmStatsSrv);
+                    allocCount = stats.Load(0u);
+                    overflowCount = stats.Load(4u);
+                    reqCount = stats.Load(8u);
+                }
+
+                s2h_printLF(ui);
+                s2h_printTxt(ui, 65, 76, 76, 79, 67, 58); // "ALLOC:"
+                s2h_printInt(ui, (int)min(allocCount, g_Properties.maxPhysicalPages));
+                s2h_printTxt(ui, 47); // "/"
+                s2h_printInt(ui, (int)g_Properties.maxPhysicalPages);
+
+                s2h_printLF(ui);
+                s2h_printTxt(ui, 82, 69, 81, 58); // "REQ:"
+                s2h_printInt(ui, (int)reqCount);
+                s2h_printTxt(ui, 32, 79, 86, 70, 58); // " OVF:"
+                ui.textColor = overflowCount > 0u ? float4(1.0f, 0.2f, 0.2f, 1.0f) : float4(0.5f, 1.0f, 0.5f, 1.0f);
+                s2h_printInt(ui, (int)overflowCount);
+
+                ui.textColor = float4(0.85f, 0.85f, 0.85f, 1.0f);
+                s2h_printLF(ui);
+                s2h_printTxt(ui, 76, 86, 76, 83, 58); // "LVLS:"
+                s2h_printInt(ui, (int)g_Properties.clipmapCount);
+                s2h_printTxt(ui, 32, 69, 88, 84, 58); // " EXT:"
+                s2h_printInt(ui, (int)g_Properties.firstLevelExtent);
+
+                composited = composited * (1.0f - ui.dstColor.a) + ui.dstColor.rgb;
+            }
+
+            target[pixelCoord] = float4(composited, baseColor.a);
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

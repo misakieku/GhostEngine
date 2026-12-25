@@ -75,9 +75,16 @@ internal partial class GhostRenderPipeline
         public Identifier<RGTexture> physicalPagePool;
         public Identifier<RGBuffer> pageTable;
         public Identifier<RGBuffer> pageFlags;
-        public Identifier<RGBuffer> projectionDataBuffer;
+        public Identifier<RGBuffer> statsBuffer;
+        public uint projectionDataBufferSrv;
         public uint clipmapCount;
         public uint maxPhysicalPages;
+        public float firstLevelExtent;
+        public float lodBias;
+        public float normalBias;
+        public float slopeBias;
+        public uint poolWidthPages;
+        public uint poolHeightPages;
     }
 
     private struct RisPassData

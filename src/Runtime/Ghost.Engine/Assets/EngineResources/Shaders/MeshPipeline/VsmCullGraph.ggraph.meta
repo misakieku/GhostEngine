@@ -1,0 +1,13 @@
+{
+  "Id": "d7b9c3e2-4f18-4a5b-9c2d-8e6f1a3b5c7d",
+  "Type": "WorkGraph",
+  "SettingsType": "Ghost.AssetForge.Core.Bakers.ShaderBakeSettings",
+  "Settings": {
+    "Version": 1,
+    "OptimizeLevel": "O3",
+    "Options": "None",
+    "ShaderModel": "SM_6_8",
+    "Defines": [],
+    "DefineGroups": {}
+  }
+}
