@@ -1330,7 +1330,7 @@ internal unsafe partial class GhostRenderPipeline
 
         using (var builder = renderGraph.AddComputeRenderPass<VsmCollectFreeSlotsPassData>("VsmCollectFreeSlots"))
         {
-            builder.UseBuffer(pageMeta, AccessFlags.Read);
+            builder.UseBuffer(pageMeta, AccessFlags.ReadWrite);
             builder.UseBuffer(freeSlots, AccessFlags.Write);
             builder.UseBuffer(evictSlots, AccessFlags.Write);
             builder.UseBuffer(slotCounters, AccessFlags.ReadWrite);
@@ -1355,7 +1355,7 @@ internal unsafe partial class GhostRenderPipeline
 
                 var props = new LightingVsmCollectFreeSlotsShaderProperties
                 {
-                    pageMetaSrv = computeCtx.GetActualBindlessIndex(passData.pageMeta, BindlessAccess.ShaderResource),
+                    pageMetaUav = computeCtx.GetActualBindlessIndex(passData.pageMeta, BindlessAccess.UnorderedAccess),
                     freeSlotsUav = computeCtx.GetActualBindlessIndex(passData.freeSlots, BindlessAccess.UnorderedAccess),
                     evictSlotsUav = computeCtx.GetActualBindlessIndex(passData.evictSlots, BindlessAccess.UnorderedAccess),
                     slotCountersUav = computeCtx.GetActualBindlessIndex(passData.slotCounters, BindlessAccess.UnorderedAccess),

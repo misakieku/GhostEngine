@@ -2,7 +2,7 @@ compute "Lighting/VsmCollectFreeSlots"
 {
     properties
     {
-        uint pageMetaSrv;
+        uint pageMetaUav;
         uint freeSlotsUav;
         uint evictSlotsUav;
         uint slotCountersUav;
@@ -30,13 +30,24 @@ compute "Lighting/VsmCollectFreeSlots"
                 return;
             }
 
-            ByteAddressBuffer pageMeta = GET_BUFFER(g_Properties.pageMetaSrv);
+            RWByteAddressBuffer pageMeta = GET_BUFFER(g_Properties.pageMetaUav);
+            RWByteAddressBuffer slotCounters = GET_BUFFER(g_Properties.slotCountersUav);
+
+            if (g_Properties.frameNumber <= 1u)
+            {
+                // Full reset: page tables were cleared, so reset metadata so unclaimed slots stay free instead of holding stale owners.
+                pageMeta.Store4(physSlot * VSM_META_STRIDE_BYTES, uint4(VSM_META_FREE_INDEX, 0u, 0u, 0u));
+                uint idx;
+                slotCounters.InterlockedAdd(0u, 1u, idx);
+                RWByteAddressBuffer freeSlots = GET_BUFFER(g_Properties.freeSlotsUav);
+                freeSlots.Store(idx * 4u, physSlot);
+                return;
+            }
+
             uint ownerPageIndex = pageMeta.Load(physSlot * VSM_META_STRIDE_BYTES);
             uint lastUsedFrame = pageMeta.Load(physSlot * VSM_META_STRIDE_BYTES + 4u);
 
-            RWByteAddressBuffer slotCounters = GET_BUFFER(g_Properties.slotCountersUav);
-
-            if (g_Properties.frameNumber <= 1u || ownerPageIndex == VSM_META_FREE_INDEX)
+            if (ownerPageIndex == VSM_META_FREE_INDEX)
             {
                 uint idx;
                 slotCounters.InterlockedAdd(0u, 1u, idx);
