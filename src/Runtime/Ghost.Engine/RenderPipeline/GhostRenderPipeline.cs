@@ -410,6 +410,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         using var frameData = SetUpFrame(ctx, ghostPayload, (uint)frameIndex);
 
         _punctualShadowCache.BeginFrame(frameNumber);
+        BeginVsmFrame();
 
         for (var requestIndex = 0; requestIndex < ghostPayload.RenderRequests.Length; requestIndex++)
         {
@@ -638,6 +639,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             }
         }
 
+        EndVsmFrame();
         _gpuViewManager.EndFrame();
 
         return Result.Success();

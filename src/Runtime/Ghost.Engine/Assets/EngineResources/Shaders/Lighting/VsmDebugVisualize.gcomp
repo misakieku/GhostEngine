@@ -78,7 +78,7 @@ compute "Lighting/VsmDebugVisualize"
                     overlayRgb = s2h_indexToColor(level + 1u);
                     overlayAlpha = 0.45f;
                 }
-                else if (all(uv >= 0.0f) && all(uv < 1.0f))
+                else if (all(uv >= 0.0f) && all(uv < 1.0f) && IS_VALID_BUFFER(g_Properties.vsmPageTableSrv) && IS_VALID_BUFFER(g_Properties.vsmPageFlagsSrv))
                 {
                     uint2 virtPx = (uint2)(uv * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY);
                     uint2 vPage = virtPx >> VSM_LOG2_PAGE_SIZE;
@@ -86,10 +86,14 @@ compute "Lighting/VsmDebugVisualize"
                     uint pageIndex = VsmGetWrappedPageIndex(proj.meta0.x, vPage, proj.cornerOffset.xy);
 
                     ByteAddressBuffer pageTable = GET_BUFFER(g_Properties.vsmPageTableSrv);
-                    ByteAddressBuffer dynPageTable = GET_BUFFER(g_Properties.vsmDynamicPageTableSrv);
                     ByteAddressBuffer pageFlags = GET_BUFFER(g_Properties.vsmPageFlagsSrv);
                     uint staticEntry = pageTable.Load(pageIndex * 4u);
-                    uint dynEntry = dynPageTable.Load(pageIndex * 4u);
+                    uint dynEntry = 0u;
+                    if (IS_VALID_BUFFER(g_Properties.vsmDynamicPageTableSrv))
+                    {
+                        ByteAddressBuffer dynPageTable = GET_BUFFER(g_Properties.vsmDynamicPageTableSrv);
+                        dynEntry = dynPageTable.Load(pageIndex * 4u);
+                    }
                     uint flags = pageFlags.Load(pageIndex * 4u);
 
                     uint2 physPageXY;
@@ -129,8 +133,12 @@ compute "Lighting/VsmDebugVisualize"
                     }
                     else if (g_Properties.debugMode == VSM_DBG_RECEIVER_MASK)
                     {
-                        ByteAddressBuffer rmBuf = GET_BUFFER(g_Properties.vsmReceiverMaskSrv);
-                        uint rm = rmBuf.Load(pageIndex * 4u);
+                        uint rm = 0u;
+                        if (IS_VALID_BUFFER(g_Properties.vsmReceiverMaskSrv))
+                        {
+                            ByteAddressBuffer rmBuf = GET_BUFFER(g_Properties.vsmReceiverMaskSrv);
+                            rm = rmBuf.Load(pageIndex * 4u);
+                        }
                         uint2 cell = clamp(localPx >> 5u, uint2(0u, 0u), uint2(3u, 3u));
                         bool cellSet = ((rm >> (cell.y * 4u + cell.x)) & 1u) != 0u;
                         bool cellBorder = ((localPx.x & 31u) < 2u || (localPx.y & 31u) < 2u);

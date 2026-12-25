@@ -14,6 +14,7 @@ compute "Lighting/VsmInvalidateInstances"
         uint clipmapCount;
         uint enableSeparateStaticDynamic;
         uint enableReceiverMask;
+        uint isFullReset;
     }
 
     includes
@@ -27,7 +28,7 @@ compute "Lighting/VsmInvalidateInstances"
     {
         struct VsmDirtyBounds
         {
-            float4 worldMin; // w = asfloat(flags): bit 0 = isDynamic, bit 1 = invalidateBoth
+            float4 worldMin; // w = asfloat(flags): bit 0 = isDynamic, bit 1 = invalidateBoth, bit 2 = ensureDynamicAllocated
             float4 worldMax; // w = boundingRadius
         };
 
@@ -79,11 +80,18 @@ compute "Lighting/VsmInvalidateInstances"
             uint flags = asuint(b.worldMin.w);
             bool isDynamic = (flags & 1u) != 0u;
             bool invalidateBoth = (flags & 2u) != 0u;
+            bool ensureDynamicOnly = (flags & 4u) != 0u;
             float radius = b.worldMax.w;
+
+            // On a full reset frame, only allocate dynamic overlay pages for active dynamic casters.
+            if (g_Properties.isFullReset != 0u && !ensureDynamicOnly)
+            {
+                return;
+            }
 
             // Detail-geometry cutoff: skip coarse clipmap levels where a small caster is sub-texel.
             float worldTexelSize = proj.params0.x;
-            if (!invalidateBoth && radius > 0.0f && (radius / max(worldTexelSize, 1e-6f)) < 1.5f)
+            if (!invalidateBoth && !ensureDynamicOnly && radius > 0.0f && (radius / max(worldTexelSize, 1e-6f)) < 1.5f)
             {
                 return;
             }
@@ -122,6 +130,10 @@ compute "Lighting/VsmInvalidateInstances"
             {
                 reqBits = VSM_REQ_INVALIDATE_STATIC;
             }
+            else if (ensureDynamicOnly)
+            {
+                reqBits = VSM_REQ_ALLOCATE_DYNAMIC;
+            }
             else if (invalidateBoth)
             {
                 reqBits = isDynamic
@@ -155,6 +167,21 @@ compute "Lighting/VsmInvalidateInstances"
                     uint dynEntry = dynamicPageTable.Load(pageIndex * 4u);
                     bool staticMapped = (staticEntry & VSM_PAGE_MAPPED_BIT) != 0u;
                     bool dynMapped = (dynEntry & VSM_PAGE_MAPPED_BIT) != 0u;
+                    if (ensureDynamicOnly)
+                    {
+                        // Leave already-mapped dynamic pages untouched; only request allocation on newly visible/scrolled/reset pages.
+                        if (dynMapped)
+                        {
+                            continue;
+                        }
+                        if (!staticMapped && (pageFlags.Load(pageIndex * 4u) & VSM_REQ_ALLOCATE_STATIC) == 0u)
+                        {
+                            continue;
+                        }
+                        uint prev;
+                        pageFlags.InterlockedOr(pageIndex * 4u, VSM_REQ_ALLOCATE_DYNAMIC, prev);
+                        continue;
+                    }
                     if (!staticMapped && !dynMapped)
                     {
                         continue;

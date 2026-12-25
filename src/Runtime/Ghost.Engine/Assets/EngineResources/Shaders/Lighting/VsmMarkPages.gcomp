@@ -44,7 +44,10 @@ compute "Lighting/VsmMarkPages"
             uint laneIndex = WaveGetLaneIndex();
             while (any(activeMask != 0u))
             {
-                uint firstLane = (activeMask.x != 0u) ? firstbitlow(activeMask.x) : (32u + firstbitlow(activeMask.y));
+                uint firstLane = (activeMask.x != 0u) ? firstbitlow(activeMask.x)
+                    : ((activeMask.y != 0u) ? (32u + firstbitlow(activeMask.y))
+                    : ((activeMask.z != 0u) ? (64u + firstbitlow(activeMask.z))
+                    : (96u + firstbitlow(activeMask.w))));
                 uint targetOffset = WaveReadLaneAt(byteOffset, firstLane);
                 bool match = (byteOffset == targetOffset);
                 uint mergedRm = WaveActiveBitOr(match ? rmBit : 0u);

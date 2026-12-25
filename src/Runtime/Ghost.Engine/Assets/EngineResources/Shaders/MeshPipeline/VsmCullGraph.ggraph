@@ -14,6 +14,7 @@ compute "Internal/VsmCullGraph"
         uint pageFlagsSrv;
         uint pageFlagMipsSrv;
         uint dynamicBitmaskSrv;
+        uint dynamicBitmaskWordCount;
         uint targetFlagBit;
         uint cullLayer; // 0 = static only, 1 = dynamic only, 2 = unified
         uint clipmapCount;
@@ -181,8 +182,13 @@ compute "Internal/VsmCullGraph"
                         bool layerMatch = true;
                         if (g_Properties.cullLayer != 2u && IS_VALID_BUFFER(g_Properties.dynamicBitmaskSrv))
                         {
-                            ByteAddressBuffer dynMask = GET_BUFFER(g_Properties.dynamicBitmaskSrv);
-                            bool instIsDynamic = ((dynMask.Load((instanceIndex >> 5u) * 4u) >> (instanceIndex & 31u)) & 1u) != 0u;
+                            uint wordIdx = instanceIndex >> 5u;
+                            bool instIsDynamic = false;
+                            if (wordIdx < g_Properties.dynamicBitmaskWordCount)
+                            {
+                                ByteAddressBuffer dynMask = GET_BUFFER(g_Properties.dynamicBitmaskSrv);
+                                instIsDynamic = ((dynMask.Load(wordIdx * 4u) >> (instanceIndex & 31u)) & 1u) != 0u;
+                            }
                             layerMatch = (g_Properties.cullLayer == 1u) ? instIsDynamic : !instIsDynamic;
                         }
                         if (layerMatch)
