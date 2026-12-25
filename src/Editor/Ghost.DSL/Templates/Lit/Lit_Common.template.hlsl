@@ -139,12 +139,12 @@ struct DefaultDeferredLightingStrategy
         return (DirectLighting)0;
     }
 
-    DirectLighting EvaluateAreaLighting(BSDFData bsdf, PreLightData preLightData, GPUPunctualLight light, float3 unL, float3 lightColor, bool isRectLight, float halfLength, float halfHeight)
+    DirectLighting EvaluateAreaLighting(BSDFData bsdf, PreLightData preLightData, float3 V, GPUPunctualLight light, float3 unL, float3 lightColor, bool isRectLight, float halfLength, float halfHeight)
     {
         return (DirectLighting)0;
     }
 
-    IndirectLighting EvaluateIndirectLighting(ShadingContext ctx, BSDFData bsdf, PreLightData preLightData, float3 V)
+    IndirectLighting EvaluateIndirectLighting(ShadingContext ctx, BSDFData bsdf, inout PreLightData preLightData, float3 V)
     {
         return (IndirectLighting)0;
     }

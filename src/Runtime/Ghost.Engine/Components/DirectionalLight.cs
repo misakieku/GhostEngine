@@ -146,7 +146,7 @@ public struct DirectionalLight : IComponentData
         shadowResolution = 0,
         shadowLayerMask = RenderingLayerMask.All,
         normalBias = 1.0f,
-        depthBias = 0.75f,
+        depthBias = 1.0f,
         shadowDimmer = 1.0f,
         shadowLodErrorScale = 1.0f,
         contactShadow = false,

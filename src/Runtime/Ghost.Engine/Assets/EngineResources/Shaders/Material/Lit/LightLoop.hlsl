@@ -89,7 +89,7 @@ struct ClusteredLightGridPolicy
 };
 
 template<typename T>
-DirectLighting ShadeSurface_Punctual(ShadingContext ctx, BSDFData bsdf, T strategy, PreLightData preLightData, float3 V, GPUPunctualLight light, uint lightIndex, bool allowContactShadows)
+DirectLighting ShadeSurface_Punctual(ShadingContext ctx, BSDFData bsdf, T strategy, PreLightData preLightData, float3 V, GPUPunctualLight light, uint lightIndex, bool allowContactShadows, bool hasHeightFog)
 {
     DirectLighting lighting = (DirectLighting)0;
 
@@ -130,7 +130,7 @@ DirectLighting ShadeSurface_Punctual(ShadingContext ctx, BSDFData bsdf, T strate
         return lighting;
     }
 
-    float fogTransmittance = ComputeHeightFogSegmentTransmittance(TransformCameraRelativeToAbsoluteWorld(ctx.positionRWS), light.positionWS);
+    float fogTransmittance = hasHeightFog ? ComputeHeightFogSegmentTransmittance(TransformCameraRelativeToAbsoluteWorld(ctx.positionRWS), light.positionWS) : 1.0f;
     float3 lightColor = light.color * (attenuation * light.lightDimmer * fogTransmittance);
 
     if (light.shadowDimmer > 0.0f)
@@ -167,7 +167,7 @@ DirectLighting ShadeSurface_Punctual(ShadingContext ctx, BSDFData bsdf, T strate
 }
 
 template<typename T>
-DirectLighting ShadeSurface_Area(ShadingContext ctx, BSDFData bsdf, T strategy, PreLightData preLightData, GPUPunctualLight light, uint lightIndex, bool allowContactShadows)
+DirectLighting ShadeSurface_Area(ShadingContext ctx, BSDFData bsdf, T strategy, PreLightData preLightData, float3 V, GPUPunctualLight light, uint lightIndex, bool allowContactShadows, bool hasHeightFog)
 {
     DirectLighting lighting = (DirectLighting)0;
 
@@ -193,7 +193,7 @@ DirectLighting ShadeSurface_Area(ShadingContext ctx, BSDFData bsdf, T strategy, 
         return lighting;
     }
 
-    float fogTransmittance = ComputeHeightFogSegmentTransmittance(TransformCameraRelativeToAbsoluteWorld(ctx.positionRWS), light.positionWS);
+    float fogTransmittance = hasHeightFog ? ComputeHeightFogSegmentTransmittance(TransformCameraRelativeToAbsoluteWorld(ctx.positionRWS), light.positionWS) : 1.0f;
     float3 lightColor = light.color * (intensity * light.lightDimmer * fogTransmittance);
 
     if (isRectLight && light.shadowDimmer > 0.0f)
@@ -224,7 +224,7 @@ DirectLighting ShadeSurface_Area(ShadingContext ctx, BSDFData bsdf, T strategy, 
 
     if (any(lightColor > 0.0f))
     {
-        lighting = strategy.EvaluateAreaLighting(bsdf, preLightData, light, unL, lightColor, isRectLight, halfLength, halfHeight);
+        lighting = strategy.EvaluateAreaLighting(bsdf, preLightData, V, light, unL, lightColor, isRectLight, halfLength, halfHeight);
         lighting.diffuse *= light.diffuseDimmer;
         lighting.specular *= light.specularDimmer;
     }
@@ -238,6 +238,7 @@ LightLoopOutput ExecuteLightLoop(ShadingContext ctx, BSDFData bsdf, T strategy, 
     AggregateLighting totalLighting = (AggregateLighting)0;
     PreLightData preLightData = strategy.GetPreLightData(ctx, V, bsdf);
     bool allowContactShadows = lightGrid.AllowContactShadows();
+    bool hasHeightFog = g_ViewData.heightFogParams.x > 1e-6f;
     bool useStochasticRIS = false;
     
     // TODO: Direct lighting template? This if fine for now.
@@ -270,7 +271,7 @@ LightLoopOutput ExecuteLightLoop(ShadingContext ctx, BSDFData bsdf, T strategy, 
                 float3 L = normalize(-dirLight.directionWS);
                 if (HAS_FLAG(dirLight.renderingLayerMask, ctx.renderingLayerMask) && dirLight.lightDimmer > 0.0f && any(dirLight.color > 0.0f) && strategy.IsNonZeroBSDF(V, L, bsdf))
                 {
-                    float fogTransmittance = ComputeHeightFogDirectionalTransmittance(TransformCameraRelativeToAbsoluteWorld(ctx.positionRWS), L);
+                    float fogTransmittance = hasHeightFog ? ComputeHeightFogDirectionalTransmittance(TransformCameraRelativeToAbsoluteWorld(ctx.positionRWS), L) : 1.0f;
                     float3 lightColor = dirLight.color * (dirLight.lightDimmer * fogTransmittance);
                     if ((int)dirIdx == g_FrameData.primaryDirectionalLightIndex && dirLight.castShadows != 0u && dirLight.shadowDimmer > 0.0f)
                     {
@@ -340,10 +341,13 @@ LightLoopOutput ExecuteLightLoop(ShadingContext ctx, BSDFData bsdf, T strategy, 
             }
         }
 
-        // Punctual Lights (Point / Spot) via templated light-grid policy
+        // Punctual lights (Point / Spot) and Area lights (Rect / Tube) run in separate loops to keep LTC live ranges out of punctual shading and shadow sampling.
         if (IS_VALID_BUFFER(g_FrameData.punctualLightsBuffer))
         {
             ClusterLightGridEntry lightRange = lightGrid.GetLightRange(ctx);
+            bool hasAreaLight = false;
+            uint firstAreaOffset = 0u;
+
             for (uint lightOffset = 0u; lightOffset < lightRange.count; lightOffset++)
             {
                 uint lightIndex = 0u;
@@ -351,7 +355,7 @@ LightLoopOutput ExecuteLightLoop(ShadingContext ctx, BSDFData bsdf, T strategy, 
                 {
                     continue;
                 }
-                
+
                 GPUPunctualLight light = LoadData<GPUPunctualLight>(g_FrameData.punctualLightsBuffer, lightIndex);
                 if (!HAS_FLAG(light.renderingLayerMask, ctx.renderingLayerMask) || light.lightDimmer <= 0.0f || !any(light.color > 0.0f))
                 {
@@ -359,26 +363,55 @@ LightLoopOutput ExecuteLightLoop(ShadingContext ctx, BSDFData bsdf, T strategy, 
                 }
 
                 uint lightType = light.lightTypeAndShadowSize & 0xFu;
-                DirectLighting lighting;
                 if (lightType >= GPULIGHT_TYPE_RECTANGLE)
                 {
-                    lighting = ShadeSurface_Area<T>(ctx, bsdf, strategy, preLightData, light, lightIndex, allowContactShadows);
+                    if (!hasAreaLight)
+                    {
+                        hasAreaLight = true;
+                        firstAreaOffset = lightOffset;
+                    }
+                    continue;
                 }
-                else
-                {
-                    lighting = ShadeSurface_Punctual<T>(ctx, bsdf, strategy, preLightData, V, light, lightIndex, allowContactShadows);
-                }
+
+                DirectLighting lighting = ShadeSurface_Punctual<T>(ctx, bsdf, strategy, preLightData, V, light, lightIndex, allowContactShadows, hasHeightFog);
                 AccumulateDirectLighting(totalLighting, lighting);
+            }
+
+            if (hasAreaLight)
+            {
+                for (uint lightOffset = firstAreaOffset; lightOffset < lightRange.count; lightOffset++)
+                {
+                    uint lightIndex = 0u;
+                    if (!lightGrid.TryGetLightIndex(lightRange, lightOffset, lightIndex))
+                    {
+                        continue;
+                    }
+
+                    GPUPunctualLight light = LoadData<GPUPunctualLight>(g_FrameData.punctualLightsBuffer, lightIndex);
+                    if (!HAS_FLAG(light.renderingLayerMask, ctx.renderingLayerMask) || light.lightDimmer <= 0.0f || !any(light.color > 0.0f))
+                    {
+                        continue;
+                    }
+
+                    uint lightType = light.lightTypeAndShadowSize & 0xFu;
+                    if (lightType < GPULIGHT_TYPE_RECTANGLE)
+                    {
+                        continue;
+                    }
+
+                    DirectLighting lighting = ShadeSurface_Area<T>(ctx, bsdf, strategy, preLightData, V, light, lightIndex, allowContactShadows, hasHeightFog);
+                    AccumulateDirectLighting(totalLighting, lighting);
+                }
             }
         }
     }
 
     float preExposure = GetViewPreExposure(g_Properties.persistentViewStateBufferSrv, g_Properties.viewId);
 
-    // Image-Based Lighting (Diffuse SH9 + Specular Split-Sum Cubemap)
+    // Image-Based Lighting (also lazily populates envBRDF, energyCompensation, ssao, and bentNormalWS in preLightData).
+    IndirectLighting ibl = strategy.EvaluateIndirectLighting(ctx, bsdf, preLightData, V);
     if (IS_VALID_TEXTURE(g_Properties.skyboxTextureSrv) || IS_VALID_BUFFER(g_Properties.persistentViewStateBufferSrv))
     {
-        IndirectLighting ibl = strategy.EvaluateIndirectLighting(ctx, bsdf, preLightData, V);
         if (useStochasticRIS)
         {
             // RIS direct buffers are already pre-exposed in RisResolveShading

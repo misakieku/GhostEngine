@@ -51,6 +51,29 @@ float3 EvaluateSH9Irradiance(PackedSH9 sh, float3 N)
     return max(0.0f, x1 + x2 + x3);
 }
 
+// Evaluates a view's precomputed L2 SH9 diffuse irradiance by streaming coefficients one float4 at a time to reduce peak VGPR pressure.
+float3 EvaluateViewSH9Irradiance(BYTE_ADDRESS_BUFFER persistentViewStateBuffer, uint viewId, float3 N)
+{
+    ByteAddressBuffer buf = GET_BUFFER(persistentViewStateBuffer);
+    uint baseOffset = viewId * 256u; // 256 bytes per view state
+
+    float4 vA = float4(N, 1.0f);
+    float3 irradiance;
+    irradiance.r = dot(asfloat(buf.Load4(baseOffset + 0u)), vA);
+    irradiance.g = dot(asfloat(buf.Load4(baseOffset + 16u)), vA);
+    irradiance.b = dot(asfloat(buf.Load4(baseOffset + 32u)), vA);
+
+    float4 vB = N.xyzz * N.yzzx;
+    irradiance.r += dot(asfloat(buf.Load4(baseOffset + 48u)), vB);
+    irradiance.g += dot(asfloat(buf.Load4(baseOffset + 64u)), vB);
+    irradiance.b += dot(asfloat(buf.Load4(baseOffset + 80u)), vB);
+
+    float vC = N.x * N.x - N.y * N.y;
+    irradiance += asfloat(buf.Load4(baseOffset + 96u)).rgb * vC;
+
+    return max(0.0f, irradiance);
+}
+
 // Loads a view's precomputed PackedSH9 from the PersistentViewStateBuffer.
 PackedSH9 LoadViewSH9(BYTE_ADDRESS_BUFFER persistentViewStateBuffer, uint viewId)
 {

@@ -55,6 +55,13 @@ compute "Lighting/SsrTrace"
             RWTexture2D<float4> rawOut = GET_TEXTURE2D(g_Properties.outputRawUav);
             RWTexture2D<float2> rayInfoOut = GET_TEXTURE2D(g_Properties.outputRayInfoUav);
 
+            if (!IS_VALID_TEXTURE(g_Properties.prevHdrColorSrv))
+            {
+                rawOut[dispatchThreadId.xy] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+                rayInfoOut[dispatchThreadId.xy] = float2(0.0f, 1.0f);
+                return;
+            }
+
             uint2 renderSize = uint2(g_ViewData.screenSize.xy);
             uint2 pixelCoord = (g_Properties.halfResolution != 0u)
                 ? min(dispatchThreadId.xy * 2u, renderSize - 1u)
@@ -72,7 +79,7 @@ compute "Lighting/SsrTrace"
             Texture2D<float4> gb1 = GET_TEXTURE2D(g_Properties.gbuffer1Srv);
             float4 gb1Val = gb1[pixelCoord];
             float perceptualRoughness = gb1Val.b;
-            if (perceptualRoughness >= g_Properties.maxRoughness || !IS_VALID_TEXTURE(g_Properties.prevHdrColorSrv))
+            if (perceptualRoughness >= g_Properties.maxRoughness)
             {
                 rawOut[dispatchThreadId.xy] = float4(0.0f, 0.0f, 0.0f, 0.0f);
                 rayInfoOut[dispatchThreadId.xy] = float2(0.0f, perceptualRoughness);
@@ -128,11 +135,12 @@ compute "Lighting/SsrTrace"
 
             bool usePrevTrace = (g_Properties.usePrevFrameTrace != 0u) && IS_VALID_TEXTURE(g_Properties.traceDepthTextureSrv);
             TEXTURE2D traceDepthSrv = usePrevTrace ? g_Properties.traceDepthTextureSrv : g_Properties.depthTextureSrv;
+            uint traceMaxSteps = (perceptualRoughness < 0.10f) ? g_Properties.maxSteps : max(24u, (g_Properties.maxSteps * 3u) / 4u);
 
             bool bHit = TraceScreenSpaceReflectionHZB(
                 positionRWS, normalWS, pixelCoord,
                 traceDepthSrv, g_Properties.hzbTextureSrv, g_Properties.hzbMipCount, g_Properties.hzbBaseSize, g_Properties.hzbUvFactor,
-                rayDirWS, g_Properties.maxDistance, g_Properties.maxSteps, g_Properties.depthThickness, g_Properties.edgeFade, true, usePrevTrace,
+                rayDirWS, g_Properties.maxDistance, traceMaxSteps, g_Properties.depthThickness, g_Properties.edgeFade, true, usePrevTrace,
                 hitScreenUV, hitDeviceZ, hitPosRWS, rayLength, confidence);
 
             if (!bHit)

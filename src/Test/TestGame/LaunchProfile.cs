@@ -29,7 +29,7 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
     private static readonly ShadowMode[] s_shadowModes = Enum.GetValues<ShadowMode>();
 
     // Swap between RenderingTestScene, PhysicsTestScene, or any new ITestScene implementation here.
-    private readonly ITestScene _scene = new PhysicsTestScene();
+    private readonly ITestScene _scene = new RenderingTestScene();
 
     private readonly GhostRenderPipelineSettings _renderPipelineSettings = new GhostRenderPipelineSettings
     {

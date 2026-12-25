@@ -13,8 +13,6 @@ cbuffer PassProperties : register(b3, space0)
 #include "EngineResources/Shaders/MaterialPipeline/GBufferPacking.hlsl"
 #include "EngineResources/Shaders/Material/Lit/LightLoop.hlsl"
 
-groupshared uint s_TileShadingModelMask;
-
 [numthreads(CLASSIFICATION_TILE_SIZE, CLASSIFICATION_TILE_SIZE, 1)]
 void CSMain(
     uint3 dispatchThreadId : SV_DispatchThreadID,
@@ -22,21 +20,13 @@ void CSMain(
     uint3 groupThreadId : SV_GroupThreadID,
     uint groupIndex : SV_GroupIndex)
 {
-
-
-    // Shading Model Tile Early-Out Check
+    // Shading model tile early-out via direct uniform load (avoids groupshared + barrier stall across all warps in the tile)
     uint tileIndex = groupID.y * g_Properties.tilesPerRow + groupID.x;
     if (IS_VALID_BUFFER(g_Properties.tileShadingModelMaskBufferIndex))
     {
         ByteAddressBuffer maskBuffer = GET_BUFFER(g_Properties.tileShadingModelMaskBufferIndex);
-        if (groupIndex == 0u)
-        {
-            s_TileShadingModelMask = maskBuffer.Load(tileIndex * 4u);
-        }
-
-        GroupMemoryBarrierWithGroupSync();
-
-        if ((s_TileShadingModelMask & (1u << SHADING_MODEL_ID)) == 0u)
+        uint tileMask = maskBuffer.Load(tileIndex * 4u);
+        if ((tileMask & (1u << SHADING_MODEL_ID)) == 0u)
         {
             return;
         }
@@ -56,16 +46,24 @@ void CSMain(
         return;
     }
 
-    // Read G-Buffer
+    // Check pixel shading model before fetching the remaining G-Buffer targets
+    GBufferOutputs gbuffer = (GBufferOutputs)0;
+    Texture2D<float4> gb2 = GET_TEXTURE2D(g_Properties.gbuffer2Srv);
+    gbuffer.gbuffer2 = gb2[pixelCoord];
 
-    GBufferOutputs gbuffer = ReadGBuffer(pixelCoord, g_Properties.gbuffer0Srv, g_Properties.gbuffer1Srv, g_Properties.gbuffer2Srv, g_Properties.gbuffer3Srv, g_Properties.gbuffer4Srv);
-
-    // Verify pixel belongs to this shading model
     uint pixelShadingModel = gbuffer.GetShadingModel();
     if (pixelShadingModel != 0u && pixelShadingModel != SHADING_MODEL_ID)
     {
         return;
     }
+
+    // Read remaining G-Buffer targets except gbuffer3 (emissive is fetched after ExecuteLightLoop to shrink live ranges)
+    Texture2D<float4> gb0 = GET_TEXTURE2D(g_Properties.gbuffer0Srv);
+    Texture2D<float4> gb1 = GET_TEXTURE2D(g_Properties.gbuffer1Srv);
+    Texture2D<uint> gb4 = GET_TEXTURE2D(g_Properties.gbuffer4Srv);
+    gbuffer.gbuffer0 = gb0[pixelCoord];
+    gbuffer.gbuffer1 = gb1[pixelCoord];
+    gbuffer.gbuffer4 = gb4[pixelCoord];
 
     // Reconstruct World Position & View Vector
     float n = g_ViewData.nearClip;
@@ -104,6 +102,14 @@ void CSMain(
     LightLoopOutput light = ExecuteLightLoop<DEFERREDLIGHTING_STRATEGY, FPTLLightGridPolicy>(shadingCtx, bsdf, strategy, lightGrid, V);
 
     float3 finalColor = light.diffuse + light.specular;
+
+    // Fetch emissive after the light loop so it does not stay live across direct/indirect lighting
+    if (IS_VALID_TEXTURE(g_Properties.gbuffer3Srv))
+    {
+        Texture2D<float3> gb3 = GET_TEXTURE2D(g_Properties.gbuffer3Srv);
+        float preExposure = GetViewPreExposure(g_Properties.persistentViewStateBufferSrv, g_Properties.viewId);
+        finalColor += gb3[pixelCoord] * preExposure;
+    }
 
     // Output to HDR Color Buffer
     RWTexture2D<float4> litColorTarget = GET_TEXTURE2D(g_Properties.litColorUav);

@@ -494,7 +494,9 @@ bool TraceScreenSpaceReflectionHZB(float3 positionRWS, float3 normalWS, uint2 pi
     // GhostEngine HZB mip 0 is half-res (2x2 full-res texels), so mipLevel 0 = full-res depthTex and mipLevel k >= 1 = hzbTex mip (k - 1).
     const float traceEps = 0.000488281f;
     const int maxMipLevel = min((int)hzbMipCount, 14);
-    const int maxIterations = (int)max(maxSteps * 3u, 96u);
+    const int maxIterations = (int)max(maxSteps, 32u);
+    const float3 negOriginOverDir = -(rayOrigin * rcpRayDir);
+    const int2 maxRenderCoord = int2(renderSize) - 1;
     int mipLevel = 0;
     int iterCount = 0;
     bool hit = false;
@@ -518,32 +520,32 @@ bool TraceScreenSpaceReflectionHZB(float3 positionRWS, float3 normalWS, uint2 pi
         }
 
         int2 mipCoord = int2(rayPos.xy) >> mipLevel;
-        float4 bounds;
+        float3 bounds;
         bounds.xy = float2((mipCoord + rayStep) << mipLevel);
 
+        bool insideFloor = false;
         if (mipLevel == 0)
         {
-            int2 pixCoord = clamp(mipCoord, int2(0, 0), int2(renderSize) - 1);
+            int2 pixCoord = min(mipCoord, maxRenderCoord);
             bounds.z = depthTex[pixCoord];
+            float thicknessBase = bounds.z * thicknessScale + thicknessBias;
+            insideFloor = (rayPos.z < bounds.z) && (rayPos.z >= thicknessBase);
         }
         else
         {
             int hzbMip = mipLevel - 1;
             int2 mipRes = max(int2(hzbBaseSize >> (uint)hzbMip), int2(1, 1));
-            int2 clampedCoord = clamp(mipCoord, int2(0, 0), mipRes - 1);
+            int2 clampedCoord = min(mipCoord, mipRes - 1);
             bounds.z = hzbTex.Load(int3(clampedCoord, hzbMip)).y;
         }
 
-        bounds.w = bounds.z * thicknessScale + thicknessBias;
         lastTileZ = bounds.z;
 
-        float4 dist = bounds * rcpRayDir.xyzz - (rayOrigin.xyzz * rcpRayDir.xyzz);
+        float3 dist = bounds * rcpRayDir + negOriginOverDir;
         float distWall = min(dist.x, dist.y);
         float distFloor = dist.z;
 
         bool belowFloor = rayPos.z < bounds.z;
-        bool aboveBase = rayPos.z >= bounds.w;
-        bool insideFloor = belowFloor && aboveBase;
         bool hitFloor = (t <= distFloor) && (distFloor <= distWall);
 
         hit = (mipLevel == 0) && (hitFloor || insideFloor);

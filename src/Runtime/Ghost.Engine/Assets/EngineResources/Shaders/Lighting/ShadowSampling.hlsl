@@ -271,27 +271,29 @@ float SampleShadow_PCF5x5(Texture2D<float> shadowAtlas, SamplerComparisonState s
     float2 centerOfFetchesInTexelSpace = floor(tentCenterInTexelSpace + 0.5f);
     float2 offsetFromTentCenterToCenterOfFetches = tentCenterInTexelSpace - centerOfFetchesInTexelSpace;
 
-    float3 fetchesWeightsU, fetchesOffsetsU;
-    SampleShadow_GetPCF5x5TapParams(offsetFromTentCenterToCenterOfFetches.x, texelSize, fetchesWeightsU, fetchesOffsetsU);
-
-    float3 fetchesWeightsV, fetchesOffsetsV;
-    SampleShadow_GetPCF5x5TapParams(offsetFromTentCenterToCenterOfFetches.y, texelSize, fetchesWeightsV, fetchesOffsetsV);
-
     float2 bilinearFetchOrigin = centerOfFetchesInTexelSpace * texelSize;
     float2 minFetchUV = tileOffsetScale.xy + 0.5f * texelSize;
     float2 maxFetchUV = tileOffsetScale.xy + tileOffsetScale.zw - 0.5f * texelSize;
+
+    float3 fetchesWeightsV, fetchesOffsetsV;
+    SampleShadow_GetPCF5x5TapParams(offsetFromTentCenterToCenterOfFetches.y, texelSize, fetchesWeightsV, fetchesOffsetsV);
 
     float shadow = 0.0f;
     [unroll]
     for (uint y = 0u; y < 3u; ++y)
     {
-        float vCoord = bilinearFetchOrigin.y + fetchesOffsetsV[y];
+        float vCoord = clamp(bilinearFetchOrigin.y + fetchesOffsetsV[y], minFetchUV.y, maxFetchUV.y);
         float wV = fetchesWeightsV[y];
+
+        // Recompute U tap parameters per row to avoid holding all 12 U/V weights and offsets live across every fetch.
+        float3 fetchesWeightsU, fetchesOffsetsU;
+        SampleShadow_GetPCF5x5TapParams(offsetFromTentCenterToCenterOfFetches.x, texelSize, fetchesWeightsU, fetchesOffsetsU);
+
         [unroll]
         for (uint x = 0u; x < 3u; ++x)
         {
-            float2 sampleUV = clamp(float2(bilinearFetchOrigin.x + fetchesOffsetsU[x], vCoord), minFetchUV, maxFetchUV);
-            shadow += shadowAtlas.SampleCmpLevelZero(samp, sampleUV, receiverDepth) * (fetchesWeightsU[x] * wV);
+            float uCoord = clamp(bilinearFetchOrigin.x + fetchesOffsetsU[x], minFetchUV.x, maxFetchUV.x);
+            shadow += shadowAtlas.SampleCmpLevelZero(samp, float2(uCoord, vCoord), receiverDepth) * (fetchesWeightsU[x] * wV);
         }
     }
 

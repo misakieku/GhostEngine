@@ -23,13 +23,9 @@ struct PreLightData
 {
     float NdotV;
     float clampedNdotV;
+    // Populated lazily inside EvaluateIndirectLighting so these do not occupy VGPRs during the direct light loop.
     float energyCompensation;
     float2 envBRDF;
-    float3 specularFGD;
-    float diffuseFGD;
-    float3x3 orthoBasisViewNormal;
-    float3x3 ltcTransformDiffuse;
-    float3x3 ltcTransformSpecular;
     float ssao;
     float3 bentNormalWS;
 };
@@ -68,37 +64,6 @@ struct StandardLitDeferredLighting
         PreLightData data = (PreLightData)0;
         data.NdotV = dot(bsdf.normalWS, V);
         data.clampedNdotV = ClampNdotV(data.NdotV);
-
-        // Precompute multi-scattering energy compensation factor using the split-sum LUT
-        float2 envBRDF = float2(0.0f, 0.0f);
-        if (IS_VALID_TEXTURE(g_Properties.iblLutTextureSrv))
-        {
-            envBRDF = SampleTexture2DLevel<float4>(g_Properties.iblLutTextureSrv, LINEAR_CLAMP_SAMPLER, float2(data.clampedNdotV, bsdf.perceptualRoughness), 0.0f).rg;
-        }
-
-        data.envBRDF = envBRDF;
-        float reflectivity = envBRDF.x + envBRDF.y;
-        data.energyCompensation = (1.0f / max(reflectivity, 0.001f)) - 1.0f;
-        data.specularFGD = bsdf.fresnel0 * envBRDF.x + envBRDF.y;
-        data.diffuseFGD = 1.0f;
-        data.orthoBasisViewNormal = GetOrthoBasisViewNormal(V, bsdf.normalWS, data.NdotV);
-#if defined(GHOST_PASS_DEFERREDLIGHTING) || defined(GHOST_PASS_TRANSPARENTFORWARD)
-        data.ltcTransformDiffuse = SampleLtcMatrix(bsdf.perceptualRoughness, data.clampedNdotV, LTC_MODEL_DISNEY_DIFFUSE, g_Properties.ltcLutTextureSrv);
-        data.ltcTransformSpecular = SampleLtcMatrix(bsdf.perceptualRoughness, data.clampedNdotV, LTC_MODEL_GGX, g_Properties.ltcLutTextureSrv);
-#else
-        data.ltcTransformDiffuse = GetLtcIdentityMatrix();
-        data.ltcTransformSpecular = GetLtcIdentityMatrix();
-#endif
-
-#if defined(GHOST_PASS_DEFERREDLIGHTING)
-        float4 ssaoSample = SampleScreenSpaceAO(g_Properties.ssaoTextureSrv, ctx.positionSS, bsdf.normalWS);
-        data.bentNormalWS = ssaoSample.xyz;
-        data.ssao = ssaoSample.w;
-#else
-        data.bentNormalWS = bsdf.normalWS;
-        data.ssao = 1.0f;
-#endif
-
         return data;
     }
 
@@ -145,22 +110,53 @@ struct StandardLitDeferredLighting
         return direct;
     }
 
-    DirectLighting EvaluateAreaLighting(BSDFData bsdf, PreLightData preLightData, GPUPunctualLight light, float3 unL, float3 lightColor, bool isRectLight, float halfLength, float halfHeight)
+    DirectLighting EvaluateAreaLighting(BSDFData bsdf, PreLightData preLightData, float3 V, GPUPunctualLight light, float3 unL, float3 lightColor, bool isRectLight, float halfLength, float halfHeight)
     {
-        return EvaluateAreaLTCBSDF(preLightData.orthoBasisViewNormal, preLightData.ltcTransformDiffuse, preLightData.ltcTransformSpecular,
-            bsdf.diffuseColor * preLightData.diffuseFGD, preLightData.specularFGD, light, unL, lightColor, isRectLight, halfLength, halfHeight);
+        float2 envBRDF = float2(0.0f, 0.0f);
+        if (IS_VALID_TEXTURE(g_Properties.iblLutTextureSrv))
+        {
+            envBRDF = SampleTexture2DLevel<float4>(g_Properties.iblLutTextureSrv, LINEAR_CLAMP_SAMPLER, float2(preLightData.clampedNdotV, bsdf.perceptualRoughness), 0.0f).rg;
+        }
+        float3 specularFGD = bsdf.fresnel0 * envBRDF.x + envBRDF.y;
+        float3x3 orthoBasisViewNormal = GetOrthoBasisViewNormal(V, bsdf.normalWS, preLightData.NdotV);
+#if defined(GHOST_PASS_DEFERREDLIGHTING) || defined(GHOST_PASS_TRANSPARENTFORWARD)
+        float3x3 ltcTransformDiffuse = SampleLtcMatrix(bsdf.perceptualRoughness, preLightData.clampedNdotV, LTC_MODEL_DISNEY_DIFFUSE, g_Properties.ltcLutTextureSrv);
+        float3x3 ltcTransformSpecular = SampleLtcMatrix(bsdf.perceptualRoughness, preLightData.clampedNdotV, LTC_MODEL_GGX, g_Properties.ltcLutTextureSrv);
+#else
+        float3x3 ltcTransformDiffuse = GetLtcIdentityMatrix();
+        float3x3 ltcTransformSpecular = GetLtcIdentityMatrix();
+#endif
+        return EvaluateAreaLTCBSDF(orthoBasisViewNormal, ltcTransformDiffuse, ltcTransformSpecular,
+            bsdf.diffuseColor, specularFGD, light, unL, lightColor, isRectLight, halfLength, halfHeight);
     }
 
-    IndirectLighting EvaluateIndirectLighting(ShadingContext ctx, BSDFData bsdf, PreLightData preLightData, float3 V)
+    IndirectLighting EvaluateIndirectLighting(ShadingContext ctx, BSDFData bsdf, inout PreLightData preLightData, float3 V)
     {
         IndirectLighting indirect = (IndirectLighting)0;
+
+        float2 envBRDF = float2(0.0f, 0.0f);
+        if (IS_VALID_TEXTURE(g_Properties.iblLutTextureSrv))
+        {
+            envBRDF = SampleTexture2DLevel<float4>(g_Properties.iblLutTextureSrv, LINEAR_CLAMP_SAMPLER, float2(preLightData.clampedNdotV, bsdf.perceptualRoughness), 0.0f).rg;
+        }
+        preLightData.envBRDF = envBRDF;
+        float reflectivity = envBRDF.x + envBRDF.y;
+        preLightData.energyCompensation = (1.0f / max(reflectivity, 0.001f)) - 1.0f;
+
+#if defined(GHOST_PASS_DEFERREDLIGHTING)
+        float4 ssaoSample = SampleScreenSpaceAO(g_Properties.ssaoTextureSrv, ctx.positionSS, bsdf.normalWS);
+        preLightData.bentNormalWS = ssaoSample.xyz;
+        preLightData.ssao = ssaoSample.w;
+#else
+        preLightData.bentNormalWS = bsdf.normalWS;
+        preLightData.ssao = 1.0f;
+#endif
 
         // Diffuse IBL via Spherical Harmonics L2 (using bent normal when available)
         if (IS_VALID_BUFFER(g_Properties.persistentViewStateBufferSrv))
         {
-            PackedSH9 sh = LoadViewSH9(g_Properties.persistentViewStateBufferSrv, g_Properties.viewId);
             float3 diffuseNormalWS = normalize(lerp(bsdf.normalWS, preLightData.bentNormalWS, saturate(1.0f - preLightData.ssao)));
-            float3 diffuseIrradiance = EvaluateSH9Irradiance(sh, diffuseNormalWS);
+            float3 diffuseIrradiance = EvaluateViewSH9Irradiance(g_Properties.persistentViewStateBufferSrv, g_Properties.viewId, diffuseNormalWS);
             indirect.diffuse = diffuseIrradiance * bsdf.diffuseColor;
         }
 
@@ -205,7 +201,6 @@ struct StandardLitDeferredLighting
             }
 #endif
 
-            float2 envBRDF = preLightData.envBRDF;
             float3 specularColor = prefilteredSpec * (bsdf.fresnel0 * envBRDF.x + envBRDF.y);
             indirect.specularReflected = specularColor;
         }
