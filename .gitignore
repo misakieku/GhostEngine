@@ -369,3 +369,8 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+
+# External proprietary SDK binaries (copy locally via src/ThirdParty/sync-external-sdks.ps1)
+src/ThirdParty/Ghost.FMOD/runtimes/win-x64/native/fmod.dll
+src/ThirdParty/Ghost.FMOD/runtimes/win-x64/native/fmodstudio.dll
+src/ThirdParty/Ghost.Nvtt/runtimes/win-x64/native/nvtt.dll
