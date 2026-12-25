@@ -16,19 +16,45 @@ compute "Lighting/VsmRasterizeSw"
         "EngineResources/Shaders/Utilities/CullCommon.hlsl";
         "EngineResources/Shaders/MaterialPipeline/MaterialEncoding.hlsl";
         "EngineResources/Shaders/Lighting/VsmCommon.hlsl";
+        "EngineResources/Shaders/MeshPipeline/Rasterizer.hlsl";
         "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl";
     }
 
     hlsl
     {
         #define VSM_SW_THREADS 64
+        // 16x subpixel fits 16384^2 virtual space comfortably in float32 (16384 * 16 = 2^18).
+        #define VSM_SUBPIXEL_SAMPLES 16u
 
         groupshared float4 s_VsmSwVerts[MAX_VERTICES_PER_MESHLET];
 
-        float EdgeFunction(float2 a, float2 b, float2 c)
+        struct VsmShadowDepthPixelWriter
         {
-            return (c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x);
-        }
+            TEXTURE2D physPoolUavIndex;
+            BYTE_ADDRESS_BUFFER pageTableSrv;
+            uint pageTableOffset;
+            int2 cornerOffset;
+
+            void Write(uint2 pixelPos, float3 c3, RasterTriangle tri)
+            {
+                ByteAddressBuffer pageTable = GET_BUFFER(pageTableSrv);
+                uint2 physPx;
+                if (!VsmTryResolveWritablePhysicalPixel(pageTable, pageTableOffset, cornerOffset, (int2)pixelPos, physPx))
+                {
+                    return;
+                }
+
+                float depth = saturate(tri.depthPlane.x + tri.depthPlane.y * c3.y + tri.depthPlane.z * c3.z);
+                RWTexture2D<uint> physPool = GET_TEXTURE2D(physPoolUavIndex);
+                uint depthInt = asuint(depth);
+                if (depthInt <= physPool[physPx])
+                {
+                    return;
+                }
+
+                InterlockedMax(physPool[physPx], depthInt);
+            }
+        };
 
         [numthreads(VSM_SW_THREADS, 1, 1)]
         void CSMain(uint3 groupID : SV_GroupID, uint groupThreadID : SV_GroupThreadID)
@@ -126,89 +152,70 @@ compute "Lighting/VsmRasterizeSw"
             bool reverseWinding = (flags & 1u) != 0u;
             bool backfaceCull = (flags & 2u) != 0u;
 
+            float2 virtualSize = float2((float)VSM_VIRTUAL_MAX_RESOLUTION_XY, (float)VSM_VIRTUAL_MAX_RESOLUTION_XY);
+            float2 viewportScale = float2(0.5f, -0.5f) * virtualSize * (float)VSM_SUBPIXEL_SAMPLES;
+            float2 viewportBias = (virtualSize * 0.5f) * (float)VSM_SUBPIXEL_SAMPLES + 0.5f;
+            int4 scissorRect = int4(0, 0, (int)VSM_VIRTUAL_MAX_RESOLUTION_XY, (int)VSM_VIRTUAL_MAX_RESOLUTION_XY);
+
             if (groupThreadID < vertexCount)
             {
                 ByteAddressBuffer pageBuffer = GET_BUFFER(pageBufferIndex);
                 float3 pos = UnpackMeshletPosition(pageBuffer, pageBase, vertexOffset, packedQuantOrigin0, packedQuantOrigin1, packedFormat, worldBoundsMin, positionQuantStep, groupThreadID);
                 float4 clipPos = mul(worldViewProj, float4(pos, 1.0f));
-                float invW = rcp(max(clipPos.w, 1e-6f));
-                float2 ndc = clipPos.xy * invW;
-                float2 virtPx = float2(ndc.x * 0.5f + 0.5f, -ndc.y * 0.5f + 0.5f) * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY;
-                s_VsmSwVerts[groupThreadID] = float4(virtPx, saturate(clipPos.z * invW), clipPos.w);
+                float4 subpixel = float4(clipPos.xyz, 1.0f) / max(clipPos.w, 1e-6f);
+                subpixel.xy = floor(subpixel.xy * viewportScale + viewportBias);
+                subpixel.w = clipPos.w;
+                s_VsmSwVerts[groupThreadID] = subpixel;
             }
 
             GroupMemoryBarrierWithGroupSync();
 
             ByteAddressBuffer pageBuffer = GET_BUFFER(pageBufferIndex);
-            ByteAddressBuffer pageTable = GET_BUFFER(activePageTableSrv);
-            RWTexture2D<uint> physPool = GET_TEXTURE2D(g_Properties.physPoolUav);
+            VsmShadowDepthPixelWriter writer;
+            writer.physPoolUavIndex = g_Properties.physPoolUav;
+            writer.pageTableSrv = activePageTableSrv;
+            writer.pageTableOffset = pageTableOffset;
+            writer.cornerOffset = cornerOffset;
 
             for (uint primId = groupThreadID; primId < triangleCount; primId += VSM_SW_THREADS)
             {
                 uint3 indices = UnpackMeshletTriangleIndices(pageBuffer, pageBase, triangleOffset, primId);
                 float4 v0 = s_VsmSwVerts[indices.x];
-                // Front-facing triangles in GhostEngine are CW in NDC (det < 0), which gives negative EdgeFunction area after Y-flip.
-                float4 v1 = reverseWinding ? s_VsmSwVerts[indices.y] : s_VsmSwVerts[indices.z];
-                float4 v2 = reverseWinding ? s_VsmSwVerts[indices.z] : s_VsmSwVerts[indices.y];
+                float4 v1 = s_VsmSwVerts[indices.y];
+                float4 v2 = s_VsmSwVerts[indices.z];
 
-                if (min(v0.w, min(v1.w, v2.w)) <= 0.0f)
+                if (min3(v0.w, v1.w, v2.w) <= 0.0f)
                 {
                     continue;
                 }
 
-                float area = EdgeFunction(v0.xy, v1.xy, v2.xy);
-                if (abs(area) < 1e-5f)
+                float4 verts[3];
+                if (reverseWinding)
                 {
-                    continue;
+                    verts[0] = v0;
+                    verts[1] = v1;
+                    verts[2] = v2;
                 }
-                if (area < 0.0f)
+                else
                 {
-                    if (backfaceCull)
-                    {
-                        continue;
-                    }
-
-                    float4 tmp = v1;
-                    v1 = v2;
-                    v2 = tmp;
-                    area = -area;
+                    verts[0] = v0;
+                    verts[1] = v2;
+                    verts[2] = v1;
                 }
 
-                int2 minPx = max((int2)floor(min(v0.xy, min(v1.xy, v2.xy))), int2(0, 0));
-                int2 maxPx = min((int2)floor(max(v0.xy, max(v1.xy, v2.xy))), int2((int)VSM_VIRTUAL_MAX_RESOLUTION_XY - 1, (int)VSM_VIRTUAL_MAX_RESOLUTION_XY - 1));
-                if (any(minPx > maxPx))
+                RasterTriangle tri;
+                if (backfaceCull)
                 {
-                    continue;
+                    tri = SetupTriangle<VSM_SUBPIXEL_SAMPLES, true>(scissorRect, verts);
+                }
+                else
+                {
+                    tri = SetupTriangle<VSM_SUBPIXEL_SAMPLES, false>(scissorRect, verts);
                 }
 
-                float invArea = rcp(area);
-                float z0 = v0.z;
-                float z10 = v1.z - z0;
-                float z20 = v2.z - z0;
-
-                for (int y = minPx.y; y <= maxPx.y; ++y)
+                if (tri.isValid)
                 {
-                    for (int x = minPx.x; x <= maxPx.x; ++x)
-                    {
-                        float2 p = float2((float)x + 0.5f, (float)y + 0.5f);
-                        float w0 = EdgeFunction(v1.xy, v2.xy, p) * invArea;
-                        float w1 = EdgeFunction(v2.xy, v0.xy, p) * invArea;
-                        float w2 = EdgeFunction(v0.xy, v1.xy, p) * invArea;
-
-                        if (w0 >= 0.0f && w1 >= 0.0f && w2 >= 0.0f)
-                        {
-                            uint2 physPx;
-                            if (VsmTryResolveWritablePhysicalPixel(pageTable, pageTableOffset, cornerOffset, int2(x, y), physPx))
-                            {
-                                float depth = saturate(z0 + w1 * z10 + w2 * z20);
-                                uint depthInt = asuint(depth);
-                                if (depthInt > physPool[physPx])
-                                {
-                                    InterlockedMax(physPool[physPx], depthInt);
-                                }
-                            }
-                        }
-                    }
+                    RasterizeTri_Adaptive(tri, writer);
                 }
             }
         }

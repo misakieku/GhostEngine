@@ -34,17 +34,21 @@ compute "Lighting/VsmProcessCache"
                 return;
             }
 
+            bool hasDynTable = IS_VALID_BUFFER(g_Properties.dynamicPageTableUav);
             RWByteAddressBuffer pageTable = GET_BUFFER(g_Properties.pageTableUav);
-            RWByteAddressBuffer dynamicPageTable = GET_BUFFER(g_Properties.dynamicPageTableUav);
             RWByteAddressBuffer pageFlags = GET_BUFFER(g_Properties.pageFlagsUav);
             RWByteAddressBuffer pageMeta = GET_BUFFER(g_Properties.pageMetaUav);
             RWByteAddressBuffer stats = GET_BUFFER(g_Properties.statsUav);
             RWByteAddressBuffer pagesToClear = GET_BUFFER(g_Properties.pagesToClearUav);
-            RWByteAddressBuffer copyPairs = GET_BUFFER(g_Properties.copyPairsUav);
             RWByteAddressBuffer hzbPages = GET_BUFFER(g_Properties.hzbPagesUav);
 
             uint staticEntry = pageTable.Load(pageIndex * 4u);
-            uint dynEntry = dynamicPageTable.Load(pageIndex * 4u);
+            uint dynEntry = 0u;
+            if (hasDynTable)
+            {
+                RWByteAddressBuffer dynamicPageTable = GET_BUFFER(g_Properties.dynamicPageTableUav);
+                dynEntry = dynamicPageTable.Load(pageIndex * 4u);
+            }
             uint2 staticPhysXY, dynPhysXY;
             bool staticMapped = VsmUnpackPageTableEntry(staticEntry, staticPhysXY);
             bool dynMapped = VsmUnpackPageTableEntry(dynEntry, dynPhysXY);
@@ -112,8 +116,9 @@ compute "Lighting/VsmProcessCache"
                 }
             }
 
-            if (dynMapped)
+            if (dynMapped && hasDynTable)
             {
+                RWByteAddressBuffer dynamicPageTable = GET_BUFFER(g_Properties.dynamicPageTableUav);
                 uint dynSlot = dynPhysXY.y * g_Properties.poolWidthPages + dynPhysXY.x;
                 bool freeDyn = ((flags & VSM_REQ_FREE_DYNAMIC) != 0u) && ((flags & VSM_REQ_ALLOCATE_DYNAMIC) == 0u);
                 bool needsDynRefresh = dynInv || staticInv;
@@ -132,9 +137,10 @@ compute "Lighting/VsmProcessCache"
                         dynamicPageTable.Store(pageIndex * 4u, VsmPackPageTableEntry(dynPhysXY, true));
                         outFlags |= VSM_FLAG_DYNAMIC_UNCACHED | VSM_FLAG_DYNAMIC_INVALID;
 
-                        if (staticMapped)
+                        if (staticMapped && IS_VALID_BUFFER(g_Properties.copyPairsUav))
                         {
                             // Refresh dynamic page by copying clean cached/re-rendered static depth (no separate clear).
+                            RWByteAddressBuffer copyPairs = GET_BUFFER(g_Properties.copyPairsUav);
                             uint copySlot;
                             stats.InterlockedAdd(VSM_STAT_DYN_COPY_COUNT, 1u, copySlot);
                             if (copySlot < g_Properties.maxPhysicalPages)

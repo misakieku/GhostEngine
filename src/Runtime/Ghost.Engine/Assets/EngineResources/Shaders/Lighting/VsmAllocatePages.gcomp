@@ -72,6 +72,7 @@ compute "Lighting/VsmAllocatePages"
                 return false;
             }
 
+            bool hasDynTable = IS_VALID_BUFFER(g_Properties.dynamicPageTableUav);
             if (evicted)
             {
                 uint oldOwner = pageMeta.Load(physSlot * VSM_META_STRIDE_BYTES);
@@ -80,7 +81,10 @@ compute "Lighting/VsmAllocatePages"
                 {
                     if ((oldFlags & VSM_META_FLAG_DYNAMIC) != 0u)
                     {
-                        dynamicPageTable.Store(oldOwner * 4u, 0u);
+                        if (hasDynTable)
+                        {
+                            dynamicPageTable.Store(oldOwner * 4u, 0u);
+                        }
                     }
                     else
                     {
@@ -160,7 +164,7 @@ compute "Lighting/VsmAllocatePages"
                 }
             }
 
-            if (reqDynamic && (dynamicPageTable.Load(pageIndex * 4u) & VSM_PAGE_MAPPED_BIT) == 0u)
+            if (reqDynamic && IS_VALID_BUFFER(g_Properties.dynamicPageTableUav) && (dynamicPageTable.Load(pageIndex * 4u) & VSM_PAGE_MAPPED_BIT) == 0u)
             {
                 uint2 dynPhysXY;
                 if (TryClaimPhysicalSlot(slotCounters, freeSlots, evictSlots, pageTable, dynamicPageTable, pageMeta, stats, pageIndex, true, dynPhysXY))

@@ -30,8 +30,11 @@ compute "Lighting/VsmPrepareClearArgs"
             RWByteAddressBuffer clearArgs = GET_BUFFER(g_Properties.clearIndirectArgsUav);
             clearArgs.Store3(0u, uint3(clearCount, 8u, 8u));
 
-            RWByteAddressBuffer copyArgs = GET_BUFFER(g_Properties.copyIndirectArgsUav);
-            copyArgs.Store3(0u, uint3(copyCount, 8u, 8u));
+            if (IS_VALID_BUFFER(g_Properties.copyIndirectArgsUav))
+            {
+                RWByteAddressBuffer copyArgs = GET_BUFFER(g_Properties.copyIndirectArgsUav);
+                copyArgs.Store3(0u, uint3(copyCount, 8u, 8u));
+            }
 
             RWByteAddressBuffer hzbArgs = GET_BUFFER(g_Properties.hzbIndirectArgsUav);
             hzbArgs.Store3(0u, uint3(hzbCount, 1u, 1u));

@@ -630,7 +630,9 @@ internal unsafe partial class GhostRenderPipeline
         maxStripPages = 0u;
 
         var staticPageTableSrv = ctx.ResourceDatabase.GetBindlessIndex(vsmResource.PageTableBuffer.AsResource(), BindlessAccess.ShaderResource);
-        var dynamicPageTableSrv = ctx.ResourceDatabase.GetBindlessIndex(vsmResource.DynamicPageTableBuffer.AsResource(), BindlessAccess.ShaderResource);
+        var dynamicPageTableSrv = vsmResource.DynamicPageTableBuffer.IsValid
+            ? ctx.ResourceDatabase.GetBindlessIndex(vsmResource.DynamicPageTableBuffer.AsResource(), BindlessAccess.ShaderResource)
+            : RHIUtility.INVALID_BINDLESS_INDEX;
         var lodScale = dirRequest.shadowData.lodErrorScale > 0.0f ? dirRequest.shadowData.lodErrorScale : 1.0f;
         var lodThreshold = (_settings.MeshletLodErrorThreshold + _assetManager.MeshletStreamingManager.DynamicLodErrorBias) * lodScale;
 
@@ -1117,10 +1119,14 @@ internal unsafe partial class GhostRenderPipeline
         var physPool = renderGraph.ImportTexture(vsmResource.PhysicalPagePool, ResourceBarrierData.Common, ResourceBarrierData.Common);
         var pageHzbPool = renderGraph.ImportTexture(vsmResource.PageHzbPool, ResourceBarrierData.Common, ResourceBarrierData.Common);
         var pageTable = renderGraph.ImportBuffer(vsmResource.PageTableBuffer, ResourceBarrierData.Common, ResourceBarrierData.Common);
-        var dynamicPageTable = renderGraph.ImportBuffer(vsmResource.DynamicPageTableBuffer, ResourceBarrierData.Common, ResourceBarrierData.Common);
+        var dynamicPageTable = vsmResource.DynamicPageTableBuffer.IsValid
+            ? renderGraph.ImportBuffer(vsmResource.DynamicPageTableBuffer, ResourceBarrierData.Common, ResourceBarrierData.Common)
+            : Identifier<RGBuffer>.Invalid;
         var pageFlags = renderGraph.ImportBuffer(vsmResource.PageFlagsBuffer, ResourceBarrierData.Common, ResourceBarrierData.Common);
         var pageFlagMips = renderGraph.ImportBuffer(vsmResource.PageFlagMipsBuffer, ResourceBarrierData.Common, ResourceBarrierData.Common);
-        var receiverMask = renderGraph.ImportBuffer(vsmResource.ReceiverMaskBuffer, ResourceBarrierData.Common, ResourceBarrierData.Common);
+        var receiverMask = vsmResource.ReceiverMaskBuffer.IsValid
+            ? renderGraph.ImportBuffer(vsmResource.ReceiverMaskBuffer, ResourceBarrierData.Common, ResourceBarrierData.Common)
+            : Identifier<RGBuffer>.Invalid;
         var pageMeta = renderGraph.ImportBuffer(vsmResource.PhysicalPageMetaBuffer, ResourceBarrierData.Common, ResourceBarrierData.Common);
         var freeSlots = renderGraph.ImportBuffer(vsmResource.FreeSlotsBuffer, ResourceBarrierData.Common, ResourceBarrierData.Common);
         var evictSlots = renderGraph.ImportBuffer(vsmResource.EvictSlotsBuffer, ResourceBarrierData.Common, ResourceBarrierData.Common);
@@ -1128,8 +1134,12 @@ internal unsafe partial class GhostRenderPipeline
         var statsBuffer = renderGraph.ImportBuffer(vsmResource.StatsBuffer, ResourceBarrierData.Common, ResourceBarrierData.Common);
         var pagesToClear = renderGraph.ImportBuffer(vsmResource.PagesToClearBuffer, ResourceBarrierData.Common, ResourceBarrierData.Common);
         var clearIndirectArgs = renderGraph.ImportBuffer(vsmResource.ClearIndirectArgsBuffer, ResourceBarrierData.Common, ResourceBarrierData.Common);
-        var copyPairs = renderGraph.ImportBuffer(vsmResource.DynamicCopyPairsBuffer, ResourceBarrierData.Common, ResourceBarrierData.Common);
-        var copyIndirectArgs = renderGraph.ImportBuffer(vsmResource.DynamicCopyArgsBuffer, ResourceBarrierData.Common, ResourceBarrierData.Common);
+        var copyPairs = vsmResource.DynamicCopyPairsBuffer.IsValid
+            ? renderGraph.ImportBuffer(vsmResource.DynamicCopyPairsBuffer, ResourceBarrierData.Common, ResourceBarrierData.Common)
+            : Identifier<RGBuffer>.Invalid;
+        var copyIndirectArgs = vsmResource.DynamicCopyArgsBuffer.IsValid
+            ? renderGraph.ImportBuffer(vsmResource.DynamicCopyArgsBuffer, ResourceBarrierData.Common, ResourceBarrierData.Common)
+            : Identifier<RGBuffer>.Invalid;
         var hzbPages = renderGraph.ImportBuffer(vsmResource.HzbPagesBuffer, ResourceBarrierData.Common, ResourceBarrierData.Common);
         var hzbIndirectArgs = renderGraph.ImportBuffer(vsmResource.HzbBuildArgsBuffer, ResourceBarrierData.Common, ResourceBarrierData.Common);
 
@@ -1137,11 +1147,14 @@ internal unsafe partial class GhostRenderPipeline
         if (didFullReset)
         {
             renderGraph.AddClearBufferPass(pageTable, _meshPipelineResource.clearBufferShader, virtualPagesBytes, passName: "VsmResetPageTable");
-            renderGraph.AddClearBufferPass(dynamicPageTable, _meshPipelineResource.clearBufferShader, virtualPagesBytes, passName: "VsmResetDynamicPageTable");
+            if (dynamicPageTable.IsValid)
+            {
+                renderGraph.AddClearBufferPass(dynamicPageTable, _meshPipelineResource.clearBufferShader, virtualPagesBytes, passName: "VsmResetDynamicPageTable");
+            }
         }
 
         renderGraph.AddClearBufferPass(pageFlags, _meshPipelineResource.clearBufferShader, virtualPagesBytes, passName: "VsmClearPageFlags");
-        if (useReceiverMask)
+        if (useReceiverMask && receiverMask.IsValid)
         {
             renderGraph.AddClearBufferPass(receiverMask, _meshPipelineResource.clearBufferShader, virtualPagesBytes, passName: "VsmClearReceiverMask");
         }
@@ -1570,7 +1583,6 @@ internal unsafe partial class GhostRenderPipeline
             });
         }
 
-        _vsmPipelineResource.EnsureWorkGraphProgram(_renderEngine);
         var cullProgram = _vsmPipelineResource.vsmCullWorkGraphProgram;
         if (cullProgram != null && ghostPayload.InstanceCount > 0u)
         {

@@ -145,9 +145,9 @@ compute "Lighting/VsmInvalidateInstances"
                 reqBits = VSM_REQ_INVALIDATE_STATIC;
             }
 
+            bool hasDynTable = IS_VALID_BUFFER(g_Properties.dynamicPageTableSrv);
+            bool hasReceiverMask = g_Properties.enableReceiverMask != 0u && IS_VALID_BUFFER(g_Properties.receiverMaskSrv);
             ByteAddressBuffer pageTable = GET_BUFFER(g_Properties.pageTableSrv);
-            ByteAddressBuffer dynamicPageTable = GET_BUFFER(g_Properties.dynamicPageTableSrv);
-            ByteAddressBuffer receiverMask = GET_BUFFER(g_Properties.receiverMaskSrv);
             RWByteAddressBuffer pageFlags = GET_BUFFER(g_Properties.pageFlagsUav);
             RWByteAddressBuffer stats = GET_BUFFER(g_Properties.statsUav);
             Texture2D<float> hzbTex = GET_TEXTURE2D(g_Properties.pageHzbPoolSrv);
@@ -160,7 +160,12 @@ compute "Lighting/VsmInvalidateInstances"
                 {
                     uint pageIndex = VsmGetWrappedPageIndex(proj.meta0.x, uint2(x, y), proj.cornerOffset.xy);
                     uint staticEntry = pageTable.Load(pageIndex * 4u);
-                    uint dynEntry = dynamicPageTable.Load(pageIndex * 4u);
+                    uint dynEntry = 0u;
+                    if (hasDynTable)
+                    {
+                        ByteAddressBuffer dynamicPageTable = GET_BUFFER(g_Properties.dynamicPageTableSrv);
+                        dynEntry = dynamicPageTable.Load(pageIndex * 4u);
+                    }
                     bool staticMapped = (staticEntry & VSM_PAGE_MAPPED_BIT) != 0u;
                     bool dynMapped = (dynEntry & VSM_PAGE_MAPPED_BIT) != 0u;
                     if (ensureDynamicOnly)
@@ -184,8 +189,9 @@ compute "Lighting/VsmInvalidateInstances"
                     }
 
                     // Receiver mask check: skip invalidating pages with zero active receivers overlapping caster footprint.
-                    if (g_Properties.enableReceiverMask != 0u)
+                    if (hasReceiverMask)
                     {
+                        ByteAddressBuffer receiverMask = GET_BUFFER(g_Properties.receiverMaskSrv);
                         uint rm = receiverMask.Load(pageIndex * 4u);
                         if (rm != 0u)
                         {

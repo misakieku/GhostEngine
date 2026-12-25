@@ -60,10 +60,13 @@ compute "Lighting/VsmScrollInvalidate"
             uint byteOffset = VsmGetPageIndex(pageTableOffset, wrappedPage) * 4u;
 
             RWByteAddressBuffer pageTable = GET_BUFFER(g_Properties.pageTableUav);
-            RWByteAddressBuffer dynamicPageTable = GET_BUFFER(g_Properties.dynamicPageTableUav);
             RWByteAddressBuffer pageMeta = GET_BUFFER(g_Properties.pageMetaUav);
             FreePageEntry(pageTable, pageMeta, byteOffset);
-            FreePageEntry(dynamicPageTable, pageMeta, byteOffset);
+            if (IS_VALID_BUFFER(g_Properties.dynamicPageTableUav))
+            {
+                RWByteAddressBuffer dynamicPageTable = GET_BUFFER(g_Properties.dynamicPageTableUav);
+                FreePageEntry(dynamicPageTable, pageMeta, byteOffset);
+            }
         }
     }
 

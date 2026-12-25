@@ -139,11 +139,16 @@ float2 VsmProjectToVirtualUV(float3 positionRWS, VSMProjectionData proj)
 }
 
 // Prefers dynamic overlay page when mapped, falling back to cached static page.
-// Issues both page-table loads without a branch so the GPU overlaps their latency.
-bool VsmTryResolveCompositePage(ByteAddressBuffer staticPageTable, ByteAddressBuffer dynamicPageTable, uint pageTableOffset, int2 cornerOffset, uint2 vPage, out uint2 physPageXY, out bool fromDynamic)
+// Issues both page-table loads without a branch when dynamic table is valid so the GPU overlaps their latency.
+bool VsmTryResolveCompositePage(ByteAddressBuffer staticPageTable, uint dynamicPageTableSrv, uint pageTableOffset, int2 cornerOffset, uint2 vPage, out uint2 physPageXY, out bool fromDynamic)
 {
     uint pageIdx = VsmGetWrappedPageIndex(pageTableOffset, vPage, cornerOffset) * 4u;
-    uint dynEntry = dynamicPageTable.Load(pageIdx);
+    uint dynEntry = 0u;
+    if (IS_VALID_BUFFER(dynamicPageTableSrv))
+    {
+        ByteAddressBuffer dynamicPageTable = GET_BUFFER(dynamicPageTableSrv);
+        dynEntry = dynamicPageTable.Load(pageIdx);
+    }
     uint staticEntry = staticPageTable.Load(pageIdx);
     bool dynMapped = (dynEntry & VSM_PAGE_MAPPED_BIT) != 0u;
     uint entry = dynMapped ? dynEntry : staticEntry;
@@ -152,7 +157,7 @@ bool VsmTryResolveCompositePage(ByteAddressBuffer staticPageTable, ByteAddressBu
 }
 
 // Prefers dynamic overlay page when mapped, falling back to cached static page.
-bool VsmTryResolveCompositePhysicalPixel(ByteAddressBuffer staticPageTable, ByteAddressBuffer dynamicPageTable, uint pageTableOffset, int2 cornerOffset, int2 virtualPx, out uint2 physPx, out bool fromDynamic)
+bool VsmTryResolveCompositePhysicalPixel(ByteAddressBuffer staticPageTable, uint dynamicPageTableSrv, uint pageTableOffset, int2 cornerOffset, int2 virtualPx, out uint2 physPx, out bool fromDynamic)
 {
     physPx = uint2(0u, 0u);
     fromDynamic = false;
@@ -164,7 +169,7 @@ bool VsmTryResolveCompositePhysicalPixel(ByteAddressBuffer staticPageTable, Byte
     uint2 vPage = (uint2)virtualPx >> VSM_LOG2_PAGE_SIZE;
     uint2 localPx = (uint2)virtualPx & (VSM_PAGE_SIZE - 1u);
     uint2 physPageXY;
-    if (!VsmTryResolveCompositePage(staticPageTable, dynamicPageTable, pageTableOffset, cornerOffset, vPage, physPageXY, fromDynamic))
+    if (!VsmTryResolveCompositePage(staticPageTable, dynamicPageTableSrv, pageTableOffset, cornerOffset, vPage, physPageXY, fromDynamic))
     {
         return false;
     }
@@ -350,7 +355,7 @@ bool VsmQuadResolvePixel(VsmQuadPageCache cache, int2 virtualPx, out uint2 physP
 
 VsmQuadPageCache VsmBuildQuadPageCache(
     ByteAddressBuffer staticPageTable,
-    ByteAddressBuffer dynamicPageTable,
+    uint dynamicPageTableSrv,
     uint pageTableOffset,
     int2 cornerOffset,
     int2 centerPx,
@@ -375,22 +380,22 @@ VsmQuadPageCache VsmBuildQuadPageCache(
 
     uint2 physXY;
     bool fromDyn;
-    if (VsmTryResolveCompositePage(staticPageTable, dynamicPageTable, pageTableOffset, cornerOffset, centerVPage, physXY, fromDyn))
+    if (VsmTryResolveCompositePage(staticPageTable, dynamicPageTableSrv, pageTableOffset, cornerOffset, centerVPage, physXY, fromDyn))
     {
         cache.packedPhysPages.x = VsmPackPageCoord(physXY);
         cache.mappedMask |= 1u;
     }
-    if (crossX && VsmTryResolveCompositePage(staticPageTable, dynamicPageTable, pageTableOffset, cornerOffset, (uint2)pageX, physXY, fromDyn))
+    if (crossX && VsmTryResolveCompositePage(staticPageTable, dynamicPageTableSrv, pageTableOffset, cornerOffset, (uint2)pageX, physXY, fromDyn))
     {
         cache.packedPhysPages.y = VsmPackPageCoord(physXY);
         cache.mappedMask |= 2u;
     }
-    if (crossY && VsmTryResolveCompositePage(staticPageTable, dynamicPageTable, pageTableOffset, cornerOffset, (uint2)pageY, physXY, fromDyn))
+    if (crossY && VsmTryResolveCompositePage(staticPageTable, dynamicPageTableSrv, pageTableOffset, cornerOffset, (uint2)pageY, physXY, fromDyn))
     {
         cache.packedPhysPages.z = VsmPackPageCoord(physXY);
         cache.mappedMask |= 4u;
     }
-    if (crossX && crossY && VsmTryResolveCompositePage(staticPageTable, dynamicPageTable, pageTableOffset, cornerOffset, (uint2)pageXY, physXY, fromDyn))
+    if (crossX && crossY && VsmTryResolveCompositePage(staticPageTable, dynamicPageTableSrv, pageTableOffset, cornerOffset, (uint2)pageXY, physXY, fromDyn))
     {
         cache.packedPhysPages.w = VsmPackPageCoord(physXY);
         cache.mappedMask |= 8u;
@@ -467,7 +472,7 @@ float SampleVsmDirectionalPCSS(
     float clampedSlope,
     ByteAddressBuffer projBuffer,
     ByteAddressBuffer staticPageTable,
-    ByteAddressBuffer dynamicPageTable,
+    uint dynamicPageTableSrv,
     Texture2D<float> physPool,
     uint clipmapCount,
     float firstLevelExtent,
@@ -512,7 +517,7 @@ float SampleVsmDirectionalPCSS(
 
     if (pcssParams.blockerSampleCount == 0u || pcssParams.filterSampleCount == 0u || pcssParams.params0.x <= 0.0f)
     {
-        VsmQuadPageCache singleCache = VsmBuildQuadPageCache(staticPageTable, dynamicPageTable, proj.meta0.x, proj.cornerOffset.xy, centerPx, 2);
+        VsmQuadPageCache singleCache = VsmBuildQuadPageCache(staticPageTable, dynamicPageTableSrv, proj.meta0.x, proj.cornerOffset.xy, centerPx, 2);
         float lit;
         wasMapped = VsmQuadCompareBilinear(singleCache, physPool, ptSamp, invPoolSize, centerPxF - 0.5f, receiverDepth, lit);
         return wasMapped ? lit : 1.0f;
@@ -536,7 +541,7 @@ float SampleVsmDirectionalPCSS(
     float searchPx = blockerSearchFilterSize * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY;
     int radiusPx = (int)ceil(searchPx) + 2;
 
-    VsmQuadPageCache pageCache = VsmBuildQuadPageCache(staticPageTable, dynamicPageTable, proj.meta0.x, proj.cornerOffset.xy, centerPx, radiusPx);
+    VsmQuadPageCache pageCache = VsmBuildQuadPageCache(staticPageTable, dynamicPageTableSrv, proj.meta0.x, proj.cornerOffset.xy, centerPx, radiusPx);
     wasMapped = (pageCache.mappedMask != 0u);
     if (!wasMapped)
     {

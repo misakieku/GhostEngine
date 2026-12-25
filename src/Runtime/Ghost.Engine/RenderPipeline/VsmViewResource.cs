@@ -153,9 +153,15 @@ public sealed class VsmViewResource : IViewResource<VsmViewResource, VsmViewReso
         };
 
         PageTableBuffer = _allocator.CreateBuffer(in virtualPagesDesc, "VSM_PageTable");
-        DynamicPageTableBuffer = _allocator.CreateBuffer(in virtualPagesDesc, "VSM_DynamicPageTable");
         PageFlagsBuffer = _allocator.CreateBuffer(in virtualPagesDesc, "VSM_PageFlags");
-        ReceiverMaskBuffer = _allocator.CreateBuffer(in virtualPagesDesc, "VSM_ReceiverMask");
+        if (SeparateStaticDynamicEnabled)
+        {
+            DynamicPageTableBuffer = _allocator.CreateBuffer(in virtualPagesDesc, "VSM_DynamicPageTable");
+        }
+        if (ReceiverMaskEnabled)
+        {
+            ReceiverMaskBuffer = _allocator.CreateBuffer(in virtualPagesDesc, "VSM_ReceiverMask");
+        }
 
         var flagMipsDesc = new BufferDesc
         {
@@ -190,15 +196,18 @@ public sealed class VsmViewResource : IViewResource<VsmViewResource, VsmViewReso
         PagesToClearBuffer = _allocator.CreateBuffer(in physListDesc, "VSM_PagesToClear");
         HzbPagesBuffer = _allocator.CreateBuffer(in physListDesc, "VSM_HzbPages");
 
-        var copyPairsDesc = new BufferDesc
+        if (SeparateStaticDynamicEnabled)
         {
-            Size = (ulong)MaxPhysicalPages * sizeof(uint) * 2ul,
-            Stride = sizeof(uint) * 2u,
-            Usage = BufferUsage.Raw | BufferUsage.ShaderResource | BufferUsage.UnorderedAccess,
-            HeapType = HeapType.Default
-        };
+            var copyPairsDesc = new BufferDesc
+            {
+                Size = (ulong)MaxPhysicalPages * sizeof(uint) * 2ul,
+                Stride = sizeof(uint) * 2u,
+                Usage = BufferUsage.Raw | BufferUsage.ShaderResource | BufferUsage.UnorderedAccess,
+                HeapType = HeapType.Default
+            };
 
-        DynamicCopyPairsBuffer = _allocator.CreateBuffer(in copyPairsDesc, "VSM_DynamicCopyPairs");
+            DynamicCopyPairsBuffer = _allocator.CreateBuffer(in copyPairsDesc, "VSM_DynamicCopyPairs");
+        }
 
         var slotCountersDesc = new BufferDesc
         {
@@ -229,8 +238,11 @@ public sealed class VsmViewResource : IViewResource<VsmViewResource, VsmViewReso
         };
 
         ClearIndirectArgsBuffer = _allocator.CreateBuffer(in indirectDesc, "VSM_ClearIndirectArgs");
-        DynamicCopyArgsBuffer = _allocator.CreateBuffer(in indirectDesc, "VSM_DynamicCopyArgs");
         HzbBuildArgsBuffer = _allocator.CreateBuffer(in indirectDesc, "VSM_HzbBuildArgs");
+        if (SeparateStaticDynamicEnabled)
+        {
+            DynamicCopyArgsBuffer = _allocator.CreateBuffer(in indirectDesc, "VSM_DynamicCopyArgs");
+        }
     }
 
     public void OnResize(uint2 newSize)

@@ -73,7 +73,7 @@ compute "Lighting/VsmMarkPages"
 
             uint byteOffset = VsmGetWrappedPageIndex(pageTableOffset, (uint2)vPage, cornerOffset) * 4u;
             uint rmBit = 0u;
-            if (g_Properties.enableReceiverMask != 0u)
+            if (g_Properties.enableReceiverMask != 0u && IS_VALID_BUFFER(g_Properties.receiverMaskUav))
             {
                 // 4x4 sub-page receiver cells (32x32 texels per cell).
                 uint2 cell = min((uint2)localPx >> 5u, uint2(3u, 3u));

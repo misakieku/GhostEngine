@@ -454,6 +454,10 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             renderGraph.BeginRecord(viewKeywords);
 
             _meshPipelineResource.EnsureWorkGraphProgram(_renderEngine, _assetManager, viewKeywords);
+            if (shadowSettings.shadowMode == ShadowMode.VirtualShadowMap)
+            {
+                _vsmPipelineResource.EnsureWorkGraphProgram(_renderEngine, _assetManager, viewKeywords);
+            }
 
             var colorTarget = renderGraph.ImportTexture(renderView.ColorTexture, renderView.Barrier, renderView.Barrier);
             var hzbHistory = viewContext.GetOrCreateResource<HzbViewResource, HzbViewResource.Desc>(new HzbViewResource.Desc
