@@ -10,8 +10,6 @@ compute "Internal/BuildHZB"
         uint dstUavMip3;
         uint minDstCount;
         uint isFirstBatch;
-        uint2 srcLimit;
-        uint2 _padding;
         uint4 dstSize01;
         uint4 dstSize23;
     }
@@ -124,10 +122,11 @@ compute "Internal/BuildHZB"
             if (g_Properties.isFirstBatch != 0)
             {
                 Texture2D<uint2> visBuffer = GET_TEXTURE2D(g_Properties.srcBuffer);
-                float p00 = srcCoord00.x < g_Properties.srcLimit.x && srcCoord00.y < g_Properties.srcLimit.y ? asfloat(visBuffer[srcCoord00].y) : 0.0;
-                float p10 = srcCoord10.x < g_Properties.srcLimit.x && srcCoord10.y < g_Properties.srcLimit.y ? asfloat(visBuffer[srcCoord10].y) : 0.0;
-                float p01 = srcCoord01.x < g_Properties.srcLimit.x && srcCoord01.y < g_Properties.srcLimit.y ? asfloat(visBuffer[srcCoord01].y) : 0.0;
-                float p11 = srcCoord11.x < g_Properties.srcLimit.x && srcCoord11.y < g_Properties.srcLimit.y ? asfloat(visBuffer[srcCoord11].y) : 0.0;
+                int2 srcLimit = (int2)g_ViewData.screenSize.xy;
+                float p00 = srcCoord00.x < srcLimit.x && srcCoord00.y < srcLimit.y ? asfloat(visBuffer[srcCoord00].y) : 0.0;
+                float p10 = srcCoord10.x < srcLimit.x && srcCoord10.y < srcLimit.y ? asfloat(visBuffer[srcCoord10].y) : 0.0;
+                float p01 = srcCoord01.x < srcLimit.x && srcCoord01.y < srcLimit.y ? asfloat(visBuffer[srcCoord01].y) : 0.0;
+                float p11 = srcCoord11.x < srcLimit.x && srcCoord11.y < srcLimit.y ? asfloat(visBuffer[srcCoord11].y) : 0.0;
 
                 depths.x = min(min(p00, p10), min(p01, p11));
                 depths.y = max(max(p00, p10), max(p01, p11));
@@ -164,10 +163,11 @@ compute "Internal/BuildHZB"
             if (g_Properties.isFirstBatch != 0)
             {
                 Texture2D<float> depthTex = GET_TEXTURE2D(g_Properties.srcBuffer);
-                float p00 = srcCoord00.x < g_Properties.srcLimit.x && srcCoord00.y < g_Properties.srcLimit.y ? depthTex[srcCoord00] : 0.0;
-                float p10 = srcCoord10.x < g_Properties.srcLimit.x && srcCoord10.y < g_Properties.srcLimit.y ? depthTex[srcCoord10] : 0.0;
-                float p01 = srcCoord01.x < g_Properties.srcLimit.x && srcCoord01.y < g_Properties.srcLimit.y ? depthTex[srcCoord01] : 0.0;
-                float p11 = srcCoord11.x < g_Properties.srcLimit.x && srcCoord11.y < g_Properties.srcLimit.y ? depthTex[srcCoord11] : 0.0;
+                int2 srcLimit = (int2)g_ViewData.screenSize.xy;
+                float p00 = srcCoord00.x < srcLimit.x && srcCoord00.y < srcLimit.y ? depthTex[srcCoord00] : 0.0;
+                float p10 = srcCoord10.x < srcLimit.x && srcCoord10.y < srcLimit.y ? depthTex[srcCoord10] : 0.0;
+                float p01 = srcCoord01.x < srcLimit.x && srcCoord01.y < srcLimit.y ? depthTex[srcCoord01] : 0.0;
+                float p11 = srcCoord11.x < srcLimit.x && srcCoord11.y < srcLimit.y ? depthTex[srcCoord11] : 0.0;
 
                 depths.x = min(min(p00, p10), min(p01, p11));
                 depths.y = max(max(p00, p10), max(p01, p11));

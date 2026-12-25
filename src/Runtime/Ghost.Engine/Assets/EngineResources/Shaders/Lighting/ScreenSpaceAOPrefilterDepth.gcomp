@@ -8,8 +8,6 @@ compute "Lighting/ScreenSpaceAOPrefilterDepth"
         uint dstUavMip2;
         uint dstUavMip3;
         uint dstUavMip4;
-        uint renderWidth;
-        uint renderHeight;
         uint2 mip1Size;
         uint2 mip2Size;
         uint2 mip3Size;
@@ -79,7 +77,8 @@ compute "Lighting/ScreenSpaceAOPrefilterDepth"
             Texture2D<float> depthTex = GET_TEXTURE2D(g_Properties.depthTextureSrv);
             RWTexture2D<float> dstMip0 = GET_TEXTURE2D(g_Properties.dstUavMip0);
 
-            int2 maxFull = int2(int(g_Properties.renderWidth) - 1, int(g_Properties.renderHeight) - 1);
+            uint2 renderSize = uint2(g_ViewData.screenSize.xy);
+            int2 maxFull = int2(renderSize) - 1;
             int2 c00 = min(int2(mip0Base) + int2(0, 0), maxFull);
             int2 c10 = min(int2(mip0Base) + int2(1, 0), maxFull);
             int2 c01 = min(int2(mip0Base) + int2(0, 1), maxFull);
@@ -93,19 +92,19 @@ compute "Lighting/ScreenSpaceAOPrefilterDepth"
             float d01 = DeviceDepthToLinearZ(depthTex[c01], n, f);
             float d11 = DeviceDepthToLinearZ(depthTex[c11], n, f);
 
-            if (mip0Base.x < g_Properties.renderWidth && mip0Base.y < g_Properties.renderHeight)
+            if (mip0Base.x < renderSize.x && mip0Base.y < renderSize.y)
             {
                 dstMip0[mip0Base + uint2(0u, 0u)] = d00;
             }
-            if (mip0Base.x + 1u < g_Properties.renderWidth && mip0Base.y < g_Properties.renderHeight)
+            if (mip0Base.x + 1u < renderSize.x && mip0Base.y < renderSize.y)
             {
                 dstMip0[mip0Base + uint2(1u, 0u)] = d10;
             }
-            if (mip0Base.x < g_Properties.renderWidth && mip0Base.y + 1u < g_Properties.renderHeight)
+            if (mip0Base.x < renderSize.x && mip0Base.y + 1u < renderSize.y)
             {
                 dstMip0[mip0Base + uint2(0u, 1u)] = d01;
             }
-            if (mip0Base.x + 1u < g_Properties.renderWidth && mip0Base.y + 1u < g_Properties.renderHeight)
+            if (mip0Base.x + 1u < renderSize.x && mip0Base.y + 1u < renderSize.y)
             {
                 dstMip0[mip0Base + uint2(1u, 1u)] = d11;
             }

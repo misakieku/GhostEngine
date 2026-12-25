@@ -23,8 +23,6 @@ internal partial class GhostRenderPipeline
         public uint variantTileListIndex;
         public uint tileOffsetsBufferIndex;
         public uint tilesPerRow;
-        public uint renderWidth;
-        public uint renderHeight;
         public uint gbuffer0Uav;
         public uint gbuffer1Uav;
         public uint gbuffer2Uav;
@@ -82,8 +80,6 @@ internal partial class GhostRenderPipeline
         public Identifier<RGTexture> motionVectors;
         public ICommandSignature commandSignature;
         public ShaderVariantRegistry variantRegistry;
-        public uint tilesPerRow;
-        public uint2 renderSize;
     }
 
     private ICommandSignature _deferredTexturingCommandSignature = null!;
@@ -100,7 +96,7 @@ internal partial class GhostRenderPipeline
         }, default);
     }
 
-    private GBufferResources AddDeferredTexturingPass(RenderGraph rg, uint2 screenSize)
+    private GBufferResources AddDeferredTexturingPass(RenderGraph rg)
     {
         ref readonly var vis = ref rg.Blackboard.Get<GeometryVisibilityData>();
         ref readonly var tile = ref rg.Blackboard.Get<TileClassificationData>();
@@ -110,8 +106,6 @@ internal partial class GhostRenderPipeline
         var tileListBuffer = tile.tileListBuffer;
         var tileOffsetsBuffer = tile.tileOffsetsBuffer;
         var indirectArgsBuffer = tile.indirectArgsBuffer;
-
-        var tilesX = (screenSize.x + CLASSIFICATION_TILE_SIZE - 1u) / CLASSIFICATION_TILE_SIZE;
 
         var motionVectorDesc = RGTextureDesc.Relative(
             1.0f,
@@ -187,9 +181,7 @@ internal partial class GhostRenderPipeline
             gbuffer4 = gbuffer4,
             motionVectors = motionVector,
             commandSignature = _deferredTexturingCommandSignature,
-            variantRegistry = _assetManager.ShaderVariants,
-            tilesPerRow = tilesX,
-            renderSize = screenSize
+            variantRegistry = _assetManager.ShaderVariants
         });
 
         builder.SetRenderFunc<DeferredTexturingPassData>(static (ref readonly passData, computeCtx) =>
@@ -221,9 +213,7 @@ internal partial class GhostRenderPipeline
                 visibleMeshletsPass2 = meshlets1Srv,
                 variantTileListIndex = tileListSrv,
                 tileOffsetsBufferIndex = tileOffsetsSrv,
-                tilesPerRow = passData.tilesPerRow,
-                renderWidth = passData.renderSize.x,
-                renderHeight = passData.renderSize.y,
+                tilesPerRow = ((uint)computeCtx.ScreenSize.x + CLASSIFICATION_TILE_SIZE - 1u) / CLASSIFICATION_TILE_SIZE,
                 gbuffer0Uav = gb0Uav,
                 gbuffer1Uav = gb1Uav,
                 gbuffer2Uav = gb2Uav,

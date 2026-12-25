@@ -6,8 +6,6 @@ compute "PostProcess/BuildLuminanceHistogram"
         uint histogramUav;
         uint persistentViewStateBufferSrv;
         uint viewId;
-        uint renderWidth;
-        uint renderHeight;
         uint meteringMode;
         float histogramMinEV;
         float histogramMaxEV;
@@ -36,7 +34,7 @@ compute "PostProcess/BuildLuminanceHistogram"
             GroupMemoryBarrierWithGroupSync();
 
             uint2 pixelCoord = dispatchThreadId.xy;
-            if (pixelCoord.x < g_Properties.renderWidth && pixelCoord.y < g_Properties.renderHeight)
+            if (pixelCoord.x < (uint)g_ViewData.screenSize.x && pixelCoord.y < (uint)g_ViewData.screenSize.y)
             {
                 Texture2D<float4> hdrTex = GET_TEXTURE2D(g_Properties.hdrColorSrv);
                 float3 color = hdrTex[pixelCoord].rgb;
@@ -56,7 +54,7 @@ compute "PostProcess/BuildLuminanceHistogram"
                     uint weight = 1u;
                     if (g_Properties.meteringMode == METERING_CENTER_WEIGHTED)
                     {
-                        float2 uv = (float2(pixelCoord) + 0.5f) / float2(g_Properties.renderWidth, g_Properties.renderHeight);
+                        float2 uv = (float2(pixelCoord) + 0.5f) * g_ViewData.screenSize.zw;
                         float2 d = (uv - 0.5f) * 2.0f;
                         float distSq = dot(d, d);
                         weight = max(1u, (uint)round(1.0f + 7.0f * exp(-distSq * 2.5f)));

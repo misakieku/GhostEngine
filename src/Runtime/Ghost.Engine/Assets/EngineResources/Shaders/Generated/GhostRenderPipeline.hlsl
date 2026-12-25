@@ -14,8 +14,6 @@ struct DeferredTexturingShaderProperties
     uint variantTileListIndex;
     uint tileOffsetsBufferIndex;
     uint tilesPerRow;
-    uint renderWidth;
-    uint renderHeight;
     uint gbuffer0Uav;
     uint gbuffer1Uav;
     uint gbuffer2Uav;
@@ -35,8 +33,6 @@ struct DeferredLightingShaderProperties
     uint tileLightListBufferIndex;
     uint tileShadingModelMaskBufferIndex;
     uint litColorUav;
-    uint renderWidth;
-    uint renderHeight;
     uint tilesPerRow;
     uint shadowAtlasSrv;
     uint shadowViewsBufferSrv;
@@ -106,8 +102,6 @@ struct RisResolveShadingShaderProperties
     uint tileShadingModelMaskBufferIndex;
     uint risResolvedDiffuseUav;
     uint risResolvedSpecularUav;
-    uint renderWidth;
-    uint renderHeight;
     uint tilesPerRow;
     uint iblLutTextureSrv;
     uint persistentViewStateBufferSrv;
@@ -235,8 +229,6 @@ struct PickingSeedShaderProperties
     uint pickingIdUav;
     uint pixelX;
     uint pixelY;
-    uint renderWidth;
-    uint renderHeight;
 };
 
 struct PickingResolveShaderProperties

@@ -8,7 +8,6 @@ compute "PostProcess/MotionBlurTileMax"
 
         float intensity;
         float maxVelocityPixels;
-        uint2 renderSize;
         uint2 tileCount;
     }
 
@@ -41,12 +40,12 @@ compute "PostProcess/MotionBlurTileMax"
             uint2 px = dispatchThreadId.xy;
             float2 velPx = float2(0.0f, 0.0f);
 
-            if (px.x < g_Properties.renderSize.x && px.y < g_Properties.renderSize.y)
+            if (px.x < (uint)g_ViewData.screenSize.x && px.y < (uint)g_ViewData.screenSize.y)
             {
                 Texture2D<float2> mvTex = GET_TEXTURE2D(g_Properties.motionVectorSrc);
                 Texture2D<float> depthTex = GET_TEXTURE2D(g_Properties.depthSrc);
-                float2 renderSizeF = float2(g_Properties.renderSize);
-                float2 uv = (float2(px) + 0.5f) * rcp(renderSizeF);
+                float2 renderSizeF = g_ViewData.screenSize.xy;
+                float2 uv = (float2(px) + 0.5f) * g_ViewData.screenSize.zw;
                 float depth = depthTex[px];
                 float2 mv = (depth > 0.0f) ? mvTex[px] : ComputeSkyMotionVector(uv);
 

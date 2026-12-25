@@ -5,8 +5,6 @@ compute "Lighting/VolumetricFogMultipleScattering"
         uint colorPyramidSrv;
         uint fogTransmittanceSrv;
         uint litColorUav;
-        uint renderWidth;
-        uint renderHeight;
         uint pyramidMipCount;
         float intensity;
         uint _pad0;
@@ -24,12 +22,12 @@ compute "Lighting/VolumetricFogMultipleScattering"
         void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         {
             uint2 px = dispatchThreadId.xy;
-            if (px.x >= g_Properties.renderWidth || px.y >= g_Properties.renderHeight)
+            if (px.x >= (uint)g_ViewData.screenSize.x || px.y >= (uint)g_ViewData.screenSize.y)
             {
                 return;
             }
 
-            float2 uv = (float2(px) + 0.5f) / float2(float(g_Properties.renderWidth), float(g_Properties.renderHeight));
+            float2 uv = (float2(px) + 0.5f) * g_ViewData.screenSize.zw;
             Texture2D<float> transmittanceTex = GET_TEXTURE2D(g_Properties.fogTransmittanceSrv);
             SamplerState linearSamp = GET_SAMPLER(LINEAR_CLAMP_SAMPLER);
             float transmittance = saturate(transmittanceTex.SampleLevel(linearSamp, uv, 0.0f));

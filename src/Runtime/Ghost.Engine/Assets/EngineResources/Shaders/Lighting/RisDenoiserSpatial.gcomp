@@ -9,8 +9,6 @@ compute "Internal/RisDenoiserSpatial"
         uint inputMomentsIndex;
         uint outputDiffuseUav;
         uint outputSpecularUav;
-        uint renderWidth;
-        uint renderHeight;
         uint frameIndex;
     }
 
@@ -62,7 +60,7 @@ compute "Internal/RisDenoiserSpatial"
 
             uint linearIdx = groupThreadId.y * 16u + groupThreadId.x;
             int2 tileOrigin = int2(groupId.xy * 16u) - int2(MOMENTS_BORDER, MOMENTS_BORDER);
-            int2 maxCoord = int2(int(g_Properties.renderWidth) - 1, int(g_Properties.renderHeight) - 1);
+            int2 maxCoord = int2(g_ViewData.screenSize.xy) - 1;
 
             for (uint loadIdx = linearIdx; loadIdx < uint(MOMENTS_SHARED_DIM * MOMENTS_SHARED_DIM); loadIdx += 256u)
             {
@@ -75,7 +73,7 @@ compute "Internal/RisDenoiserSpatial"
             GroupMemoryBarrierWithGroupSync();
 
             uint2 pixelCoord = dispatchThreadId.xy;
-            if (pixelCoord.x >= g_Properties.renderWidth || pixelCoord.y >= g_Properties.renderHeight)
+            if (pixelCoord.x >= (uint)g_ViewData.screenSize.x || pixelCoord.y >= (uint)g_ViewData.screenSize.y)
             {
                 return;
             }

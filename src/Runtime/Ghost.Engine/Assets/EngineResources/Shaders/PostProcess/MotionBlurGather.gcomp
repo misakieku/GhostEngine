@@ -13,7 +13,6 @@ compute "PostProcess/MotionBlurGather"
         float maxVelocityPixels;
         uint sampleCount;
         uint frameIndex;
-        uint2 renderSize;
         uint2 tileCount;
     }
 
@@ -76,7 +75,7 @@ compute "PostProcess/MotionBlurGather"
         void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         {
             uint2 px = dispatchThreadId.xy;
-            if (px.x >= g_Properties.renderSize.x || px.y >= g_Properties.renderSize.y)
+            if (px.x >= (uint)g_ViewData.screenSize.x || px.y >= (uint)g_ViewData.screenSize.y)
             {
                 return;
             }
@@ -98,8 +97,8 @@ compute "PostProcess/MotionBlurGather"
                 return;
             }
 
-            float2 renderSizeF = float2(g_Properties.renderSize);
-            float2 invRenderSize = rcp(renderSizeF);
+            float2 renderSizeF = g_ViewData.screenSize.xy;
+            float2 invRenderSize = g_ViewData.screenSize.zw;
             float2 uv = (float2(px) + 0.5f) * invRenderSize;
 
             float centerDepthRaw = depthTex[px];

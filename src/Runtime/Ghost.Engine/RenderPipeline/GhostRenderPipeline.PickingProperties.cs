@@ -15,8 +15,6 @@ internal partial class GhostRenderPipeline
         public uint pickingIdUav;
         public uint pixelX;
         public uint pixelY;
-        public uint renderWidth;
-        public uint renderHeight;
     }
 
     [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl")]

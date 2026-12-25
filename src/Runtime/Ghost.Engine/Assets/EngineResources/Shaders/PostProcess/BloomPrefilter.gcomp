@@ -10,7 +10,6 @@ compute "PostProcess/BloomPrefilter"
         float threshold;
         float clampMax;
         uint highQuality;
-        uint2 srcSize;
         uint2 dstSize;
     }
 
@@ -70,7 +69,7 @@ compute "PostProcess/BloomPrefilter"
             float knee = max(threshold * 0.5f, 1e-4f);
             float3 curve = float3(threshold - knee, knee * 2.0f, 0.25f / knee);
 
-            float2 invSrcSize = rcp(float2(g_Properties.srcSize));
+            float2 invSrcSize = g_ViewData.screenSize.zw;
             float2 uv = (float2(px) + 0.5f) / float2(g_Properties.dstSize);
 
             float3 output;

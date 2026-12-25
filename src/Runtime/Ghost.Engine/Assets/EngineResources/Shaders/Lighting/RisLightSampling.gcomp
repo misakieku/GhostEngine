@@ -10,8 +10,6 @@ compute "Internal/RisLightSampling"
         uint visibleLightHashHistoryBufferIndex;
         uint stbnTextureIndex;
         uint risLightSamplesUav;
-        uint renderWidth;
-        uint renderHeight;
         uint tilesPerRow;
         uint frameIndex;
         uint persistentViewStateBufferSrv;
@@ -57,7 +55,7 @@ compute "Internal/RisLightSampling"
         void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupIndex)
         {
             uint2 pixelCoord = dispatchThreadId.xy;
-            bool inBounds = (pixelCoord.x < g_Properties.renderWidth && pixelCoord.y < g_Properties.renderHeight);
+            bool inBounds = (pixelCoord.x < (uint)g_ViewData.screenSize.x && pixelCoord.y < (uint)g_ViewData.screenSize.y);
 
             bool hasPunctual = IS_VALID_BUFFER(g_Properties.tileLightListBufferIndex) && IS_VALID_BUFFER(g_FrameData.punctualLightsBuffer);
             bool hasDirectional = IS_VALID_BUFFER(g_FrameData.directionalLightBuffer) && (g_FrameData.directionalLightCount > 0u);
@@ -162,8 +160,8 @@ compute "Internal/RisLightSampling"
                 if (hasValidHistory)
                 {
                     float2 tileJitter = SampleStbn2D(g_Properties.stbnTextureIndex, pixelCoord + uint2(19u, 53u), g_Properties.frameIndex) - 0.5f;
-                    float2 prevPixelCoord = prevScreenUV * float2(g_Properties.renderWidth, g_Properties.renderHeight) + tileJitter * 16.0f;
-                    int2 maxTileCoord = int2(int(g_Properties.tilesPerRow) - 1, int((g_Properties.renderHeight + 15u) / 16u) - 1);
+                    float2 prevPixelCoord = prevScreenUV * g_ViewData.screenSize.xy + tileJitter * 16.0f;
+                    int2 maxTileCoord = int2(int(g_Properties.tilesPerRow) - 1, int(((uint)g_ViewData.screenSize.y + 15u) / 16u) - 1);
                     uint2 prevTileCoord = uint2(clamp(int2(floor(prevPixelCoord / 16.0f)), int2(0, 0), maxTileCoord));
                     uint prevTileIndex = prevTileCoord.y * g_Properties.tilesPerRow + prevTileCoord.x;
                     ByteAddressBuffer historyBuf = GET_BUFFER(g_Properties.visibleLightHashHistoryBufferIndex);

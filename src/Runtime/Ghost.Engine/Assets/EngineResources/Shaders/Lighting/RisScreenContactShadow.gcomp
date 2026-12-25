@@ -10,8 +10,6 @@ compute "Internal/RisScreenContactShadow"
         uint risShadowMaskUav;
         uint unresolvedRaysBufferUav;
         uint counterBufferUav;
-        uint renderWidth;
-        uint renderHeight;
         uint hzbMipCount;
         uint2 hzbBaseSize;
         float2 hzbUvFactor;
@@ -46,7 +44,7 @@ compute "Internal/RisScreenContactShadow"
         void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         {
             uint2 pixelCoord = dispatchThreadId.xy;
-            bool inBounds = (pixelCoord.x < g_Properties.renderWidth && pixelCoord.y < g_Properties.renderHeight);
+            bool inBounds = (pixelCoord.x < (uint)g_ViewData.screenSize.x && pixelCoord.y < (uint)g_ViewData.screenSize.y);
 
             bool needsHardwareRay = false;
             float shadow = 1.0f;

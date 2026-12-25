@@ -11,8 +11,6 @@ compute "Internal/TileMaterialClassification"
         uint unbinnedTilesUav;
         uint tileShadingModelMaskBufferUav;
         uint variantShadingModelsTableBufferIndex;
-        uint renderWidth;
-        uint renderHeight;
         uint tilesPerRow;
         uint maxUnbinnedEntries;
     }
@@ -61,7 +59,7 @@ compute "Internal/TileMaterialClassification"
             bool isValid = false;
             uint variantIndex = 0xFFFFFFFFu;
 
-            if (pixelCoord.x < g_Properties.renderWidth && pixelCoord.y < g_Properties.renderHeight)
+            if (pixelCoord.x < (uint)g_ViewData.screenSize.x && pixelCoord.y < (uint)g_ViewData.screenSize.y)
             {
                 Texture2D<uint2> visBuffer = GET_TEXTURE2D(g_Properties.visBufferIndex);
                 uint2 raw = visBuffer[pixelCoord];

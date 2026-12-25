@@ -344,6 +344,7 @@ public sealed class RenderGraph : IDisposable
     public Result<RGExecution, Error> Execute(in RenderGraphExecutionContext executionContext, in CompiledGraphToken compiledGraphToken, RGFlags flags = RGFlags.Default)
     {
         ref readonly var graph = ref compiledGraphToken._compiledGraph;
+        _context.ScreenSize = new(compiledGraphToken._viewport.Size.x, compiledGraphToken._viewport.Size.y, 1.0f / compiledGraphToken._viewport.Size.x, 1.0f / compiledGraphToken._viewport.Size.y);
         _context.RelativeScale = new(graph.scale, 0.0f, 0.0f);
 
         Error error;

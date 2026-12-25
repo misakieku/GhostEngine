@@ -9,8 +9,6 @@ compute "Internal/RisRayTrace"
         uint risShadowMaskUav;
         uint unresolvedRaysBufferSrv;
         uint counterBufferSrv;
-        uint renderWidth;
-        uint renderHeight;
         uint tlasIndex;
         uint viewId;
         uint frameIndex;

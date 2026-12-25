@@ -5,8 +5,6 @@ compute "Internal/RisBuildVisibleLightHash"
         uint risLightSamplesIndex;
         uint risShadowMaskIndex;
         uint visibleLightHashUav;
-        uint renderWidth;
-        uint renderHeight;
         uint tilesPerRow;
     }
 
@@ -33,7 +31,7 @@ compute "Internal/RisBuildVisibleLightHash"
             GroupMemoryBarrierWithGroupSync();
 
             uint2 pixelCoord = dispatchThreadId.xy;
-            bool inBounds = (pixelCoord.x < g_Properties.renderWidth && pixelCoord.y < g_Properties.renderHeight);
+            bool inBounds = (pixelCoord.x < (uint)g_ViewData.screenSize.x && pixelCoord.y < (uint)g_ViewData.screenSize.y);
 
             if (inBounds && IS_VALID_TEXTURE(g_Properties.risLightSamplesIndex) && IS_VALID_TEXTURE(g_Properties.risShadowMaskIndex))
             {

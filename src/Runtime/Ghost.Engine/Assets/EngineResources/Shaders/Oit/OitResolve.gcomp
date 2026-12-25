@@ -7,8 +7,6 @@ compute "Oit/Resolve"
         Texture2D mrt2Srv;
         Texture2D litColorUav;
         uint tileFlagsSrv;
-        uint renderWidth;
-        uint renderHeight;
         uint occTilesX;
         uint occTilesY;
     }
@@ -26,7 +24,7 @@ compute "Oit/Resolve"
         void CSMain(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupID : SV_GroupID)
         {
             uint2 px = dispatchThreadID.xy;
-            if (px.x >= g_Properties.renderWidth || px.y >= g_Properties.renderHeight)
+            if (px.x >= (uint)g_ViewData.screenSize.x || px.y >= (uint)g_ViewData.screenSize.y)
             {
                 return;
             }

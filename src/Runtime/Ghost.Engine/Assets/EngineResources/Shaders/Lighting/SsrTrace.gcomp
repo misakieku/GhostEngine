@@ -12,8 +12,6 @@ compute "Lighting/SsrTrace"
         uint persistentViewStateBufferSrv;
         uint outputRawUav;
         uint outputRayInfoUav;
-        uint renderWidth;
-        uint renderHeight;
         uint dispatchWidth;
         uint dispatchHeight;
         uint hzbMipCount;
@@ -57,7 +55,7 @@ compute "Lighting/SsrTrace"
             RWTexture2D<float4> rawOut = GET_TEXTURE2D(g_Properties.outputRawUav);
             RWTexture2D<float2> rayInfoOut = GET_TEXTURE2D(g_Properties.outputRayInfoUav);
 
-            uint2 renderSize = uint2(g_Properties.renderWidth, g_Properties.renderHeight);
+            uint2 renderSize = uint2(g_ViewData.screenSize.xy);
             uint2 pixelCoord = (g_Properties.halfResolution != 0u)
                 ? min(dispatchThreadId.xy * 2u, renderSize - 1u)
                 : dispatchThreadId.xy;

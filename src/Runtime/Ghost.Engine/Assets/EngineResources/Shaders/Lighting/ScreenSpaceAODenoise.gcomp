@@ -11,8 +11,6 @@ compute "Lighting/ScreenSpaceAODenoise"
         uint outputTemporalUav;
         uint outputDepthUav;
         uint outputFinalUav;
-        uint renderWidth;
-        uint renderHeight;
         uint rawWidth;
         uint rawHeight;
         uint halfResolution;
@@ -93,7 +91,8 @@ compute "Lighting/ScreenSpaceAODenoise"
         void CSTemporalAndUpsample(uint3 dispatchThreadId : SV_DispatchThreadID)
         {
             uint2 pixelCoord = dispatchThreadId.xy;
-            if (pixelCoord.x >= g_Properties.renderWidth || pixelCoord.y >= g_Properties.renderHeight)
+            uint2 renderSize = uint2(g_ViewData.screenSize.xy);
+            if (pixelCoord.x >= renderSize.x || pixelCoord.y >= renderSize.y)
             {
                 return;
             }
@@ -110,7 +109,6 @@ compute "Lighting/ScreenSpaceAODenoise"
                 return;
             }
 
-            uint2 renderSize = uint2(g_Properties.renderWidth, g_Properties.renderHeight);
             Texture2D<float4> gb1 = GET_TEXTURE2D(g_Properties.gbuffer1Srv);
             Texture2D<float4> rawTex = GET_TEXTURE2D(g_Properties.rawAoTextureSrv);
 
@@ -159,7 +157,7 @@ compute "Lighting/ScreenSpaceAODenoise"
             float2 prevPos = prevUV * float2(renderSize) - 0.5f;
             int2 baseCoord = int2(floor(prevPos));
             float2 fracPos = prevPos - float2(baseCoord);
-            int2 maxCoord = int2(int(g_Properties.renderWidth) - 1, int(g_Properties.renderHeight) - 1);
+            int2 maxCoord = int2(renderSize) - 1;
 
             float expectedPrevZ = prevClip.w;
             float invExpectedPrevZ = rcp(max(expectedPrevZ, 1e-3f));
@@ -217,7 +215,8 @@ compute "Lighting/ScreenSpaceAODenoise"
         void CSSpatialFilter(uint3 dispatchThreadId : SV_DispatchThreadID)
         {
             uint2 pixelCoord = dispatchThreadId.xy;
-            if (pixelCoord.x >= g_Properties.renderWidth || pixelCoord.y >= g_Properties.renderHeight)
+            uint2 renderSize = uint2(g_ViewData.screenSize.xy);
+            if (pixelCoord.x >= renderSize.x || pixelCoord.y >= renderSize.y)
             {
                 return;
             }
@@ -240,7 +239,7 @@ compute "Lighting/ScreenSpaceAODenoise"
 
             float4 accum = centerVal;
             float totalWeight = 1.0f;
-            int2 maxCoord = int2(int(g_Properties.renderWidth) - 1, int(g_Properties.renderHeight) - 1);
+            int2 maxCoord = int2(renderSize) - 1;
 
             // 5x5 edge-aware bilateral filter reading 2-byte linear depth mip 0
             [unroll]

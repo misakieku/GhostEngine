@@ -68,7 +68,6 @@ internal partial class GhostRenderPipeline
         public Identifier<RGBuffer> unbinnedTiles;
         public Identifier<RGBuffer> tileShadingModelMaskBuffer;
         public Handle<ComputeShader> shader;
-        public uint2 renderSize;
         public uint tilesPerRow;
         public uint maxUnbinnedEntries;
         public uint4 deferredMask0;
@@ -176,7 +175,6 @@ internal partial class GhostRenderPipeline
             unbinnedTiles = unbinnedTilesBuffer,
             tileShadingModelMaskBuffer = tileShadingModelMaskBuffer,
             shader = _materialPipelineResource.tileMaterialClassificationShader,
-            renderSize = screenSize,
             tilesPerRow = tilesX,
             maxUnbinnedEntries = maxUnbinnedEntries,
             deferredMask0 = deferredMask0,
@@ -205,8 +203,6 @@ internal partial class GhostRenderPipeline
                 unbinnedTilesUav = unbinnedUav,
                 tileShadingModelMaskBufferUav = maskUav,
                 variantShadingModelsTableBufferIndex = passData.variantShadingModelsTableBufferIndex,
-                renderWidth = passData.renderSize.x,
-                renderHeight = passData.renderSize.y,
                 tilesPerRow = passData.tilesPerRow,
                 maxUnbinnedEntries = passData.maxUnbinnedEntries
             };

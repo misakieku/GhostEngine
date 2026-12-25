@@ -314,32 +314,32 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         return tlasBuffer;
     }
 
-    private Identifier<RGTexture> AddCullingAndVbufferPasses(RenderGraph rg, uint2 renderSize, uint instanceCount, HzbContext hzbContext, uint sceneBuffer, Identifier<RGBuffer> streamingRequests, Identifier<RGBuffer> streamingRequestsBitmask, Identifier<RGBuffer> residencyTouchBitmask)
+    private Identifier<RGTexture> AddCullingAndVbufferPasses(RenderGraph rg, uint instanceCount, HzbContext hzbContext, uint sceneBuffer, Identifier<RGBuffer> streamingRequests, Identifier<RGBuffer> streamingRequestsBitmask, Identifier<RGBuffer> residencyTouchBitmask)
     {
         var currentVisBuffer = Identifier<RGTexture>.Invalid;
 
         // Pass 1: Early-Z Hierarchical Meshlet Culling
 
-        AddMeshletCullPass1(rg, hzbContext, renderSize, instanceCount, streamingRequests, streamingRequestsBitmask, residencyTouchBitmask,
+        AddMeshletCullPass1(rg, hzbContext, instanceCount, streamingRequests, streamingRequestsBitmask, residencyTouchBitmask,
             out var unbinnedMeshlets0, out var occludedMeshlets, out var counterBuffer);
 
         AddPrepareIndirectArgsPass(rg, counterBuffer, 0, out var indirectArg0, out var binOffsets0, out var binScatterCounters0);
         var visibleMeshlets0 = AddScatterMeshletsPass(rg, unbinnedMeshlets0, binScatterCounters0, counterBuffer, indirectArg0, 0);
-        AddVisibilityBufferPass(rg, visibleMeshlets0, binOffsets0, indirectArg0, 0, sceneBuffer, renderSize, ref currentVisBuffer);
-        AddSoftwareRasterizerPass(rg, visibleMeshlets0, binOffsets0, indirectArg0, currentVisBuffer, renderSize);
-        AddBuildHZBPasses(rg, currentVisBuffer, hzbContext, renderSize);
+        AddVisibilityBufferPass(rg, visibleMeshlets0, binOffsets0, indirectArg0, 0, sceneBuffer, ref currentVisBuffer);
+        AddSoftwareRasterizerPass(rg, visibleMeshlets0, binOffsets0, indirectArg0, currentVisBuffer);
+        AddBuildHZBPasses(rg, currentVisBuffer, hzbContext);
 
         // Pass 2: Late-Z Meshlet Culling
 
-        var unbinnedMeshlets1 = AddMeshletCullPass2(rg, occludedMeshlets, counterBuffer, indirectArg0, hzbContext, renderSize);
+        var unbinnedMeshlets1 = AddMeshletCullPass2(rg, occludedMeshlets, counterBuffer, indirectArg0, hzbContext);
 
         AddPrepareIndirectArgsPass(rg, counterBuffer, 1, out var indirectArg1, out var binOffsets1, out var binScatterCounters1);
         var visibleMeshlets1 = AddScatterMeshletsPass(rg, unbinnedMeshlets1, binScatterCounters1, counterBuffer, indirectArg1, 1);
-        AddVisibilityBufferPass(rg, visibleMeshlets1, binOffsets1, indirectArg1, 1, sceneBuffer, renderSize, ref currentVisBuffer);
+        AddVisibilityBufferPass(rg, visibleMeshlets1, binOffsets1, indirectArg1, 1, sceneBuffer, ref currentVisBuffer);
 
         // Export stable depth ONCE at the end of geometry passes
-        var depthtexture = AddExportVisibilityDepthPass(rg, currentVisBuffer, renderSize);
-        AddBuildHZBPasses(rg, currentVisBuffer, hzbContext, renderSize);
+        var depthtexture = AddExportVisibilityDepthPass(rg, currentVisBuffer);
+        AddBuildHZBPasses(rg, currentVisBuffer, hzbContext);
 
         var visData = new GeometryVisibilityData
         {
@@ -475,15 +475,15 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             }
 
             // Geometry & Visibility passes
-            var depthTexture = AddCullingAndVbufferPasses(renderGraph, viewPort.Size, ghostPayload.InstanceCount, hzbContext, _gpuScene.SceneBufferSrvIndex, streamingRequests, streamingRequestsBitmask, residencyTouchBitmask);
-            AddTransparentCullingPasses(renderGraph, hzbContext, viewPort.Size, ghostPayload.InstanceCount, streamingRequests, streamingRequestsBitmask, residencyTouchBitmask);
+            var depthTexture = AddCullingAndVbufferPasses(renderGraph, ghostPayload.InstanceCount, hzbContext, _gpuScene.SceneBufferSrvIndex, streamingRequests, streamingRequestsBitmask, residencyTouchBitmask);
+            AddTransparentCullingPasses(renderGraph, hzbContext, ghostPayload.InstanceCount, streamingRequests, streamingRequestsBitmask, residencyTouchBitmask);
 #if GHOST_EDITOR
             AddPickingPassesIfRequested(renderGraph, viewContext, ghostPayload, request.viewId, frameIndex, _renderEngine.MaxFrameLatency, depthTexture, viewPort.Size);
 #endif
 
             // Tile Classification & Deferred Texturing
             AddTileClassificationPass(renderGraph, viewPort.Size);
-            var gbuffer = AddDeferredTexturingPass(renderGraph, viewPort.Size);
+            var gbuffer = AddDeferredTexturingPass(renderGraph);
             var tileLightList = AddTileLightCullingPass(renderGraph, depthTexture, viewPort.Size);
             AddClusterLightCullingPass(renderGraph, viewPort.Size);
             var gbufferData = new GBufferPassData
@@ -521,8 +521,8 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             }
             else // FPTL
             {
-                AddShadowPasses(renderGraph, ctx, in request, in frustum, in projMatrix, ghostPayload, frameData.punctualLights, shadowSettings, depthTexture, viewPort.Size, enableColoredShadow, pcssJitterFrameIndex, streamingRequests, streamingRequestsBitmask, residencyTouchBitmask);
-                screenSpaceDirectionalShadow = AddScreenSpaceDirectionalShadowPass(renderGraph, ghostPayload, depthTexture, hzbContext, request.viewId, viewPort.Size, enableColoredShadow);
+                AddShadowPasses(renderGraph, ctx, in request, in frustum, in projMatrix, ghostPayload, frameData.punctualLights, shadowSettings, depthTexture, viewPort.Size.y, enableColoredShadow, pcssJitterFrameIndex, streamingRequests, streamingRequestsBitmask, residencyTouchBitmask);
+                screenSpaceDirectionalShadow = AddScreenSpaceDirectionalShadowPass(renderGraph, ghostPayload, depthTexture, hzbContext, request.viewId, enableColoredShadow);
             }
 
             // Sky, SSR & Lighting
@@ -530,12 +530,12 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             var skyContext = PrepareSky(renderGraph, viewContext, in request, ghostPayload, persistentViewStateBuffer);
             AddVolumetricFogPasses(renderGraph, viewContext, in request, ghostPayload, persistentViewStateBuffer, hzbContext, (uint)frameNumber, viewPort.Size);
             var litColor = AddDeferredLightingPass(renderGraph, ghostPayload, in skyContext, persistentViewStateBuffer, hzbContext, depthTexture,
-                tlasBuffer, screenSpaceDirectionalShadow, request.viewId, viewPort.Size);
+                tlasBuffer, screenSpaceDirectionalShadow, request.viewId);
 
             AddSkyPass(renderGraph, in skyContext, litColor, depthTexture, request.viewId);
-            var fogTransmittance = AddVolumetricFogCompositePass(renderGraph, in skyContext, persistentViewStateBuffer, request.viewId, litColor, depthTexture, viewPort.Size);
-            AddBuildLitColorPyramidPass(renderGraph, ghostPayload, request.viewId, litColor, viewPort.Size, fogTransmittance.IsValid);
-            AddVolumetricFogMultipleScatteringPass(renderGraph, litColor, fogTransmittance, viewPort.Size);
+            var fogTransmittance = AddVolumetricFogCompositePass(renderGraph, in skyContext, persistentViewStateBuffer, request.viewId, litColor, depthTexture);
+            AddBuildLitColorPyramidPass(renderGraph, ghostPayload, request.viewId, litColor, fogTransmittance.IsValid);
+            AddVolumetricFogMultipleScatteringPass(renderGraph, litColor, fogTransmittance);
             var postProcessDepth = AddOitPasses(renderGraph, request.viewId, ghostPayload, in skyContext, persistentViewStateBuffer, litColor, depthTexture, hzbContext,
                 gbuffer.MotionVectors, viewPort.Size);
             AddExtractPrevHdrColorPass(renderGraph, viewContext, ghostPayload, request.viewId, litColor, viewPort.Size);
@@ -544,7 +544,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             // Auto Exposure & Post-Processing
             if (exposureMode == ExposureMode.AutomaticHistogram)
             {
-                AddAutoExposurePasses(renderGraph, ghostPayload, persistentViewStateBuffer, litColor, request.viewId, viewPort.Size, exposureHistoryValid);
+                AddAutoExposurePasses(renderGraph, ghostPayload, persistentViewStateBuffer, litColor, request.viewId, exposureHistoryValid);
             }
 
             viewContext.isExposureInitialized = true;
@@ -560,10 +560,10 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             renderGraph.AddBlitPass(post, colorTarget, _meshPipelineResource.blitShader, false, blitDitherScale, (uint)frameNumber);
 
 #if GHOST_EDITOR
-            AddSelectionOutlinePasses(renderGraph, ctx, ghostPayload, colorTarget, depthTexture, viewPort.Size);
+            AddSelectionOutlinePasses(renderGraph, ctx, ghostPayload, colorTarget, depthTexture);
             if (ghostPayload.EnableGizmos)
             {
-                AddEditorGizmosPasses(renderGraph, ctx, ghostPayload, colorTarget, depthTexture, viewPort.Size, in unjitteredViewProjMatrix);
+                AddEditorGizmosPasses(renderGraph, ctx, ghostPayload, colorTarget, depthTexture, in unjitteredViewProjMatrix);
             }
 #endif
 
@@ -585,7 +585,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
 
             var viewBufferDesc = new ViewBufferDesc
             {
-                screenSize = renderView.ScreenSize,
+                screenSize = viewPort.Size,
                 scaleBias = compileResult.Value.ScaleBias,
                 viewMatrix = viewMatrix,
                 projMatrix = projMatrix,

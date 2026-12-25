@@ -6,8 +6,6 @@ compute "Lighting/VisibilityBitmaskGTAO"
         uint gbuffer1Srv;
         uint stbnTextureSrv;
         uint outputRawUav;
-        uint renderWidth;
-        uint renderHeight;
         uint dispatchWidth;
         uint dispatchHeight;
         uint halfResolution;
@@ -41,7 +39,7 @@ compute "Lighting/VisibilityBitmaskGTAO"
 
             RWTexture2D<float4> rawOut = GET_TEXTURE2D(g_Properties.outputRawUav);
 
-            uint2 renderSize = uint2(g_Properties.renderWidth, g_Properties.renderHeight);
+            uint2 renderSize = uint2(g_ViewData.screenSize.xy);
             uint2 pixelCoord = (g_Properties.halfResolution != 0u)
                 ? min(dispatchThreadId.xy * 2u, renderSize - 1u)
                 : dispatchThreadId.xy;
@@ -64,7 +62,7 @@ compute "Lighting/VisibilityBitmaskGTAO"
 
             float2 uvPerMeter = float2(abs(g_ViewData.projectionMatrix[0][0]), abs(g_ViewData.projectionMatrix[1][1])) * (0.5f / max(zView, 1e-4f));
             float2 uvRadius = uvPerMeter * g_Properties.radius;
-            float screenRadiusPixels = max(uvRadius.x * float(g_Properties.renderWidth), uvRadius.y * float(g_Properties.renderHeight));
+            float screenRadiusPixels = max(uvRadius.x * g_ViewData.screenSize.x, uvRadius.y * g_ViewData.screenSize.y);
 
             if (screenRadiusPixels < 1.5f)
             {
@@ -72,7 +70,7 @@ compute "Lighting/VisibilityBitmaskGTAO"
                 return;
             }
 
-            float maxScreenRadius = float(max(g_Properties.renderWidth, g_Properties.renderHeight)) * 0.25f;
+            float maxScreenRadius = max(g_ViewData.screenSize.x, g_ViewData.screenSize.y) * 0.25f;
             if (screenRadiusPixels > maxScreenRadius)
             {
                 float clampScale = maxScreenRadius / screenRadiusPixels;

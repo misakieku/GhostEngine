@@ -8,8 +8,6 @@ compute "Internal/GenerateShadowOccluders"
         uint occluderUav1;
         uint occluderUav2;
         uint occluderUav3;
-        uint cameraWidth;
-        uint cameraHeight;
         uint cascadeCount;
         float4 cascadeSplits;
     }
@@ -38,7 +36,7 @@ compute "Internal/GenerateShadowOccluders"
             GroupMemoryBarrierWithGroupSync();
 
             uint2 pixelCoord = dispatchThreadId.xy;
-            if (pixelCoord.x >= g_Properties.cameraWidth || pixelCoord.y >= g_Properties.cameraHeight)
+            if (pixelCoord.x >= (uint)g_ViewData.screenSize.x || pixelCoord.y >= (uint)g_ViewData.screenSize.y)
             {
                 return;
             }

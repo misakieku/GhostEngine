@@ -37,7 +37,6 @@ compute "PostProcess/UberPost"
 
         uint frameIndex;
         float ditherScale;
-        uint2 renderSize;
     }
 
     includes
@@ -60,7 +59,7 @@ compute "PostProcess/UberPost"
             float2 end = uv - coords * dot(coords, coords) * (intensity * 0.05f);
             float2 diff = end - uv;
 
-            int samples = clamp(int(length(float2(g_Properties.renderSize) * diff * 0.5f)), 3, int(clamp(maxSamples, 3u, 12u)));
+            int samples = clamp(int(length(g_ViewData.screenSize.xy * diff * 0.5f)), 3, int(clamp(maxSamples, 3u, 12u)));
             float2 delta = diff / float(samples);
 
             float3 sum = 0.0f;
@@ -89,7 +88,7 @@ compute "PostProcess/UberPost"
         void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         {
             uint2 px = dispatchThreadId.xy;
-            if (px.x >= g_Properties.renderSize.x || px.y >= g_Properties.renderSize.y)
+            if (px.x >= (uint)g_ViewData.screenSize.x || px.y >= (uint)g_ViewData.screenSize.y)
             {
                 return;
             }
@@ -144,7 +143,7 @@ compute "PostProcess/UberPost"
                 float2 d = abs(uv - g_Properties.vignetteCenter) * (g_Properties.vignetteIntensity * 2.0f);
                 if (g_Properties.vignetteRounded != 0u)
                 {
-                    d.x *= float(g_Properties.renderSize.x) * g_ViewData.screenSize.w;
+                    d.x *= g_ViewData.screenSize.x * g_ViewData.screenSize.w;
                 }
                 float roundnessFactor = (1.0f - saturate(g_Properties.vignetteRoundness)) * 6.0f + saturate(g_Properties.vignetteRoundness);
                 d = pow(saturate(d), roundnessFactor);

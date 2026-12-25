@@ -5,8 +5,6 @@ compute "Oit/SpawnZeroTransQuads"
         uint zeroTransDepthSrv;
         uint quadBufferUav;
         uint indirectArgsBufferUav;
-        uint renderWidth;
-        uint renderHeight;
         uint oitWidth;
         uint oitHeight;
         uint tilesX;
@@ -36,7 +34,7 @@ compute "Oit/SpawnZeroTransQuads"
             {
                 Texture2D<float> zeroTransDepth = GET_TEXTURE2D(g_Properties.zeroTransDepthSrv);
 
-                float2 renderSizeF = float2((float)g_Properties.renderWidth, (float)g_Properties.renderHeight);
+                float2 renderSizeF = g_ViewData.screenSize.xy;
                 float2 oitSizeF = float2((float)g_Properties.oitWidth, (float)g_Properties.oitHeight);
 
                 float2 minUV = float2(tileCoord * OIT_ZERO_TRANS_QUAD_SIZE) / renderSizeF;

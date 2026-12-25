@@ -113,7 +113,7 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     /// The screen percentage threshold for instance culling. Default is 2.0f. Acceptable range is 0.1f to 10.0f.
     /// </summary>
     /// <remarks>
-    /// This value controls the threshold for culling instance based on their size in screen-percentage. A lower value results in more aggressive culling (fewer instance rendered), while a higher value results in less aggressive culling (more instance rendered). Adjust this value based on performance and visual quality requirements.
+    /// This value controls the threshold for culling instances based on their size in screen-percentage. A higher value results in more aggressive culling (fewer instances rendered), while a lower value results in less aggressive culling (more instances rendered). Adjust this value based on performance and visual quality requirements.
     /// </remarks>
     public float InstanceCullingThreshold
     {

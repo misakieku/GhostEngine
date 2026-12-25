@@ -26,8 +26,6 @@ compute "Lighting/VolumetricFogLightInjection"
         uint volumeWidth;
         uint volumeHeight;
         uint volumeDepth;
-        uint renderWidth;
-        uint renderHeight;
         uint clusterTilesX;
         uint clusterSliceCount;
         uint cascadeCount;
@@ -265,9 +263,7 @@ compute "Lighting/VolumetricFogLightInjection"
 
         float3 ReconstructFroxelPositionRWS(float2 pixelCoord, float viewZ)
         {
-            float invW = rcp(float(max(g_Properties.renderWidth, 1u)));
-            float invH = rcp(float(max(g_Properties.renderHeight, 1u)));
-            float2 screenUV = pixelCoord * float2(invW, invH);
+            float2 screenUV = pixelCoord * g_ViewData.screenSize.zw;
             float2 ndc = float2(screenUV.x * 2.0f - 1.0f, 1.0f - screenUV.y * 2.0f);
 
             float m00 = g_ViewData.projectionMatrix[0][0];
@@ -293,7 +289,7 @@ compute "Lighting/VolumetricFogLightInjection"
             uint mip = min(targetMip, g_Properties.hzbMipCount - 1u);
             int pixelShift = int(mip) + 1;
 
-            int2 maxScreenPx = int2(max(g_Properties.renderWidth, 1u) - 1u, max(g_Properties.renderHeight, 1u) - 1u);
+            int2 maxScreenPx = int2(max((uint)g_ViewData.screenSize.x, 1u) - 1u, max((uint)g_ViewData.screenSize.y, 1u) - 1u);
             int2 minPx = max(int2(froxelCoord) * int(g_Properties.tileSize) - int(g_Properties.tileSize), int2(0, 0));
             int2 maxPx = min(int2(froxelCoord + 2u) * int(g_Properties.tileSize) - 1, maxScreenPx);
 
@@ -438,7 +434,7 @@ compute "Lighting/VolumetricFogLightInjection"
                     && IS_VALID_BUFFER(g_Properties.clusterLightIndexListSrv) && g_Properties.clusterTilesX > 0u && g_Properties.clusterSliceCount > 0u)
                 {
                     uint2 centerPx = uint2((float2(dispatchThreadId.xy) + 0.5f) * float(g_Properties.tileSize));
-                    uint2 clampedPx = min(centerPx, uint2(max(g_Properties.renderWidth, 1u) - 1u, max(g_Properties.renderHeight, 1u) - 1u));
+                    uint2 clampedPx = min(centerPx, uint2(max((uint)g_ViewData.screenSize.x, 1u) - 1u, max((uint)g_ViewData.screenSize.y, 1u) - 1u));
                     uint2 clusterTile = clampedPx / CLUSTER_TILE_SIZE;
                     uint clusterSlice = DepthToClusterSlice(sampleViewZ, g_ViewData.nearClip, g_ViewData.farClip, g_Properties.clusterSliceCount);
                     uint clusterIdx = GetClusterIndex(clusterTile, clusterSlice, g_Properties.clusterTilesX, g_Properties.clusterSliceCount);
@@ -561,7 +557,7 @@ compute "Lighting/VolumetricFogLightInjection"
             if (g_Properties.historyValid != 0u && g_Properties.temporalBlend > 0.0f && IS_VALID_TEXTURE(g_Properties.historyVolumeSrv))
             {
                 float2 centerPixel = (float2(dispatchThreadId.xy) + 0.5f) * float(g_Properties.tileSize);
-                float2 currScreenUV = centerPixel * float2(rcp(float(max(g_Properties.renderWidth, 1u))), rcp(float(max(g_Properties.renderHeight, 1u))));
+                float2 currScreenUV = centerPixel * g_ViewData.screenSize.zw;
                 float centerSliceNorm = (float(dispatchThreadId.z) + 0.5f) * invVolumeDepth;
                 float centerViewZ = FogSliceToViewZ(centerSliceNorm, g_ViewData.nearClip, g_Properties.maxDistance, g_Properties.depthDistribution);
                 float3 centerPosRWS = ReconstructFroxelPositionRWS(centerPixel, centerViewZ);

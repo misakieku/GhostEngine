@@ -13,7 +13,6 @@ compute "PostProcess/TaaResolve"
         uint historyValid;
         float baseBlendFactor;
         float historyClampGamma;
-        uint2 renderSize;
     }
 
     includes
@@ -112,7 +111,7 @@ compute "PostProcess/TaaResolve"
         void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         {
             uint2 px = dispatchThreadId.xy;
-            if (px.x >= g_Properties.renderSize.x || px.y >= g_Properties.renderSize.y)
+            if (px.x >= (uint)g_ViewData.screenSize.x || px.y >= (uint)g_ViewData.screenSize.y)
             {
                 return;
             }
@@ -126,7 +125,7 @@ compute "PostProcess/TaaResolve"
             float exposureRatio = exposureState.x / max(exposureState.y, 1e-6f);
             float histExposureAlign = exposureState.y / max(exposureState.z, 1e-6f);
 
-            int2 maxCoord = int2(g_Properties.renderSize) - 1;
+            int2 maxCoord = int2(g_ViewData.screenSize.xy) - 1;
             float3 m1 = 0.0f;
             float3 m2 = 0.0f;
             float3 centerColor = 0.0f;
@@ -165,8 +164,8 @@ compute "PostProcess/TaaResolve"
                 return;
             }
 
-            float2 texSize = float2(g_Properties.renderSize);
-            float2 invTexSize = rcp(texSize);
+            float2 texSize = g_ViewData.screenSize.xy;
+            float2 invTexSize = g_ViewData.screenSize.zw;
             float2 uv = (float2(px) + 0.5f) * invTexSize;
             float2 velocity = (maxDepth > 0.0f) ? mvTex[closestCoord] : ComputeSkyMotionVector(uv);
             float2 prevUV = uv - velocity;

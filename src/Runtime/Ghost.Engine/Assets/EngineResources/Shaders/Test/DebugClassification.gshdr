@@ -6,8 +6,6 @@ shader "Hidden/DebugClassification"
         uint tileOffsetsBufferIndex;
         uint variantIndex;
         uint tilesPerRow;
-        uint renderWidth;
-        uint renderHeight;
     }
 
     pass "Forward"
@@ -61,7 +59,7 @@ shader "Hidden/DebugClassification"
                 float2 maxPixel = minPixel + float2((float)CLASSIFICATION_TILE_SIZE, (float)CLASSIFICATION_TILE_SIZE);
 
                 // Convert to NDC [-1, 1]
-                float2 screenSize = float2((float)g_Properties.renderWidth, (float)g_Properties.renderHeight);
+                float2 screenSize = g_ViewData.screenSize.xy;
                 float2 ndcMin = (minPixel / screenSize) * 2.0 - 1.0;
                 float2 ndcMax = (maxPixel / screenSize) * 2.0 - 1.0;
 

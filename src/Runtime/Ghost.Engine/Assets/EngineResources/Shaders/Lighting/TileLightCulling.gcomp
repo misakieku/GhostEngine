@@ -4,8 +4,6 @@ compute "Internal/TileLightCulling"
     {
         uint depthTextureIndex;
         uint tileLightListUav;
-        uint renderWidth;
-        uint renderHeight;
         uint tilesX;
         uint tilesY;
     }
@@ -122,7 +120,7 @@ compute "Internal/TileLightCulling"
             float deviceDepth = 0.0f;
             bool hasValidDepth = false;
 
-            if (pixelCoord.x < g_Properties.renderWidth && pixelCoord.y < g_Properties.renderHeight)
+            if (pixelCoord.x < (uint)g_ViewData.screenSize.x && pixelCoord.y < (uint)g_ViewData.screenSize.y)
             {
                 Texture2D<float> depthTexture = GET_TEXTURE2D(g_Properties.depthTextureIndex);
                 deviceDepth = depthTexture[pixelCoord];

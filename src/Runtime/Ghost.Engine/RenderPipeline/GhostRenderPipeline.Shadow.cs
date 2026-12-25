@@ -61,7 +61,6 @@ internal unsafe partial class GhostRenderPipeline
         public Identifier<RGTexture> occluderMap;
         public Handle<ComputeShader> generateShader;
         public uint directionalShadowViewsBufferSrv;
-        public uint2 renderSize;
         public uint cascadeCount;
         public float4 cascadeSplits;
     }
@@ -1422,7 +1421,7 @@ internal unsafe partial class GhostRenderPipeline
         };
     }
 
-    private void AddGenerateShadowOccludersPass(RenderGraph rg, Identifier<RGTexture> depthTexture, Identifier<RGTexture> occluderMap, uint directionalShadowViewsBufferSrv, uint2 renderSize, uint cascadeCount, float4 cascadeSplits)
+    private void AddGenerateShadowOccludersPass(RenderGraph rg, Identifier<RGTexture> depthTexture, Identifier<RGTexture> occluderMap, uint directionalShadowViewsBufferSrv, uint cascadeCount, float4 cascadeSplits)
     {
         using (var clearBuilder = rg.AddComputeRenderPass<ClearShadowOccludersPassData>("ClearShadowOccluders"))
         {
@@ -1468,7 +1467,6 @@ internal unsafe partial class GhostRenderPipeline
                 occluderMap = occluderMap,
                 generateShader = _lightingPipelineResource.generateShadowOccludersShader,
                 directionalShadowViewsBufferSrv = directionalShadowViewsBufferSrv,
-                renderSize = renderSize,
                 cascadeCount = cascadeCount,
                 cascadeSplits = cascadeSplits
             });
@@ -1493,16 +1491,14 @@ internal unsafe partial class GhostRenderPipeline
                     occluderUav1 = uavs[1],
                     occluderUav2 = uavs[2],
                     occluderUav3 = uavs[3],
-                    cameraWidth = passData.renderSize.x,
-                    cameraHeight = passData.renderSize.y,
                     cascadeCount = passData.cascadeCount,
                     cascadeSplits = passData.cascadeSplits
                 };
 
                 computeCtx.SetActiveCompute(passData.generateShader, 0);
                 computeCtx.SetPassProperties(in genProps);
-                var groupsX = Math.Max(1u, (passData.renderSize.x + 15u) / 16u);
-                var groupsY = Math.Max(1u, (passData.renderSize.y + 15u) / 16u);
+                var groupsX = Math.Max(1u, ((uint)computeCtx.ScreenSize.x + 15u) / 16u);
+                var groupsY = Math.Max(1u, ((uint)computeCtx.ScreenSize.y + 15u) / 16u);
                 computeCtx.DispatchCompute(groupsX, groupsY, 1);
             });
         }
@@ -1627,7 +1623,7 @@ internal unsafe partial class GhostRenderPipeline
         });
     }
 
-    private Identifier<RGTexture> AddCascadeOccluderMapPasses(RenderGraph rg, Identifier<RGTexture> depthTexture, uint directionalShadowViewsBufferSrv, uint2 renderSize, uint cascadeCount, float4 cascadeSplits)
+    private Identifier<RGTexture> AddCascadeOccluderMapPasses(RenderGraph rg, Identifier<RGTexture> depthTexture, uint directionalShadowViewsBufferSrv, uint cascadeCount, float4 cascadeSplits)
     {
         var occluderMapDesc = RGTextureDesc.Absolute(
             64,
@@ -1643,7 +1639,7 @@ internal unsafe partial class GhostRenderPipeline
             typelessViewFormat: new TypelessFormatDesc { Srv = TextureFormat.R32_Float, Uav = TextureFormat.R32_UInt });
 
         var occluderMap = rg.CreateTexture(in occluderMapDesc, "CascadeOccluderMap");
-        AddGenerateShadowOccludersPass(rg, depthTexture, occluderMap, directionalShadowViewsBufferSrv, renderSize, cascadeCount, cascadeSplits);
+        AddGenerateShadowOccludersPass(rg, depthTexture, occluderMap, directionalShadowViewsBufferSrv, cascadeCount, cascadeSplits);
         if (_lightingPipelineResource.generateTransparentShadowOccludersShader.IsValid && _oitPipelineResource.prepareOccupancyArgsShader.IsValid)
         {
             ref readonly var transVis = ref rg.Blackboard.Get<TransparentVisibilityData>();
@@ -2320,7 +2316,7 @@ internal unsafe partial class GhostRenderPipeline
 
     private readonly List<ShadowCacheKey> _dirtyShadowKeysScratch = new();
 
-    private void AddShadowPasses(RenderGraph renderGraph, scoped in ResourceContext ctx, in RenderRequest request, in Frustum frustum, in float4x4 projMatrix, GhostRenderPayload ghostPayload, ReadOnlyView<PunctualLightRequest> lights, in ShadowSettings shadowSettings, Identifier<RGTexture> depthTexture, uint2 renderSize, bool enableColoredShadow, uint pcssJitterFrameIndex, Identifier<RGBuffer> streamingRequests, Identifier<RGBuffer> streamingRequestsBitmask, Identifier<RGBuffer> residencyTouchBitmask)
+    private void AddShadowPasses(RenderGraph renderGraph, scoped in ResourceContext ctx, in RenderRequest request, in Frustum frustum, in float4x4 projMatrix, GhostRenderPayload ghostPayload, ReadOnlyView<PunctualLightRequest> lights, in ShadowSettings shadowSettings, Identifier<RGTexture> depthTexture, uint renderHeight, bool enableColoredShadow, uint pcssJitterFrameIndex, Identifier<RGBuffer> streamingRequests, Identifier<RGBuffer> streamingRequestsBitmask, Identifier<RGBuffer> residencyTouchBitmask)
     {
         var shadowAtlas = Identifier<RGTexture>.Invalid;
         var evsmShadowAtlas = Identifier<RGTexture>.Invalid;
@@ -2329,7 +2325,7 @@ internal unsafe partial class GhostRenderPipeline
 
         if (shadowSettings.shadowMode == ShadowMode.ShadowMap)
         {
-            var setup = ExecutePerViewShadowSetup(ctx, in frustum, renderSize.y, lights, request.view.localToWorld.c3.xyz, _dirtyShadowKeysScratch);
+            var setup = ExecutePerViewShadowSetup(ctx, in frustum, renderHeight, lights, request.view.localToWorld.c3.xyz, _dirtyShadowKeysScratch);
             shadowViewsBufferSrv = setup.shadowViewsBufferSrv;
             shadowIndicesBufferSrv = setup.shadowIndicesBufferSrv;
 
@@ -2366,7 +2362,7 @@ internal unsafe partial class GhostRenderPipeline
             ref readonly var dirRequest = ref ghostPayload.DirectionalLightRequests[ghostPayload.PrimaryDirectionalLightIndex];
             if (dirRequest.light.castShadows != 0 && dirRequest.light.shadowDimmer > 0.0f)
             {
-                var setupResult = ComputeDirectionalCascadeViews(ctx, in dirRequest, in request, in projMatrix, in shadowSettings, renderSize.y);
+                var setupResult = ComputeDirectionalCascadeViews(ctx, in dirRequest, in request, in projMatrix, in shadowSettings, renderHeight);
                 directionalShadowViewsBufferSrv = setupResult.directionalShadowViewsBufferSrv;
                 cascadeCount = setupResult.cascadeCount;
                 cascadeSplits = setupResult.cascadeSplits;
@@ -2379,7 +2375,7 @@ internal unsafe partial class GhostRenderPipeline
                 pcssFilterSampleCount = setupResult.pcssFilterSampleCount;
 
                 var maxColoredCascades = enableColoredShadow ? (uint)Math.Clamp(shadowSettings.coloredShadowMaxCascades.GetValueOrDefault(2), 1, 4) : 0u;
-                var occluderMap = AddCascadeOccluderMapPasses(renderGraph, depthTexture, directionalShadowViewsBufferSrv, renderSize, cascadeCount, cascadeSplits);
+                var occluderMap = AddCascadeOccluderMapPasses(renderGraph, depthTexture, directionalShadowViewsBufferSrv, cascadeCount, cascadeSplits);
                 var shadowMapResult = AddDirectionalShadowMapPass(renderGraph, ghostPayload.InstanceCount, occluderMap, directionalShadowViewsBufferSrv, cascadeCount, setupResult.atlasResolution, maxColoredCascades, streamingRequests, streamingRequestsBitmask, residencyTouchBitmask);
                 directionalShadowAtlas = shadowMapResult.directionalAtlas;
                 directionalTransmittanceAtlas = shadowMapResult.transmittanceAtlas;

@@ -41,7 +41,7 @@ void CSMain(
     uint tileIndex = tileList.Load((tileOffset + tileSlot) * 4u);
     uint2 pixelCoord = DecodeTilePixelCoord(tileIndex, groupThreadId.xy, g_Properties.tilesPerRow);
 
-    if (pixelCoord.x >= g_Properties.renderWidth || pixelCoord.y >= g_Properties.renderHeight)
+    if (pixelCoord.x >= (uint)g_ViewData.screenSize.x || pixelCoord.y >= (uint)g_ViewData.screenSize.y)
     {
         return;
     }

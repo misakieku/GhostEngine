@@ -8,8 +8,6 @@ compute "Internal/PickingSeed"
         uint pickingIdUav;
         uint pixelX;
         uint pixelY;
-        uint renderWidth;
-        uint renderHeight;
     }
 
     includes
@@ -25,7 +23,7 @@ compute "Internal/PickingSeed"
         [numthreads(1, 1, 1)]
         void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         {
-            if (g_Properties.pixelX >= g_Properties.renderWidth || g_Properties.pixelY >= g_Properties.renderHeight)
+            if (g_Properties.pixelX >= (uint)g_ViewData.screenSize.x || g_Properties.pixelY >= (uint)g_ViewData.screenSize.y)
             {
                 return;
             }

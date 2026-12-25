@@ -33,7 +33,6 @@ internal partial class GhostRenderPipeline
         public uint historyValid;
         public uint tileSize;
         public uint3 volumeSize;
-        public uint2 renderSize;
         public uint clusterTilesX;
         public uint clusterSliceCount;
         public uint cascadeCount;
@@ -85,7 +84,6 @@ internal partial class GhostRenderPipeline
         public SkyContext skyContext;
         public Identifier<RGBuffer> persistentViewStateBuffer;
         public uint viewId;
-        public uint2 renderSize;
         public uint volumeDepth;
         public float maxDistance;
         public float depthDistribution;
@@ -103,7 +101,6 @@ internal partial class GhostRenderPipeline
         public Identifier<RGTexture> colorPyramid;
         public Identifier<RGTexture> fogTransmittance;
         public Identifier<RGTexture> litColor;
-        public uint2 renderSize;
         public uint pyramidMipCount;
         public float intensity;
     }
@@ -233,7 +230,6 @@ internal partial class GhostRenderPipeline
                 historyValid = historyValid ? 1u : 0u,
                 tileSize = tileSize,
                 volumeSize = volumeSize,
-                renderSize = renderSize,
                 clusterTilesX = clusterLightData.tilesX,
                 clusterSliceCount = clusterLightData.sliceCount,
                 cascadeCount = hasShadowMap ? shadowMap.cascadeCount : 0u,
@@ -295,8 +291,6 @@ internal partial class GhostRenderPipeline
                     volumeWidth = passData.volumeSize.x,
                     volumeHeight = passData.volumeSize.y,
                     volumeDepth = passData.volumeSize.z,
-                    renderWidth = passData.renderSize.x,
-                    renderHeight = passData.renderSize.y,
                     clusterTilesX = passData.clusterTilesX,
                     clusterSliceCount = passData.clusterSliceCount,
                     cascadeCount = passData.cascadeCount,
@@ -424,9 +418,9 @@ internal partial class GhostRenderPipeline
         renderGraph.Blackboard.Add(ref fogPassData);
     }
 
-    private Identifier<RGTexture> AddVolumetricFogCompositePass(RenderGraph renderGraph, in SkyContext skyContext, Identifier<RGBuffer> persistentViewStateBuffer, uint viewId, Identifier<RGTexture> litColor, Identifier<RGTexture> depthTexture, uint2 renderSize)
+    private Identifier<RGTexture> AddVolumetricFogCompositePass(RenderGraph renderGraph, in SkyContext skyContext, Identifier<RGBuffer> persistentViewStateBuffer, uint viewId, Identifier<RGTexture> litColor, Identifier<RGTexture> depthTexture)
     {
-        if (renderSize.x == 0u || renderSize.y == 0u || !_lightingPipelineResource.volumetricFogCompositeShader.IsValid)
+        if (!_lightingPipelineResource.volumetricFogCompositeShader.IsValid)
         {
             return Identifier<RGTexture>.Invalid;
         }
@@ -440,7 +434,7 @@ internal partial class GhostRenderPipeline
         var fogTransmittance = Identifier<RGTexture>.Invalid;
         if (fogData.multipleScatteringIntensity > 0.0f && _lightingPipelineResource.volumetricFogMultipleScatteringShader.IsValid && _lightingPipelineResource.buildColorPyramidShader.IsValid)
         {
-            var transmittanceDesc = RGTextureDesc.Absolute(renderSize.x, renderSize.y, TextureFormat.R16_Float, clearAtFirstUse: false, discardAtLastUse: true,
+            var transmittanceDesc = RGTextureDesc.Relative(1.0f, TextureFormat.R16_Float, clearAtFirstUse: false, discardAtLastUse: true,
                 usage: TextureUsage.UnorderedAccess | TextureUsage.ShaderResource);
             fogTransmittance = renderGraph.CreateTexture(in transmittanceDesc, "VolumetricFogTransmittance");
         }
@@ -464,7 +458,6 @@ internal partial class GhostRenderPipeline
                 skyContext = skyContext,
                 persistentViewStateBuffer = persistentViewStateBuffer,
                 viewId = viewId,
-                renderSize = renderSize,
                 volumeDepth = fogData.volumeDepth,
                 maxDistance = fogData.maxDistance,
                 depthDistribution = fogData.depthDistribution,
@@ -491,8 +484,6 @@ internal partial class GhostRenderPipeline
                     skyboxTextureSrv = skyboxSrv,
                     skyboxMipCount = passData.skyContext.skyboxMipCount,
                     viewId = passData.viewId,
-                    renderWidth = passData.renderSize.x,
-                    renderHeight = passData.renderSize.y,
                     volumeDepth = passData.volumeDepth,
                     maxDistance = passData.maxDistance,
                     depthDistribution = passData.depthDistribution,
@@ -508,16 +499,16 @@ internal partial class GhostRenderPipeline
 
                 computeCtx.SetActiveCompute(passData.shader, 0);
                 computeCtx.SetPassProperties(in props);
-                computeCtx.DispatchCompute((passData.renderSize.x + 7u) / 8u, (passData.renderSize.y + 7u) / 8u, 1u);
+                computeCtx.DispatchCompute(((uint)computeCtx.ScreenSize.x + 7u) / 8u, ((uint)computeCtx.ScreenSize.y + 7u) / 8u, 1u);
             });
         }
 
         return fogTransmittance;
     }
 
-    private void AddVolumetricFogMultipleScatteringPass(RenderGraph renderGraph, Identifier<RGTexture> litColor, Identifier<RGTexture> fogTransmittance, uint2 renderSize)
+    private void AddVolumetricFogMultipleScatteringPass(RenderGraph renderGraph, Identifier<RGTexture> litColor, Identifier<RGTexture> fogTransmittance)
     {
-        if (!fogTransmittance.IsValid || renderSize.x == 0u || renderSize.y == 0u || !_lightingPipelineResource.volumetricFogMultipleScatteringShader.IsValid)
+        if (!fogTransmittance.IsValid || !_lightingPipelineResource.volumetricFogMultipleScatteringShader.IsValid)
         {
             return;
         }
@@ -528,9 +519,6 @@ internal partial class GhostRenderPipeline
         {
             return;
         }
-
-        // Scale the multiplier to keep the blur radius consistent across resolutions (matches HDRP).
-        var scaledIntensity = fogData.multipleScatteringIntensity * math.saturate(renderSize.y / 1080.0f);
 
         using var builder = renderGraph.AddComputeRenderPass<VolumetricFogMultipleScatteringPassData>("VolumetricFogMultipleScattering");
         builder.UseTexture(colorPyramidData.colorPyramid, AccessFlags.Read);
@@ -543,27 +531,27 @@ internal partial class GhostRenderPipeline
             colorPyramid = colorPyramidData.colorPyramid,
             fogTransmittance = fogTransmittance,
             litColor = litColor,
-            renderSize = renderSize,
             pyramidMipCount = colorPyramidData.mipCount,
-            intensity = scaledIntensity
+            intensity = fogData.multipleScatteringIntensity
         });
 
         builder.SetRenderFunc<VolumetricFogMultipleScatteringPassData>(static (ref readonly passData, computeCtx) =>
         {
+            // Scale the multiplier to keep the blur radius consistent across resolutions (matches HDRP).
+            var scaledIntensity = passData.intensity * math.saturate(computeCtx.ScreenSize.y / 1080.0f);
+
             var props = new LightingVolumetricFogMultipleScatteringShaderProperties
             {
                 colorPyramidSrv = computeCtx.GetActualBindlessIndex(passData.colorPyramid, BindlessAccess.ShaderResource),
                 fogTransmittanceSrv = computeCtx.GetActualBindlessIndex(passData.fogTransmittance, BindlessAccess.ShaderResource),
                 litColorUav = computeCtx.GetActualBindlessIndex(passData.litColor, BindlessAccess.UnorderedAccess),
-                renderWidth = passData.renderSize.x,
-                renderHeight = passData.renderSize.y,
                 pyramidMipCount = passData.pyramidMipCount,
-                intensity = passData.intensity
+                intensity = scaledIntensity
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);
             computeCtx.SetPassProperties(in props);
-            computeCtx.DispatchCompute((passData.renderSize.x + 7u) / 8u, (passData.renderSize.y + 7u) / 8u, 1u);
+            computeCtx.DispatchCompute(((uint)computeCtx.ScreenSize.x + 7u) / 8u, ((uint)computeCtx.ScreenSize.y + 7u) / 8u, 1u);
         });
     }
 }

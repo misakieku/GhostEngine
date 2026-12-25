@@ -9,8 +9,6 @@ shader "Editor/SelectionOutline"
         uint transparentIdTexIndex;
         uint selectedIdsBufferIndex;
         uint selectedIdCount;
-        uint renderWidth;
-        uint renderHeight;
     }
 
     pass "Forward"
@@ -76,7 +74,7 @@ shader "Editor/SelectionOutline"
 
             uint ResolvePixelEntityId(int2 coord, Texture2D<uint2> visBuffer, bool hasTransparentIds)
             {
-                int2 maxCoord = int2((int)g_Properties.renderWidth - 1, (int)g_Properties.renderHeight - 1);
+                int2 maxCoord = int2(g_ViewData.screenSize.xy) - 1;
                 uint2 px = (uint2)clamp(coord, int2(0, 0), maxCoord);
 
                 if (hasTransparentIds)
@@ -118,7 +116,7 @@ shader "Editor/SelectionOutline"
 
             float4 PSMain(PSInput input) : SV_TARGET
             {
-                if (g_Properties.selectedIdCount == 0u || g_Properties.renderWidth == 0u || g_Properties.renderHeight == 0u)
+                if (g_Properties.selectedIdCount == 0u || (uint)g_ViewData.screenSize.x == 0u || (uint)g_ViewData.screenSize.y == 0u)
                 {
                     discard;
                 }

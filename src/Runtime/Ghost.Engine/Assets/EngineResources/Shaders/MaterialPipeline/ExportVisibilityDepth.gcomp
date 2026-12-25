@@ -4,8 +4,6 @@ compute "Internal/ExportVisibilityDepth"
     {
         uint visBufferIndex;
         uint depthTextureUav;
-        uint renderWidth;
-        uint renderHeight;
     }
 
     includes
@@ -22,7 +20,7 @@ compute "Internal/ExportVisibilityDepth"
         {
             RWTexture2D<float> depthTexture = GET_TEXTURE2D(g_Properties.depthTextureUav);
 
-            if (dispatchThreadId.x >= g_Properties.renderWidth || dispatchThreadId.y >= g_Properties.renderHeight)
+            if (dispatchThreadId.x >= (uint)g_ViewData.screenSize.x || dispatchThreadId.y >= (uint)g_ViewData.screenSize.y)
             {
                 return;
             }

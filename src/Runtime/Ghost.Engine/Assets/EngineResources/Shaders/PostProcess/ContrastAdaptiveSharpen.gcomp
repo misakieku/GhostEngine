@@ -8,7 +8,6 @@ compute "PostProcess/ContrastAdaptiveSharpen"
         uint persistentViewStateBufferSrv;
         uint viewId;
         float sharpness;
-        uint2 renderSize;
     }
 
     includes
@@ -42,7 +41,7 @@ compute "PostProcess/ContrastAdaptiveSharpen"
         void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         {
             uint2 px = dispatchThreadId.xy;
-            if (px.x >= g_Properties.renderSize.x || px.y >= g_Properties.renderSize.y)
+            if (px.x >= (uint)g_ViewData.screenSize.x || px.y >= (uint)g_ViewData.screenSize.y)
             {
                 return;
             }
@@ -53,7 +52,7 @@ compute "PostProcess/ContrastAdaptiveSharpen"
             float4 exposureState = LoadViewExposureState(g_Properties.persistentViewStateBufferSrv, g_Properties.viewId);
             float exposureRatio = exposureState.x / max(exposureState.y, 1e-6f);
 
-            int2 maxCoord = int2(g_Properties.renderSize) - 1;
+            int2 maxCoord = int2(g_ViewData.screenSize.xy) - 1;
             int2 p = int2(px);
 
             float3 a = CompressHDR(srcTex[clamp(p + int2(-1, -1), int2(0, 0), maxCoord)].rgb, exposureRatio);

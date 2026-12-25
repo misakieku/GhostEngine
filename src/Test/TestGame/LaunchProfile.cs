@@ -40,8 +40,8 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
             AllocationManagerDesc = AllocationManagerDesc.Default,
             WindowDesc = new WindowDesc
             {
-                Width = 2560,
-                Height = 1440,
+                Width = 1280,
+                Height = 720,
                 Title = "TestGame"
             },
             JobSchedulerDesc = new JobSchedulerDesc

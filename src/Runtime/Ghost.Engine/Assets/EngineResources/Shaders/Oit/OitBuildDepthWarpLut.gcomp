@@ -13,8 +13,6 @@ compute "Oit/BuildDepthWarpLut"
         uint targetPhysicalSliceCount;
         float linearizationFactor;
         float farPlane;
-        uint renderWidth;
-        uint renderHeight;
     }
 
     includes
@@ -209,14 +207,15 @@ compute "Oit/BuildDepthWarpLut"
                 RWByteAddressBuffer quadBuf = GET_BUFFER(g_Properties.quadBufferUav);
 
                 bool anyActive = (physCount > 0u);
-                uint tiles16X = (g_Properties.renderWidth + OIT_ZERO_TRANS_QUAD_SIZE - 1u) / OIT_ZERO_TRANS_QUAD_SIZE;
-                uint tiles16Y = (g_Properties.renderHeight + OIT_ZERO_TRANS_QUAD_SIZE - 1u) / OIT_ZERO_TRANS_QUAD_SIZE;
+                uint2 renderSize = uint2(g_ViewData.screenSize.xy);
+                uint tiles16X = (renderSize.x + OIT_ZERO_TRANS_QUAD_SIZE - 1u) / OIT_ZERO_TRANS_QUAD_SIZE;
+                uint tiles16Y = (renderSize.y + OIT_ZERO_TRANS_QUAD_SIZE - 1u) / OIT_ZERO_TRANS_QUAD_SIZE;
 
                 indirectArgs.Store3(OIT_INDIRECT_CLEAR_EXTINCTION, uint3(anyActive ? g_Properties.occTilesX : 0u, g_Properties.occTilesY, 1u));
                 indirectArgs.Store3(OIT_INDIRECT_INTEGRATE_EXTINCTION, uint3(anyActive ? g_Properties.occTilesX : 0u, g_Properties.occTilesY, 1u));
                 indirectArgs.Store3(OIT_INDIRECT_SPAWN_QUADS, uint3(anyActive ? ((tiles16X + 7u) >> 3u) : 0u, (tiles16Y + 7u) >> 3u, 1u));
                 indirectArgs.Store3(OIT_INDIRECT_EARLY_DEPTH_PRIME, uint3(0u, 1u, 1u));
-                indirectArgs.Store3(OIT_INDIRECT_RESOLVE, uint3(anyActive ? ((g_Properties.renderWidth + 7u) >> 3u) : 0u, (g_Properties.renderHeight + 7u) >> 3u, 1u));
+                indirectArgs.Store3(OIT_INDIRECT_RESOLVE, uint3(anyActive ? ((renderSize.x + 7u) >> 3u) : 0u, (renderSize.y + 7u) >> 3u, 1u));
 
                 quadBuf.Store4(0u, uint4(0u, 0u, 0u, 0u));
             }

@@ -3,8 +3,6 @@ compute "Internal/ClearVisibilityBuffer"
     properties
     {
         uint visBufferIndex;
-        uint renderWidth;
-        uint renderHeight;
     }
 
     includes
@@ -19,7 +17,7 @@ compute "Internal/ClearVisibilityBuffer"
         void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         {
 
-            if (dispatchThreadId.x >= g_Properties.renderWidth || dispatchThreadId.y >= g_Properties.renderHeight)
+            if (dispatchThreadId.x >= (uint)g_ViewData.screenSize.x || dispatchThreadId.y >= (uint)g_ViewData.screenSize.y)
             {
                 return;
             }

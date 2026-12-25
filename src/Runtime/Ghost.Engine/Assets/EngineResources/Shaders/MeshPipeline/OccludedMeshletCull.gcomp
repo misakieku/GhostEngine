@@ -3,8 +3,6 @@ compute "Internal/OccludedMeshletCull"
     properties
     {
         uint hzbMipCount;
-        uint renderWidth;
-        uint renderHeight;
         uint visibleMeshletsUav;
         uint occludedMeshletsUav;
         uint counterBufferUav;
@@ -28,7 +26,7 @@ compute "Internal/OccludedMeshletCull"
     {
         bool TestHZB(float4 clipMin, float4 clipMax)
         {
-            return HZBVisible(clipMin, clipMax, g_Properties.hzbMipCount, g_Properties.renderWidth, g_Properties.renderHeight, g_Properties.hzbTexture, g_Properties.hzbBaseWidth, g_Properties.hzbBaseHeight);
+            return HZBVisible(clipMin, clipMax, g_Properties.hzbMipCount, g_Properties.hzbTexture, g_Properties.hzbBaseWidth, g_Properties.hzbBaseHeight);
         }
 
         [numthreads(64, 1, 1)]

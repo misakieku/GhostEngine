@@ -15,7 +15,6 @@ compute "PostProcess/DepthOfFieldCoC"
         float farStart;
         float farEnd;
         float maxBokehRadius;
-        uint2 renderSize;
     }
 
     includes
@@ -40,7 +39,7 @@ compute "PostProcess/DepthOfFieldCoC"
         void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         {
             uint2 px = dispatchThreadId.xy;
-            if (px.x >= g_Properties.renderSize.x || px.y >= g_Properties.renderSize.y)
+            if (px.x >= (uint)g_ViewData.screenSize.x || px.y >= (uint)g_ViewData.screenSize.y)
             {
                 return;
             }
@@ -61,7 +60,7 @@ compute "PostProcess/DepthOfFieldCoC"
 
                 float maxCocMeters = (F * F) / (A * max(D - F, 1e-4f));
                 float cocMeters = maxCocMeters * ((zView - D) / max(zView, 1e-4f));
-                float cocHalfResPx = (cocMeters / sensorH) * (float(g_Properties.renderSize.y) * 0.5f);
+                float cocHalfResPx = (cocMeters / sensorH) * (g_ViewData.screenSize.y * 0.5f);
                 signedCoc = clamp(cocHalfResPx / max(g_Properties.maxBokehRadius, 1.0f), -1.0f, 1.0f);
             }
             else

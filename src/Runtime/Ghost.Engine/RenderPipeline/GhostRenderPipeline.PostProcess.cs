@@ -39,7 +39,6 @@ internal partial class GhostRenderPipeline
         public Identifier<RGBuffer> histogramBuffer;
         public Identifier<RGBuffer> persistentViewStateBuffer;
         public uint viewId;
-        public uint2 viewSize;
         public MeteringMode meteringMode;
         public float histogramMinEV;
         public float histogramMaxEV;
@@ -67,7 +66,6 @@ internal partial class GhostRenderPipeline
     private struct TaaPassData
     {
         public Handle<ComputeShader> shader;
-        public uint2 viewSize;
         public Identifier<RGTexture> colorSrc;
         public Identifier<RGTexture> depthSrc;
         public Identifier<RGTexture> motionVectorSrc;
@@ -83,7 +81,6 @@ internal partial class GhostRenderPipeline
     private struct CasPassData
     {
         public Handle<ComputeShader> shader;
-        public uint2 viewSize;
         public Identifier<RGTexture> src;
         public Identifier<RGTexture> dst;
         public Identifier<RGBuffer> persistentViewStateBuffer;
@@ -94,7 +91,6 @@ internal partial class GhostRenderPipeline
     private struct DofCocPassData
     {
         public Handle<ComputeShader> shader;
-        public uint2 viewSize;
         public Identifier<RGTexture> depthSrc;
         public Identifier<RGTexture> cocDst;
         public DepthOfFieldMode mode;
@@ -112,7 +108,6 @@ internal partial class GhostRenderPipeline
     private struct DofPrefilterPassData
     {
         public Handle<ComputeShader> shader;
-        public uint2 fullSize;
         public uint2 halfSize;
         public Identifier<RGTexture> colorSrc;
         public Identifier<RGTexture> cocSrc;
@@ -137,7 +132,6 @@ internal partial class GhostRenderPipeline
     private struct DofCombinePassData
     {
         public Handle<ComputeShader> shader;
-        public uint2 viewSize;
         public Identifier<RGTexture> sharpSrc;
         public Identifier<RGTexture> cocSrc;
         public Identifier<RGTexture> nearSrc;
@@ -148,7 +142,6 @@ internal partial class GhostRenderPipeline
     private struct MotionBlurTileMaxPassData
     {
         public Handle<ComputeShader> shader;
-        public uint2 viewSize;
         public uint2 tileCount;
         public Identifier<RGTexture> motionVectorSrc;
         public Identifier<RGTexture> depthSrc;
@@ -169,7 +162,6 @@ internal partial class GhostRenderPipeline
     {
         public Handle<ComputeShader> shader;
         public Handle<GPUTexture> stbnTexture;
-        public uint2 viewSize;
         public uint2 tileCount;
         public Identifier<RGTexture> colorSrc;
         public Identifier<RGTexture> depthSrc;
@@ -185,7 +177,6 @@ internal partial class GhostRenderPipeline
     private struct BloomPrefilterPassData
     {
         public Handle<ComputeShader> shader;
-        public uint2 srcSize;
         public uint2 dstSize;
         public Identifier<RGTexture> src;
         public Identifier<RGTexture> dst;
@@ -282,7 +273,6 @@ internal partial class GhostRenderPipeline
     {
         public Handle<ComputeShader> shader;
         public Handle<GPUTexture> stbnTexture;
-        public uint2 viewSize;
 
         public Identifier<RGTexture> src;
         public Identifier<RGTexture> bloomSrc;
@@ -379,7 +369,7 @@ internal partial class GhostRenderPipeline
         return mode;
     }
 
-    private void AddAutoExposurePasses(RenderGraph renderGraph, GhostRenderPayload payload, Identifier<RGBuffer> persistentViewStateBuffer, Identifier<RGTexture> hdrColor, uint viewId, uint2 viewSize, bool historyValid)
+    private void AddAutoExposurePasses(RenderGraph renderGraph, GhostRenderPayload payload, Identifier<RGBuffer> persistentViewStateBuffer, Identifier<RGTexture> hdrColor, uint viewId, bool historyValid)
     {
         ref readonly var exposureSettings = ref payload.GetViewVolumeData<ExposureSettings>(viewId);
         var defaults = ExposureSettings.Default;
@@ -444,7 +434,6 @@ internal partial class GhostRenderPipeline
                 histogramBuffer = histogramBuffer,
                 persistentViewStateBuffer = persistentViewStateBuffer,
                 viewId = viewId,
-                viewSize = viewSize,
                 meteringMode = meteringMode,
                 histogramMinEV = histogramMinEV,
                 histogramMaxEV = histogramMaxEV,
@@ -464,14 +453,12 @@ internal partial class GhostRenderPipeline
                     histogramUav = ctx.GetActualBindlessIndex(passData.histogramBuffer, BindlessAccess.UnorderedAccess),
                     persistentViewStateBufferSrv = ctx.GetActualBindlessIndex(passData.persistentViewStateBuffer, BindlessAccess.ShaderResource),
                     viewId = passData.viewId,
-                    renderWidth = passData.viewSize.x,
-                    renderHeight = passData.viewSize.y,
                     meteringMode = (uint)passData.meteringMode,
                     histogramMinEV = passData.histogramMinEV,
                     histogramMaxEV = passData.histogramMaxEV,
                 });
 
-                ctx.DispatchCompute((passData.viewSize.x + 15u) / 16u, (passData.viewSize.y + 15u) / 16u, 1);
+                ctx.DispatchCompute(((uint)ctx.ScreenSize.x + 15u) / 16u, ((uint)ctx.ScreenSize.y + 15u) / 16u, 1);
             });
         }
 
@@ -531,7 +518,7 @@ internal partial class GhostRenderPipeline
         }
     }
 
-    private Identifier<RGTexture> AddTaaPass(RenderGraph renderGraph, PostProcessViewResource viewResource, in TaaSettings taaSettings, uint2 viewSize, uint viewId, Identifier<RGTexture> color, Identifier<RGTexture> depth, Identifier<RGTexture> motionVectors, Identifier<RGBuffer> persistentViewStateBuffer)
+    private Identifier<RGTexture> AddTaaPass(RenderGraph renderGraph, PostProcessViewResource viewResource, in TaaSettings taaSettings, uint viewId, Identifier<RGTexture> color, Identifier<RGTexture> depth, Identifier<RGTexture> motionVectors, Identifier<RGBuffer> persistentViewStateBuffer)
     {
         var defaults = TaaSettings.Default;
         var enabled = taaSettings.enabled.GetValueOrDefault(defaults.enabled!.Value);
@@ -561,7 +548,6 @@ internal partial class GhostRenderPipeline
             builder.SetPassData(new TaaPassData
             {
                 shader = _postProcessPipelineResource.taaResolveShader,
-                viewSize = viewSize,
                 colorSrc = color,
                 depthSrc = depth,
                 motionVectorSrc = motionVectors,
@@ -589,10 +575,9 @@ internal partial class GhostRenderPipeline
                     historyValid = passData.historyValid,
                     baseBlendFactor = passData.baseBlendFactor,
                     historyClampGamma = passData.historyClampGamma,
-                    renderSize = passData.viewSize,
                 });
 
-                ctx.DispatchCompute((passData.viewSize.x + 7u) / 8u, (passData.viewSize.y + 7u) / 8u, 1u);
+                ctx.DispatchCompute(((uint)ctx.ScreenSize.x + 7u) / 8u, ((uint)ctx.ScreenSize.y + 7u) / 8u, 1u);
             });
         }
 
@@ -600,7 +585,7 @@ internal partial class GhostRenderPipeline
         return taaOutput;
     }
 
-    private Identifier<RGTexture> AddCasPass(RenderGraph renderGraph, in SharpenSettings sharpenSettings, uint2 viewSize, uint viewId, Identifier<RGTexture> color, Identifier<RGBuffer> persistentViewStateBuffer)
+    private Identifier<RGTexture> AddCasPass(RenderGraph renderGraph, in SharpenSettings sharpenSettings, uint viewId, Identifier<RGTexture> color, Identifier<RGBuffer> persistentViewStateBuffer)
     {
         var defaults = SharpenSettings.Default;
         var enabled = sharpenSettings.enabled.GetValueOrDefault(defaults.enabled!.Value);
@@ -622,7 +607,6 @@ internal partial class GhostRenderPipeline
             builder.SetPassData(new CasPassData
             {
                 shader = _postProcessPipelineResource.casShader,
-                viewSize = viewSize,
                 src = color,
                 dst = output,
                 persistentViewStateBuffer = persistentViewStateBuffer,
@@ -640,10 +624,9 @@ internal partial class GhostRenderPipeline
                     persistentViewStateBufferSrv = ctx.GetActualBindlessIndex(passData.persistentViewStateBuffer, BindlessAccess.ShaderResource),
                     viewId = passData.viewId,
                     sharpness = passData.sharpness,
-                    renderSize = passData.viewSize,
                 });
 
-                ctx.DispatchCompute((passData.viewSize.x + 7u) / 8u, (passData.viewSize.y + 7u) / 8u, 1u);
+                ctx.DispatchCompute(((uint)ctx.ScreenSize.x + 7u) / 8u, ((uint)ctx.ScreenSize.y + 7u) / 8u, 1u);
             });
         }
 
@@ -703,7 +686,6 @@ internal partial class GhostRenderPipeline
             builder.SetPassData(new DofCocPassData
             {
                 shader = _postProcessPipelineResource.dofCocShader,
-                viewSize = viewSize,
                 depthSrc = depth,
                 cocDst = cocTex,
                 mode = mode,
@@ -735,10 +717,9 @@ internal partial class GhostRenderPipeline
                     farStart = passData.farStart,
                     farEnd = passData.farEnd,
                     maxBokehRadius = passData.maxBokehRadius,
-                    renderSize = passData.viewSize,
                 });
 
-                ctx.DispatchCompute((passData.viewSize.x + 7u) / 8u, (passData.viewSize.y + 7u) / 8u, 1u);
+                ctx.DispatchCompute(((uint)ctx.ScreenSize.x + 7u) / 8u, ((uint)ctx.ScreenSize.y + 7u) / 8u, 1u);
             });
         }
 
@@ -756,7 +737,6 @@ internal partial class GhostRenderPipeline
             builder.SetPassData(new DofPrefilterPassData
             {
                 shader = _postProcessPipelineResource.dofPrefilterShader,
-                fullSize = viewSize,
                 halfSize = halfSize,
                 colorSrc = color,
                 cocSrc = cocTex,
@@ -773,7 +753,6 @@ internal partial class GhostRenderPipeline
                     cocSrc = ctx.GetActualBindlessIndex(passData.cocSrc, BindlessAccess.ShaderResource),
                     prefilterDst = ctx.GetActualBindlessIndex(passData.prefilterDst, BindlessAccess.UnorderedAccess),
                     nearCocDst = ctx.GetActualBindlessIndex(passData.nearCocDst, BindlessAccess.UnorderedAccess),
-                    fullSize = passData.fullSize,
                     halfSize = passData.halfSize,
                 });
 
@@ -841,7 +820,6 @@ internal partial class GhostRenderPipeline
             builder.SetPassData(new DofCombinePassData
             {
                 shader = _postProcessPipelineResource.dofCombineShader,
-                viewSize = viewSize,
                 sharpSrc = color,
                 cocSrc = cocTex,
                 nearSrc = nearBokehTex,
@@ -859,10 +837,9 @@ internal partial class GhostRenderPipeline
                     nearSrc = ctx.GetActualBindlessIndex(passData.nearSrc, BindlessAccess.ShaderResource),
                     farSrc = ctx.GetActualBindlessIndex(passData.farSrc, BindlessAccess.ShaderResource),
                     dst = ctx.GetActualBindlessIndex(passData.dst, BindlessAccess.UnorderedAccess),
-                    renderSize = passData.viewSize,
                 });
 
-                ctx.DispatchCompute((passData.viewSize.x + 7u) / 8u, (passData.viewSize.y + 7u) / 8u, 1u);
+                ctx.DispatchCompute(((uint)ctx.ScreenSize.x + 7u) / 8u, ((uint)ctx.ScreenSize.y + 7u) / 8u, 1u);
             });
         }
 
@@ -898,7 +875,6 @@ internal partial class GhostRenderPipeline
             builder.SetPassData(new MotionBlurTileMaxPassData
             {
                 shader = _postProcessPipelineResource.motionBlurTileMaxShader,
-                viewSize = viewSize,
                 tileCount = tileCount,
                 motionVectorSrc = motionVectors,
                 depthSrc = depth,
@@ -917,7 +893,6 @@ internal partial class GhostRenderPipeline
                     tileMaxDst = ctx.GetActualBindlessIndex(passData.tileMaxDst, BindlessAccess.UnorderedAccess),
                     intensity = passData.intensity,
                     maxVelocityPixels = passData.maxVelocityPixels,
-                    renderSize = passData.viewSize,
                     tileCount = passData.tileCount,
                 });
 
@@ -968,7 +943,6 @@ internal partial class GhostRenderPipeline
             {
                 shader = _postProcessPipelineResource.motionBlurGatherShader,
                 stbnTexture = _lightingPipelineResource.stbnTexture,
-                viewSize = viewSize,
                 tileCount = tileCount,
                 colorSrc = color,
                 depthSrc = depth,
@@ -998,11 +972,10 @@ internal partial class GhostRenderPipeline
                     maxVelocityPixels = passData.maxVelocityPixels,
                     sampleCount = passData.sampleCount,
                     frameIndex = passData.frameIndex,
-                    renderSize = passData.viewSize,
                     tileCount = passData.tileCount,
                 });
 
-                ctx.DispatchCompute((passData.viewSize.x + 7u) / 8u, (passData.viewSize.y + 7u) / 8u, 1u);
+                ctx.DispatchCompute(((uint)ctx.ScreenSize.x + 7u) / 8u, ((uint)ctx.ScreenSize.y + 7u) / 8u, 1u);
             });
         }
 
@@ -1062,7 +1035,6 @@ internal partial class GhostRenderPipeline
             builder.SetPassData(new BloomPrefilterPassData
             {
                 shader = _postProcessPipelineResource.bloomPrefilterShader,
-                srcSize = viewSize,
                 dstSize = mipSizes[0],
                 src = color,
                 dst = downMips[0],
@@ -1085,7 +1057,6 @@ internal partial class GhostRenderPipeline
                     threshold = passData.threshold,
                     clampMax = passData.clampMax,
                     highQuality = passData.highQuality,
-                    srcSize = passData.srcSize,
                     dstSize = passData.dstSize,
                 });
 
@@ -1422,8 +1393,8 @@ internal partial class GhostRenderPipeline
         ref readonly var grainSettings = ref payload.GetViewVolumeData<FilmGrainSettings>(viewId);
         ref readonly var tonemapSettings = ref payload.GetViewVolumeData<TonemapSettings>(viewId);
 
-        var currentColor = AddTaaPass(renderGraph, ppResource, in taaSettings, viewSize, viewId, color, depth, motionVectors, persistentViewStateBuffer);
-        currentColor = AddCasPass(renderGraph, in sharpenSettings, viewSize, viewId, currentColor, persistentViewStateBuffer);
+        var currentColor = AddTaaPass(renderGraph, ppResource, in taaSettings, viewId, color, depth, motionVectors, persistentViewStateBuffer);
+        currentColor = AddCasPass(renderGraph, in sharpenSettings, viewId, currentColor, persistentViewStateBuffer);
         currentColor = AddDepthOfFieldPass(renderGraph, in request, in dofSettings, viewSize, currentColor, depth, (uint)frameNumber);
         currentColor = AddMotionBlurPass(renderGraph, in mbSettings, viewSize, currentColor, depth, motionVectors, (uint)frameNumber);
         AddBloomAndLensFlarePasses(renderGraph, in bloomSettings, in flareSettings, viewSize, viewId, currentColor, persistentViewStateBuffer, out var bloomTex, out var lensFlareTex);
@@ -1470,7 +1441,6 @@ internal partial class GhostRenderPipeline
             {
                 shader = _postProcessPipelineResource.uberPostShader,
                 stbnTexture = _lightingPipelineResource.stbnTexture,
-                viewSize = viewSize,
 
                 src = currentColor,
                 bloomSrc = bloomTex,
@@ -1539,10 +1509,9 @@ internal partial class GhostRenderPipeline
                     filmGrainSize = passData.filmGrainSize,
                     frameIndex = passData.frameIndex,
                     ditherScale = passData.ditherScale,
-                    renderSize = passData.viewSize,
                 });
 
-                ctx.DispatchCompute((passData.viewSize.x + 7) / 8, (passData.viewSize.y + 7) / 8, 1);
+                ctx.DispatchCompute(((uint)ctx.ScreenSize.x + 7u) / 8u, ((uint)ctx.ScreenSize.y + 7u) / 8u, 1);
             });
         }
 

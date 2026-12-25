@@ -19,6 +19,7 @@ public interface IRenderGraphContext
     ResourceManager ResourceManager { get; }
     IResourceDatabase ResourceDatabase { get; }
 
+    float4 ScreenSize { get; }
     float4 RelativeScale { get; }
     KeywordMask128 ActiveKeywords { get; }
 
@@ -106,6 +107,11 @@ internal sealed unsafe class RenderGraphContext : IUnsafeRenderContext, IDisposa
     public int ActiveMeshIndexCount => _activeMeshIndexCount;
     private KeywordMask128 _activeKeywords;
     public KeywordMask128 ActiveKeywords => _activeKeywords;
+
+    public float4 ScreenSize
+    {
+        get; set;
+    }
 
     public float4 RelativeScale
     {

@@ -5,8 +5,6 @@ compute "Internal/RasterizeSw"
         uint visBufferIndex;
         uint visibleMeshletsBuffer;
         uint binOffsetsBuffer;
-        uint renderWidth;
-        uint renderHeight;
     }
 
     includes
@@ -113,10 +111,10 @@ compute "Internal/RasterizeSw"
             bool reverseWinding = (flags & 1u) != 0u;
             bool backfaceCull = (flags & 2u) != 0u;
 
-            float2 viewSize = float2((float)g_Properties.renderWidth, (float)g_Properties.renderHeight);
+            float2 viewSize = g_ViewData.screenSize.xy;
             float2 viewportScale = float2(0.5f, -0.5f) * viewSize * (float)SUBPIXEL_SAMPLES;
             float2 viewportBias = (viewSize * 0.5f) * (float)SUBPIXEL_SAMPLES + 0.5f;
-            int4 scissorRect = int4(0, 0, (int)g_Properties.renderWidth, (int)g_Properties.renderHeight);
+            int4 scissorRect = int4(0, 0, (int)viewSize.x, (int)viewSize.y);
 
             // Phase 1: Transform vertices into shared memory
             if (groupThreadID < vertexCount)

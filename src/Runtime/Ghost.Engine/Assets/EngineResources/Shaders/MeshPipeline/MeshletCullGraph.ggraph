@@ -5,8 +5,6 @@ compute "Internal/MeshletCullGraph"
         uint4 supportedVariantMask0;
         uint4 supportedVariantMask1;
         uint hzbMipCount;
-        uint renderWidth;
-        uint renderHeight;
         uint cullPassIndex;
         uint visibleMeshletsUav;
         uint occludedMeshletsUav;
@@ -87,7 +85,7 @@ compute "Internal/MeshletCullGraph"
 
         bool TestHZB(float4 clipMin, float4 clipMax)
         {
-            return HZBVisible(clipMin, clipMax, g_Properties.hzbMipCount, g_Properties.renderWidth, g_Properties.renderHeight, g_Properties.hzbTexture, g_Properties.hzbBaseWidth, g_Properties.hzbBaseHeight);
+            return HZBVisible(clipMin, clipMax, g_Properties.hzbMipCount, g_Properties.hzbTexture, g_Properties.hzbBaseWidth, g_Properties.hzbBaseHeight);
         }
 
         // TODO: Possible to sort the instances or meshlets roughly by distance to camera so the manual early z in vbuffer can be more effective?

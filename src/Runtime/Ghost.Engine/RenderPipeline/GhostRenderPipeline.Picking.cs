@@ -22,14 +22,12 @@ internal unsafe partial class GhostRenderPipeline
         public Identifier<RGTexture> pickingIdTex;
         public Handle<ComputeShader> shader;
         public uint2 pixelCoord;
-        public uint2 renderSize;
     }
 
     private struct PickingCopyDepthPassData
     {
         public Identifier<RGTexture> sceneDepthTexture;
         public Handle<Shader> shader;
-        public uint2 renderSize;
     }
 
     private struct TransparentPickingPassData
@@ -41,7 +39,6 @@ internal unsafe partial class GhostRenderPipeline
         public ShaderVariantRegistry variantRegistry;
         public uint2 scissorOrigin;
         public uint2 scissorSize;
-        public uint2 renderSize;
         public float alphaThreshold;
     }
 
@@ -129,21 +126,21 @@ internal unsafe partial class GhostRenderPipeline
 
         var pixelCoord = new uint2(Math.Min(pickReq.pixelCoord.x, renderSize.x - 1u), Math.Min(pickReq.pixelCoord.y, renderSize.y - 1u));
 
-        var pickingIdDesc = RGTextureDesc.Absolute(renderSize.x, renderSize.y, TextureFormat.R32_UInt, clearAtFirstUse: false, discardAtLastUse: true, usage: TextureUsage.RenderTarget | TextureUsage.UnorderedAccess | TextureUsage.ShaderResource);
+        var pickingIdDesc = RGTextureDesc.Relative(1.0f, TextureFormat.R32_UInt, clearAtFirstUse: false, discardAtLastUse: true, usage: TextureUsage.RenderTarget | TextureUsage.UnorderedAccess | TextureUsage.ShaderResource);
         var pickingIdTex = rg.CreateTexture(in pickingIdDesc, "PickingIdTex");
 
         rg.AddClearRenderTargetPass(pickingIdTex, default, passName: "ClearPickingId");
-        AddPickingSeedPass(rg, in visData, pickingIdTex, pixelCoord, renderSize);
+        AddPickingSeedPass(rg, in visData, pickingIdTex, pixelCoord);
 
         ref readonly var transVis = ref rg.Blackboard.Get<TransparentVisibilityData>();
         var hasTransparentPicking = pickReq.includeTransparent && transVis.isValid && _assetManager.ShaderVariants.GetVariants(PassSemantic.TransparentPicking).Length > 0 && _oitPipelineResource.copySceneDepthShader.IsValid;
         if (hasTransparentPicking)
         {
-            var pickingDepthDesc = RGTextureDesc.AbsoluteDepth(renderSize.x, renderSize.y, TextureFormat.D32_Float, clearDepth: 0.0f, clearAtFirstUse: true, discardAtLastUse: true, usage: TextureUsage.DepthStencil);
+            var pickingDepthDesc = RGTextureDesc.RelativeDepth(1.0f, clearDepth: 0.0f, clearAtFirstUse: true, discardAtLastUse: true, format: TextureFormat.D32_Float, usage: TextureUsage.DepthStencil);
             var pickingDepthTex = rg.CreateTexture(in pickingDepthDesc, "PickingDepthTex");
 
-            AddPickingCopyDepthPass(rg, sceneDepthTexture, pickingDepthTex, renderSize);
-            AddTransparentPickingPass(rg, in transVis, pickingIdTex, pickingDepthTex, pixelCoord, new uint2(1u, 1u), renderSize, pickReq.alphaThreshold);
+            AddPickingCopyDepthPass(rg, sceneDepthTexture, pickingDepthTex);
+            AddTransparentPickingPass(rg, in transVis, pickingIdTex, pickingDepthTex, pixelCoord, new uint2(1u, 1u), pickReq.alphaThreshold);
         }
 
         var resultBufDesc = new BufferDesc
@@ -158,7 +155,7 @@ internal unsafe partial class GhostRenderPipeline
         AddPickingCopyReadbackPass(rg, resultBuffer, readbackSlot);
     }
 
-    private void AddPickingSeedPass(RenderGraph rg, in GeometryVisibilityData visData, Identifier<RGTexture> pickingIdTex, uint2 pixelCoord, uint2 renderSize)
+    private void AddPickingSeedPass(RenderGraph rg, in GeometryVisibilityData visData, Identifier<RGTexture> pickingIdTex, uint2 pixelCoord)
     {
         using var builder = rg.AddComputeRenderPass<PickingSeedPassData>("PickingSeed");
         builder.UseTexture(visData.visBuffer, AccessFlags.Read);
@@ -173,8 +170,7 @@ internal unsafe partial class GhostRenderPipeline
             visibleMeshlets1 = visData.visibleMeshlets1,
             pickingIdTex = pickingIdTex,
             shader = _pickingPipelineResource.pickingSeedShader,
-            pixelCoord = pixelCoord,
-            renderSize = renderSize
+            pixelCoord = pixelCoord
         });
 
         builder.SetRenderFunc<PickingSeedPassData>(static (ref readonly passData, computeCtx) =>
@@ -191,9 +187,7 @@ internal unsafe partial class GhostRenderPipeline
                 visibleMeshletsPass2 = vis1Srv,
                 pickingIdUav = pickingUav,
                 pixelX = passData.pixelCoord.x,
-                pixelY = passData.pixelCoord.y,
-                renderWidth = passData.renderSize.x,
-                renderHeight = passData.renderSize.y
+                pixelY = passData.pixelCoord.y
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);
@@ -202,7 +196,7 @@ internal unsafe partial class GhostRenderPipeline
         });
     }
 
-    private void AddPickingCopyDepthPass(RenderGraph rg, Identifier<RGTexture> sceneDepthTexture, Identifier<RGTexture> pickingDepthTex, uint2 renderSize)
+    private void AddPickingCopyDepthPass(RenderGraph rg, Identifier<RGTexture> sceneDepthTexture, Identifier<RGTexture> pickingDepthTex)
     {
         using var builder = rg.AddRasterRenderPass<PickingCopyDepthPassData>("PickingCopyDepth");
         builder.SetDepthAttachment(pickingDepthTex, AccessFlags.WriteAll);
@@ -211,8 +205,7 @@ internal unsafe partial class GhostRenderPipeline
         builder.SetPassData(new PickingCopyDepthPassData
         {
             sceneDepthTexture = sceneDepthTexture,
-            shader = _oitPipelineResource.copySceneDepthShader,
-            renderSize = renderSize
+            shader = _oitPipelineResource.copySceneDepthShader
         });
 
         builder.SetRenderFunc<PickingCopyDepthPassData>(static (ref readonly passData, rasterCtx) =>
@@ -225,10 +218,8 @@ internal unsafe partial class GhostRenderPipeline
             var props = new OitCopySceneDepthShaderProperties
             {
                 sceneDepthSrv = rasterCtx.GetActualBindlessIndex(passData.sceneDepthTexture, BindlessAccess.ShaderResource),
-                fullWidth = passData.renderSize.x,
-                fullHeight = passData.renderSize.y,
-                oitWidth = passData.renderSize.x,
-                oitHeight = passData.renderSize.y
+                oitWidth = (uint)rasterCtx.ScreenSize.x,
+                oitHeight = (uint)rasterCtx.ScreenSize.y
             };
 
             rasterCtx.SetPassProperties(in props);
@@ -236,7 +227,7 @@ internal unsafe partial class GhostRenderPipeline
         });
     }
 
-    private void AddTransparentPickingPass(RenderGraph rg, in TransparentVisibilityData transVis, Identifier<RGTexture> pickingIdTex, Identifier<RGTexture> pickingDepthTex, uint2 scissorOrigin, uint2 scissorSize, uint2 renderSize, float alphaThreshold)
+    private void AddTransparentPickingPass(RenderGraph rg, in TransparentVisibilityData transVis, Identifier<RGTexture> pickingIdTex, Identifier<RGTexture> pickingDepthTex, uint2 scissorOrigin, uint2 scissorSize, float alphaThreshold)
     {
         using var builder = rg.AddRasterRenderPass<TransparentPickingPassData>("TransparentPicking");
         builder.SetColorAttachment(pickingIdTex, 0, AccessFlags.ReadWrite);
@@ -254,7 +245,6 @@ internal unsafe partial class GhostRenderPipeline
             variantRegistry = _assetManager.ShaderVariants,
             scissorOrigin = scissorOrigin,
             scissorSize = scissorSize,
-            renderSize = renderSize,
             alphaThreshold = alphaThreshold
         });
 
@@ -266,8 +256,12 @@ internal unsafe partial class GhostRenderPipeline
                 return;
             }
 
-            rasterCtx.SetViewport(new ViewportDesc { X = 0, Y = 0, Width = passData.renderSize.x, Height = passData.renderSize.y, MinDepth = 0.0f, MaxDepth = 1.0f });
-            rasterCtx.SetScissorRect(new RectDesc { Left = passData.scissorOrigin.x, Top = passData.scissorOrigin.y, Right = passData.scissorOrigin.x + passData.scissorSize.x, Bottom = passData.scissorOrigin.y + passData.scissorSize.y });
+            var screenWidth = (uint)rasterCtx.ScreenSize.x;
+            var screenHeight = (uint)rasterCtx.ScreenSize.y;
+            var scissorRight = passData.scissorSize.x > 0u ? passData.scissorOrigin.x + passData.scissorSize.x : screenWidth;
+            var scissorBottom = passData.scissorSize.y > 0u ? passData.scissorOrigin.y + passData.scissorSize.y : screenHeight;
+            rasterCtx.SetViewport(new ViewportDesc { X = 0, Y = 0, Width = screenWidth, Height = screenHeight, MinDepth = 0.0f, MaxDepth = 1.0f });
+            rasterCtx.SetScissorRect(new RectDesc { Left = passData.scissorOrigin.x, Top = passData.scissorOrigin.y, Right = scissorRight, Bottom = scissorBottom });
 
             var actualIndirectBuf = rasterCtx.GetActualBuffer(passData.indirectArgsBuffer);
             var visibleSrv = rasterCtx.GetActualBindlessIndex(passData.visibleMeshlets, BindlessAccess.ShaderResource);

@@ -3,8 +3,6 @@ shader "Oit/CopySceneDepth"
     properties
     {
         Texture2D sceneDepthSrv;
-        uint fullWidth;
-        uint fullHeight;
         uint oitWidth;
         uint oitHeight;
     }
@@ -49,7 +47,7 @@ shader "Oit/CopySceneDepth"
 
             float PSFullResCopy(DepthCopyVSOut input) : SV_Depth
             {
-                uint2 px = min((uint2)input.position.xy, uint2(g_Properties.fullWidth - 1u, g_Properties.fullHeight - 1u));
+                uint2 px = min((uint2)input.position.xy, uint2(g_ViewData.screenSize.xy) - 1u);
                 Texture2D<float> sceneDepthTex = GET_TEXTURE2D(g_Properties.sceneDepthSrv);
                 return sceneDepthTex[px];
             }
@@ -100,7 +98,7 @@ shader "Oit/CopySceneDepth"
             float PSOitMinDownsample(DepthCopyVSOut input) : SV_Depth
             {
                 uint2 oitCoord = min((uint2)input.position.xy, uint2(g_Properties.oitWidth - 1u, g_Properties.oitHeight - 1u));
-                uint2 fullSize = uint2(g_Properties.fullWidth, g_Properties.fullHeight);
+                uint2 fullSize = uint2(g_ViewData.screenSize.xy);
                 uint2 oitSize = uint2(g_Properties.oitWidth, g_Properties.oitHeight);
 
                 uint2 startPx = (oitCoord * fullSize) / oitSize;

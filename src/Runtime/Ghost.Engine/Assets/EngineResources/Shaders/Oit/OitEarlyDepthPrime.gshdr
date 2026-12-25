@@ -3,8 +3,6 @@ shader "Oit/EarlyDepthPrime"
     properties
     {
         uint quadBufferSrv;
-        uint renderWidth;
-        uint renderHeight;
         uint maxQuadCount;
     }
 
@@ -53,7 +51,7 @@ shader "Oit/EarlyDepthPrime"
                     uint2 tileCoord = uint2(raw.x & 0xFFFFu, raw.x >> 16u);
                     float depthZ = asfloat(raw.y);
 
-                    float2 screenSize = float2((float)g_Properties.renderWidth, (float)g_Properties.renderHeight);
+                    float2 screenSize = g_ViewData.screenSize.xy;
                     float2 minPx = float2(tileCoord * OIT_ZERO_TRANS_QUAD_SIZE);
                     float2 maxPx = min(minPx + float2((float)OIT_ZERO_TRANS_QUAD_SIZE, (float)OIT_ZERO_TRANS_QUAD_SIZE), screenSize);
 

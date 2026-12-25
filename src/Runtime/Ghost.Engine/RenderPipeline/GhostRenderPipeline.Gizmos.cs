@@ -27,7 +27,6 @@ internal unsafe partial class GhostRenderPipeline
     {
         public Identifier<RGTexture> sceneDepthTexture;
         public Handle<Shader> shader;
-        public uint2 renderSize;
     }
 
     private struct GizmosPassData
@@ -55,7 +54,6 @@ internal unsafe partial class GhostRenderPipeline
         public Identifier<RGTexture> transparentIdTex;
         public uint selectedIdsSrv;
         public uint selectedIdCount;
-        public uint2 renderSize;
     }
 
     private EditorGizmoPipelineResource _gizmoPipelineResource = null!;
@@ -72,9 +70,9 @@ internal unsafe partial class GhostRenderPipeline
         _gizmoPipelineResource = null!;
     }
 
-    private void AddSelectionOutlinePasses(RenderGraph rg, in ResourceContext ctx, GhostRenderPayload ghostPayload, Identifier<RGTexture> colorTarget, Identifier<RGTexture> depthTexture, uint2 renderSize)
+    private void AddSelectionOutlinePasses(RenderGraph rg, in ResourceContext ctx, GhostRenderPayload ghostPayload, Identifier<RGTexture> colorTarget, Identifier<RGTexture> depthTexture)
     {
-        if (renderSize.x == 0u || renderSize.y == 0u || !_gizmoPipelineResource.selectionOutlineShader.IsValid)
+        if (!_gizmoPipelineResource.selectionOutlineShader.IsValid)
         {
             return;
         }
@@ -99,14 +97,14 @@ internal unsafe partial class GhostRenderPipeline
             ref readonly var transVis = ref rg.Blackboard.Get<TransparentVisibilityData>();
             if (transVis.isValid)
             {
-                var idDesc = RGTextureDesc.Absolute(renderSize.x, renderSize.y, TextureFormat.R32_UInt, clearAtFirstUse: true, discardAtLastUse: true, usage: TextureUsage.RenderTarget | TextureUsage.ShaderResource);
+                var idDesc = RGTextureDesc.Relative(1.0f, TextureFormat.R32_UInt, clearAtFirstUse: true, discardAtLastUse: true, usage: TextureUsage.RenderTarget | TextureUsage.ShaderResource);
                 transparentIdTex = rg.CreateTexture(in idDesc, "SelectionTransparentIdTex");
 
-                var depthDesc = RGTextureDesc.AbsoluteDepth(renderSize.x, renderSize.y, TextureFormat.D32_Float, clearDepth: 0.0f, clearAtFirstUse: true, discardAtLastUse: true, usage: TextureUsage.DepthStencil);
+                var depthDesc = RGTextureDesc.RelativeDepth(1.0f, clearDepth: 0.0f, clearAtFirstUse: true, discardAtLastUse: true, format: TextureFormat.D32_Float, usage: TextureUsage.DepthStencil);
                 var selectionDepthTex = rg.CreateTexture(in depthDesc, "SelectionTransparentDepthTex");
 
-                AddPickingCopyDepthPass(rg, depthTexture, selectionDepthTex, renderSize);
-                AddTransparentPickingPass(rg, in transVis, transparentIdTex, selectionDepthTex, uint2.zero, renderSize, renderSize, 0.001f);
+                AddPickingCopyDepthPass(rg, depthTexture, selectionDepthTex);
+                AddTransparentPickingPass(rg, in transVis, transparentIdTex, selectionDepthTex, uint2.zero, uint2.zero, 0.001f);
             }
         }
 
@@ -125,8 +123,7 @@ internal unsafe partial class GhostRenderPipeline
             visibleMeshlets1 = visData.visibleMeshlets1,
             transparentIdTex = transparentIdTex,
             selectedIdsSrv = selectedIdsSrv,
-            selectedIdCount = selectedIdCount,
-            renderSize = renderSize
+            selectedIdCount = selectedIdCount
         });
 
         builder.SetRenderFunc<SelectionOutlinePassData>(static (ref readonly passData, rasterCtx) =>
@@ -149,9 +146,7 @@ internal unsafe partial class GhostRenderPipeline
                 visibleMeshletsPass2 = vis1Srv,
                 transparentIdTexIndex = transSrv,
                 selectedIdsBufferIndex = passData.selectedIdsSrv,
-                selectedIdCount = passData.selectedIdCount,
-                renderWidth = passData.renderSize.x,
-                renderHeight = passData.renderSize.y
+                selectedIdCount = passData.selectedIdCount
             };
 
             rasterCtx.SetPassProperties(in props);
@@ -159,13 +154,8 @@ internal unsafe partial class GhostRenderPipeline
         });
     }
 
-    private void AddEditorGizmosPasses(RenderGraph rg, in ResourceContext ctx, GhostRenderPayload ghostPayload, Identifier<RGTexture> colorTarget, Identifier<RGTexture> depthTexture, uint2 renderSize, in float4x4 viewProjMatrix)
+    private void AddEditorGizmosPasses(RenderGraph rg, in ResourceContext ctx, GhostRenderPayload ghostPayload, Identifier<RGTexture> colorTarget, Identifier<RGTexture> depthTexture, in float4x4 viewProjMatrix)
     {
-        if (renderSize.x == 0u || renderSize.y == 0u)
-        {
-            return;
-        }
-
         if (ghostPayload.EnableEditorGrid && _gizmoPipelineResource.gridShader.IsValid)
         {
             AddEditorGizmoGridPass(rg, colorTarget, depthTexture, in viewProjMatrix);
@@ -199,9 +189,9 @@ internal unsafe partial class GhostRenderPipeline
         var gizmoDepthTex = Identifier<RGTexture>.Invalid;
         if (hasDepthTested)
         {
-            var gizmoDepthDesc = RGTextureDesc.AbsoluteDepth(renderSize.x, renderSize.y, TextureFormat.D32_Float, clearDepth: 0.0f, clearAtFirstUse: true, discardAtLastUse: true, usage: TextureUsage.DepthStencil);
+            var gizmoDepthDesc = RGTextureDesc.RelativeDepth(1.0f, clearDepth: 0.0f, clearAtFirstUse: true, discardAtLastUse: true, format: TextureFormat.D32_Float, usage: TextureUsage.DepthStencil);
             gizmoDepthTex = rg.CreateTexture(in gizmoDepthDesc, "GizmoDepthTex");
-            AddGizmoCopyDepthPass(rg, depthTexture, gizmoDepthTex, renderSize);
+            AddGizmoCopyDepthPass(rg, depthTexture, gizmoDepthTex);
         }
 
         using var builder = rg.AddRasterRenderPass<GizmosPassData>("EditorGizmos");
@@ -330,7 +320,7 @@ internal unsafe partial class GhostRenderPipeline
         });
     }
 
-    private void AddGizmoCopyDepthPass(RenderGraph rg, Identifier<RGTexture> sceneDepthTexture, Identifier<RGTexture> gizmoDepthTex, uint2 renderSize)
+    private void AddGizmoCopyDepthPass(RenderGraph rg, Identifier<RGTexture> sceneDepthTexture, Identifier<RGTexture> gizmoDepthTex)
     {
         using var builder = rg.AddRasterRenderPass<GizmoCopyDepthPassData>("GizmoCopyDepth");
         builder.SetDepthAttachment(gizmoDepthTex, AccessFlags.WriteAll);
@@ -339,8 +329,7 @@ internal unsafe partial class GhostRenderPipeline
         builder.SetPassData(new GizmoCopyDepthPassData
         {
             sceneDepthTexture = sceneDepthTexture,
-            shader = _oitPipelineResource.copySceneDepthShader,
-            renderSize = renderSize
+            shader = _oitPipelineResource.copySceneDepthShader
         });
 
         builder.SetRenderFunc<GizmoCopyDepthPassData>(static (ref readonly passData, rasterCtx) =>
@@ -353,10 +342,8 @@ internal unsafe partial class GhostRenderPipeline
             var props = new OitCopySceneDepthShaderProperties
             {
                 sceneDepthSrv = rasterCtx.GetActualBindlessIndex(passData.sceneDepthTexture, BindlessAccess.ShaderResource),
-                fullWidth = passData.renderSize.x,
-                fullHeight = passData.renderSize.y,
-                oitWidth = passData.renderSize.x,
-                oitHeight = passData.renderSize.y
+                oitWidth = (uint)rasterCtx.ScreenSize.x,
+                oitHeight = (uint)rasterCtx.ScreenSize.y
             };
 
             rasterCtx.SetPassProperties(in props);

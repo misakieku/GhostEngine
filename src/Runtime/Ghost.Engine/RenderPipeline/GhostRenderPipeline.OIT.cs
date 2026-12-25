@@ -28,7 +28,6 @@ internal partial class GhostRenderPipeline
 
     private struct OitFrameConfig
     {
-        public uint2 renderSize;
         public uint2 oitSize;
         public uint2 occTiles;
         public uint2 quadTiles;
@@ -72,7 +71,6 @@ internal partial class GhostRenderPipeline
         public Identifier<RGTexture> sceneDepthTexture;
         public Handle<Shader> shader;
         public int passIndex;
-        public uint2 renderSize;
         public uint2 oitSize;
     }
 
@@ -243,7 +241,6 @@ internal partial class GhostRenderPipeline
         public Identifier<RGBuffer> indirectArgsBuffer;
         public ICommandSignature commandSignature;
         public Handle<ComputeShader> shader;
-        public uint2 renderSize;
         public uint2 occTiles;
     }
 
@@ -304,8 +301,9 @@ internal partial class GhostRenderPipeline
             _assetManager.ShaderVariants.GetVariants(PassSemantic.TransparentDepthPostpass).Length > 0 &&
             _oitPipelineResource.copySceneDepthShader.IsValid)
         {
-            var postTransparentDepthDesc = RGTextureDesc.AbsoluteDepth(config.renderSize.x, config.renderSize.y, TextureFormat.R32_Typeless, clearDepth: 0.0f, clearAtFirstUse: false, discardAtLastUse: true,
-                usage: TextureUsage.DepthStencil | TextureUsage.ShaderResource, typelessViewFormat: new TypelessFormatDesc { Dsv = TextureFormat.D32_Float, Srv = TextureFormat.R32_Float });
+            var postTransparentDepthDesc = RGTextureDesc.RelativeDepth(1.0f, clearDepth: 0.0f, clearAtFirstUse: false, discardAtLastUse: true,
+                format: TextureFormat.R32_Typeless, usage: TextureUsage.DepthStencil | TextureUsage.ShaderResource,
+                typelessViewFormat: new TypelessFormatDesc { Dsv = TextureFormat.D32_Float, Srv = TextureFormat.R32_Float });
             var postTransparentDepth = rg.CreateTexture(in postTransparentDepthDesc, "PostTransparentDepth");
             AddOitCopySceneDepthPass(rg, sceneDepthTexture, postTransparentDepth, 0, in config, "OitCopySceneDepthForPostpass");
             AddOitTransparentDepthPostpass(rg, in transVis, postTransparentDepth, motionVectors);
@@ -330,7 +328,6 @@ internal partial class GhostRenderPipeline
 
         return new OitFrameConfig
         {
-            renderSize = renderSize,
             oitSize = new uint2(oitWidth, oitHeight),
             occTiles = new uint2(occTilesX, occTilesY),
             quadTiles = new uint2(quadTilesX, quadTilesY),
@@ -389,7 +386,7 @@ internal partial class GhostRenderPipeline
             Usage = BufferUsage.Raw | BufferUsage.UnorderedAccess | BufferUsage.ShaderResource
         };
 
-        var d32DepthDesc = RGTextureDesc.AbsoluteDepth(config.renderSize.x, config.renderSize.y, TextureFormat.D32_Float, clearDepth: 0.0f, clearAtFirstUse: false, discardAtLastUse: true, usage: TextureUsage.DepthStencil);
+        var d32DepthDesc = RGTextureDesc.RelativeDepth(1.0f, clearDepth: 0.0f, clearAtFirstUse: false, discardAtLastUse: true, format: TextureFormat.D32_Float, usage: TextureUsage.DepthStencil);
         var oitDepthDesc = RGTextureDesc.AbsoluteDepth(config.oitSize.x, config.oitSize.y, TextureFormat.D32_Float, clearDepth: 0.0f, clearAtFirstUse: false, discardAtLastUse: true, usage: TextureUsage.DepthStencil);
         var scalarExtDesc = RGTextureDesc.Absolute(config.oitSize.x, config.oitSize.y, TextureFormat.R32_UInt, clearAtFirstUse: false, discardAtLastUse: true, dimension: TextureDimension.Texture3D, mipLevels: 1, slice: (ushort)config.scalarExtinctionSlices, usage: TextureUsage.UnorderedAccess | TextureUsage.ShaderResource);
         var rgbExtDesc = RGTextureDesc.Absolute(config.oitSize.x, config.oitSize.y, TextureFormat.R32_UInt, clearAtFirstUse: false, discardAtLastUse: true, dimension: TextureDimension.Texture3D, mipLevels: 1, slice: (ushort)config.physicalSliceCount, usage: TextureUsage.UnorderedAccess | TextureUsage.ShaderResource);
@@ -397,7 +394,7 @@ internal partial class GhostRenderPipeline
         var rgbOverflowDesc = RGTextureDesc.Absolute(config.oitSize.x, config.oitSize.y, TextureFormat.R32_UInt, clearAtFirstUse: false, discardAtLastUse: true, dimension: TextureDimension.Texture3D, mipLevels: 1, slice: 3, usage: TextureUsage.UnorderedAccess | TextureUsage.ShaderResource);
         var integralLutDesc = RGTextureDesc.Absolute(config.oitSize.x, config.oitSize.y, TextureFormat.R8G8B8A8_UNorm, clearAtFirstUse: false, discardAtLastUse: true, dimension: TextureDimension.Texture3D, mipLevels: 1, slice: (ushort)config.physicalSliceCount, usage: TextureUsage.UnorderedAccess | TextureUsage.ShaderResource);
         var zeroTransDesc = RGTextureDesc.Absolute(config.oitSize.x, config.oitSize.y, TextureFormat.R32_Float, clearAtFirstUse: false, discardAtLastUse: true, usage: TextureUsage.UnorderedAccess | TextureUsage.ShaderResource);
-        var mrtDesc = RGTextureDesc.Absolute(config.renderSize.x, config.renderSize.y, TextureFormat.R11G11B10_Float, clearAtFirstUse: true, discardAtLastUse: true, usage: TextureUsage.RenderTarget | TextureUsage.ShaderResource);
+        var mrtDesc = RGTextureDesc.Relative(1.0f, TextureFormat.R11G11B10_Float, clearAtFirstUse: true, discardAtLastUse: true, usage: TextureUsage.RenderTarget | TextureUsage.ShaderResource);
 
         return new OitFrameResources
         {
@@ -508,7 +505,6 @@ internal partial class GhostRenderPipeline
             sceneDepthTexture = sceneDepthTexture,
             shader = _oitPipelineResource.copySceneDepthShader,
             passIndex = passIndex,
-            renderSize = config.renderSize,
             oitSize = config.oitSize
         });
 
@@ -522,8 +518,6 @@ internal partial class GhostRenderPipeline
             var props = new OitCopySceneDepthShaderProperties
             {
                 sceneDepthSrv = rasterCtx.GetActualBindlessIndex(passData.sceneDepthTexture, BindlessAccess.ShaderResource),
-                fullWidth = passData.renderSize.x,
-                fullHeight = passData.renderSize.y,
                 oitWidth = passData.oitSize.x,
                 oitHeight = passData.oitSize.y
             };
@@ -567,9 +561,7 @@ internal partial class GhostRenderPipeline
                 maxVirtualSliceCount = passData.config.maxVirtualSliceCount,
                 targetPhysicalSliceCount = passData.config.physicalSliceCount,
                 linearizationFactor = passData.config.linearizationFactor,
-                farPlane = passData.config.farPlane,
-                renderWidth = passData.config.renderSize.x,
-                renderHeight = passData.config.renderSize.y
+                farPlane = passData.config.farPlane
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);
@@ -787,8 +779,6 @@ internal partial class GhostRenderPipeline
                 zeroTransDepthSrv = computeCtx.GetActualBindlessIndex(passData.zeroTransDepth, BindlessAccess.ShaderResource),
                 quadBufferUav = computeCtx.GetActualBindlessIndex(passData.quadBuffer, BindlessAccess.UnorderedAccess),
                 indirectArgsBufferUav = computeCtx.GetActualBindlessIndex(passData.indirectArgsBuffer, BindlessAccess.UnorderedAccess),
-                renderWidth = passData.config.renderSize.x,
-                renderHeight = passData.config.renderSize.y,
                 oitWidth = passData.config.oitSize.x,
                 oitHeight = passData.config.oitSize.y,
                 tilesX = passData.config.quadTiles.x,
@@ -830,8 +820,6 @@ internal partial class GhostRenderPipeline
             var props = new OitEarlyDepthPrimeShaderProperties
             {
                 quadBufferSrv = rasterCtx.GetActualBindlessIndex(passData.quadBuffer, BindlessAccess.ShaderResource),
-                renderWidth = passData.config.renderSize.x,
-                renderHeight = passData.config.renderSize.y,
                 maxQuadCount = passData.config.maxQuadCount
             };
 
@@ -989,7 +977,7 @@ internal partial class GhostRenderPipeline
             var litColorPyramidSrv = rasterCtx.GetActualBindlessIndex(passData.litColorPyramid, BindlessAccess.ShaderResource);
             var hzbSrv = rasterCtx.GetActualBindlessIndex(passData.hzbContext.texture, BindlessAccess.ShaderResource);
             var hzbUvFactor = (passData.hzbContext.size.x > 0u && passData.hzbContext.size.y > 0u)
-                ? new float2(passData.config.renderSize.x * 0.5f / passData.hzbContext.size.x, passData.config.renderSize.y * 0.5f / passData.hzbContext.size.y)
+                ? new float2(rasterCtx.ScreenSize.x * 0.5f / passData.hzbContext.size.x, rasterCtx.ScreenSize.y * 0.5f / passData.hzbContext.size.y)
                 : new float2(1.0f, 1.0f);
 
             var props = new TransparentForwardShaderProperties
@@ -1103,7 +1091,6 @@ internal partial class GhostRenderPipeline
             indirectArgsBuffer = resources.oitIndirectArgs,
             commandSignature = _dispatchCommandSignature,
             shader = _oitPipelineResource.resolveShader,
-            renderSize = config.renderSize,
             occTiles = config.occTiles
         });
 
@@ -1116,8 +1103,6 @@ internal partial class GhostRenderPipeline
                 mrt2Srv = computeCtx.GetActualBindlessIndex(passData.mrt2, BindlessAccess.ShaderResource),
                 litColorUav = computeCtx.GetActualBindlessIndex(passData.litColor, BindlessAccess.UnorderedAccess),
                 tileFlagsSrv = computeCtx.GetActualBindlessIndex(passData.tileFlagsBuffer, BindlessAccess.ShaderResource),
-                renderWidth = passData.renderSize.x,
-                renderHeight = passData.renderSize.y,
                 occTilesX = passData.occTiles.x,
                 occTilesY = passData.occTiles.y
             };

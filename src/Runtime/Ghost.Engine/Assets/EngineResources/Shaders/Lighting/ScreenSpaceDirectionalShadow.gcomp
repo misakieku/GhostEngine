@@ -6,8 +6,6 @@ compute "Lighting/ScreenSpaceDirectionalShadow"
         uint gbuffer1Srv;
         uint hzbTextureSrv;
         uint shadowMaskUav;
-        uint renderWidth;
-        uint renderHeight;
         uint hzbMipCount;
         uint _pad0;
         uint2 hzbBaseSize;
@@ -202,7 +200,7 @@ compute "Lighting/ScreenSpaceDirectionalShadow"
         void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         {
             uint2 pixelCoord = dispatchThreadId.xy;
-            if (pixelCoord.x >= g_Properties.renderWidth || pixelCoord.y >= g_Properties.renderHeight)
+            if (pixelCoord.x >= (uint)g_ViewData.screenSize.x || pixelCoord.y >= (uint)g_ViewData.screenSize.y)
             {
                 return;
             }

@@ -13,8 +13,6 @@ compute "Internal/RisDenoiserTemporal"
         uint outputDiffuseUav;
         uint outputSpecularUav;
         uint outputMomentsUav;
-        uint renderWidth;
-        uint renderHeight;
         uint historyValid;
         uint persistentViewStateBufferSrv;
         uint viewId;
@@ -87,7 +85,7 @@ compute "Internal/RisDenoiserTemporal"
         void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupThreadID, uint3 groupId : SV_GroupID)
         {
             uint2 pixelCoord = dispatchThreadId.xy;
-            bool inBounds = (pixelCoord.x < g_Properties.renderWidth && pixelCoord.y < g_Properties.renderHeight);
+            bool inBounds = (pixelCoord.x < (uint)g_ViewData.screenSize.x && pixelCoord.y < (uint)g_ViewData.screenSize.y);
 
             // Overlap per-pixel depth fetch with cooperative 20x20 LDS neighborhood preloading
             Texture2D<float> depthTexture = GET_TEXTURE2D(g_Properties.depthTextureIndex);
@@ -98,7 +96,7 @@ compute "Internal/RisDenoiserTemporal"
 
             uint linearIdx = groupThreadId.y * 16u + groupThreadId.x;
             int2 tileOrigin = int2(groupId.xy * 16u) - int2(TILE_BORDER, TILE_BORDER);
-            int2 maxCoord = int2(int(g_Properties.renderWidth) - 1, int(g_Properties.renderHeight) - 1);
+            int2 maxCoord = int2(g_ViewData.screenSize.xy) - 1;
 
             for (uint loadIdx = linearIdx; loadIdx < uint(SHARED_DIM * SHARED_DIM); loadIdx += 256u)
             {
@@ -175,7 +173,7 @@ compute "Internal/RisDenoiserTemporal"
 
             // Reproject to t - 1 screen space using MotionVectors (with fallback to preVPMatrix)
             float4 prevClip = mul(g_ViewData.preVPMatrix, float4(positionRWS, 1.0f));
-            float2 renderSizeF = float2(g_Properties.renderWidth, g_Properties.renderHeight);
+            float2 renderSizeF = g_ViewData.screenSize.xy;
             float2 currentScreenUV = (float2(pixelCoord) + 0.5f) * g_ViewData.screenSize.zw;
 
             float2 prevScreenUV;

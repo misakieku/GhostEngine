@@ -4,8 +4,6 @@ compute "Lighting/ScreenSpaceCopyColor"
     {
         uint srcColorSrv;
         uint dstColorUav;
-        uint width;
-        uint height;
     }
 
     includes
@@ -19,7 +17,7 @@ compute "Lighting/ScreenSpaceCopyColor"
         [numthreads(8, 8, 1)]
         void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         {
-            if (dispatchThreadId.x >= g_Properties.width || dispatchThreadId.y >= g_Properties.height)
+            if (dispatchThreadId.x >= (uint)g_ViewData.screenSize.x || dispatchThreadId.y >= (uint)g_ViewData.screenSize.y)
             {
                 return;
             }
@@ -32,7 +30,7 @@ compute "Lighting/ScreenSpaceCopyColor"
         [numthreads(8, 8, 1)]
         void CSMainDepth(uint3 dispatchThreadId : SV_DispatchThreadID)
         {
-            if (dispatchThreadId.x >= g_Properties.width || dispatchThreadId.y >= g_Properties.height)
+            if (dispatchThreadId.x >= (uint)g_ViewData.screenSize.x || dispatchThreadId.y >= (uint)g_ViewData.screenSize.y)
             {
                 return;
             }

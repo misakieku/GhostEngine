@@ -366,7 +366,7 @@ int MipLevelForRect(int4 rectPixels, int desiredFootprintPixels = 4)
 }
 
 // Evaluates whether a projected clip-space bounding box is visible against the HZB pyramid using a 4x4 footprint (16 samples)
-bool HZBVisible(float4 clipMin, float4 clipMax, uint hzbMipCount, uint renderWidth, uint renderHeight, uint hzbTexture, uint hzbBaseWidth, uint hzbBaseHeight)
+bool HZBVisible(float4 clipMin, float4 clipMax, uint hzbMipCount, uint hzbTexture, uint hzbBaseWidth, uint hzbBaseHeight)
 {
     if (clipMin.x > 1.0f || clipMin.y > 1.0f || clipMax.x < -1.0f || clipMax.y < -1.0f)
     {
@@ -382,7 +382,7 @@ bool HZBVisible(float4 clipMin, float4 clipMax, uint hzbMipCount, uint renderWid
     float4 uvRect = saturate(float4(clipMin.xy, clipMax.xy) * float2(0.5f, -0.5f).xyxy + 0.5f).xwzy;
 
     // Active viewport footprint in HZB Mip 0 (each Mip 0 texel covers 2x2 render pixels)
-    float2 viewHzbSize = float2((float)renderWidth * 0.5f, (float)renderHeight * 0.5f);
+    float2 viewHzbSize = g_ViewData.screenSize.xy * 0.5f;
     int2 maxActiveTexel = int2((int)viewHzbSize.x - 1, (int)viewHzbSize.y - 1);
     int2 rectMin = clamp((int2)floor(uvRect.xy * viewHzbSize), int2(0, 0), maxActiveTexel);
     int2 rectMax = clamp((int2)ceil(uvRect.zw * viewHzbSize) - 1, rectMin, maxActiveTexel);

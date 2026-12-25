@@ -265,59 +265,36 @@ compute "Internal/ShadowCullGraph"
                     {
                         MeshData mesh = LoadData<MeshData>(instance.meshBuffer, 0);
                         float4x4 localToRWS = ApplyCameraTranslationToMatrix(instance.localToWorld);
-                        float3 worldMin, worldMax;
-                        TransformAABB(mesh.worldBoundsMin, mesh.worldBoundsMax, localToRWS, worldMin, worldMax);
+                        WorldBox worldBox = ComputeWorldBox(mesh.worldBoundsMin, mesh.worldBoundsMax, localToRWS);
+                        float3 worldExtents = abs(worldBox.dXWorld) + abs(worldBox.dYWorld) + abs(worldBox.dZWorld);
+                        float3 worldMin = worldBox.centerWorld - worldExtents;
+                        float3 worldMax = worldBox.centerWorld + worldExtents;
 
-                        float3 worldCenter = (worldMin + worldMax) * 0.5f;
-                        float worldRadius = length((worldMax - worldMin) * 0.5f);
-                        float3 toInstance = worldCenter - shadowCull.lightPosRWSAndProj11.xyz;
-                        float dist = length(toInstance);
+                        // Use rotation-invariant OBB radius so shadow culling matches camera culling.
+                        float worldRadius = sqrt(dot(worldBox.dXWorld, worldBox.dXWorld) + dot(worldBox.dYWorld, worldBox.dYWorld) + dot(worldBox.dZWorld, worldBox.dZWorld));
 
-#if defined(SHADOWCULL_DIRECTIONAL)
                         bool passesDetail = true;
                         if (g_Properties.cullingThreshold > 0.0f)
                         {
-                            float d_percentage = worldRadius * shadowCull.lightPosRWSAndProj11.w * 100.0f;
-                            if (d_percentage <= g_Properties.cullingThreshold)
+                            float z_view = dot(worldBox.centerWorld, g_ViewData.cameraDirection);
+                            if (z_view > worldRadius && length(worldBox.centerWorld) > worldRadius)
                             {
-                                passesDetail = false;
-                            }
-
-                            if (passesDetail)
-                            {
-                                float z_view = dot(worldCenter, g_ViewData.cameraDirection);
-                                if (z_view > worldRadius && length(worldCenter) > worldRadius)
+                                float camPercentage = (worldRadius * g_ViewData.projectionMatrix[1][1] * 100.0f) / z_view;
+                                if (camPercentage <= g_Properties.cullingThreshold)
                                 {
-                                    float camPercentage = (worldRadius * g_ViewData.projectionMatrix[1][1] * 100.0f) / z_view;
-                                    if (camPercentage <= g_Properties.cullingThreshold)
-                                    {
-                                        passesDetail = false;
-                                    }
+                                    passesDetail = false;
                                 }
                             }
                         }
 
                         if (passesDetail && AABBIntersectFrustum(worldMin, worldMax, shadowCull.planes))
                         {
-                            bool isOccluded = IsAABBOccludedByHZB(worldMin, worldMax, shadowViewIndex, g_Properties.occluderHzbSrv, g_Properties.shadowViewsBuffer);
-                            isVisible = !isOccluded;
-                        }
+#if defined(SHADOWCULL_DIRECTIONAL)
+                            isVisible = !IsAABBOccludedByHZB(worldMin, worldMax, shadowViewIndex, g_Properties.occluderHzbSrv, g_Properties.shadowViewsBuffer);
 #else
-                        bool passesDetail = true;
-                        if (g_Properties.cullingThreshold > 0.0f && dist > worldRadius)
-                        {
-                            float d_percentage = (worldRadius * shadowCull.lightPosRWSAndProj11.w * 100.0f) / dist;
-                            if (d_percentage <= g_Properties.cullingThreshold)
-                            {
-                                passesDetail = false;
-                            }
-                        }
-
-                        if (passesDetail)
-                        {
-                            isVisible = AABBIntersectFrustum(worldMin, worldMax, shadowCull.planes);
-                        }
+                            isVisible = true;
 #endif
+                        }
                     }
                 }
             }

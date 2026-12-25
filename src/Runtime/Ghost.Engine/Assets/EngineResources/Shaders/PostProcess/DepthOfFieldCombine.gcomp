@@ -7,8 +7,6 @@ compute "PostProcess/DepthOfFieldCombine"
         Texture2D nearSrc;
         Texture2D farSrc;
         Texture2D dst;
-
-        uint2 renderSize;
     }
 
     includes
@@ -25,7 +23,7 @@ compute "PostProcess/DepthOfFieldCombine"
         void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         {
             uint2 px = dispatchThreadId.xy;
-            if (px.x >= g_Properties.renderSize.x || px.y >= g_Properties.renderSize.y)
+            if (px.x >= (uint)g_ViewData.screenSize.x || px.y >= (uint)g_ViewData.screenSize.y)
             {
                 return;
             }
@@ -34,7 +32,7 @@ compute "PostProcess/DepthOfFieldCombine"
             Texture2D<float> cocTex = GET_TEXTURE2D(g_Properties.cocSrc);
             RWTexture2D<float4> dst = GET_TEXTURE2D(g_Properties.dst);
 
-            float2 uv = (float2(px) + 0.5f) * rcp(float2(g_Properties.renderSize));
+            float2 uv = (float2(px) + 0.5f) * g_ViewData.screenSize.zw;
             float3 sharp = sharpTex[px].rgb;
             float coc = cocTex[px];
 

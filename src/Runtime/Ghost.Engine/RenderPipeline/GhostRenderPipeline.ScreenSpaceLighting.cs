@@ -17,7 +17,6 @@ internal partial class GhostRenderPipeline
         public Handle<ComputeShader> shader;
         public Identifier<RGTexture> depthTexture;
         public Identifier<RGTexture> linearDepthPyramid;
-        public uint2 renderSize;
         public float effectRadius;
     }
 
@@ -28,8 +27,6 @@ internal partial class GhostRenderPipeline
         public Identifier<RGTexture> linearDepthPyramid;
         public Identifier<RGTexture> gbuffer1;
         public Identifier<RGTexture> outputRaw;
-        public uint2 renderSize;
-        public uint2 dispatchSize;
         public uint halfResolution;
         public uint sliceCount;
         public uint stepsPerSide;
@@ -50,8 +47,6 @@ internal partial class GhostRenderPipeline
         public Identifier<RGTexture> historyDepth;
         public Identifier<RGTexture> outputTemporal;
         public Identifier<RGTexture> outputDepth;
-        public uint2 renderSize;
-        public uint2 rawSize;
         public uint halfResolution;
         public uint historyValid;
         public uint frameIndex;
@@ -65,7 +60,6 @@ internal partial class GhostRenderPipeline
         public Identifier<RGTexture> gbuffer1;
         public Identifier<RGTexture> temporalAoTexture;
         public Identifier<RGTexture> outputFinal;
-        public uint2 renderSize;
     }
 
     private void AddScreenSpaceAoPasses(RenderGraph rg, GPUViewContext viewContext, GhostRenderPayload payload, uint viewId, Identifier<RGTexture> depthTexture, uint2 renderSize, uint frameIndex)
@@ -116,7 +110,6 @@ internal partial class GhostRenderPipeline
                 shader = _lightingPipelineResource.screenSpaceAoPrefilterDepthShader,
                 depthTexture = depthTexture,
                 linearDepthPyramid = linearDepthPyramid,
-                renderSize = renderSize,
                 effectRadius = radius
             });
 
@@ -126,7 +119,9 @@ internal partial class GhostRenderPipeline
                 Span<uint> dstUavs = stackalloc uint[5];
                 computeCtx.GetActualBindlessIndices(passData.linearDepthPyramid, mips, dstUavs, BindlessAccess.UnorderedAccess);
 
-                var mip1Size = new uint2(Math.Max(1u, passData.renderSize.x >> 1), Math.Max(1u, passData.renderSize.y >> 1));
+                var screenWidth = (uint)computeCtx.ScreenSize.x;
+                var screenHeight = (uint)computeCtx.ScreenSize.y;
+                var mip1Size = new uint2(Math.Max(1u, screenWidth >> 1), Math.Max(1u, screenHeight >> 1));
                 var mip2Size = new uint2(Math.Max(1u, mip1Size.x >> 1), Math.Max(1u, mip1Size.y >> 1));
                 var mip3Size = new uint2(Math.Max(1u, mip2Size.x >> 1), Math.Max(1u, mip2Size.y >> 1));
                 var mip4Size = new uint2(Math.Max(1u, mip3Size.x >> 1), Math.Max(1u, mip3Size.y >> 1));
@@ -140,8 +135,6 @@ internal partial class GhostRenderPipeline
                     dstUavMip2 = dstUavs[2],
                     dstUavMip3 = dstUavs[3],
                     dstUavMip4 = dstUavs[4],
-                    renderWidth = passData.renderSize.x,
-                    renderHeight = passData.renderSize.y,
                     mip1Size = mip1Size,
                     mip2Size = mip2Size,
                     mip3Size = mip3Size,
@@ -149,13 +142,9 @@ internal partial class GhostRenderPipeline
                     effectRadius = passData.effectRadius
                 });
 
-                computeCtx.DispatchCompute((passData.renderSize.x + 15u) / 16u, (passData.renderSize.y + 15u) / 16u, 1u);
+                computeCtx.DispatchCompute((screenWidth + 15u) / 16u, (screenHeight + 15u) / 16u, 1u);
             });
         }
-
-        var dispatchWidth = halfRes ? Math.Max(1u, (uint)(0.5f * renderSize.x)) : renderSize.x;
-        var dispatchHeight = halfRes ? Math.Max(1u, (uint)(0.5f * renderSize.y)) : renderSize.y;
-        var dispatchSize = new uint2(dispatchWidth, dispatchHeight);
 
         var rawDesc = RGTextureDesc.Relative(halfRes ? 0.5f : 1.0f, TextureFormat.R16G16B16A16_Float, usage: TextureUsage.ShaderResource | TextureUsage.UnorderedAccess);
         var rawAo = rg.CreateTexture(in rawDesc, "GTAO_Raw");
@@ -173,8 +162,6 @@ internal partial class GhostRenderPipeline
                 linearDepthPyramid = linearDepthPyramid,
                 gbuffer1 = gbuffer.GBuffer1,
                 outputRaw = rawAo,
-                renderSize = renderSize,
-                dispatchSize = dispatchSize,
                 halfResolution = halfRes ? 1u : 0u,
                 sliceCount = sliceCount,
                 stepsPerSide = stepsPerSide,
@@ -187,6 +174,10 @@ internal partial class GhostRenderPipeline
             builder.SetRenderFunc<VisibilityBitmaskGtaoPassData>(static (ref readonly passData, computeCtx) =>
             {
                 var stbnSrv = computeCtx.ResourceDatabase.GetBindlessIndex(passData.stbnTexture.AsResource());
+                var screenWidth = (uint)computeCtx.ScreenSize.x;
+                var screenHeight = (uint)computeCtx.ScreenSize.y;
+                var dispatchWidth = passData.halfResolution != 0u ? Math.Max(1u, (uint)(0.5f * screenWidth)) : screenWidth;
+                var dispatchHeight = passData.halfResolution != 0u ? Math.Max(1u, (uint)(0.5f * screenHeight)) : screenHeight;
 
                 computeCtx.SetActiveCompute(passData.shader, 0);
                 computeCtx.SetPassProperties(new LightingVisibilityBitmaskGTAOShaderProperties
@@ -195,10 +186,8 @@ internal partial class GhostRenderPipeline
                     gbuffer1Srv = computeCtx.GetActualBindlessIndex(passData.gbuffer1, BindlessAccess.ShaderResource),
                     stbnTextureSrv = stbnSrv,
                     outputRawUav = computeCtx.GetActualBindlessIndex(passData.outputRaw, BindlessAccess.UnorderedAccess),
-                    renderWidth = passData.renderSize.x,
-                    renderHeight = passData.renderSize.y,
-                    dispatchWidth = passData.dispatchSize.x,
-                    dispatchHeight = passData.dispatchSize.y,
+                    dispatchWidth = dispatchWidth,
+                    dispatchHeight = dispatchHeight,
                     halfResolution = passData.halfResolution,
                     sliceCount = passData.sliceCount,
                     stepsPerSide = passData.stepsPerSide,
@@ -208,7 +197,7 @@ internal partial class GhostRenderPipeline
                     intensity = passData.intensity
                 });
 
-                computeCtx.DispatchCompute((passData.dispatchSize.x + 7u) / 8u, (passData.dispatchSize.y + 7u) / 8u, 1u);
+                computeCtx.DispatchCompute((dispatchWidth + 7u) / 8u, (dispatchHeight + 7u) / 8u, 1u);
             });
         }
 
@@ -243,8 +232,6 @@ internal partial class GhostRenderPipeline
                 historyDepth = historyDepthTex,
                 outputTemporal = temporalAo,
                 outputDepth = currentLinearDepth,
-                renderSize = renderSize,
-                rawSize = dispatchSize,
                 halfResolution = halfRes ? 1u : 0u,
                 historyValid = ssaoResource.HasSsaoHistory ? 1u : 0u,
                 frameIndex = frameIndex,
@@ -253,6 +240,11 @@ internal partial class GhostRenderPipeline
 
             builder.SetRenderFunc<ScreenSpaceAoTemporalPassData>(static (ref readonly passData, computeCtx) =>
             {
+                var screenWidth = (uint)computeCtx.ScreenSize.x;
+                var screenHeight = (uint)computeCtx.ScreenSize.y;
+                var rawWidth = passData.halfResolution != 0u ? Math.Max(1u, (uint)(0.5f * screenWidth)) : screenWidth;
+                var rawHeight = passData.halfResolution != 0u ? Math.Max(1u, (uint)(0.5f * screenHeight)) : screenHeight;
+
                 computeCtx.SetActiveCompute(passData.shader, 0);
                 computeCtx.SetPassProperties(new LightingScreenSpaceAODenoiseShaderProperties
                 {
@@ -265,17 +257,15 @@ internal partial class GhostRenderPipeline
                     outputTemporalUav = computeCtx.GetActualBindlessIndex(passData.outputTemporal, BindlessAccess.UnorderedAccess),
                     outputDepthUav = computeCtx.GetActualBindlessIndex(passData.outputDepth, BindlessAccess.UnorderedAccess),
                     outputFinalUav = RHIUtility.INVALID_BINDLESS_INDEX,
-                    renderWidth = passData.renderSize.x,
-                    renderHeight = passData.renderSize.y,
-                    rawWidth = passData.rawSize.x,
-                    rawHeight = passData.rawSize.y,
+                    rawWidth = rawWidth,
+                    rawHeight = rawHeight,
                     halfResolution = passData.halfResolution,
                     historyValid = passData.historyValid,
                     frameIndex = passData.frameIndex,
                     temporalBlend = passData.temporalBlend
                 });
 
-                computeCtx.DispatchCompute((passData.renderSize.x + 7u) / 8u, (passData.renderSize.y + 7u) / 8u, 1u);
+                computeCtx.DispatchCompute((screenWidth + 7u) / 8u, (screenHeight + 7u) / 8u, 1u);
             });
         }
 
@@ -295,12 +285,14 @@ internal partial class GhostRenderPipeline
                 linearDepthPyramid = linearDepthPyramid,
                 gbuffer1 = gbuffer.GBuffer1,
                 temporalAoTexture = temporalAo,
-                outputFinal = finalAo,
-                renderSize = renderSize
+                outputFinal = finalAo
             });
 
             builder.SetRenderFunc<ScreenSpaceAoSpatialPassData>(static (ref readonly passData, computeCtx) =>
             {
+                var screenWidth = (uint)computeCtx.ScreenSize.x;
+                var screenHeight = (uint)computeCtx.ScreenSize.y;
+
                 computeCtx.SetActiveCompute(passData.shader, 1);
                 computeCtx.SetPassProperties(new LightingScreenSpaceAODenoiseShaderProperties
                 {
@@ -313,13 +305,11 @@ internal partial class GhostRenderPipeline
                     outputTemporalUav = RHIUtility.INVALID_BINDLESS_INDEX,
                     outputDepthUav = RHIUtility.INVALID_BINDLESS_INDEX,
                     outputFinalUav = computeCtx.GetActualBindlessIndex(passData.outputFinal, BindlessAccess.UnorderedAccess),
-                    renderWidth = passData.renderSize.x,
-                    renderHeight = passData.renderSize.y,
-                    rawWidth = passData.renderSize.x,
-                    rawHeight = passData.renderSize.y
+                    rawWidth = screenWidth,
+                    rawHeight = screenHeight
                 });
 
-                computeCtx.DispatchCompute((passData.renderSize.x + 7u) / 8u, (passData.renderSize.y + 7u) / 8u, 1u);
+                computeCtx.DispatchCompute((screenWidth + 7u) / 8u, (screenHeight + 7u) / 8u, 1u);
             });
         }
 
@@ -345,8 +335,6 @@ internal partial class GhostRenderPipeline
         public Identifier<RGBuffer> persistentViewStateBuffer;
         public Identifier<RGTexture> outputRaw;
         public Identifier<RGTexture> outputRayInfo;
-        public uint2 renderSize;
-        public uint2 dispatchSize;
         public uint halfResolution;
         public uint maxSteps;
         public uint viewId;
@@ -369,8 +357,6 @@ internal partial class GhostRenderPipeline
         public Identifier<RGTexture> rayInfo;
         public Identifier<RGTexture> outputSpatial;
         public Identifier<RGTexture> outputRayLen;
-        public uint2 renderSize;
-        public uint2 rawSize;
         public uint halfResolution;
         public uint frameIndex;
         public float maxRoughness;
@@ -386,7 +372,6 @@ internal partial class GhostRenderPipeline
         public Identifier<RGTexture> rayLen;
         public Identifier<RGTexture> historySsr;
         public Identifier<RGTexture> outputFinal;
-        public uint2 renderSize;
         public uint halfResolution;
         public uint historyValid;
         public float temporalBlend;
@@ -421,7 +406,6 @@ internal partial class GhostRenderPipeline
         public Handle<ComputeShader> shader;
         public Identifier<RGTexture> srcColor;
         public Identifier<RGTexture> dstColor;
-        public uint2 renderSize;
     }
 
     private struct BuildLitColorPyramidPassData
@@ -429,7 +413,6 @@ internal partial class GhostRenderPipeline
         public Handle<ComputeShader> shader;
         public Identifier<RGTexture> srcColor;
         public Identifier<RGTexture> colorPyramid;
-        public uint2 renderSize;
     }
 
     private void AddSsrPasses(RenderGraph rg, GPUViewContext viewContext, GhostRenderPayload payload, uint viewId, HzbContext hzbContext, Identifier<RGTexture> depthTexture,
@@ -473,10 +456,6 @@ internal partial class GhostRenderPipeline
         var temporalBlend = math.clamp(ssrSettings.temporalBlend.GetValueOrDefault(defaults.temporalBlend!.Value), 0.0f, 0.95f);
         var brdfBias = math.clamp(ssrSettings.brdfBias.GetValueOrDefault(defaults.brdfBias!.Value), 0.0f, 1.0f);
         var edgeFade = math.clamp(ssrSettings.edgeFade.GetValueOrDefault(defaults.edgeFade!.Value), 0.01f, 0.3f);
-
-        var dispatchWidth = halfRes ? Math.Max(1u, (uint)(0.5f * renderSize.x)) : renderSize.x;
-        var dispatchHeight = halfRes ? Math.Max(1u, (uint)(0.5f * renderSize.y)) : renderSize.y;
-        var dispatchSize = new uint2(dispatchWidth, dispatchHeight);
 
         var importedHistory = GetImportedHistoryData(rg);
 
@@ -525,8 +504,6 @@ internal partial class GhostRenderPipeline
                 persistentViewStateBuffer = persistentViewStateBuffer,
                 outputRaw = rawSsr,
                 outputRayInfo = rayInfo,
-                renderSize = renderSize,
-                dispatchSize = dispatchSize,
                 halfResolution = halfRes ? 1u : 0u,
                 maxSteps = maxSteps,
                 viewId = viewId,
@@ -541,8 +518,12 @@ internal partial class GhostRenderPipeline
 
             builder.SetRenderFunc<SsrTracePassData>(static (ref readonly passData, computeCtx) =>
             {
+                var screenWidth = (uint)computeCtx.ScreenSize.x;
+                var screenHeight = (uint)computeCtx.ScreenSize.y;
+                var dispatchWidth = passData.halfResolution != 0u ? Math.Max(1u, (uint)(0.5f * screenWidth)) : screenWidth;
+                var dispatchHeight = passData.halfResolution != 0u ? Math.Max(1u, (uint)(0.5f * screenHeight)) : screenHeight;
                 var hzbUvFactor = (passData.hzbContext.size.x > 0u && passData.hzbContext.size.y > 0u)
-                    ? new float2(passData.renderSize.x * 0.5f / passData.hzbContext.size.x, passData.renderSize.y * 0.5f / passData.hzbContext.size.y)
+                    ? new float2(screenWidth * 0.5f / passData.hzbContext.size.x, screenHeight * 0.5f / passData.hzbContext.size.y)
                     : new float2(1.0f, 1.0f);
 
                 var stbnSrv = computeCtx.ResourceDatabase.GetBindlessIndex(passData.stbnTexture.AsResource());
@@ -560,10 +541,8 @@ internal partial class GhostRenderPipeline
                     persistentViewStateBufferSrv = computeCtx.GetActualBindlessIndex(passData.persistentViewStateBuffer, BindlessAccess.ShaderResource),
                     outputRawUav = computeCtx.GetActualBindlessIndex(passData.outputRaw, BindlessAccess.UnorderedAccess),
                     outputRayInfoUav = computeCtx.GetActualBindlessIndex(passData.outputRayInfo, BindlessAccess.UnorderedAccess),
-                    renderWidth = passData.renderSize.x,
-                    renderHeight = passData.renderSize.y,
-                    dispatchWidth = passData.dispatchSize.x,
-                    dispatchHeight = passData.dispatchSize.y,
+                    dispatchWidth = dispatchWidth,
+                    dispatchHeight = dispatchHeight,
                     hzbMipCount = passData.hzbContext.mipCount,
                     hzbBaseSize = passData.hzbContext.size,
                     hzbUvFactor = hzbUvFactor,
@@ -579,7 +558,7 @@ internal partial class GhostRenderPipeline
                     edgeFade = passData.edgeFade
                 });
 
-                computeCtx.DispatchCompute((passData.dispatchSize.x + 7u) / 8u, (passData.dispatchSize.y + 7u) / 8u, 1u);
+                computeCtx.DispatchCompute((dispatchWidth + 7u) / 8u, (dispatchHeight + 7u) / 8u, 1u);
             });
         }
 
@@ -607,8 +586,6 @@ internal partial class GhostRenderPipeline
                 rayInfo = rayInfo,
                 outputSpatial = spatialSsr,
                 outputRayLen = resolvedRayLen,
-                renderSize = renderSize,
-                rawSize = dispatchSize,
                 halfResolution = halfRes ? 1u : 0u,
                 frameIndex = frameIndex,
                 maxRoughness = maxRoughness
@@ -617,6 +594,10 @@ internal partial class GhostRenderPipeline
             builder.SetRenderFunc<SsrSpatialPassData>(static (ref readonly passData, computeCtx) =>
             {
                 var stbnSrv = computeCtx.ResourceDatabase.GetBindlessIndex(passData.stbnTexture.AsResource());
+                var screenWidth = (uint)computeCtx.ScreenSize.x;
+                var screenHeight = (uint)computeCtx.ScreenSize.y;
+                var rawWidth = passData.halfResolution != 0u ? Math.Max(1u, (uint)(0.5f * screenWidth)) : screenWidth;
+                var rawHeight = passData.halfResolution != 0u ? Math.Max(1u, (uint)(0.5f * screenHeight)) : screenHeight;
 
                 computeCtx.SetActiveCompute(passData.shader, 0);
                 computeCtx.SetPassProperties(new LightingSsrTemporalSpatialShaderProperties
@@ -631,16 +612,14 @@ internal partial class GhostRenderPipeline
                     outputSpatialUav = computeCtx.GetActualBindlessIndex(passData.outputSpatial, BindlessAccess.UnorderedAccess),
                     outputRayLenUav = computeCtx.GetActualBindlessIndex(passData.outputRayLen, BindlessAccess.UnorderedAccess),
                     outputFinalUav = RHIUtility.INVALID_BINDLESS_INDEX,
-                    renderWidth = passData.renderSize.x,
-                    renderHeight = passData.renderSize.y,
-                    rawWidth = passData.rawSize.x,
-                    rawHeight = passData.rawSize.y,
+                    rawWidth = rawWidth,
+                    rawHeight = rawHeight,
                     halfResolution = passData.halfResolution,
                     frameIndex = passData.frameIndex,
                     maxRoughness = passData.maxRoughness
                 });
 
-                computeCtx.DispatchCompute((passData.renderSize.x + 7u) / 8u, (passData.renderSize.y + 7u) / 8u, 1u);
+                computeCtx.DispatchCompute((screenWidth + 7u) / 8u, (screenHeight + 7u) / 8u, 1u);
             });
         }
 
@@ -668,7 +647,6 @@ internal partial class GhostRenderPipeline
                 rayLen = resolvedRayLen,
                 historySsr = historySsrTex,
                 outputFinal = finalSsr,
-                renderSize = renderSize,
                 halfResolution = halfRes ? 1u : 0u,
                 historyValid = ssaoResource.HasSsrHistory ? 1u : 0u,
                 temporalBlend = temporalBlend,
@@ -677,6 +655,9 @@ internal partial class GhostRenderPipeline
 
             builder.SetRenderFunc<SsrTemporalPassData>(static (ref readonly passData, computeCtx) =>
             {
+                var screenWidth = (uint)computeCtx.ScreenSize.x;
+                var screenHeight = (uint)computeCtx.ScreenSize.y;
+
                 computeCtx.SetActiveCompute(passData.shader, 1);
                 computeCtx.SetPassProperties(new LightingSsrTemporalSpatialShaderProperties
                 {
@@ -690,17 +671,15 @@ internal partial class GhostRenderPipeline
                     outputSpatialUav = RHIUtility.INVALID_BINDLESS_INDEX,
                     outputRayLenUav = RHIUtility.INVALID_BINDLESS_INDEX,
                     outputFinalUav = computeCtx.GetActualBindlessIndex(passData.outputFinal, BindlessAccess.UnorderedAccess),
-                    renderWidth = passData.renderSize.x,
-                    renderHeight = passData.renderSize.y,
-                    rawWidth = passData.renderSize.x,
-                    rawHeight = passData.renderSize.y,
+                    rawWidth = screenWidth,
+                    rawHeight = screenHeight,
                     halfResolution = passData.halfResolution,
                     historyValid = passData.historyValid,
                     temporalBlend = passData.temporalBlend,
                     maxRoughness = passData.maxRoughness
                 });
 
-                computeCtx.DispatchCompute((passData.renderSize.x + 7u) / 8u, (passData.renderSize.y + 7u) / 8u, 1u);
+                computeCtx.DispatchCompute((screenWidth + 7u) / 8u, (screenHeight + 7u) / 8u, 1u);
             });
         }
 
@@ -745,7 +724,7 @@ internal partial class GhostRenderPipeline
         var prevColorOut = GetOrImportHistoryTexture(rg, ssaoResource.PrevHdrColor, ref importedHistory.prevHdrColor);
         rg.Blackboard.Add(ref importedHistory);
 
-        AddBuildColorPyramidPass(rg, litColor, prevColorOut, renderSize, "ExtractPrevHdrColorPyramid");
+        AddBuildColorPyramidPass(rg, litColor, prevColorOut, "ExtractPrevHdrColorPyramid");
 
         ssaoResource.HasPrevHdrColor = true;
     }
@@ -794,8 +773,7 @@ internal partial class GhostRenderPipeline
             {
                 shader = _lightingPipelineResource.screenSpaceCopyColorShader,
                 srcColor = postProcessDepth,
-                dstColor = prevDepthOut,
-                renderSize = renderSize
+                dstColor = prevDepthOut
             });
 
             builder.SetRenderFunc<ExtractPrevHdrColorPassData>(static (ref readonly passData, computeCtx) =>
@@ -804,12 +782,10 @@ internal partial class GhostRenderPipeline
                 computeCtx.SetPassProperties(new LightingScreenSpaceCopyColorShaderProperties
                 {
                     srcColorSrv = computeCtx.GetActualBindlessIndex(passData.srcColor, BindlessAccess.ShaderResource),
-                    dstColorUav = computeCtx.GetActualBindlessIndex(passData.dstColor, BindlessAccess.UnorderedAccess),
-                    width = passData.renderSize.x,
-                    height = passData.renderSize.y
+                    dstColorUav = computeCtx.GetActualBindlessIndex(passData.dstColor, BindlessAccess.UnorderedAccess)
                 });
 
-                computeCtx.DispatchCompute((passData.renderSize.x + 7u) / 8u, (passData.renderSize.y + 7u) / 8u, 1u);
+                computeCtx.DispatchCompute(((uint)computeCtx.ScreenSize.x + 7u) / 8u, ((uint)computeCtx.ScreenSize.y + 7u) / 8u, 1u);
             });
         }
 
@@ -819,16 +795,16 @@ internal partial class GhostRenderPipeline
             size = ssaoResource.PrevSsrHzbSize,
             mipCount = ssaoResource.PrevSsrHzbMipCount
         };
-        AddBuildHZBPasses(rg, postProcessDepth, prevHzbContext, renderSize, 1u);
+        AddBuildHZBPasses(rg, postProcessDepth, prevHzbContext, 1u);
 
         ssaoResource.HasPrevSsrDepth = true;
     }
 
     private const uint LIT_COLOR_PYRAMID_MIP_COUNT = 5u;
 
-    private void AddBuildLitColorPyramidPass(RenderGraph rg, GhostRenderPayload payload, uint viewId, Identifier<RGTexture> litColor, uint2 renderSize, bool forceBuild = false)
+    private void AddBuildLitColorPyramidPass(RenderGraph rg, GhostRenderPayload payload, uint viewId, Identifier<RGTexture> litColor, bool forceBuild = false)
     {
-        if (renderSize.x == 0u || renderSize.y == 0u || !_lightingPipelineResource.buildColorPyramidShader.IsValid)
+        if (!_lightingPipelineResource.buildColorPyramidShader.IsValid)
         {
             return;
         }
@@ -858,7 +834,7 @@ internal partial class GhostRenderPipeline
 
         var pyramidDesc = RGTextureDesc.Relative(1.0f, TextureFormat.R16G16B16A16_Float, mipLevels: LIT_COLOR_PYRAMID_MIP_COUNT, usage: TextureUsage.ShaderResource | TextureUsage.UnorderedAccess);
         var colorPyramid = rg.CreateTexture(in pyramidDesc, "LitColorPyramid");
-        AddBuildColorPyramidPass(rg, litColor, colorPyramid, renderSize, "BuildLitColorPyramid");
+        AddBuildColorPyramidPass(rg, litColor, colorPyramid, "BuildLitColorPyramid");
 
         var pyramidData = new LitColorPyramidData
         {
@@ -868,7 +844,7 @@ internal partial class GhostRenderPipeline
         rg.Blackboard.Add(ref pyramidData);
     }
 
-    private void AddBuildColorPyramidPass(RenderGraph rg, Identifier<RGTexture> srcColor, Identifier<RGTexture> dstPyramid, uint2 renderSize, string passName)
+    private void AddBuildColorPyramidPass(RenderGraph rg, Identifier<RGTexture> srcColor, Identifier<RGTexture> dstPyramid, string passName)
     {
         using (var builder = rg.AddComputeRenderPass<BuildLitColorPyramidPassData>(passName))
         {
@@ -879,8 +855,7 @@ internal partial class GhostRenderPipeline
             {
                 shader = _lightingPipelineResource.buildColorPyramidShader,
                 srcColor = srcColor,
-                colorPyramid = dstPyramid,
-                renderSize = renderSize
+                colorPyramid = dstPyramid
             });
 
             builder.SetRenderFunc<BuildLitColorPyramidPassData>(static (ref readonly passData, computeCtx) =>
@@ -889,7 +864,9 @@ internal partial class GhostRenderPipeline
                 Span<uint> dstUavs = stackalloc uint[5];
                 computeCtx.GetActualBindlessIndices(passData.colorPyramid, mips, dstUavs, BindlessAccess.UnorderedAccess);
 
-                var mip1Size = new uint2(Math.Max(1u, passData.renderSize.x >> 1), Math.Max(1u, passData.renderSize.y >> 1));
+                var screenWidth = (uint)computeCtx.ScreenSize.x;
+                var screenHeight = (uint)computeCtx.ScreenSize.y;
+                var mip1Size = new uint2(Math.Max(1u, screenWidth >> 1), Math.Max(1u, screenHeight >> 1));
                 var mip2Size = new uint2(Math.Max(1u, mip1Size.x >> 1), Math.Max(1u, mip1Size.y >> 1));
                 var mip3Size = new uint2(Math.Max(1u, mip2Size.x >> 1), Math.Max(1u, mip2Size.y >> 1));
                 var mip4Size = new uint2(Math.Max(1u, mip3Size.x >> 1), Math.Max(1u, mip3Size.y >> 1));
@@ -903,15 +880,13 @@ internal partial class GhostRenderPipeline
                     dstUavMip2 = dstUavs[2],
                     dstUavMip3 = dstUavs[3],
                     dstUavMip4 = dstUavs[4],
-                    renderWidth = passData.renderSize.x,
-                    renderHeight = passData.renderSize.y,
                     mip1Size = mip1Size,
                     mip2Size = mip2Size,
                     mip3Size = mip3Size,
                     mip4Size = mip4Size
                 });
 
-                computeCtx.DispatchCompute((passData.renderSize.x + 15u) / 16u, (passData.renderSize.y + 15u) / 16u, 1u);
+                computeCtx.DispatchCompute((screenWidth + 15u) / 16u, (screenHeight + 15u) / 16u, 1u);
             });
         }
     }

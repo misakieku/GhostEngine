@@ -12,8 +12,6 @@ compute "Lighting/SsrTemporalSpatial"
         uint outputSpatialUav;
         uint outputRayLenUav;
         uint outputFinalUav;
-        uint renderWidth;
-        uint renderHeight;
         uint rawWidth;
         uint rawHeight;
         uint halfResolution;
@@ -57,7 +55,8 @@ compute "Lighting/SsrTemporalSpatial"
         void CSSpatialReuse(uint3 dispatchThreadId : SV_DispatchThreadID)
         {
             uint2 pixelCoord = dispatchThreadId.xy;
-            if (pixelCoord.x >= g_Properties.renderWidth || pixelCoord.y >= g_Properties.renderHeight)
+            uint2 renderSize = uint2(g_ViewData.screenSize.xy);
+            if (pixelCoord.x >= renderSize.x || pixelCoord.y >= renderSize.y)
             {
                 return;
             }
@@ -91,7 +90,6 @@ compute "Lighting/SsrTemporalSpatial"
             Texture2D<float4> rawSsrTex = GET_TEXTURE2D(g_Properties.rawSsrSrv);
             Texture2D<float2> rayInfoTex = GET_TEXTURE2D(g_Properties.rayInfoSrv);
 
-            uint2 renderSize = uint2(g_Properties.renderWidth, g_Properties.renderHeight);
             int2 rawMax = int2(int(g_Properties.rawWidth) - 1, int(g_Properties.rawHeight) - 1);
             float2 rawCenter = (g_Properties.halfResolution != 0u) ? ((float2(pixelCoord) + 0.5f) * 0.5f - 0.25f) : float2(pixelCoord);
             int2 baseRaw = clamp(int2(floor(rawCenter)), int2(0, 0), rawMax);
@@ -251,7 +249,8 @@ compute "Lighting/SsrTemporalSpatial"
         void CSTemporalResolve(uint3 dispatchThreadId : SV_DispatchThreadID)
         {
             uint2 pixelCoord = dispatchThreadId.xy;
-            if (pixelCoord.x >= g_Properties.renderWidth || pixelCoord.y >= g_Properties.renderHeight)
+            uint2 renderSize = uint2(g_ViewData.screenSize.xy);
+            if (pixelCoord.x >= renderSize.x || pixelCoord.y >= renderSize.y)
             {
                 return;
             }
@@ -278,7 +277,6 @@ compute "Lighting/SsrTemporalSpatial"
                 return;
             }
 
-            uint2 renderSize = uint2(g_Properties.renderWidth, g_Properties.renderHeight);
             float centerZ = ReconstructLinearZ(centerDepth);
             float3 positionRWS = ReconstructPosRWS(pixelCoord, centerZ);
             float3 V = GetWorldSpaceNormalizeViewDir(positionRWS);
@@ -331,7 +329,7 @@ compute "Lighting/SsrTemporalSpatial"
             float4 m1 = float4(0.0f, 0.0f, 0.0f, 0.0f);
             float4 m2 = float4(0.0f, 0.0f, 0.0f, 0.0f);
             int stepStride = (g_Properties.halfResolution != 0u) ? 2 : 1;
-            int2 maxCoord = int2(int(g_Properties.renderWidth) - 1, int(g_Properties.renderHeight) - 1);
+            int2 maxCoord = int2(renderSize) - 1;
 
             [unroll]
             for (int dy = -1; dy <= 1; ++dy)

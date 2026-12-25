@@ -16,7 +16,6 @@ internal partial class GhostRenderPipeline
     {
         public Identifier<RGTexture> visBuffer;
         public Handle<ComputeShader> shader;
-        public uint2 renderSize;
     }
 
     private struct VisibilityPassData
@@ -28,7 +27,6 @@ internal partial class GhostRenderPipeline
         public ulong indirectArgsOffset;
         public uint passIndex;
         public uint sceneBuffer;
-        public uint2 screenSize;
         public ShaderVariantRegistry variantRegistry;
         public ICommandSignature commandSignature;
     }
@@ -38,7 +36,6 @@ internal partial class GhostRenderPipeline
         public Identifier<RGTexture> visBuffer;
         public Identifier<RGTexture> depthTexture;
         public Handle<ComputeShader> shader;
-        public uint2 renderSize;
     }
 
     private ICommandSignature _dispatchMeshCommandSignature = null!;
@@ -56,7 +53,7 @@ internal partial class GhostRenderPipeline
         _dispatchMeshCommandSignature = renderEngine.GraphicsEngine.CreateCommandSignature(in indirectDesc, default);
     }
 
-    private Identifier<RGTexture> AddClearVisibilityBufferPass(RenderGraph rg, uint2 renderSize)
+    private Identifier<RGTexture> AddClearVisibilityBufferPass(RenderGraph rg)
     {
         using var builder = rg.AddComputeRenderPass<ClearVisibilityBufferPassData>("ClearVisibilityBuffer");
 
@@ -71,8 +68,7 @@ internal partial class GhostRenderPipeline
         builder.SetPassData(new ClearVisibilityBufferPassData
         {
             visBuffer = visBuffer,
-            shader = _materialPipelineResource.clearVisibilityBufferShader,
-            renderSize = renderSize
+            shader = _materialPipelineResource.clearVisibilityBufferShader
         });
 
         builder.SetRenderFunc<ClearVisibilityBufferPassData>(static (ref readonly passData, computeCtx) =>
@@ -80,29 +76,27 @@ internal partial class GhostRenderPipeline
             var visBufferUav = computeCtx.GetActualBindlessIndex(passData.visBuffer, BindlessAccess.UnorderedAccess);
             var props = new InternalClearVisibilityBufferShaderProperties
             {
-                visBufferIndex = visBufferUav,
-                renderWidth = passData.renderSize.x,
-                renderHeight = passData.renderSize.y
+                visBufferIndex = visBufferUav
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);
             computeCtx.SetPassProperties(in props);
-            var threadGroupsX = Math.Max(1u, (passData.renderSize.x + 15) / 16);
-            var threadGroupsY = Math.Max(1u, (passData.renderSize.y + 15) / 16);
+            var threadGroupsX = Math.Max(1u, ((uint)computeCtx.ScreenSize.x + 15u) / 16u);
+            var threadGroupsY = Math.Max(1u, ((uint)computeCtx.ScreenSize.y + 15u) / 16u);
             computeCtx.DispatchCompute(threadGroupsX, threadGroupsY, 1);
         });
 
         return visBuffer;
     }
 
-    private void AddVisibilityBufferPass(RenderGraph rg, Identifier<RGBuffer> visibleMeshlets, Identifier<RGBuffer> binOffsetsBuffer, Identifier<RGBuffer> indirectArgsBuffer, uint cullPassIndex, uint sceneBuffer, uint2 screenSize, ref Identifier<RGTexture> existingVisBuffer)
+    private void AddVisibilityBufferPass(RenderGraph rg, Identifier<RGBuffer> visibleMeshlets, Identifier<RGBuffer> binOffsetsBuffer, Identifier<RGBuffer> indirectArgsBuffer, uint cullPassIndex, uint sceneBuffer, ref Identifier<RGTexture> existingVisBuffer)
     {
         var isPass1 = cullPassIndex == 0;
         var passName = isPass1 ? "Visibility_Pass1_EarlyZ" : "Visibility_Pass2_LateZ";
 
         if (existingVisBuffer.IsInvalid)
         {
-            existingVisBuffer = AddClearVisibilityBufferPass(rg, screenSize);
+            existingVisBuffer = AddClearVisibilityBufferPass(rg);
         }
 
         using var builder = rg.AddUnsafeRenderPass<VisibilityPassData>(passName);
@@ -125,19 +119,20 @@ internal partial class GhostRenderPipeline
             indirectArgsOffset = isPass1 ? CullCommon.INDIRECT_OFFSET_PASS1_VARIANTS : CullCommon.GetPass2VariantsIndirectOffset(maxVariants),
             passIndex = cullPassIndex,
             sceneBuffer = sceneBuffer,
-            screenSize = screenSize,
             variantRegistry = _assetManager.ShaderVariants,
             commandSignature = _dispatchMeshCommandSignature
         });
 
         builder.SetRenderFunc<VisibilityPassData>(static (ref readonly passData, unsafeCtx) =>
         {
+            var screenWidth = (uint)unsafeCtx.ScreenSize.x;
+            var screenHeight = (uint)unsafeCtx.ScreenSize.y;
             unsafeCtx.SetViewport(new ViewportDesc
             {
                 X = 0,
                 Y = 0,
-                Width = passData.screenSize.x,
-                Height = passData.screenSize.y,
+                Width = screenWidth,
+                Height = screenHeight,
                 MinDepth = 0.0f,
                 MaxDepth = 1.0f
             });
@@ -145,8 +140,8 @@ internal partial class GhostRenderPipeline
             {
                 Left = 0,
                 Top = 0,
-                Right = passData.screenSize.x,
-                Bottom = passData.screenSize.y
+                Right = screenWidth,
+                Bottom = screenHeight
             });
 
             var actualIndirectBuf = unsafeCtx.GetActualBuffer(passData.indirectArgsBuffer);
@@ -199,7 +194,7 @@ internal partial class GhostRenderPipeline
         });
     }
 
-    private Identifier<RGTexture> AddExportVisibilityDepthPass(RenderGraph rg, Identifier<RGTexture> visBuffer, uint2 screenSize)
+    private Identifier<RGTexture> AddExportVisibilityDepthPass(RenderGraph rg, Identifier<RGTexture> visBuffer)
     {
         using var builder = rg.AddComputeRenderPass<ExportVisibilityDepthPassData>("ExportVisibilityDepth");
 
@@ -217,8 +212,7 @@ internal partial class GhostRenderPipeline
         {
             visBuffer = visBuffer,
             depthTexture = depthTexture,
-            shader = _materialPipelineResource.exportVisibilityDepthShader,
-            renderSize = screenSize
+            shader = _materialPipelineResource.exportVisibilityDepthShader
         });
 
         builder.SetRenderFunc<ExportVisibilityDepthPassData>(static (ref readonly passData, computeCtx) =>
@@ -229,16 +223,14 @@ internal partial class GhostRenderPipeline
             var props = new InternalExportVisibilityDepthShaderProperties
             {
                 visBufferIndex = visBufferIndex,
-                depthTextureUav = depthUavIndex,
-                renderWidth = passData.renderSize.x,
-                renderHeight = passData.renderSize.y
+                depthTextureUav = depthUavIndex
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);
             computeCtx.SetPassProperties(in props);
 
-            var threadGroupsX = Math.Max(1u, (passData.renderSize.x + 15) / 16);
-            var threadGroupsY = Math.Max(1u, (passData.renderSize.y + 15) / 16);
+            var threadGroupsX = Math.Max(1u, ((uint)computeCtx.ScreenSize.x + 15u) / 16u);
+            var threadGroupsY = Math.Max(1u, ((uint)computeCtx.ScreenSize.y + 15u) / 16u);
             computeCtx.DispatchCompute(threadGroupsX, threadGroupsY, 1);
         });
 

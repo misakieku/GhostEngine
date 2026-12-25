@@ -10,8 +10,6 @@ compute "Lighting/VolumetricFogComposite"
         uint skyboxTextureSrv;
         uint skyboxMipCount;
         uint viewId;
-        uint renderWidth;
-        uint renderHeight;
         uint volumeDepth;
         float maxDistance;
         float depthDistribution;
@@ -43,14 +41,14 @@ compute "Lighting/VolumetricFogComposite"
         void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         {
             uint2 px = dispatchThreadId.xy;
-            if (px.x >= g_Properties.renderWidth || px.y >= g_Properties.renderHeight)
+            if (px.x >= g_ViewData.screenSize.x || px.y >= g_ViewData.screenSize.y)
             {
                 return;
             }
 
             Texture2D<float> depthTexture = GET_TEXTURE2D(g_Properties.depthTextureSrv);
             float depth = depthTexture[px];
-            float2 screenUV = (float2(px) + 0.5f) / float2(float(g_Properties.renderWidth), float(g_Properties.renderHeight));
+            float2 screenUV = (float2(px) + 0.5f) / float2(float(g_ViewData.screenSize.x), float(g_ViewData.screenSize.y));
             bool isSky = (depth <= 0.0f);
             if (isSky && g_Properties.skyFogFactor <= 0.0f)
             {

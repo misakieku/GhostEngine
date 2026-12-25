@@ -7,7 +7,6 @@ compute "PostProcess/DepthOfFieldPrefilter"
         Texture2D prefilterDst;
         Texture2D nearCocDst;
 
-        uint2 fullSize;
         uint2 halfSize;
     }
 
@@ -35,7 +34,7 @@ compute "PostProcess/DepthOfFieldPrefilter"
             RWTexture2D<float4> prefilterDst = GET_TEXTURE2D(g_Properties.prefilterDst);
             RWTexture2D<float> nearCocDst = GET_TEXTURE2D(g_Properties.nearCocDst);
 
-            int2 maxFull = int2(g_Properties.fullSize) - 1;
+            int2 maxFull = int2(g_ViewData.screenSize.xy) - 1;
             int2 basePx = int2(hpx * 2u);
 
             int2 c00 = clamp(basePx + int2(0, 0), int2(0, 0), maxFull);
