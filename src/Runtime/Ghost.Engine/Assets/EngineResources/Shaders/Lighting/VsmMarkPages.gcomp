@@ -22,24 +22,92 @@ compute "Lighting/VsmMarkPages"
 
     hlsl
     {
-        void MarkVirtualPage(RWByteAddressBuffer pageFlags, RWByteAddressBuffer receiverMask, uint pageTableOffset, int2 cornerOffset, int2 vPage, int2 localPx, bool stampReceiver)
+        void CoalescedMarkPage(RWByteAddressBuffer pageFlags, RWByteAddressBuffer receiverMask, uint byteOffset, uint rmBit)
         {
-            if (any(vPage < 0) || any(vPage >= (int)VSM_LEVEL0_DIM_PAGES_XY))
+            if (WaveActiveAllEqual(byteOffset))
+            {
+                uint mergedRm = WaveActiveBitOr(rmBit);
+                if (WaveIsFirstLane())
+                {
+                    uint prev;
+                    pageFlags.InterlockedOr(byteOffset, VSM_REQ_ALLOCATE_STATIC, prev);
+                    if (mergedRm != 0u)
+                    {
+                        receiverMask.InterlockedOr(byteOffset, mergedRm, prev);
+                    }
+                }
+                return;
+            }
+
+            // Mixed pages within the wave: coalesce duplicate offsets to avoid colliding global atomics.
+            uint4 activeMask = WaveActiveBallot(true);
+            uint laneIndex = WaveGetLaneIndex();
+            while (any(activeMask != 0u))
+            {
+                uint firstLane = (activeMask.x != 0u) ? firstbitlow(activeMask.x) : (32u + firstbitlow(activeMask.y));
+                uint targetOffset = WaveReadLaneAt(byteOffset, firstLane);
+                bool match = (byteOffset == targetOffset);
+                uint mergedRm = WaveActiveBitOr(match ? rmBit : 0u);
+                if (laneIndex == firstLane)
+                {
+                    uint prev;
+                    pageFlags.InterlockedOr(targetOffset, VSM_REQ_ALLOCATE_STATIC, prev);
+                    if (mergedRm != 0u)
+                    {
+                        receiverMask.InterlockedOr(targetOffset, mergedRm, prev);
+                    }
+                }
+                activeMask &= ~WaveActiveBallot(match);
+            }
+        }
+
+        void MarkVirtualPage(RWByteAddressBuffer pageFlags, RWByteAddressBuffer receiverMask, uint pageTableOffset, int2 cornerOffset, int2 vPage, int2 localPx)
+        {
+            if (any((uint2)vPage >= VSM_LEVEL0_DIM_PAGES_XY))
             {
                 return;
             }
 
             uint byteOffset = VsmGetWrappedPageIndex(pageTableOffset, (uint2)vPage, cornerOffset) * 4u;
-            uint prev;
-            pageFlags.InterlockedOr(byteOffset, VSM_REQ_ALLOCATE_STATIC, prev);
-
-            if (stampReceiver && g_Properties.enableReceiverMask != 0u)
+            uint rmBit = 0u;
+            if (g_Properties.enableReceiverMask != 0u)
             {
                 // 4x4 sub-page receiver cells (32x32 texels per cell).
-                uint2 cell = clamp((uint2)localPx >> 5u, uint2(0u, 0u), uint2(3u, 3u));
-                uint bit = 1u << (cell.y * 4u + cell.x);
-                receiverMask.InterlockedOr(byteOffset, bit, prev);
+                uint2 cell = min((uint2)localPx >> 5u, uint2(3u, 3u));
+                rmBit = 1u << (cell.y * 4u + cell.x);
             }
+
+            CoalescedMarkPage(pageFlags, receiverMask, byteOffset, rmBit);
+        }
+
+        // Scalarizes VSMProjectionData loads across uniform waves without hardcoding struct byte offsets.
+        void LoadMarkProjection(uint level, out float4x4 worldToShadow, out uint pageTableOffset, out int2 cornerOffset)
+        {
+            if (WaveActiveAllEqual(level))
+            {
+                float4 r0 = 0.0f, r1 = 0.0f, r2 = 0.0f, r3 = 0.0f;
+                uint ptOff = 0u;
+                int2 cOff = int2(0, 0);
+                if (WaveIsFirstLane())
+                {
+                    VSMProjectionData proj = LoadData<VSMProjectionData>(g_Properties.projBufferSrv, level);
+                    r0 = proj.worldToShadowViewProj[0];
+                    r1 = proj.worldToShadowViewProj[1];
+                    r2 = proj.worldToShadowViewProj[2];
+                    r3 = proj.worldToShadowViewProj[3];
+                    ptOff = proj.meta0.x;
+                    cOff = proj.cornerOffset.xy;
+                }
+                worldToShadow = float4x4(WaveReadLaneFirst(r0), WaveReadLaneFirst(r1), WaveReadLaneFirst(r2), WaveReadLaneFirst(r3));
+                pageTableOffset = WaveReadLaneFirst(ptOff);
+                cornerOffset = int2(WaveReadLaneFirst(cOff.x), WaveReadLaneFirst(cOff.y));
+                return;
+            }
+
+            VSMProjectionData proj = LoadData<VSMProjectionData>(g_Properties.projBufferSrv, level);
+            worldToShadow = proj.worldToShadowViewProj;
+            pageTableOffset = proj.meta0.x;
+            cornerOffset = proj.cornerOffset.xy;
         }
 
         [numthreads(8, 8, 1)]
@@ -74,8 +142,13 @@ compute "Lighting/VsmMarkPages"
             float3 positionRWS = TransformViewToWorld(posVS);
 
             uint level = VsmComputeClipmapLevel(positionRWS, g_Properties.clipmapCount, g_Properties.firstLevelExtent, g_Properties.lodBias);
-            VSMProjectionData proj = LoadData<VSMProjectionData>(g_Properties.projBufferSrv, level);
-            float2 uv = VsmProjectToVirtualUV(positionRWS, proj);
+            float4x4 worldToShadow;
+            uint pageTableOffset;
+            int2 cornerOffset;
+            LoadMarkProjection(level, worldToShadow, pageTableOffset, cornerOffset);
+
+            float4 clipPos = mul(worldToShadow, float4(positionRWS, 1.0f));
+            float2 uv = clipPos.xy * float2(0.5f, -0.5f) + 0.5f;
             if (any(uv < 0.0f) || any(uv >= 1.0f))
             {
                 return;
@@ -87,22 +160,22 @@ compute "Lighting/VsmMarkPages"
 
             RWByteAddressBuffer pageFlags = GET_BUFFER(g_Properties.pageFlagsUav);
             RWByteAddressBuffer receiverMask = GET_BUFFER(g_Properties.receiverMaskUav);
-            MarkVirtualPage(pageFlags, receiverMask, proj.meta0.x, proj.cornerOffset.xy, vPage, localPx, true);
+            MarkVirtualPage(pageFlags, receiverMask, pageTableOffset, cornerOffset, vPage, localPx);
 
             // Also mark immediate neighbor pages near a page border so cross-page bilinear/PCSS stays seamless.
             int offX = (localPx.x <= 4) ? -1 : ((localPx.x >= (int)VSM_PAGE_SIZE - 5) ? 1 : 0);
             int offY = (localPx.y <= 4) ? -1 : ((localPx.y >= (int)VSM_PAGE_SIZE - 5) ? 1 : 0);
             if (offX != 0)
             {
-                MarkVirtualPage(pageFlags, receiverMask, proj.meta0.x, proj.cornerOffset.xy, vPage + int2(offX, 0), int2(offX < 0 ? 127 : 0, localPx.y), true);
+                MarkVirtualPage(pageFlags, receiverMask, pageTableOffset, cornerOffset, vPage + int2(offX, 0), int2(offX < 0 ? 127 : 0, localPx.y));
             }
             if (offY != 0)
             {
-                MarkVirtualPage(pageFlags, receiverMask, proj.meta0.x, proj.cornerOffset.xy, vPage + int2(0, offY), int2(localPx.x, offY < 0 ? 127 : 0), true);
+                MarkVirtualPage(pageFlags, receiverMask, pageTableOffset, cornerOffset, vPage + int2(0, offY), int2(localPx.x, offY < 0 ? 127 : 0));
             }
             if (offX != 0 && offY != 0)
             {
-                MarkVirtualPage(pageFlags, receiverMask, proj.meta0.x, proj.cornerOffset.xy, vPage + int2(offX, offY), int2(offX < 0 ? 127 : 0, offY < 0 ? 127 : 0), true);
+                MarkVirtualPage(pageFlags, receiverMask, pageTableOffset, cornerOffset, vPage + int2(offX, offY), int2(offX < 0 ? 127 : 0, offY < 0 ? 127 : 0));
             }
         }
     }

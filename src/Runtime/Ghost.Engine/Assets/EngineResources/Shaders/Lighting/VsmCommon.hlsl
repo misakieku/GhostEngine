@@ -8,7 +8,21 @@
 #define VSM_PAGE_DIRTY_BIT        0x40000000u
 #define VSM_PAGE_COORD_MASK       0x7FFu
 #define VSM_PAGES_PER_CLIPMAP     (VSM_LEVEL0_DIM_PAGES_XY * VSM_LEVEL0_DIM_PAGES_XY)
-#define VSM_FLAG_MIPS_PER_CLIPMAP 5461u
+#define VSM_FLAG_MIP1_DIM         (VSM_LEVEL0_DIM_PAGES_XY >> 1u)
+#define VSM_FLAG_MIP2_DIM         (VSM_LEVEL0_DIM_PAGES_XY >> 2u)
+#define VSM_FLAG_MIP3_DIM         (VSM_LEVEL0_DIM_PAGES_XY >> 3u)
+#define VSM_FLAG_MIP4_DIM         (VSM_LEVEL0_DIM_PAGES_XY >> 4u)
+#define VSM_FLAG_MIP5_DIM         (VSM_LEVEL0_DIM_PAGES_XY >> 5u)
+#define VSM_FLAG_MIP6_DIM         (VSM_LEVEL0_DIM_PAGES_XY >> 6u)
+#define VSM_FLAG_MIP7_DIM         (VSM_LEVEL0_DIM_PAGES_XY >> 7u)
+#define VSM_FLAG_MIP1_OFFSET      0u
+#define VSM_FLAG_MIP2_OFFSET      (VSM_FLAG_MIP1_OFFSET + VSM_FLAG_MIP1_DIM * VSM_FLAG_MIP1_DIM)
+#define VSM_FLAG_MIP3_OFFSET      (VSM_FLAG_MIP2_OFFSET + VSM_FLAG_MIP2_DIM * VSM_FLAG_MIP2_DIM)
+#define VSM_FLAG_MIP4_OFFSET      (VSM_FLAG_MIP3_OFFSET + VSM_FLAG_MIP3_DIM * VSM_FLAG_MIP3_DIM)
+#define VSM_FLAG_MIP5_OFFSET      (VSM_FLAG_MIP4_OFFSET + VSM_FLAG_MIP4_DIM * VSM_FLAG_MIP4_DIM)
+#define VSM_FLAG_MIP6_OFFSET      (VSM_FLAG_MIP5_OFFSET + VSM_FLAG_MIP5_DIM * VSM_FLAG_MIP5_DIM)
+#define VSM_FLAG_MIP7_OFFSET      (VSM_FLAG_MIP6_OFFSET + VSM_FLAG_MIP6_DIM * VSM_FLAG_MIP6_DIM)
+#define VSM_FLAG_MIPS_PER_CLIPMAP (VSM_FLAG_MIP7_OFFSET + VSM_FLAG_MIP7_DIM * VSM_FLAG_MIP7_DIM)
 #define VSM_PAGE_WRAP_MASK        (VSM_LEVEL0_DIM_PAGES_XY - 1u)
 #define VSM_META_FREE_INDEX       0xFFFFFFFFu
 #define VSM_META_STRIDE_BYTES     16u
@@ -88,13 +102,13 @@ uint VsmGetWrappedPageIndex(uint pageTableOffset, uint2 virtualPageXY, int2 corn
 // Offset of mip level (1..7) within one clipmap's slice of PageFlagMipsBuffer.
 uint VsmGetFlagMipOffset(uint mipLevel)
 {
-    if (mipLevel == 1u) return 0u;
-    if (mipLevel == 2u) return 4096u;
-    if (mipLevel == 3u) return 5120u;
-    if (mipLevel == 4u) return 5376u;
-    if (mipLevel == 5u) return 5440u;
-    if (mipLevel == 6u) return 5456u;
-    return 5460u;
+    if (mipLevel == 1u) return VSM_FLAG_MIP1_OFFSET;
+    if (mipLevel == 2u) return VSM_FLAG_MIP2_OFFSET;
+    if (mipLevel == 3u) return VSM_FLAG_MIP3_OFFSET;
+    if (mipLevel == 4u) return VSM_FLAG_MIP4_OFFSET;
+    if (mipLevel == 5u) return VSM_FLAG_MIP5_OFFSET;
+    if (mipLevel == 6u) return VSM_FLAG_MIP6_OFFSET;
+    return VSM_FLAG_MIP7_OFFSET;
 }
 
 uint VsmComputeClipmapLevel(float3 positionRWS, uint clipmapCount, float firstLevelExtent, float lodBias)
@@ -147,6 +161,19 @@ bool VsmTryResolvePhysicalPixel(ByteAddressBuffer pageTable, uint pageTableOffse
 }
 
 // Prefers dynamic overlay page when mapped, falling back to cached static page.
+// Issues both page-table loads without a branch so the GPU overlaps their latency.
+bool VsmTryResolveCompositePage(ByteAddressBuffer staticPageTable, ByteAddressBuffer dynamicPageTable, uint pageTableOffset, int2 cornerOffset, uint2 vPage, out uint2 physPageXY, out bool fromDynamic)
+{
+    uint pageIdx = VsmGetWrappedPageIndex(pageTableOffset, vPage, cornerOffset) * 4u;
+    uint dynEntry = dynamicPageTable.Load(pageIdx);
+    uint staticEntry = staticPageTable.Load(pageIdx);
+    bool dynMapped = (dynEntry & VSM_PAGE_MAPPED_BIT) != 0u;
+    uint entry = dynMapped ? dynEntry : staticEntry;
+    fromDynamic = dynMapped;
+    return VsmUnpackPageTableEntry(entry, physPageXY);
+}
+
+// Prefers dynamic overlay page when mapped, falling back to cached static page.
 bool VsmTryResolveCompositePhysicalPixel(ByteAddressBuffer staticPageTable, ByteAddressBuffer dynamicPageTable, uint pageTableOffset, int2 cornerOffset, int2 virtualPx, out uint2 physPx, out bool fromDynamic)
 {
     physPx = uint2(0u, 0u);
@@ -158,25 +185,14 @@ bool VsmTryResolveCompositePhysicalPixel(ByteAddressBuffer staticPageTable, Byte
 
     uint2 vPage = (uint2)virtualPx >> VSM_LOG2_PAGE_SIZE;
     uint2 localPx = (uint2)virtualPx & (VSM_PAGE_SIZE - 1u);
-    uint pageIdx = VsmGetWrappedPageIndex(pageTableOffset, vPage, cornerOffset) * 4u;
-
     uint2 physPageXY;
-    uint dynEntry = dynamicPageTable.Load(pageIdx);
-    if (VsmUnpackPageTableEntry(dynEntry, physPageXY))
+    if (!VsmTryResolveCompositePage(staticPageTable, dynamicPageTable, pageTableOffset, cornerOffset, vPage, physPageXY, fromDynamic))
     {
-        physPx = (physPageXY << VSM_LOG2_PAGE_SIZE) | localPx;
-        fromDynamic = true;
-        return true;
+        return false;
     }
 
-    uint staticEntry = staticPageTable.Load(pageIdx);
-    if (VsmUnpackPageTableEntry(staticEntry, physPageXY))
-    {
-        physPx = (physPageXY << VSM_LOG2_PAGE_SIZE) | localPx;
-        return true;
-    }
-
-    return false;
+    physPx = (physPageXY << VSM_LOG2_PAGE_SIZE) | localPx;
+    return true;
 }
 
 bool VsmTryResolveWritablePhysicalPixel(ByteAddressBuffer pageTable, uint pageTableOffset, int2 cornerOffset, int2 virtualPx, out uint2 physPx)
@@ -205,7 +221,7 @@ bool VsmTryResolveWritablePhysicalPixel(ByteAddressBuffer pageTable, uint pageTa
 bool VsmOverlapsAnyFlagBit(float3 rwsMin, float3 rwsMax, VSMProjectionData proj, ByteAddressBuffer pageFlags, ByteAddressBuffer pageFlagMips, uint flagBit)
 {
     uint mipBase = proj.meta0.y * VSM_FLAG_MIPS_PER_CLIPMAP;
-    if ((pageFlagMips.Load((mipBase + 5460u) * 4u) & flagBit) == 0u)
+    if ((pageFlagMips.Load((mipBase + VSM_FLAG_MIP7_OFFSET) * 4u) & flagBit) == 0u)
     {
         return false;
     }
@@ -320,59 +336,115 @@ bool VsmOverlapsAnyFlagBit(float3 rwsMin, float3 rwsMax, VSMProjectionData proj,
     return false;
 }
 
-// Fast single-texel composite depth lookup (prefers dynamic overlay page over static cache).
-bool VsmSampleCompositeDepthPoint(
-    ByteAddressBuffer staticPageTable,
-    ByteAddressBuffer dynamicPageTable,
-    Texture2D<float> physPool,
-    uint pageTableOffset,
-    int2 cornerOffset,
-    int2 virtualPx,
-    out float outDepth)
+// Pre-resolved 2x2 virtual page neighborhood covering any radius < 64 texels (half a 128x128 page).
+// Packs each physical page coordinate into one uint to keep VGPR usage low.
+struct VsmQuadPageCache
 {
-    outDepth = 0.0f;
-    uint2 physPx;
-    bool fromDyn;
-    if (!VsmTryResolveCompositePhysicalPixel(staticPageTable, dynamicPageTable, pageTableOffset, cornerOffset, virtualPx, physPx, fromDyn))
+    uint packedCenterVPage; // x: 16 low bits, y: 16 high bits
+    uint4 packedPhysPages;  // x: 00, y: 10, z: 01, w: 11 (VsmPackPageCoord)
+    uint mappedMask;        // bit 0: 00, bit 1: 10, bit 2: 01, bit 3: 11
+};
+
+bool VsmQuadResolvePixel(VsmQuadPageCache cache, int2 virtualPx, out uint2 physPx)
+{
+    physPx = uint2(0u, 0u);
+    if (any((uint2)virtualPx >= VSM_VIRTUAL_MAX_RESOLUTION_XY))
     {
         return false;
     }
 
-    outDepth = physPool.Load(int3(physPx, 0));
+    uint2 vPage = (uint2)virtualPx >> VSM_LOG2_PAGE_SIZE;
+    uint2 localPx = (uint2)virtualPx & (VSM_PAGE_SIZE - 1u);
+    uint cx = cache.packedCenterVPage & 0xFFFFu;
+    uint cy = cache.packedCenterVPage >> 16u;
+    bool dx = (vPage.x != cx);
+    bool dy = (vPage.y != cy);
+    uint idx = (dx ? 1u : 0u) | (dy ? 2u : 0u);
+    if ((cache.mappedMask & (1u << idx)) == 0u)
+    {
+        return false;
+    }
+
+    uint packed = dy ? (dx ? cache.packedPhysPages.w : cache.packedPhysPages.z) : (dx ? cache.packedPhysPages.y : cache.packedPhysPages.x);
+    physPx = (VsmUnpackPageCoord(packed) << VSM_LOG2_PAGE_SIZE) | localPx;
     return true;
 }
 
-// Cross-page bilinear comparison with a single-lookup fast path inside a page interior.
-bool VsmSampleCompositeCompareBilinear(
+VsmQuadPageCache VsmBuildQuadPageCache(
     ByteAddressBuffer staticPageTable,
     ByteAddressBuffer dynamicPageTable,
-    Texture2D<float> physPool,
     uint pageTableOffset,
     int2 cornerOffset,
-    float2 virtPxF,
-    float receiverDepth,
-    out float outLit)
+    int2 centerPx,
+    int radiusPx)
+{
+    VsmQuadPageCache cache = (VsmQuadPageCache)0;
+    uint2 centerVPage = (uint2)centerPx >> VSM_LOG2_PAGE_SIZE;
+    int2 centerLocalPx = centerPx & (int)(VSM_PAGE_SIZE - 1u);
+    int sx = (centerLocalPx.x < (int)(VSM_PAGE_SIZE / 2u)) ? -1 : 1;
+    int sy = (centerLocalPx.y < (int)(VSM_PAGE_SIZE / 2u)) ? -1 : 1;
+
+    int2 pageX = int2((int)centerVPage.x + sx, (int)centerVPage.y);
+    int2 pageY = int2((int)centerVPage.x, (int)centerVPage.y + sy);
+    int2 pageXY = int2((int)centerVPage.x + sx, (int)centerVPage.y + sy);
+
+    bool crossX = (sx < 0) ? (centerLocalPx.x < radiusPx) : (centerLocalPx.x >= (int)VSM_PAGE_SIZE - radiusPx);
+    bool crossY = (sy < 0) ? (centerLocalPx.y < radiusPx) : (centerLocalPx.y >= (int)VSM_PAGE_SIZE - radiusPx);
+    crossX = crossX && (uint)pageX.x < VSM_LEVEL0_DIM_PAGES_XY;
+    crossY = crossY && (uint)pageY.y < VSM_LEVEL0_DIM_PAGES_XY;
+
+    cache.packedCenterVPage = centerVPage.x | (centerVPage.y << 16u);
+
+    uint2 physXY;
+    bool fromDyn;
+    if (VsmTryResolveCompositePage(staticPageTable, dynamicPageTable, pageTableOffset, cornerOffset, centerVPage, physXY, fromDyn))
+    {
+        cache.packedPhysPages.x = VsmPackPageCoord(physXY);
+        cache.mappedMask |= 1u;
+    }
+    if (crossX && VsmTryResolveCompositePage(staticPageTable, dynamicPageTable, pageTableOffset, cornerOffset, (uint2)pageX, physXY, fromDyn))
+    {
+        cache.packedPhysPages.y = VsmPackPageCoord(physXY);
+        cache.mappedMask |= 2u;
+    }
+    if (crossY && VsmTryResolveCompositePage(staticPageTable, dynamicPageTable, pageTableOffset, cornerOffset, (uint2)pageY, physXY, fromDyn))
+    {
+        cache.packedPhysPages.z = VsmPackPageCoord(physXY);
+        cache.mappedMask |= 4u;
+    }
+    if (crossX && crossY && VsmTryResolveCompositePage(staticPageTable, dynamicPageTable, pageTableOffset, cornerOffset, (uint2)pageXY, physXY, fromDyn))
+    {
+        cache.packedPhysPages.w = VsmPackPageCoord(physXY);
+        cache.mappedMask |= 8u;
+    }
+
+    return cache;
+}
+
+bool VsmQuadCompareBilinear(VsmQuadPageCache cache, Texture2D<float> physPool, SamplerState ptSamp, float2 invPoolSize, float2 virtPxF, float receiverDepth, out float outLit)
 {
     outLit = 1.0f;
     int2 basePx = (int2)floor(virtPxF);
     float2 fracPx = virtPxF - (float2)basePx;
 
-    if (all(basePx >= 0) && all(basePx < (int)VSM_VIRTUAL_MAX_RESOLUTION_XY - 1))
+    if (all((uint2)basePx < (VSM_VIRTUAL_MAX_RESOLUTION_XY - 1u)))
     {
         uint2 localPx = (uint2)basePx & (VSM_PAGE_SIZE - 1u);
         if (localPx.x < (VSM_PAGE_SIZE - 1u) && localPx.y < (VSM_PAGE_SIZE - 1u))
         {
             uint2 physPx;
-            bool fromDyn;
-            if (!VsmTryResolveCompositePhysicalPixel(staticPageTable, dynamicPageTable, pageTableOffset, cornerOffset, basePx, physPx, fromDyn))
+            if (!VsmQuadResolvePixel(cache, basePx, physPx))
             {
                 return false;
             }
 
-            float s00 = (physPool.Load(int3(physPx + uint2(0u, 0u), 0)) <= receiverDepth) ? 1.0f : 0.0f;
-            float s10 = (physPool.Load(int3(physPx + uint2(1u, 0u), 0)) <= receiverDepth) ? 1.0f : 0.0f;
-            float s01 = (physPool.Load(int3(physPx + uint2(0u, 1u), 0)) <= receiverDepth) ? 1.0f : 0.0f;
-            float s11 = (physPool.Load(int3(physPx + uint2(1u, 1u), 0)) <= receiverDepth) ? 1.0f : 0.0f;
+            // One GatherRed loads the full 2x2 neighborhood inside a page interior (4x fewer texture requests than Load).
+            float2 gatherUv = ((float2)physPx + 1.0f) * invPoolSize;
+            float4 depths = physPool.GatherRed(ptSamp, gatherUv);
+            float s00 = (depths.w <= receiverDepth) ? 1.0f : 0.0f;
+            float s10 = (depths.z <= receiverDepth) ? 1.0f : 0.0f;
+            float s01 = (depths.x <= receiverDepth) ? 1.0f : 0.0f;
+            float s11 = (depths.y <= receiverDepth) ? 1.0f : 0.0f;
             outLit = lerp(lerp(s00, s10, fracPx.x), lerp(s01, s11, fracPx.x), fracPx.y);
             return true;
         }
@@ -383,29 +455,23 @@ bool VsmSampleCompositeCompareBilinear(
     float w01 = (1.0f - fracPx.x) * fracPx.y;
     float w11 = fracPx.x * fracPx.y;
 
+    uint2 p00, p10, p01, p11;
+    bool v00 = VsmQuadResolvePixel(cache, basePx + int2(0, 0), p00);
+    bool v10 = VsmQuadResolvePixel(cache, basePx + int2(1, 0), p10);
+    bool v01 = VsmQuadResolvePixel(cache, basePx + int2(0, 1), p01);
+    bool v11 = VsmQuadResolvePixel(cache, basePx + int2(1, 1), p11);
+
+    float d00 = v00 ? physPool.Load(int3(p00, 0)) : 0.0f;
+    float d10 = v10 ? physPool.Load(int3(p10, 0)) : 0.0f;
+    float d01 = v01 ? physPool.Load(int3(p01, 0)) : 0.0f;
+    float d11 = v11 ? physPool.Load(int3(p11, 0)) : 0.0f;
+
     float litSum = 0.0f;
     float weightSum = 0.0f;
-    float d;
-    if (VsmSampleCompositeDepthPoint(staticPageTable, dynamicPageTable, physPool, pageTableOffset, cornerOffset, basePx + int2(0, 0), d))
-    {
-        litSum += ((d <= receiverDepth) ? 1.0f : 0.0f) * w00;
-        weightSum += w00;
-    }
-    if (VsmSampleCompositeDepthPoint(staticPageTable, dynamicPageTable, physPool, pageTableOffset, cornerOffset, basePx + int2(1, 0), d))
-    {
-        litSum += ((d <= receiverDepth) ? 1.0f : 0.0f) * w10;
-        weightSum += w10;
-    }
-    if (VsmSampleCompositeDepthPoint(staticPageTable, dynamicPageTable, physPool, pageTableOffset, cornerOffset, basePx + int2(0, 1), d))
-    {
-        litSum += ((d <= receiverDepth) ? 1.0f : 0.0f) * w01;
-        weightSum += w01;
-    }
-    if (VsmSampleCompositeDepthPoint(staticPageTable, dynamicPageTable, physPool, pageTableOffset, cornerOffset, basePx + int2(1, 1), d))
-    {
-        litSum += ((d <= receiverDepth) ? 1.0f : 0.0f) * w11;
-        weightSum += w11;
-    }
+    if (v00) { litSum += ((d00 <= receiverDepth) ? 1.0f : 0.0f) * w00; weightSum += w00; }
+    if (v10) { litSum += ((d10 <= receiverDepth) ? 1.0f : 0.0f) * w10; weightSum += w10; }
+    if (v01) { litSum += ((d01 <= receiverDepth) ? 1.0f : 0.0f) * w01; weightSum += w01; }
+    if (v11) { litSum += ((d11 <= receiverDepth) ? 1.0f : 0.0f) * w11; weightSum += w11; }
 
     if (weightSum <= 0.0f)
     {
@@ -446,7 +512,7 @@ float SampleVsmDirectionalPCSS(
     float3 biasedPosRWS = positionRWS + N * proj.params0.y;
     float4 clipPos = mul(proj.worldToShadowViewProj, float4(biasedPosRWS, 1.0f));
     float2 uv = clipPos.xy * float2(0.5f, -0.5f) + 0.5f;
-    if (any(uv < 0.0f) || any(uv > 1.0f))
+    if (any(uv < 0.0f) || any(uv >= 1.0f))
     {
         return 1.0f;
     }
@@ -458,12 +524,19 @@ float SampleVsmDirectionalPCSS(
     float receiverDepth = clipPos.z + baseBias + (proj.params0.z * clampedSlope);
 
     float invRes = rcp((float)VSM_VIRTUAL_MAX_RESOLUTION_XY);
-    float2 virtPxF = uv * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY - 0.5f;
+    float2 centerPxF = uv * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY;
+    int2 centerPx = (int2)centerPxF;
+
+    uint poolW, poolH;
+    physPool.GetDimensions(poolW, poolH);
+    float2 invPoolSize = float2(rcp((float)poolW), rcp((float)poolH));
+    SamplerState ptSamp = GET_SAMPLER(POINT_CLAMP_SAMPLER);
 
     if (pcssParams.blockerSampleCount == 0u || pcssParams.filterSampleCount == 0u || pcssParams.params0.x <= 0.0f)
     {
+        VsmQuadPageCache singleCache = VsmBuildQuadPageCache(staticPageTable, dynamicPageTable, proj.meta0.x, proj.cornerOffset.xy, centerPx, 2);
         float lit;
-        wasMapped = VsmSampleCompositeCompareBilinear(staticPageTable, dynamicPageTable, physPool, proj.meta0.x, proj.cornerOffset.xy, virtPxF, receiverDepth, lit);
+        wasMapped = VsmQuadCompareBilinear(singleCache, physPool, ptSamp, invPoolSize, centerPxF - 0.5f, receiverDepth, lit);
         return wasMapped ? lit : 1.0f;
     }
 
@@ -479,40 +552,63 @@ float SampleVsmDirectionalPCSS(
     float sampleJitterAngle = InterleavedGradientNoise(pcssParams.pixelCoord, (int)pcssParams.jitterFrameIndex) * TWO_PI;
     float2 sampleJitter = float2(sin(sampleJitterAngle), cos(sampleJitterAngle));
 
-    // Cap blocker search radius to keep cross-page virtual lookups bounded on extreme sun angles.
+    // Cap search radius to 48 texels (< 64 = half page) so the 2x2 page cache covers 100% of all taps with zero in-loop page-table loads.
     float maxSearchUv = 48.0f * invRes;
     float blockerSearchFilterSize = min(max(min(1.0f - receiverDepth, maxSampleZDistance) * depth2RadialScale, minFilterRadius), maxSearchUv);
+    float searchPx = blockerSearchFilterSize * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY;
+    int radiusPx = (int)ceil(searchPx) + 2;
+
+    VsmQuadPageCache pageCache = VsmBuildQuadPageCache(staticPageTable, dynamicPageTable, proj.meta0.x, proj.cornerOffset.xy, centerPx, radiusPx);
+    wasMapped = (pageCache.mappedMask != 0u);
+    if (!wasMapped)
+    {
+        return 1.0f;
+    }
 
     uint blockerCount = min(pcssParams.blockerSampleCount, (uint)PCSS_DISK_SAMPLE_COUNT);
     float blockerCountInv = rcp((float)blockerCount);
     float blockerSum = 0.0f;
     float blockerHits = 0.0f;
 
-    for (uint i = 0u; i < blockerCount; ++i)
+    // 2-way batched blocker search keeps memory latency overlapped while keeping VGPRs low for high occupancy.
+    uint i = 0u;
+    for (; i + 1u < blockerCount; i += 2u)
+    {
+        float d0n, d1n;
+        float2 o0 = ComputePcssSpiralSampleClumped(i + 0u, blockerCountInv, blockerClumpSampleExponent, d0n);
+        float2 o1 = ComputePcssSpiralSampleClumped(i + 1u, blockerCountInv, blockerClumpSampleExponent, d1n);
+        o0 = float2(o0.x * sampleJitter.y + o0.y * sampleJitter.x, o0.x * -sampleJitter.x + o0.y * sampleJitter.y) * searchPx;
+        o1 = float2(o1.x * sampleJitter.y + o1.y * sampleJitter.x, o1.x * -sampleJitter.x + o1.y * sampleJitter.y) * searchPx;
+
+        uint2 p0, p1;
+        bool v0 = VsmQuadResolvePixel(pageCache, (int2)(centerPxF + o0), p0);
+        bool v1 = VsmQuadResolvePixel(pageCache, (int2)(centerPxF + o1), p1);
+
+        float sd0 = v0 ? physPool.Load(int3(p0, 0)) : 0.0f;
+        float sd1 = v1 ? physPool.Load(int3(p1, 0)) : 0.0f;
+
+        float r0 = blockerSearchFilterSize * d0n;
+        float r1 = blockerSearchFilterSize * d1n;
+        float z0 = receiverDepth + r0 * (r0 < minFilterRadius ? minFilterRadial2DepthScale : blockerRadial2DepthScale);
+        float z1 = receiverDepth + r1 * (r1 < minFilterRadius ? minFilterRadial2DepthScale : blockerRadial2DepthScale);
+
+        if (v0 && sd0 > z0) { blockerSum += sd0; blockerHits += 1.0f; }
+        if (v1 && sd1 > z1) { blockerSum += sd1; blockerHits += 1.0f; }
+    }
+    if (i < blockerCount)
     {
         float sampleDistNorm;
         float2 offset = ComputePcssSpiralSampleClumped(i, blockerCountInv, blockerClumpSampleExponent, sampleDistNorm);
-        offset = float2(offset.x * sampleJitter.y + offset.y * sampleJitter.x, offset.x * -sampleJitter.x + offset.y * sampleJitter.y);
-        offset *= blockerSearchFilterSize;
-
-        float2 sampleUV = uv + offset;
-        if (any(sampleUV < 0.0f) || any(sampleUV >= 1.0f))
+        offset = float2(offset.x * sampleJitter.y + offset.y * sampleJitter.x, offset.x * -sampleJitter.x + offset.y * sampleJitter.y) * searchPx;
+        uint2 p;
+        if (VsmQuadResolvePixel(pageCache, (int2)(centerPxF + offset), p))
         {
-            continue;
-        }
-
-        float radialOffset = blockerSearchFilterSize * sampleDistNorm;
-        float zOffset = radialOffset * (radialOffset < minFilterRadius ? minFilterRadial2DepthScale : blockerRadial2DepthScale);
-        float coordZ = receiverDepth + zOffset;
-
-        int2 samplePx = (int2)(sampleUV * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY);
-        float sampleDepth;
-        if (VsmSampleCompositeDepthPoint(staticPageTable, dynamicPageTable, physPool, proj.meta0.x, proj.cornerOffset.xy, samplePx, sampleDepth))
-        {
-            wasMapped = true;
-            if (sampleDepth > coordZ)
+            float sd = physPool.Load(int3(p, 0));
+            float radialOffset = blockerSearchFilterSize * sampleDistNorm;
+            float zOffset = radialOffset * (radialOffset < minFilterRadius ? minFilterRadial2DepthScale : blockerRadial2DepthScale);
+            if (sd > receiverDepth + zOffset)
             {
-                blockerSum += sampleDepth;
+                blockerSum += sd;
                 blockerHits += 1.0f;
             }
         }
@@ -527,6 +623,7 @@ float SampleVsmDirectionalPCSS(
     float blockerDistance = min(abs(averageBlocker - receiverDepth) * 0.9f, maxSampleZDistance);
     float filterSize = blockerDistance * depth2RadialScale;
     float samplingFilterSize = min(max(filterSize, minFilterRadius), maxSearchUv);
+    float filterPx = samplingFilterSize * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY;
     maxPCSSOffset = min(maxPCSSOffset, blockerDistance * 0.25f);
 
     uint filterCount = min(pcssParams.filterSampleCount, (uint)PCSS_DISK_SAMPLE_COUNT);
@@ -539,23 +636,13 @@ float SampleVsmDirectionalPCSS(
     {
         float sampleDistNorm;
         float2 offset = ComputePcssSpiralSampleUniform(j, filterCountInv, filterCountBias, sampleDistNorm);
-        offset = float2(offset.x * sampleJitter.y + offset.y * sampleJitter.x, offset.x * -sampleJitter.x + offset.y * sampleJitter.y);
-        offset *= samplingFilterSize;
-
-        float2 sampleUV = uv + offset;
-        if (any(sampleUV < 0.0f) || any(sampleUV >= 1.0f))
-        {
-            continue;
-        }
+        offset = float2(offset.x * sampleJitter.y + offset.y * sampleJitter.x, offset.x * -sampleJitter.x + offset.y * sampleJitter.y) * filterPx;
 
         float zOffset = filterSize * sampleDistNorm * minFilterRadial2DepthScale;
         float coordZ = receiverDepth + min(zOffset, maxPCSSOffset);
-        float2 samplePxF = sampleUV * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY - 0.5f;
-
         float sampleLit;
-        if (VsmSampleCompositeCompareBilinear(staticPageTable, dynamicPageTable, physPool, proj.meta0.x, proj.cornerOffset.xy, samplePxF, coordZ, sampleLit))
+        if (VsmQuadCompareBilinear(pageCache, physPool, ptSamp, invPoolSize, centerPxF + offset - 0.5f, coordZ, sampleLit))
         {
-            wasMapped = true;
             litSum += sampleLit;
             totalSamples += 1.0f;
         }
