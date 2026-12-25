@@ -144,6 +144,7 @@ compute "Lighting/VsmRasterizeSw"
             {
                 uint3 indices = UnpackMeshletTriangleIndices(pageBuffer, pageBase, triangleOffset, primId);
                 float4 v0 = s_VsmSwVerts[indices.x];
+                // Front-facing triangles in GhostEngine are CW in NDC (det < 0), which gives negative EdgeFunction area after Y-flip.
                 float4 v1 = reverseWinding ? s_VsmSwVerts[indices.y] : s_VsmSwVerts[indices.z];
                 float4 v2 = reverseWinding ? s_VsmSwVerts[indices.z] : s_VsmSwVerts[indices.y];
 
@@ -153,13 +154,21 @@ compute "Lighting/VsmRasterizeSw"
                 }
 
                 float area = EdgeFunction(v0.xy, v1.xy, v2.xy);
-                if (backfaceCull && area <= 0.0f)
-                {
-                    continue;
-                }
                 if (abs(area) < 1e-5f)
                 {
                     continue;
+                }
+                if (area < 0.0f)
+                {
+                    if (backfaceCull)
+                    {
+                        continue;
+                    }
+
+                    float4 tmp = v1;
+                    v1 = v2;
+                    v2 = tmp;
+                    area = -area;
                 }
 
                 int2 minPx = max((int2)floor(min(v0.xy, min(v1.xy, v2.xy))), int2(0, 0));

@@ -182,7 +182,7 @@ internal unsafe partial class GhostRenderPipeline
         {
             Size = bufferSize,
             Stride = (uint)sizeof(VSMProjectionData),
-            Usage = BufferUsage.Structured | BufferUsage.ShaderResource,
+            Usage = BufferUsage.Raw | BufferUsage.ShaderResource,
             HeapType = HeapType.Upload
         };
 
