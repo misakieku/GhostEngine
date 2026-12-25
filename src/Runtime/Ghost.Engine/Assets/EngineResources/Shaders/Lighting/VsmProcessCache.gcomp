@@ -115,9 +115,16 @@ compute "Lighting/VsmProcessCache"
             if (dynMapped)
             {
                 uint dynSlot = dynPhysXY.y * g_Properties.poolWidthPages + dynPhysXY.x;
+                bool freeDyn = ((flags & VSM_REQ_FREE_DYNAMIC) != 0u) && ((flags & VSM_REQ_ALLOCATE_DYNAMIC) == 0u);
                 bool needsDynRefresh = dynInv || staticInv;
 
-                if ((isRequested && !staticInv) || (isRequested && staticMapped))
+                if (freeDyn)
+                {
+                    // Reclaim dynamic slot on demotion/removal when no other dynamic caster touched this page.
+                    dynamicPageTable.Store(pageIndex * 4u, 0u);
+                    pageMeta.Store(dynSlot * VSM_META_STRIDE_BYTES, VSM_META_FREE_INDEX);
+                }
+                else if ((isRequested && !staticInv) || (isRequested && staticMapped))
                 {
                     pageMeta.Store(dynSlot * VSM_META_STRIDE_BYTES + 4u, g_Properties.frameNumber);
                     if (needsDynRefresh)

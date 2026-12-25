@@ -420,7 +420,7 @@ internal unsafe partial class GhostRenderPipeline
         ref var record = ref _vsmInstances[idx];
         if (record.castsShadow != 0)
         {
-            EnqueueVsmDirtyBounds(in record.worldBounds, record.isDynamic != 0, invalidateBoth: true);
+            EnqueueVsmDirtyBounds(in record.worldBounds, isDynamic: false, invalidateBoth: true);
         }
 
         if (record.isDynamic != 0)

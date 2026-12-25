@@ -124,7 +124,9 @@ compute "Lighting/VsmInvalidateInstances"
             }
             else if (invalidateBoth)
             {
-                reqBits = VSM_REQ_INVALIDATE_STATIC | VSM_REQ_INVALIDATE_DYNAMIC | VSM_REQ_ALLOCATE_DYNAMIC;
+                reqBits = isDynamic
+                    ? (VSM_REQ_INVALIDATE_STATIC | VSM_REQ_INVALIDATE_DYNAMIC | VSM_REQ_ALLOCATE_DYNAMIC)
+                    : (VSM_REQ_INVALIDATE_STATIC | VSM_REQ_FREE_DYNAMIC);
             }
             else if (isDynamic)
             {

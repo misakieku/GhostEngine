@@ -21,6 +21,7 @@
 #define VSM_FLAG_DYNAMIC_HIT      0x200u
 #define VSM_FLAG_DYNAMIC_INVALID  0x400u
 #define VSM_FLAG_HZB_CULLED       0x800u
+#define VSM_REQ_FREE_DYNAMIC      0x20u
 
 // StatsBuffer dword byte offsets (12 uints = 48 bytes)
 #define VSM_STAT_CLEAR_COUNT       0u
