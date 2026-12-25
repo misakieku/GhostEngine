@@ -1079,7 +1079,7 @@ internal unsafe partial class GhostRenderPipeline
                 var shadowAtlasUav = unsafeCtx.GetActualBindlessIndex(passData.shadowAtlas, BindlessAccess.UnorderedAccess);
                 var actualIndirectBuf = unsafeCtx.GetActualBuffer(passData.indirectArgs);
 
-                DispatchShadowGeometryBins(unsafeCtx, passData.variantRegistry, passData.commandSignature, actualIndirectBuf, binnedMeshletsSrv, passData.shadowViewsBufferSrv, binOffsetsSrv, shadowAtlasUav);
+                DispatchShadowGeometryBins(unsafeCtx, passData.variantRegistry, passData.commandSignature, actualIndirectBuf, binnedMeshletsSrv, passData.shadowViewsBufferSrv, binOffsetsSrv, shadowAtlasUav, PassSemantic.Shadow);
             });
         }
 
@@ -2020,7 +2020,7 @@ internal unsafe partial class GhostRenderPipeline
                 var shadowAtlasUav = unsafeCtx.GetActualBindlessIndex(passData.shadowAtlas, BindlessAccess.UnorderedAccess);
                 var actualIndirectBuf = unsafeCtx.GetActualBuffer(passData.indirectArgs);
 
-                DispatchShadowGeometryBins(unsafeCtx, passData.variantRegistry, passData.commandSignature, actualIndirectBuf, binnedMeshletsSrv, passData.shadowViewsBufferSrv, binOffsetsSrv, shadowAtlasUav);
+                DispatchShadowGeometryBins(unsafeCtx, passData.variantRegistry, passData.commandSignature, actualIndirectBuf, binnedMeshletsSrv, passData.shadowViewsBufferSrv, binOffsetsSrv, shadowAtlasUav, PassSemantic.Shadow);
             });
         }
 
@@ -2421,15 +2421,15 @@ internal unsafe partial class GhostRenderPipeline
         renderGraph.Blackboard.Add(ref shadowMapData);
     }
 
-    private static void DispatchShadowGeometryBins(IUnsafeRenderContext unsafeCtx, ShaderVariantRegistry variantRegistry, ICommandSignature commandSignature, Handle<GPUBuffer> actualIndirectBuf, uint binnedMeshletsSrv, uint shadowViewsBufferSrv, uint binOffsetsSrv, uint shadowAtlasUav)
+    private static void DispatchShadowGeometryBins(IUnsafeRenderContext unsafeCtx, ShaderVariantRegistry variantRegistry, ICommandSignature commandSignature, Handle<GPUBuffer> actualIndirectBuf, uint binnedMeshletsSrv, uint shadowViewsBufferSrv, uint binOffsetsSrv, uint shadowAtlasUav, PassSemantic passSemantic)
     {
-        var variants = variantRegistry.GetVariants(PassSemantic.Shadow);
+        var variants = variantRegistry.GetVariants(passSemantic);
         if (variants.Length == 0)
         {
             return;
         }
 
-        // Bin 0: HW opaque shadow casters using any ready Shadow shader (targetVariant = 0 skips alpha clip).
+        // Bin 0: HW opaque shadow casters using any ready shader (targetVariant = 0 skips alpha clip).
         for (var i = 0; i < variants.Length; i++)
         {
             var variantIndex = variants[i];
@@ -2439,7 +2439,7 @@ internal unsafe partial class GhostRenderPipeline
             }
 
             ref readonly var opaqueVariant = ref variantRegistry.GetVariant(variantIndex);
-            if (opaqueVariant.Shader.IsValid && unsafeCtx.TrySetActiveShaderPass(opaqueVariant.Shader, PassSemantic.Shadow))
+            if (opaqueVariant.Shader.IsValid && unsafeCtx.TrySetActiveShaderPass(opaqueVariant.Shader, passSemantic))
             {
                 unsafeCtx.SetUserData(binnedMeshletsSrv, shadowViewsBufferSrv, binOffsetsSrv, shadowAtlasUav << 8);
                 unsafeCtx.ExecuteIndirect(commandSignature, 1, actualIndirectBuf, 0);
@@ -2457,7 +2457,7 @@ internal unsafe partial class GhostRenderPipeline
             }
 
             ref readonly var variant = ref variantRegistry.GetVariant(variantIndex);
-            if (variant.Shader.IsValid && unsafeCtx.TrySetActiveShaderPass(variant.Shader, PassSemantic.Shadow))
+            if (variant.Shader.IsValid && unsafeCtx.TrySetActiveShaderPass(variant.Shader, passSemantic))
             {
                 var targetVariant = 2u + (uint)variantIndex.Value;
                 unsafeCtx.SetUserData(binnedMeshletsSrv, shadowViewsBufferSrv, binOffsetsSrv, (shadowAtlasUav << 8) | (targetVariant & 0xFFu));

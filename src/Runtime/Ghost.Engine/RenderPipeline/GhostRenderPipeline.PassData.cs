@@ -83,10 +83,6 @@ internal partial class GhostRenderPipeline
         public uint maxPhysicalPages;
         public float firstLevelExtent;
         public float lodBias;
-        public float normalBias;
-        public float slopeBias;
-        public uint poolWidthPages;
-        public uint poolHeightPages;
         public float4 dirPcssParams0;
         public float4 dirPcssParams1;
         public uint pcssBlockerSampleCount;

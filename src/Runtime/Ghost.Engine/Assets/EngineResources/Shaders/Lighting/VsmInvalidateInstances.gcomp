@@ -26,12 +26,6 @@ compute "Lighting/VsmInvalidateInstances"
 
     hlsl
     {
-        struct VsmDirtyBounds
-        {
-            float4 worldMin; // w = asfloat(flags): bit 0 = isDynamic, bit 1 = invalidateBoth, bit 2 = ensureDynamicAllocated
-            float4 worldMax; // w = boundingRadius
-        };
-
         bool IsPageOccludedByHzb(Texture2D<float> hzbTex, uint2 physPageXY, float2 pageMinUV, float2 pageMaxUV, float objMaxZ)
         {
             // Conservative reversed-Z test: occluded iff object's closest depth < page's farthest stored depth.
@@ -42,8 +36,10 @@ compute "Lighting/VsmInvalidateInstances"
                 return true;
             }
 
-            int2 cellMin = clamp((int2)floor(pageMinUV * 16.0f), int2(0, 0), int2(15, 15));
-            int2 cellMax = clamp((int2)floor(pageMaxUV * 16.0f), cellMin, int2(15, 15));
+            const float tileSizeF = (float)VSM_PAGE_HZB_TILE_SIZE;
+            const int tileMax = (int)(VSM_PAGE_HZB_TILE_SIZE - 1u);
+            int2 cellMin = clamp((int2)floor(pageMinUV * tileSizeF), int2(0, 0), int2(tileMax, tileMax));
+            int2 cellMax = clamp((int2)floor(pageMaxUV * tileSizeF), cellMin, int2(tileMax, tileMax));
             int maxDim = max(cellMax.x - cellMin.x, cellMax.y - cellMin.y);
             uint mip = maxDim > 0 ? min((uint)firstbithigh((uint)maxDim), 4u) : 0u;
             if (any(((cellMax >> mip) - (cellMin >> mip)) > 1) && mip < 4u)
@@ -51,7 +47,7 @@ compute "Lighting/VsmInvalidateInstances"
                 mip += 1u;
             }
 
-            uint2 base = physPageXY * (16u >> mip);
+            uint2 base = physPageXY * (VSM_PAGE_HZB_TILE_SIZE >> mip);
             uint2 c0 = base + uint2(cellMin >> mip);
             uint2 c1 = base + uint2(cellMax >> mip);
 

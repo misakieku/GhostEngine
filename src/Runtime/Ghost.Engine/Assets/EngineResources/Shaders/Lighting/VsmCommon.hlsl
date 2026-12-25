@@ -138,28 +138,6 @@ float2 VsmProjectToVirtualUV(float3 positionRWS, VSMProjectionData proj)
     return clipPos.xy * float2(0.5f, -0.5f) + 0.5f;
 }
 
-bool VsmTryResolvePhysicalPixel(ByteAddressBuffer pageTable, uint pageTableOffset, int2 cornerOffset, int2 virtualPx, out uint2 physPx)
-{
-    physPx = uint2(0u, 0u);
-    if (any(virtualPx < 0) || any(virtualPx >= (int)VSM_VIRTUAL_MAX_RESOLUTION_XY))
-    {
-        return false;
-    }
-
-    uint2 vPage = (uint2)virtualPx >> VSM_LOG2_PAGE_SIZE;
-    uint2 localPx = (uint2)virtualPx & (VSM_PAGE_SIZE - 1u);
-    uint pageEntry = pageTable.Load(VsmGetWrappedPageIndex(pageTableOffset, vPage, cornerOffset) * 4u);
-
-    uint2 physPageXY;
-    if (!VsmUnpackPageTableEntry(pageEntry, physPageXY))
-    {
-        return false;
-    }
-
-    physPx = (physPageXY << VSM_LOG2_PAGE_SIZE) | localPx;
-    return true;
-}
-
 // Prefers dynamic overlay page when mapped, falling back to cached static page.
 // Issues both page-table loads without a branch so the GPU overlaps their latency.
 bool VsmTryResolveCompositePage(ByteAddressBuffer staticPageTable, ByteAddressBuffer dynamicPageTable, uint pageTableOffset, int2 cornerOffset, uint2 vPage, out uint2 physPageXY, out bool fromDynamic)

@@ -117,7 +117,7 @@ void MSMain(
         s_VsmShadowMeshlet.triangleCount = triangleCount;
         s_VsmShadowMeshlet.materialBufferIndex = materialBufferIndex;
         s_VsmShadowMeshlet.pageTableOffset = proj.meta0.x;
-        s_VsmShadowMeshlet.pageTableSrv = isDynamicPass ? proj.pad0 : proj.meta0.w;
+        s_VsmShadowMeshlet.pageTableSrv = isDynamicPass ? proj.dynamicPageTableSrv : proj.meta0.w;
         s_VsmShadowMeshlet.cornerOffset = proj.cornerOffset.xy;
         s_VsmShadowMeshlet.doubleSided = doubleSided;
     }

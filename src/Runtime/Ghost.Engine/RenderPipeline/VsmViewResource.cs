@@ -6,12 +6,12 @@ namespace Ghost.Engine.RenderPipeline;
 
 public sealed class VsmViewResource : IViewResource<VsmViewResource, VsmViewResource.Desc>
 {
-    public const uint PAGE_SIZE = 128u;
-    public const uint LEVEL0_DIM_PAGES_XY = 128u;
+    public const uint PAGE_SIZE = GhostRenderPipeline.VsmConstants.VSM_PAGE_SIZE;
+    public const uint LEVEL0_DIM_PAGES_XY = GhostRenderPipeline.VsmConstants.VSM_LEVEL0_DIM_PAGES_XY;
     public const uint PAGES_PER_CLIPMAP = LEVEL0_DIM_PAGES_XY * LEVEL0_DIM_PAGES_XY;
     // Sum of mips 1..7: 64^2 + 32^2 + 16^2 + 8^2 + 4^2 + 2^2 + 1^2 = 5461
     public const uint FLAG_MIPS_PER_CLIPMAP = 5461u;
-    public const uint PHYSICAL_POOL_WIDTH_PAGES = 64u;
+    public const uint PHYSICAL_POOL_WIDTH_PAGES = GhostRenderPipeline.VsmConstants.VSM_PHYSICAL_POOL_WIDTH_PAGES;
     public const uint PAGE_HZB_TILE_SIZE = 16u;
     public const uint PAGE_HZB_MIP_COUNT = 5u; // 16 -> 8 -> 4 -> 2 -> 1
     public const uint STATS_BUFFER_SIZE_BYTES = 48u;

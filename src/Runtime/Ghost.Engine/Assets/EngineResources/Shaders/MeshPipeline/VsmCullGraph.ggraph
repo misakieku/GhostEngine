@@ -6,7 +6,6 @@ compute "Internal/VsmCullGraph"
         uint counterBufferUav;
         uint counterBufferDwordCount;
         uint maxVisibleMeshlets;
-        uint instanceCount;
         uint instanceChunkCount;
         uint instanceChunksBuffer;
         uint chunkInstanceIndicesBuffer;
@@ -18,7 +17,6 @@ compute "Internal/VsmCullGraph"
         uint targetFlagBit;
         uint cullLayer; // 0 = static only, 1 = dynamic only, 2 = unified
         uint clipmapCount;
-        float cullingThreshold;
     }
 
     includes

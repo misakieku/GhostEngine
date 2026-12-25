@@ -5,22 +5,15 @@
 #define VSM_LOG2_PAGE_SIZE 7u
 #define VSM_LEVEL0_DIM_PAGES_XY 128u
 #define VSM_VIRTUAL_MAX_RESOLUTION_XY 16384u
-#define VSM_MAX_MIP_LEVELS 8u
-#define VSM_PAGE_TABLE_SIZE_PER_VSM 21845u
 #define VSM_PHYSICAL_POOL_WIDTH_PAGES 64u
-#define VSM_DEFAULT_MAX_PHYSICAL_PAGES 4096u
 #define VSM_FLAG_ALLOCATED 0x01u
 #define VSM_FLAG_STATIC_UNCACHED 0x02u
 #define VSM_FLAG_DYNAMIC_UNCACHED 0x04u
-#define VSM_FLAG_DETAIL_GEOMETRY 0x08u
-#define VSM_FLAG_NEEDS_STATIC_COPY 0x10u
 #define VSM_FLAG_DIRTY 0x20u
-#define VSM_FLAG_IS_SINGLE_PAGE 0x40u
 #define VSM_REQ_ALLOCATE_STATIC 0x01u
 #define VSM_REQ_ALLOCATE_DYNAMIC 0x02u
 #define VSM_REQ_INVALIDATE_STATIC 0x04u
 #define VSM_REQ_INVALIDATE_DYNAMIC 0x08u
-#define VSM_REQ_WPO_FORCE_DYNAMIC 0x10u
 struct VSMProjectionData
 {
     float4x4 worldToShadowViewProj;
@@ -31,9 +24,15 @@ struct VSMProjectionData
     uint4 meta0;
     int4 cornerOffset;
     float lodErrorThreshold;
-    uint pad0;
+    uint dynamicPageTableSrv;
     uint pad1;
     uint pad2;
+};
+
+struct VsmDirtyBounds
+{
+    float4 worldMin;
+    float4 worldMax;
 };
 
 #endif // ENGINERESOURCES_SHADERS_GENERATED_VSMCONSTANTS_HLSL

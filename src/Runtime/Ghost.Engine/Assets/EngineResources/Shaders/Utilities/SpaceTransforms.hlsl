@@ -110,4 +110,28 @@ float3 GetWorldSpaceViewDir(float3 positionRWS)
     return -positionRWS;
 }
 
+// Reconstructs Camera-Relative World Space position and linear view-space depth from a reversed-Z depth buffer texel.
+float3 ReconstructPositionRWS(uint2 pixelCoord, float depth, out float zView)
+{
+    float n = g_ViewData.nearClip;
+    float f = g_ViewData.farClip;
+    zView = (n * f) / ((f - n) * depth + n);
+
+    float m00 = g_ViewData.projectionMatrix[0][0];
+    float m11 = g_ViewData.projectionMatrix[1][1];
+    float2 ndc = float2(
+        ((float(pixelCoord.x) + 0.5f) * g_ViewData.screenSize.z) * 2.0f - 1.0f,
+        1.0f - ((float(pixelCoord.y) + 0.5f) * g_ViewData.screenSize.w) * 2.0f);
+    // Undo the projection offset so the receiver reprojects to its depth texel.
+    ndc -= float2(g_ViewData.projectionMatrix[0][2], g_ViewData.projectionMatrix[1][2]);
+    float3 posVS = float3((ndc.x / m00) * zView, (ndc.y / m11) * zView, zView);
+    return TransformViewToWorld(posVS);
+}
+
+float3 ReconstructPositionRWS(uint2 pixelCoord, float depth)
+{
+    float zView;
+    return ReconstructPositionRWS(pixelCoord, depth, zView);
+}
+
 #endif // GHOST_SPACETRANSFORMS_HLSL

@@ -485,7 +485,7 @@ internal unsafe partial class GhostRenderPipeline
         ref readonly var gbufferData = ref renderGraph.Blackboard.Get<GBufferPassData>();
         ref readonly var contactShadowSettings = ref payload.GetViewVolumeData<ContactShadowSettings>(viewId);
 
-        var useColored = (hasLegacyDirectional || hasVsmDirectional) && hasShadowMap && enableColoredShadow && shadowMap.coloredShadowCascadeCount > 0u && shadowMap.directionalTransmittanceAtlas.IsValid && shadowMap.directionalTransmittanceDepthAtlas.IsValid;
+        var useColored = hasShadowMap && enableColoredShadow && shadowMap.coloredShadowCascadeCount > 0u && shadowMap.directionalTransmittanceAtlas.IsValid && shadowMap.directionalTransmittanceDepthAtlas.IsValid;
         var maskFormat = useColored ? TextureFormat.R8G8B8A8_UNorm : TextureFormat.R8_UNorm;
         var shadowMask = renderGraph.CreateTexture(RGTextureDesc.Relative(1.0f, maskFormat, clearAtFirstUse: false, discardAtLastUse: true, usage: TextureUsage.UnorderedAccess | TextureUsage.ShaderResource), "ScreenSpaceDirectionalShadow");
 

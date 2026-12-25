@@ -3,13 +3,9 @@ compute "Lighting/VsmRasterizeSw"
     properties
     {
         uint physPoolUav;
-        uint pageTableSrv;
         uint binnedMeshletsBuffer;
         uint binOffsetsBuffer;
         uint projBufferSrv;
-        uint pad0;
-        uint pad1;
-        uint pad2;
     }
 
     includes
@@ -42,7 +38,7 @@ compute "Lighting/VsmRasterizeSw"
             float4 wvp2 = 0.0f;
             float4 wvp3 = 0.0f;
             uint pageTableOffset = 0u;
-            uint activePageTableSrv = g_Properties.pageTableSrv;
+            uint activePageTableSrv = 0u;
             int2 cornerOffset = int2(0, 0);
             uint pageBufferIndex = 0u;
             uint pageBase = 0u;
@@ -68,7 +64,7 @@ compute "Lighting/VsmRasterizeSw"
                 uint clipmapIndex = visible.variantIndex & 0x7FFFu;
                 bool isDynamicPass = (visible.variantIndex & 0x8000u) != 0u;
                 VSMProjectionData proj = LoadData<VSMProjectionData>(g_Properties.projBufferSrv, clipmapIndex);
-                activePageTableSrv = isDynamicPass ? proj.pad0 : proj.meta0.w;
+                activePageTableSrv = isDynamicPass ? proj.dynamicPageTableSrv : proj.meta0.w;
 
                 InstanceData instanceData = LoadData<InstanceData>(g_FrameData.sceneBuffer, visible.instanceIndex);
                 MeshData meshData = LoadData<MeshData>(instanceData.meshBuffer, 0);

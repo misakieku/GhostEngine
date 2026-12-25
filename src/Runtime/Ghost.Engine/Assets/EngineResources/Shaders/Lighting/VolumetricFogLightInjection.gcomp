@@ -231,7 +231,8 @@ compute "Lighting/VolumetricFogLightInjection"
                     {
                         Texture2D<float> physPool = GET_TEXTURE2D(g_Properties.vsmPhysicalPagePoolSrv);
                         float storedDepth = physPool.Load(int3(physPx, 0));
-                        float s = (storedDepth <= clipPos.z + (1.0f / 65536.0f)) ? 1.0f : 0.0f;
+                        float fogBias = max(8.0f / 16777216.0f, 1.5f * proj.params0.x * max(abs(proj.params0.w), 1e-6f));
+                        float s = (storedDepth <= clipPos.z + fogBias) ? 1.0f : 0.0f;
                         return float3(s, s, s);
                     }
                 }

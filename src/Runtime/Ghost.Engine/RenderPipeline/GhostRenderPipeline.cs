@@ -528,9 +528,9 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             }
             else // FPTL
             {
+                AddShadowPasses(renderGraph, ctx, in request, in frustum, in projMatrix, ghostPayload, frameData.punctualLights, shadowSettings, depthTexture, viewPort.Size.y, enableColoredShadow, pcssJitterFrameIndex, streamingRequests, streamingRequestsBitmask, residencyTouchBitmask);
                 if (shadowSettings.shadowMode == ShadowMode.VirtualShadowMap)
                 {
-                    AddShadowPasses(renderGraph, ctx, in request, in frustum, in projMatrix, ghostPayload, frameData.punctualLights, shadowSettings, depthTexture, viewPort.Size.y, enableColoredShadow, pcssJitterFrameIndex, streamingRequests, streamingRequestsBitmask, residencyTouchBitmask);
                     var vsmDesc = new VsmViewResource.Desc
                     {
                         maxPhysicalPages = _settings.VsmMaxPhysicalPages,
@@ -540,14 +540,10 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
                     };
 
                     var vsmResource = viewContext.GetOrCreateResource<VsmViewResource, VsmViewResource.Desc>(in vsmDesc);
-                    AddVsmPasses(renderGraph, ctx, in request, ghostPayload, vsmResource, in shadowSettings, depthTexture, pcssJitterFrameIndex);
-                    screenSpaceDirectionalShadow = AddScreenSpaceDirectionalShadowPass(renderGraph, ghostPayload, depthTexture, hzbContext, request.viewId, enableColoredShadow);
+                    AddVsmPasses(renderGraph, ctx, in request, ghostPayload, vsmResource, depthTexture, pcssJitterFrameIndex);
                 }
-                else
-                {
-                    AddShadowPasses(renderGraph, ctx, in request, in frustum, in projMatrix, ghostPayload, frameData.punctualLights, shadowSettings, depthTexture, viewPort.Size.y, enableColoredShadow, pcssJitterFrameIndex, streamingRequests, streamingRequestsBitmask, residencyTouchBitmask);
-                    screenSpaceDirectionalShadow = AddScreenSpaceDirectionalShadowPass(renderGraph, ghostPayload, depthTexture, hzbContext, request.viewId, enableColoredShadow);
-                }
+
+                screenSpaceDirectionalShadow = AddScreenSpaceDirectionalShadowPass(renderGraph, ghostPayload, depthTexture, hzbContext, request.viewId, enableColoredShadow);
             }
 
             // Sky, SSR & Lighting

@@ -26,30 +26,23 @@ internal unsafe partial class GhostRenderPipeline
     private const int VSM_MAX_STREAMING_INVALIDATIONS_PER_FRAME = 16;
 
     [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/VsmConstants.hlsl")]
-    private struct VsmConstants
+    internal struct VsmConstants
     {
         public const uint VSM_PAGE_SIZE = 128u;
         public const uint VSM_LOG2_PAGE_SIZE = 7u;
         public const uint VSM_LEVEL0_DIM_PAGES_XY = 128u;
         public const uint VSM_VIRTUAL_MAX_RESOLUTION_XY = 16384u;
-        public const uint VSM_MAX_MIP_LEVELS = 8u;
-        public const uint VSM_PAGE_TABLE_SIZE_PER_VSM = 21845u;
         public const uint VSM_PHYSICAL_POOL_WIDTH_PAGES = 64u;
-        public const uint VSM_DEFAULT_MAX_PHYSICAL_PAGES = 4096u;
 
         public const uint VSM_FLAG_ALLOCATED = 0x01u;
         public const uint VSM_FLAG_STATIC_UNCACHED = 0x02u;
         public const uint VSM_FLAG_DYNAMIC_UNCACHED = 0x04u;
-        public const uint VSM_FLAG_DETAIL_GEOMETRY = 0x08u;
-        public const uint VSM_FLAG_NEEDS_STATIC_COPY = 0x10u;
         public const uint VSM_FLAG_DIRTY = 0x20u;
-        public const uint VSM_FLAG_IS_SINGLE_PAGE = 0x40u;
 
         public const uint VSM_REQ_ALLOCATE_STATIC = 0x01u;
         public const uint VSM_REQ_ALLOCATE_DYNAMIC = 0x02u;
         public const uint VSM_REQ_INVALIDATE_STATIC = 0x04u;
         public const uint VSM_REQ_INVALIDATE_DYNAMIC = 0x08u;
-        public const uint VSM_REQ_WPO_FORCE_DYNAMIC = 0x10u;
     }
 
     [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/VsmConstants.hlsl")]
@@ -65,15 +58,16 @@ internal unsafe partial class GhostRenderPipeline
         public uint4 meta0;        // x: pageTableOffset, y: clipmapIndex, z: renderingLayerMask, w: staticPageTableSrv
         public int4 cornerOffset;  // xy: toroidal wrap offset, zw: reserved
         public float lodErrorThreshold;
-        public uint pad0;          // dynamicPageTableSrv
+        public uint dynamicPageTableSrv;
         public uint pad1;
         public uint pad2;
     }
 
+    [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/VsmConstants.hlsl")]
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
     private struct VsmDirtyBounds
     {
-        public float4 worldMin; // w: asfloat(flags) - bit 0: isDynamic, bit 1: invalidateBoth
+        public float4 worldMin; // w: asfloat(flags) - bit 0: isDynamic, bit 1: invalidateBoth, bit 2: ensureDynamicAllocated
         public float4 worldMax; // w: boundingRadius
     }
 
@@ -244,7 +238,6 @@ internal unsafe partial class GhostRenderPipeline
         public uint dynamicBitmaskWordCount;
         public uint targetFlagBit;
         public uint cullLayer;
-        public uint instanceCount;
         public uint instanceChunkCount;
         public uint instanceChunksBuffer;
         public uint chunkInstanceIndicesBuffer;
@@ -253,7 +246,6 @@ internal unsafe partial class GhostRenderPipeline
         public uint entrypointIndex;
         public uint maxVisibleMeshlets;
         public uint counterBufferSize;
-        public float cullingThreshold;
     }
 
     private struct VsmRasterPassData
@@ -273,8 +265,6 @@ internal unsafe partial class GhostRenderPipeline
     {
         public Handle<ComputeShader> shader;
         public Identifier<RGTexture> physicalPagePool;
-        public Identifier<RGBuffer> pageTable;
-        public Identifier<RGBuffer> dynamicPageTable;
         public Identifier<RGBuffer> binnedMeshlets;
         public Identifier<RGBuffer> binOffsetsBuffer;
         public Identifier<RGBuffer> indirectArgs;
@@ -288,7 +278,6 @@ internal unsafe partial class GhostRenderPipeline
         public Handle<ComputeShader> shader;
         public Identifier<RGTexture> target;
         public Identifier<RGTexture> depthTexture;
-        public Identifier<RGTexture> physicalPagePool;
         public Identifier<RGBuffer> pageTable;
         public Identifier<RGBuffer> dynamicPageTable;
         public Identifier<RGBuffer> pageFlags;
@@ -297,7 +286,6 @@ internal unsafe partial class GhostRenderPipeline
         public uint projBufferSrv;
         public uint debugMode;
         public uint clipmapCount;
-        public uint maxPhysicalPages;
         public float firstLevelExtent;
         public float lodBias;
     }
@@ -675,7 +663,9 @@ internal unsafe partial class GhostRenderPipeline
             var snappedCamY = snappedPageY * pageWorldSize;
             var snappedCenterRWS = lightRight * (snappedCamX - camX) + lightUp * (snappedCamY - camY);
 
-            var newCorner = new int2(snappedPageX & 127, (-snappedPageY) & 127);
+            const int pageDim = (int)VsmConstants.VSM_LEVEL0_DIM_PAGES_XY;
+            const int pageMask = pageDim - 1;
+            var newCorner = new int2(snappedPageX & pageMask, (-snappedPageY) & pageMask);
             ref var state = ref vsmResource.ClipmapStates[level];
             var pageTableOffset = level * VsmViewResource.PAGES_PER_CLIPMAP;
 
@@ -683,10 +673,10 @@ internal unsafe partial class GhostRenderPipeline
             {
                 var deltaX = snappedPageX - state.snappedPageCoord.x;
                 var deltaY = (-snappedPageY) - (-state.snappedPageCoord.y);
-                if (Math.Abs(deltaX) >= 128 || Math.Abs(deltaY) >= 128)
+                if (Math.Abs(deltaX) >= pageDim || Math.Abs(deltaY) >= pageDim)
                 {
-                    scrollRects[(int)scrollRectCount++] = new uint4(pageTableOffset, 0u, 128u, 0u);
-                    maxStripPages = 128u * 128u;
+                    scrollRects[(int)scrollRectCount++] = new uint4(pageTableOffset, 0u, (uint)pageDim, 0u);
+                    maxStripPages = (uint)(pageDim * pageDim);
                 }
                 else
                 {
@@ -694,26 +684,26 @@ internal unsafe partial class GhostRenderPipeline
                     {
                         var count = (uint)deltaX;
                         scrollRects[(int)scrollRectCount++] = new uint4(pageTableOffset, (uint)state.cornerOffset.x, count, 0u);
-                        maxStripPages = Math.Max(maxStripPages, count * 128u);
+                        maxStripPages = Math.Max(maxStripPages, count * (uint)pageDim);
                     }
                     else if (deltaX < 0)
                     {
                         var count = (uint)(-deltaX);
                         scrollRects[(int)scrollRectCount++] = new uint4(pageTableOffset, (uint)newCorner.x, count, 0u);
-                        maxStripPages = Math.Max(maxStripPages, count * 128u);
+                        maxStripPages = Math.Max(maxStripPages, count * (uint)pageDim);
                     }
 
                     if (deltaY > 0)
                     {
                         var count = (uint)deltaY;
                         scrollRects[(int)scrollRectCount++] = new uint4(pageTableOffset, (uint)state.cornerOffset.y, count, 1u);
-                        maxStripPages = Math.Max(maxStripPages, count * 128u);
+                        maxStripPages = Math.Max(maxStripPages, count * (uint)pageDim);
                     }
                     else if (deltaY < 0)
                     {
                         var count = (uint)(-deltaY);
                         scrollRects[(int)scrollRectCount++] = new uint4(pageTableOffset, (uint)newCorner.y, count, 1u);
-                        maxStripPages = Math.Max(maxStripPages, count * 128u);
+                        maxStripPages = Math.Max(maxStripPages, count * (uint)pageDim);
                     }
                 }
             }
@@ -747,7 +737,7 @@ internal unsafe partial class GhostRenderPipeline
                 meta0 = new uint4(pageTableOffset, level, dirRequest.shadowData.renderingLayerMask, staticPageTableSrv),
                 cornerOffset = new int4(newCorner.x, newCorner.y, 0, 0),
                 lodErrorThreshold = lodThreshold,
-                pad0 = dynamicPageTableSrv
+                dynamicPageTableSrv = dynamicPageTableSrv
             };
         }
 
@@ -815,7 +805,6 @@ internal unsafe partial class GhostRenderPipeline
         uint dynamicBitmaskWordCount,
         uint targetFlagBit,
         uint cullLayer,
-        uint instanceCount,
         uint projBufferSrv,
         uint clipmapCount,
         string prefix)
@@ -849,7 +838,6 @@ internal unsafe partial class GhostRenderPipeline
                 Usage = BufferUsage.Raw | BufferUsage.UnorderedAccess | BufferUsage.ShaderResource
             }, $"{prefix}_CounterBuffer");
 
-            builder.AllowPassCulling(false);
             builder.UseBuffer(unbinnedMeshlets, AccessFlags.Write);
             builder.UseBuffer(counterBuffer, AccessFlags.Write);
             builder.UseBuffer(pageFlags, AccessFlags.Read);
@@ -866,7 +854,6 @@ internal unsafe partial class GhostRenderPipeline
                 dynamicBitmaskWordCount = dynamicBitmaskWordCount,
                 targetFlagBit = targetFlagBit,
                 cullLayer = cullLayer,
-                instanceCount = instanceCount,
                 instanceChunkCount = _gpuScene.InstanceChunkCount,
                 instanceChunksBuffer = _gpuScene.InstanceChunksBufferSrvIndex,
                 chunkInstanceIndicesBuffer = _gpuScene.ChunkInstanceIndicesBufferSrvIndex,
@@ -874,8 +861,7 @@ internal unsafe partial class GhostRenderPipeline
                 clipmapCount = clipmapCount,
                 entrypointIndex = entrypointIndex,
                 maxVisibleMeshlets = _settings.MaxVisibleMeshletsOnScreen,
-                counterBufferSize = counterBufferSize,
-                cullingThreshold = _settings.InstanceCullingThreshold
+                counterBufferSize = counterBufferSize
             });
 
             builder.SetRenderFunc<VsmCullPassData>(static (ref readonly passData, computeCtx) =>
@@ -886,7 +872,6 @@ internal unsafe partial class GhostRenderPipeline
                     counterBufferUav = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.UnorderedAccess),
                     counterBufferDwordCount = passData.counterBufferSize >> 2,
                     maxVisibleMeshlets = passData.maxVisibleMeshlets,
-                    instanceCount = passData.instanceCount,
                     instanceChunkCount = passData.instanceChunkCount,
                     instanceChunksBuffer = passData.instanceChunksBuffer,
                     chunkInstanceIndicesBuffer = passData.chunkInstanceIndicesBuffer,
@@ -897,8 +882,7 @@ internal unsafe partial class GhostRenderPipeline
                     dynamicBitmaskWordCount = passData.dynamicBitmaskWordCount,
                     targetFlagBit = passData.targetFlagBit,
                     cullLayer = passData.cullLayer,
-                    clipmapCount = passData.clipmapCount,
-                    cullingThreshold = passData.cullingThreshold
+                    clipmapCount = passData.clipmapCount
                 };
 
                 computeCtx.SetWorkGraph(passData.cullWorkGraphProgram);
@@ -1061,7 +1045,7 @@ internal unsafe partial class GhostRenderPipeline
                 var physPoolUav = unsafeCtx.GetActualBindlessIndex(passData.physicalPagePool, BindlessAccess.UnorderedAccess);
                 var actualIndirectBuf = unsafeCtx.GetActualBuffer(passData.indirectArgs);
 
-                DispatchVsmShadowGeometryBins(unsafeCtx, passData.variantRegistry, passData.commandSignature, actualIndirectBuf, binnedSrv, passData.projBufferSrv, binOffsetsSrv, physPoolUav);
+                DispatchShadowGeometryBins(unsafeCtx, passData.variantRegistry, passData.commandSignature, actualIndirectBuf, binnedSrv, passData.projBufferSrv, binOffsetsSrv, physPoolUav, PassSemantic.VsmShadow);
             });
         }
 
@@ -1078,14 +1062,12 @@ internal unsafe partial class GhostRenderPipeline
             {
                 shader = _vsmPipelineResource.vsmRasterizeSwShader,
                 physicalPagePool = physPool,
-                pageTable = staticPageTable,
-                dynamicPageTable = dynamicPageTable,
                 binnedMeshlets = binnedMeshlets,
                 binOffsetsBuffer = binOffsets,
                 indirectArgs = indirectArgs,
                 commandSignature = _dispatchCommandSignature,
                 projBufferSrv = projBufferSrv,
-                swIndirectOffset = CullCommon.INDIRECT_OFFSET_PASS1_VARIANTS + 16u
+                swIndirectOffset = CullCommon.INDIRECT_OFFSET_PASS1_VARIANTS + INDIRECT_ARGS_STRIDE
             });
 
             builder.SetRenderFunc<VsmSwRasterPassData>(static (ref readonly passData, computeCtx) =>
@@ -1098,7 +1080,6 @@ internal unsafe partial class GhostRenderPipeline
                 var props = new LightingVsmRasterizeSwShaderProperties
                 {
                     physPoolUav = computeCtx.GetActualBindlessIndex(passData.physicalPagePool, BindlessAccess.UnorderedAccess),
-                    pageTableSrv = computeCtx.GetActualBindlessIndex(passData.pageTable, BindlessAccess.ShaderResource),
                     binnedMeshletsBuffer = computeCtx.GetActualBindlessIndex(passData.binnedMeshlets, BindlessAccess.ShaderResource),
                     binOffsetsBuffer = computeCtx.GetActualBindlessIndex(passData.binOffsetsBuffer, BindlessAccess.ShaderResource),
                     projBufferSrv = passData.projBufferSrv
@@ -1113,10 +1094,8 @@ internal unsafe partial class GhostRenderPipeline
         }
     }
 
-    private void AddVsmPasses(RenderGraph renderGraph, scoped in ResourceContext ctx, in RenderRequest request, GhostRenderPayload ghostPayload, VsmViewResource vsmResource, in ShadowSettings shadowSettings, Identifier<RGTexture> depthTexture, uint pcssJitterFrameIndex)
+    private void AddVsmPasses(RenderGraph renderGraph, scoped in ResourceContext ctx, in RenderRequest request, GhostRenderPayload ghostPayload, VsmViewResource vsmResource, Identifier<RGTexture> depthTexture, uint pcssJitterFrameIndex)
     {
-        _ = shadowSettings;
-
         if (!vsmResource.PhysicalPagePool.IsValid || ghostPayload.PrimaryDirectionalLightIndex < 0)
         {
             return;
@@ -1482,7 +1461,7 @@ internal unsafe partial class GhostRenderPipeline
         using (var builder = renderGraph.AddComputeRenderPass<VsmBuildPageFlagMipsPassData>("VsmBuildPageFlagMips"))
         {
             builder.UseBuffer(pageFlags, AccessFlags.Read);
-            builder.UseBuffer(pageFlagMips, AccessFlags.Write);
+            builder.UseBuffer(pageFlagMips, AccessFlags.WriteAll);
 
             builder.SetPassData(new VsmBuildPageFlagMipsPassData
             {
@@ -1597,7 +1576,7 @@ internal unsafe partial class GhostRenderPipeline
         {
             if (sepStaticDyn)
             {
-                RecordVsmCullAndRasterLayer(renderGraph, cullProgram, physPool, pageTable, dynamicPageTable, pageFlags, pageFlagMips, dynamicBitmaskSrv, dynamicBitmaskWordCount, VsmConstants.VSM_FLAG_STATIC_UNCACHED, 0u, ghostPayload.InstanceCount, projBufferSrv, vsmResource.ClipmapLevelCount, "VsmStatic");
+                RecordVsmCullAndRasterLayer(renderGraph, cullProgram, physPool, pageTable, dynamicPageTable, pageFlags, pageFlagMips, dynamicBitmaskSrv, dynamicBitmaskWordCount, VsmConstants.VSM_FLAG_STATIC_UNCACHED, 0u, projBufferSrv, vsmResource.ClipmapLevelCount, "VsmStatic");
 
                 // Copy clean static cache into dirty dynamic pages AFTER static rasterization and BEFORE dynamic rasterization.
                 using (var builder = renderGraph.AddComputeRenderPass<VsmCopyStaticToDynamicPassData>("VsmCopyStaticToDynamic"))
@@ -1640,11 +1619,11 @@ internal unsafe partial class GhostRenderPipeline
                     });
                 }
 
-                RecordVsmCullAndRasterLayer(renderGraph, cullProgram, physPool, pageTable, dynamicPageTable, pageFlags, pageFlagMips, dynamicBitmaskSrv, dynamicBitmaskWordCount, VsmConstants.VSM_FLAG_DYNAMIC_UNCACHED, 1u, ghostPayload.InstanceCount, projBufferSrv, vsmResource.ClipmapLevelCount, "VsmDynamic");
+                RecordVsmCullAndRasterLayer(renderGraph, cullProgram, physPool, pageTable, dynamicPageTable, pageFlags, pageFlagMips, dynamicBitmaskSrv, dynamicBitmaskWordCount, VsmConstants.VSM_FLAG_DYNAMIC_UNCACHED, 1u, projBufferSrv, vsmResource.ClipmapLevelCount, "VsmDynamic");
             }
             else
             {
-                RecordVsmCullAndRasterLayer(renderGraph, cullProgram, physPool, pageTable, dynamicPageTable, pageFlags, pageFlagMips, dynamicBitmaskSrv, dynamicBitmaskWordCount, VsmConstants.VSM_FLAG_STATIC_UNCACHED, 2u, ghostPayload.InstanceCount, projBufferSrv, vsmResource.ClipmapLevelCount, "VsmUnified");
+                RecordVsmCullAndRasterLayer(renderGraph, cullProgram, physPool, pageTable, dynamicPageTable, pageFlags, pageFlagMips, dynamicBitmaskSrv, dynamicBitmaskWordCount, VsmConstants.VSM_FLAG_STATIC_UNCACHED, 2u, projBufferSrv, vsmResource.ClipmapLevelCount, "VsmUnified");
             }
         }
 
@@ -1676,9 +1655,9 @@ internal unsafe partial class GhostRenderPipeline
                     return;
                 }
 
-                Span<uint> requestedMips = stackalloc uint[5];
-                Span<uint> hzbMipUavs = stackalloc uint[5];
-                for (var i = 0; i < 5; i++)
+                Span<uint> requestedMips = stackalloc uint[(int)VsmViewResource.PAGE_HZB_MIP_COUNT];
+                Span<uint> hzbMipUavs = stackalloc uint[(int)VsmViewResource.PAGE_HZB_MIP_COUNT];
+                for (var i = 0; i < (int)VsmViewResource.PAGE_HZB_MIP_COUNT; i++)
                 {
                     requestedMips[i] = (uint)i;
                 }
@@ -1719,10 +1698,6 @@ internal unsafe partial class GhostRenderPipeline
             maxPhysicalPages = vsmResource.MaxPhysicalPages,
             firstLevelExtent = _settings.VsmClipmapFirstLevelExtent,
             lodBias = _settings.VsmResolutionLodBias,
-            normalBias = dirRequest.shadowData.normalBias,
-            slopeBias = dirRequest.shadowData.depthBias,
-            poolWidthPages = vsmResource.PoolWidthPages,
-            poolHeightPages = vsmResource.PoolHeightPages,
             dirPcssParams0 = dirPcssParams0,
             dirPcssParams1 = dirPcssParams1,
             pcssBlockerSampleCount = pcssBlockerSampleCount,
@@ -1731,49 +1706,6 @@ internal unsafe partial class GhostRenderPipeline
         };
 
         renderGraph.Blackboard.Add(ref vsmData);
-    }
-
-    private static void DispatchVsmShadowGeometryBins(IUnsafeRenderContext unsafeCtx, ShaderVariantRegistry variantRegistry, ICommandSignature commandSignature, Handle<GPUBuffer> actualIndirectBuf, uint binnedMeshletsSrv, uint projBufferSrv, uint binOffsetsSrv, uint physPoolUav)
-    {
-        var variants = variantRegistry.GetVariants(PassSemantic.VsmShadow);
-        if (variants.Length == 0)
-        {
-            return;
-        }
-
-        for (var i = 0; i < variants.Length; i++)
-        {
-            var variantIndex = variants[i];
-            if (!variantRegistry.IsBytecodeReady(variantIndex))
-            {
-                continue;
-            }
-
-            ref readonly var opaqueVariant = ref variantRegistry.GetVariant(variantIndex);
-            if (opaqueVariant.Shader.IsValid && unsafeCtx.TrySetActiveShaderPass(opaqueVariant.Shader, PassSemantic.VsmShadow))
-            {
-                unsafeCtx.SetUserData(binnedMeshletsSrv, projBufferSrv, binOffsetsSrv, physPoolUav << 8);
-                unsafeCtx.ExecuteIndirect(commandSignature, 1u, actualIndirectBuf, 0ul);
-                break;
-            }
-        }
-
-        for (var i = 0; i < variants.Length; i++)
-        {
-            var variantIndex = variants[i];
-            if (!variantRegistry.IsBytecodeReady(variantIndex))
-            {
-                continue;
-            }
-
-            ref readonly var variant = ref variantRegistry.GetVariant(variantIndex);
-            if (variant.Shader.IsValid && unsafeCtx.TrySetActiveShaderPass(variant.Shader, PassSemantic.VsmShadow))
-            {
-                var targetVariant = 2u + (uint)variantIndex.Value;
-                unsafeCtx.SetUserData(binnedMeshletsSrv, projBufferSrv, binOffsetsSrv, (physPoolUav << 8) | (targetVariant & 0xFFu));
-                unsafeCtx.ExecuteIndirect(commandSignature, 1u, actualIndirectBuf, (ulong)targetVariant * INDIRECT_ARGS_STRIDE);
-            }
-        }
     }
 
     private Identifier<RGTexture> RecordVsmDebugView(RenderGraph renderGraph, Identifier<RGTexture> target, Identifier<RGTexture> depthTexture, uint2 screenSize)
@@ -1789,7 +1721,6 @@ internal unsafe partial class GhostRenderPipeline
         using var builder = renderGraph.AddComputeRenderPass<VsmDebugPassData>("VsmDebugVisualize");
         builder.UseTexture(target, AccessFlags.ReadWrite);
         builder.UseTexture(depthTexture, AccessFlags.Read);
-        builder.UseTexture(vsmData.physicalPagePool, AccessFlags.Read);
         builder.UseBuffer(vsmData.pageTable, AccessFlags.Read);
         builder.UseBuffer(vsmData.dynamicPageTable, AccessFlags.Read);
         builder.UseBuffer(vsmData.pageFlags, AccessFlags.Read);
@@ -1801,7 +1732,6 @@ internal unsafe partial class GhostRenderPipeline
             shader = _vsmPipelineResource.vsmDebugVisualizeShader,
             target = target,
             depthTexture = depthTexture,
-            physicalPagePool = vsmData.physicalPagePool,
             pageTable = vsmData.pageTable,
             dynamicPageTable = vsmData.dynamicPageTable,
             pageFlags = vsmData.pageFlags,
@@ -1810,7 +1740,6 @@ internal unsafe partial class GhostRenderPipeline
             projBufferSrv = vsmData.projectionDataBufferSrv,
             debugMode = (uint)_settings.DebugMode,
             clipmapCount = vsmData.clipmapCount,
-            maxPhysicalPages = vsmData.maxPhysicalPages,
             firstLevelExtent = vsmData.firstLevelExtent,
             lodBias = vsmData.lodBias
         });
@@ -1821,7 +1750,6 @@ internal unsafe partial class GhostRenderPipeline
             {
                 targetUav = computeCtx.GetActualBindlessIndex(passData.target, BindlessAccess.UnorderedAccess),
                 depthTextureSrv = computeCtx.GetActualBindlessIndex(passData.depthTexture, BindlessAccess.ShaderResource),
-                vsmPhysicalPagePoolSrv = computeCtx.GetActualBindlessIndex(passData.physicalPagePool, BindlessAccess.ShaderResource),
                 vsmPageTableSrv = computeCtx.GetActualBindlessIndex(passData.pageTable, BindlessAccess.ShaderResource),
                 vsmDynamicPageTableSrv = computeCtx.GetActualBindlessIndex(passData.dynamicPageTable, BindlessAccess.ShaderResource),
                 vsmPageFlagsSrv = computeCtx.GetActualBindlessIndex(passData.pageFlags, BindlessAccess.ShaderResource),
@@ -1830,7 +1758,6 @@ internal unsafe partial class GhostRenderPipeline
                 vsmStatsSrv = computeCtx.GetActualBindlessIndex(passData.statsBuffer, BindlessAccess.ShaderResource),
                 debugMode = passData.debugMode,
                 clipmapCount = passData.clipmapCount,
-                maxPhysicalPages = passData.maxPhysicalPages,
                 firstLevelExtent = passData.firstLevelExtent,
                 lodBias = passData.lodBias
             };

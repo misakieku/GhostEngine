@@ -44,16 +44,6 @@ internal partial class GhostRenderPipeline
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool IsDebugModeActive(RenderPipelineDebugMode mode) => _settings.DebugMode == mode;
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool IsVsmDebugModeActive()
-    {
-        return _settings.DebugMode is RenderPipelineDebugMode.VsmPageStateHeatmap
-            or RenderPipelineDebugMode.VsmClipmapLevels
-            or RenderPipelineDebugMode.VsmStaticDynamicLayer
-            or RenderPipelineDebugMode.VsmReceiverMask
-            or RenderPipelineDebugMode.VsmInvalidation;
-    }
-
     private Identifier<RGTexture> AddDebugViewPass(RenderGraph renderGraph, Identifier<RGTexture> target, Identifier<RGTexture> depthTexture, uint2 screenSize)
     {
         var mode = _settings.DebugMode;

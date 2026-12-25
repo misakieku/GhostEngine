@@ -4,7 +4,6 @@ compute "Lighting/VsmDebugVisualize"
     {
         uint targetUav;
         uint depthTextureSrv;
-        uint vsmPhysicalPagePoolSrv;
         uint vsmPageTableSrv;
         uint vsmDynamicPageTableSrv;
         uint vsmPageFlagsSrv;
@@ -13,11 +12,9 @@ compute "Lighting/VsmDebugVisualize"
         uint vsmStatsSrv;
         uint debugMode;
         uint clipmapCount;
-        uint maxPhysicalPages;
         float firstLevelExtent;
         float lodBias;
         uint pad0;
-        uint pad1;
     }
 
     includes
@@ -56,18 +53,7 @@ compute "Lighting/VsmDebugVisualize"
             float depth = depthTexture[pixelCoord];
             if (depth > 0.0f && g_Properties.clipmapCount > 0u && IS_VALID_BUFFER(g_Properties.vsmProjectionBufferSrv))
             {
-                float n = g_ViewData.nearClip;
-                float f = g_ViewData.farClip;
-                float zView = (n * f) / ((f - n) * depth + n);
-
-                float m00 = g_ViewData.projectionMatrix[0][0];
-                float m11 = g_ViewData.projectionMatrix[1][1];
-                float2 ndc = float2(
-                    ((float(pixelCoord.x) + 0.5f) * g_ViewData.screenSize.z) * 2.0f - 1.0f,
-                    1.0f - ((float(pixelCoord.y) + 0.5f) * g_ViewData.screenSize.w) * 2.0f);
-                ndc -= float2(g_ViewData.projectionMatrix[0][2], g_ViewData.projectionMatrix[1][2]);
-                float3 posVS = float3((ndc.x / m00) * zView, (ndc.y / m11) * zView, zView);
-                float3 positionRWS = TransformViewToWorld(posVS);
+                float3 positionRWS = ReconstructPositionRWS(pixelCoord, depth);
 
                 uint level = VsmComputeClipmapLevel(positionRWS, g_Properties.clipmapCount, g_Properties.firstLevelExtent, g_Properties.lodBias);
                 VSMProjectionData proj = LoadData<VSMProjectionData>(g_Properties.vsmProjectionBufferSrv, level);
