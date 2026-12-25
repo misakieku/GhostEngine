@@ -59,8 +59,8 @@ internal unsafe partial class GhostRenderPipeline
         public int4 cornerOffset;  // xy: toroidal wrap offset, zw: reserved
         public float lodErrorThreshold;
         public uint dynamicPageTableSrv;
-        public uint pad1;
-        public uint pad2;
+        public uint pageFlagsSrv;
+        public uint pageFlagMipsSrv;
     }
 
     [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/VsmConstants.hlsl")]
@@ -633,6 +633,8 @@ internal unsafe partial class GhostRenderPipeline
         var dynamicPageTableSrv = vsmResource.DynamicPageTableBuffer.IsValid
             ? ctx.ResourceDatabase.GetBindlessIndex(vsmResource.DynamicPageTableBuffer.AsResource(), BindlessAccess.ShaderResource)
             : RHIUtility.INVALID_BINDLESS_INDEX;
+        var pageFlagsSrv = ctx.ResourceDatabase.GetBindlessIndex(vsmResource.PageFlagsBuffer.AsResource(), BindlessAccess.ShaderResource);
+        var pageFlagMipsSrv = ctx.ResourceDatabase.GetBindlessIndex(vsmResource.PageFlagMipsBuffer.AsResource(), BindlessAccess.ShaderResource);
         var lodScale = dirRequest.shadowData.lodErrorScale > 0.0f ? dirRequest.shadowData.lodErrorScale : 1.0f;
         var lodThreshold = (_settings.MeshletLodErrorThreshold + _assetManager.MeshletStreamingManager.DynamicLodErrorBias) * lodScale;
 
@@ -739,7 +741,9 @@ internal unsafe partial class GhostRenderPipeline
                 meta0 = new uint4(pageTableOffset, level, dirRequest.shadowData.renderingLayerMask, staticPageTableSrv),
                 cornerOffset = new int4(newCorner.x, newCorner.y, 0, 0),
                 lodErrorThreshold = lodThreshold,
-                dynamicPageTableSrv = dynamicPageTableSrv
+                dynamicPageTableSrv = dynamicPageTableSrv,
+                pageFlagsSrv = pageFlagsSrv,
+                pageFlagMipsSrv = pageFlagMipsSrv
             };
         }
 
@@ -1004,6 +1008,8 @@ internal unsafe partial class GhostRenderPipeline
             builder.UseRandomAccessTexture(physPool);
             builder.UseBuffer(staticPageTable, AccessFlags.Read);
             builder.UseBuffer(dynamicPageTable, AccessFlags.Read);
+            builder.UseBuffer(pageFlags, AccessFlags.Read);
+            builder.UseBuffer(pageFlagMips, AccessFlags.Read);
             builder.UseBuffer(binnedMeshlets, AccessFlags.Read);
             builder.UseBuffer(binOffsets, AccessFlags.Read);
             builder.UseBuffer(indirectArgs, AccessFlags.Read);

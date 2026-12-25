@@ -200,46 +200,16 @@ bool VsmTryResolveWritablePhysicalPixel(ByteAddressBuffer pageTable, uint pageTa
     return true;
 }
 
-// Fast O(1) hierarchical uncached-page test in toroidal wrapped space for the specified flag bit (static or dynamic).
-bool VsmOverlapsAnyFlagBit(float3 rwsMin, float3 rwsMax, VSMProjectionData proj, ByteAddressBuffer pageFlags, ByteAddressBuffer pageFlagMips, uint flagBit)
+// Fast O(1) hierarchical flag-bit test over a virtual page rectangle [minPage, maxPage] in toroidal wrapped space.
+bool VsmPageRectOverlapsFlagBit(int2 minPage, int2 maxPage, uint pageTableOffset, uint clipmapIndex, int2 cornerOffset, ByteAddressBuffer pageFlags, ByteAddressBuffer pageFlagMips, uint flagBit)
 {
-    uint mipBase = proj.meta0.y * VSM_FLAG_MIPS_PER_CLIPMAP;
-    if ((pageFlagMips.Load((mipBase + VSM_FLAG_MIP7_OFFSET) * 4u) & flagBit) == 0u)
-    {
-        return false;
-    }
-
-    float3 center = (rwsMin + rwsMax) * 0.5f;
-    float3 extents = (rwsMax - rwsMin) * 0.5f;
-
-    float3 clipCenter = mul(proj.worldToShadowViewProj, float4(center, 1.0f)).xyz;
-    float3 clipExtents = abs(proj.worldToShadowViewProj._m00_m10_m20) * extents.x +
-                         abs(proj.worldToShadowViewProj._m01_m11_m21) * extents.y +
-                         abs(proj.worldToShadowViewProj._m02_m12_m22) * extents.z;
-
-    float3 clipMin = clipCenter - clipExtents;
-    float3 clipMax = clipCenter + clipExtents;
-
-    float2 minUV = float2(clipMin.x * 0.5f + 0.5f, clipMax.y * -0.5f + 0.5f);
-    float2 maxUV = float2(clipMax.x * 0.5f + 0.5f, clipMin.y * -0.5f + 0.5f);
-
-    if (any(maxUV < 0.0f) || any(minUV > 1.0f))
-    {
-        return false;
-    }
-
-    minUV = saturate(minUV);
-    maxUV = saturate(maxUV);
-
-    int2 minPage = clamp((int2)floor(minUV * (float)VSM_LEVEL0_DIM_PAGES_XY), int2(0, 0), int2((int)VSM_LEVEL0_DIM_PAGES_XY - 1, (int)VSM_LEVEL0_DIM_PAGES_XY - 1));
-    int2 maxPage = clamp((int2)floor(maxUV * (float)VSM_LEVEL0_DIM_PAGES_XY), minPage, int2((int)VSM_LEVEL0_DIM_PAGES_XY - 1, (int)VSM_LEVEL0_DIM_PAGES_XY - 1));
-
+    uint mipBase = clipmapIndex * VSM_FLAG_MIPS_PER_CLIPMAP;
     if (all(minPage == maxPage))
     {
-        return (pageFlags.Load(VsmGetWrappedPageIndex(proj.meta0.x, (uint2)minPage, proj.cornerOffset.xy) * 4u) & flagBit) != 0u;
+        return (pageFlags.Load(VsmGetWrappedPageIndex(pageTableOffset, (uint2)minPage, cornerOffset) * 4u) & flagBit) != 0u;
     }
 
-    int2 wMin = (minPage + proj.cornerOffset.xy) & (int)VSM_PAGE_WRAP_MASK;
+    int2 wMin = (minPage + cornerOffset) & (int)VSM_PAGE_WRAP_MASK;
     int2 span = maxPage - minPage;
 
     int xs[2], xSpan[2];
@@ -289,10 +259,10 @@ bool VsmOverlapsAnyFlagBit(float3 rwsMin, float3 rwsMax, VSMProjectionData proj,
 
             if (mip == 0u)
             {
-                uint c0 = pageFlags.Load(VsmGetPageIndex(proj.meta0.x, uint2(r0.x, r0.y)) * 4u);
-                uint c1 = pageFlags.Load(VsmGetPageIndex(proj.meta0.x, uint2(r1.x, r0.y)) * 4u);
-                uint c2 = pageFlags.Load(VsmGetPageIndex(proj.meta0.x, uint2(r0.x, r1.y)) * 4u);
-                uint c3 = pageFlags.Load(VsmGetPageIndex(proj.meta0.x, uint2(r1.x, r1.y)) * 4u);
+                uint c0 = pageFlags.Load(VsmGetPageIndex(pageTableOffset, uint2(r0.x, r0.y)) * 4u);
+                uint c1 = pageFlags.Load(VsmGetPageIndex(pageTableOffset, uint2(r1.x, r0.y)) * 4u);
+                uint c2 = pageFlags.Load(VsmGetPageIndex(pageTableOffset, uint2(r0.x, r1.y)) * 4u);
+                uint c3 = pageFlags.Load(VsmGetPageIndex(pageTableOffset, uint2(r1.x, r1.y)) * 4u);
                 if (((c0 | c1 | c2 | c3) & flagBit) != 0u)
                 {
                     return true;
@@ -317,6 +287,43 @@ bool VsmOverlapsAnyFlagBit(float3 rwsMin, float3 rwsMax, VSMProjectionData proj,
     }
 
     return false;
+}
+
+// Fast O(1) hierarchical uncached-page test in toroidal wrapped space for the specified flag bit (static or dynamic).
+bool VsmOverlapsAnyFlagBit(float3 rwsMin, float3 rwsMax, VSMProjectionData proj, ByteAddressBuffer pageFlags, ByteAddressBuffer pageFlagMips, uint flagBit)
+{
+    uint mipBase = proj.meta0.y * VSM_FLAG_MIPS_PER_CLIPMAP;
+    if ((pageFlagMips.Load((mipBase + VSM_FLAG_MIP7_OFFSET) * 4u) & flagBit) == 0u)
+    {
+        return false;
+    }
+
+    float3 center = (rwsMin + rwsMax) * 0.5f;
+    float3 extents = (rwsMax - rwsMin) * 0.5f;
+
+    float3 clipCenter = mul(proj.worldToShadowViewProj, float4(center, 1.0f)).xyz;
+    float3 clipExtents = abs(proj.worldToShadowViewProj._m00_m10_m20) * extents.x +
+                         abs(proj.worldToShadowViewProj._m01_m11_m21) * extents.y +
+                         abs(proj.worldToShadowViewProj._m02_m12_m22) * extents.z;
+
+    float3 clipMin = clipCenter - clipExtents;
+    float3 clipMax = clipCenter + clipExtents;
+
+    float2 minUV = float2(clipMin.x * 0.5f + 0.5f, clipMax.y * -0.5f + 0.5f);
+    float2 maxUV = float2(clipMax.x * 0.5f + 0.5f, clipMin.y * -0.5f + 0.5f);
+
+    if (any(maxUV < 0.0f) || any(minUV > 1.0f))
+    {
+        return false;
+    }
+
+    minUV = saturate(minUV);
+    maxUV = saturate(maxUV);
+
+    int2 minPage = clamp((int2)floor(minUV * (float)VSM_LEVEL0_DIM_PAGES_XY), int2(0, 0), int2((int)VSM_LEVEL0_DIM_PAGES_XY - 1, (int)VSM_LEVEL0_DIM_PAGES_XY - 1));
+    int2 maxPage = clamp((int2)floor(maxUV * (float)VSM_LEVEL0_DIM_PAGES_XY), minPage, int2((int)VSM_LEVEL0_DIM_PAGES_XY - 1, (int)VSM_LEVEL0_DIM_PAGES_XY - 1));
+
+    return VsmPageRectOverlapsFlagBit(minPage, maxPage, proj.meta0.x, proj.meta0.y, proj.cornerOffset.xy, pageFlags, pageFlagMips, flagBit);
 }
 
 // Pre-resolved 2x2 virtual page neighborhood covering any radius < 64 texels (half a 128x128 page).

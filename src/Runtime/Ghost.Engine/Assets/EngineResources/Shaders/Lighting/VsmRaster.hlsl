@@ -44,12 +44,33 @@ struct SharedVsmShadowMeshletState
     uint materialBufferIndex;
     uint pageTableOffset;
     uint pageTableSrv;
+    uint clipmapIndex;
+    uint pageFlagsSrv;
+    uint pageFlagMipsSrv;
+    uint targetFlagBit;
     int2 cornerOffset;
     float doubleSided;
 };
 
 groupshared SharedVsmShadowMeshletState s_VsmShadowMeshlet;
 groupshared float4 g_VsmVertexPositions[MAX_VERTICES_PER_MESHLET];
+groupshared uint s_VsmMinPageX;
+groupshared uint s_VsmMinPageY;
+groupshared uint s_VsmMaxPageX;
+groupshared uint s_VsmMaxPageY;
+groupshared uint s_VsmHasInvalidW;
+groupshared uint s_VsmDirtyTestEnabled;
+groupshared uint s_VsmDirtyRectEmpty;
+groupshared int4 s_VsmDirtyPageRect;
+groupshared float4 s_VsmDirtyClipRect;
+
+uint2 VsmClipPosToClampedPage(float4 clipPos)
+{
+    float2 ndc = clipPos.xy / max(clipPos.w, 1e-6f);
+    float2 uv = saturate(ndc * float2(0.5f, -0.5f) + 0.5f);
+    int maxPage = (int)VSM_LEVEL0_DIM_PAGES_XY - 1;
+    return (uint2)clamp((int2)floor(uv * (float)VSM_LEVEL0_DIM_PAGES_XY), int2(0, 0), int2(maxPage, maxPage));
+}
 
 [numthreads(VSM_SHADOW_MS_THREADS, 1, 1)]
 [outputtopology("triangle")]
@@ -118,29 +139,51 @@ void MSMain(
         s_VsmShadowMeshlet.materialBufferIndex = materialBufferIndex;
         s_VsmShadowMeshlet.pageTableOffset = proj.meta0.x;
         s_VsmShadowMeshlet.pageTableSrv = isDynamicPass ? proj.dynamicPageTableSrv : proj.meta0.w;
+        s_VsmShadowMeshlet.clipmapIndex = clipmapIndex;
+        s_VsmShadowMeshlet.pageFlagsSrv = proj.pageFlagsSrv;
+        s_VsmShadowMeshlet.pageFlagMipsSrv = proj.pageFlagMipsSrv;
+        s_VsmShadowMeshlet.targetFlagBit = isDynamicPass ? VSM_FLAG_DYNAMIC_UNCACHED : VSM_FLAG_STATIC_UNCACHED;
         s_VsmShadowMeshlet.cornerOffset = proj.cornerOffset.xy;
         s_VsmShadowMeshlet.doubleSided = doubleSided;
+
+        s_VsmMinPageX = VSM_LEVEL0_DIM_PAGES_XY - 1u;
+        s_VsmMinPageY = VSM_LEVEL0_DIM_PAGES_XY - 1u;
+        s_VsmMaxPageX = 0u;
+        s_VsmMaxPageY = 0u;
+        s_VsmHasInvalidW = 0u;
+        s_VsmDirtyTestEnabled = 0u;
+        s_VsmDirtyRectEmpty = 0u;
+        s_VsmDirtyClipRect = float4(-1.0f, 1.0f, -1.0f, 1.0f);
     }
 
     GroupMemoryBarrierWithGroupSync();
 
     SetMeshOutputCounts(s_VsmShadowMeshlet.vertexCount, s_VsmShadowMeshlet.triangleCount);
 
+    uint2 laneMinPage = uint2(VSM_LEVEL0_DIM_PAGES_XY - 1u, VSM_LEVEL0_DIM_PAGES_XY - 1u);
+    uint2 laneMaxPage = uint2(0u, 0u);
+    uint laneInvalidW = 0u;
+    float4 localClipPos = 0.0f;
+
     if (groupThreadID < s_VsmShadowMeshlet.vertexCount)
     {
         ByteAddressBuffer pageBuffer = GET_BUFFER(s_VsmShadowMeshlet.pageBufferIndex);
         float3 pos = UnpackMeshletPosition(pageBuffer, s_VsmShadowMeshlet.pageBase, s_VsmShadowMeshlet.vertexOffset, s_VsmShadowMeshlet.packedQuantOrigin0, s_VsmShadowMeshlet.packedQuantOrigin1, s_VsmShadowMeshlet.packedFormat, s_VsmShadowMeshlet.worldBoundsMin, s_VsmShadowMeshlet.positionQuantStep, groupThreadID);
 
-        float4 clipPos = mul(s_VsmShadowMeshlet.worldViewProj, float4(pos, 1.0f));
-        outVerts[groupThreadID].clipDistances = float4(
-            clipPos.w + clipPos.x,
-            clipPos.w - clipPos.x,
-            clipPos.w + clipPos.y,
-            clipPos.w - clipPos.y
-        );
+        localClipPos = mul(s_VsmShadowMeshlet.worldViewProj, float4(pos, 1.0f));
+        if (localClipPos.w <= 0.0f)
+        {
+            laneInvalidW = 1u;
+        }
+        else
+        {
+            uint2 vPage = VsmClipPosToClampedPage(localClipPos);
+            laneMinPage = vPage;
+            laneMaxPage = vPage;
+        }
 
-        g_VsmVertexPositions[groupThreadID] = clipPos;
-        outVerts[groupThreadID].position = clipPos;
+        g_VsmVertexPositions[groupThreadID] = localClipPos;
+        outVerts[groupThreadID].position = localClipPos;
         outVerts[groupThreadID].pageTableOffset = s_VsmShadowMeshlet.pageTableOffset;
         outVerts[groupThreadID].pageTableSrv = s_VsmShadowMeshlet.pageTableSrv;
         outVerts[groupThreadID].cornerOffset = s_VsmShadowMeshlet.cornerOffset;
@@ -151,7 +194,121 @@ void MSMain(
 #endif
     }
 
+    uint waveMinX = WaveActiveMin(laneMinPage.x);
+    uint waveMinY = WaveActiveMin(laneMinPage.y);
+    uint waveMaxX = WaveActiveMax(laneMaxPage.x);
+    uint waveMaxY = WaveActiveMax(laneMaxPage.y);
+    bool waveInvalidW = WaveActiveAnyTrue(laneInvalidW != 0u);
+    if (WaveIsFirstLane())
+    {
+        InterlockedMin(s_VsmMinPageX, waveMinX);
+        InterlockedMin(s_VsmMinPageY, waveMinY);
+        InterlockedMax(s_VsmMaxPageX, waveMaxX);
+        InterlockedMax(s_VsmMaxPageY, waveMaxY);
+        if (waveInvalidW)
+        {
+            s_VsmHasInvalidW = 1u;
+        }
+    }
+
     GroupMemoryBarrierWithGroupSync();
+
+    // Tighten SV_ClipDistance0 to the meshlet's dirty-page bounding box so large triangles skip clean/unmapped pages before PSMain.
+    // NOTE: Tier 3 (for huge open-world scenes if Tier 1 still shows VsmRasterHw overdraw in Nsight):
+    // expand visible meshlets into per-(meshlet, dirtyPage) records in VsmCullGraph, scissor/clip strictly to each 128x128 page
+    // (solves the opposite-dirty-corners case), and pass a constant physical page coord to drop the per-pixel pageTable.Load() in PSMain.
+    if (groupThreadID == 0)
+    {
+        bool hasFlagBuffers = IS_VALID_BUFFER(s_VsmShadowMeshlet.pageFlagsSrv) && IS_VALID_BUFFER(s_VsmShadowMeshlet.pageFlagMipsSrv);
+        int2 minPage = int2((int)s_VsmMinPageX, (int)s_VsmMinPageY);
+        int2 maxPage = int2((int)s_VsmMaxPageX, (int)s_VsmMaxPageY);
+        if (s_VsmHasInvalidW == 0u && hasFlagBuffers && any(maxPage > minPage))
+        {
+            ByteAddressBuffer pageFlags = GET_BUFFER(s_VsmShadowMeshlet.pageFlagsSrv);
+            ByteAddressBuffer pageFlagMips = GET_BUFFER(s_VsmShadowMeshlet.pageFlagMipsSrv);
+            uint ptOff = s_VsmShadowMeshlet.pageTableOffset;
+            uint clipIdx = s_VsmShadowMeshlet.clipmapIndex;
+            int2 cOff = s_VsmShadowMeshlet.cornerOffset;
+            uint flagBit = s_VsmShadowMeshlet.targetFlagBit;
+
+            if (!VsmPageRectOverlapsFlagBit(minPage, maxPage, ptOff, clipIdx, cOff, pageFlags, pageFlagMips, flagBit))
+            {
+                s_VsmDirtyRectEmpty = 1u;
+            }
+            else
+            {
+                s_VsmDirtyTestEnabled = 1u;
+
+                int lo = minPage.x;
+                int hi = maxPage.x;
+                while (lo < hi)
+                {
+                    int mid = (lo + hi) >> 1;
+                    if (VsmPageRectOverlapsFlagBit(int2(lo, minPage.y), int2(mid, maxPage.y), ptOff, clipIdx, cOff, pageFlags, pageFlagMips, flagBit)) { hi = mid; }
+                    else { lo = mid + 1; }
+                }
+                int dirtyMinX = lo;
+
+                lo = dirtyMinX;
+                hi = maxPage.x;
+                while (lo < hi)
+                {
+                    int mid = (lo + hi + 1) >> 1;
+                    if (VsmPageRectOverlapsFlagBit(int2(mid, minPage.y), int2(hi, maxPage.y), ptOff, clipIdx, cOff, pageFlags, pageFlagMips, flagBit)) { lo = mid; }
+                    else { hi = mid - 1; }
+                }
+                int dirtyMaxX = lo;
+
+                lo = minPage.y;
+                hi = maxPage.y;
+                while (lo < hi)
+                {
+                    int mid = (lo + hi) >> 1;
+                    if (VsmPageRectOverlapsFlagBit(int2(dirtyMinX, lo), int2(dirtyMaxX, mid), ptOff, clipIdx, cOff, pageFlags, pageFlagMips, flagBit)) { hi = mid; }
+                    else { lo = mid + 1; }
+                }
+                int dirtyMinY = lo;
+
+                lo = dirtyMinY;
+                hi = maxPage.y;
+                while (lo < hi)
+                {
+                    int mid = (lo + hi + 1) >> 1;
+                    if (VsmPageRectOverlapsFlagBit(int2(dirtyMinX, mid), int2(dirtyMaxX, hi), ptOff, clipIdx, cOff, pageFlags, pageFlagMips, flagBit)) { lo = mid; }
+                    else { hi = mid - 1; }
+                }
+                int dirtyMaxY = lo;
+
+                s_VsmDirtyPageRect = int4(dirtyMinX, dirtyMinY, dirtyMaxX, dirtyMaxY);
+
+                float invDim = rcp((float)VSM_LEVEL0_DIM_PAGES_XY);
+                float halfTexelNdc = rcp((float)VSM_VIRTUAL_MAX_RESOLUTION_XY);
+                s_VsmDirtyClipRect = float4(
+                    (float)dirtyMinX * invDim * 2.0f - 1.0f - halfTexelNdc,
+                    (float)(dirtyMaxX + 1) * invDim * 2.0f - 1.0f + halfTexelNdc,
+                    1.0f - (float)(dirtyMaxY + 1) * invDim * 2.0f - halfTexelNdc,
+                    1.0f - (float)dirtyMinY * invDim * 2.0f + halfTexelNdc
+                );
+            }
+        }
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    if (groupThreadID < s_VsmShadowMeshlet.vertexCount)
+    {
+        float4 cr = s_VsmDirtyClipRect;
+        outVerts[groupThreadID].clipDistances = float4(
+            localClipPos.x - cr.x * localClipPos.w,
+            cr.y * localClipPos.w - localClipPos.x,
+            localClipPos.y - cr.z * localClipPos.w,
+            cr.w * localClipPos.w - localClipPos.y
+        );
+    }
+
+    bool doTriDirtyCull = (s_VsmDirtyTestEnabled != 0u);
+    bool dropAllPrims = (s_VsmDirtyRectEmpty != 0u);
+    int4 dirtyRect = s_VsmDirtyPageRect;
 
     [unroll(2)]
     for (uint primId = groupThreadID; primId < s_VsmShadowMeshlet.triangleCount; primId += VSM_SHADOW_MS_THREADS)
@@ -165,8 +322,8 @@ void MSMain(
 
         outTris[primId] = indices;
 
-        bool isCulled = false;
-        if (s_VsmShadowMeshlet.doubleSided == 0.0f)
+        bool isCulled = dropAllPrims;
+        if (!isCulled && s_VsmShadowMeshlet.doubleSided == 0.0f)
         {
             isCulled = !IsTriangleFrontFacing(v0, v1, v2);
         }
@@ -174,6 +331,28 @@ void MSMain(
         if (!isCulled)
         {
             isCulled = IsTriangleOutsideFrustum(v0, v1, v2);
+        }
+
+        if (!isCulled && doTriDirtyCull && v0.w > 0.0f && v1.w > 0.0f && v2.w > 0.0f)
+        {
+            uint2 p0 = VsmClipPosToClampedPage(v0);
+            uint2 p1 = VsmClipPosToClampedPage(v1);
+            uint2 p2 = VsmClipPosToClampedPage(v2);
+            int2 triMinPage = (int2)min(min(p0, p1), p2);
+            int2 triMaxPage = (int2)max(max(p0, p1), p2);
+
+            if (triMaxPage.x < dirtyRect.x || triMinPage.x > dirtyRect.z || triMaxPage.y < dirtyRect.y || triMinPage.y > dirtyRect.w)
+            {
+                isCulled = true;
+            }
+            else
+            {
+                triMinPage = max(triMinPage, dirtyRect.xy);
+                triMaxPage = min(triMaxPage, dirtyRect.zw);
+                ByteAddressBuffer pageFlags = GET_BUFFER(s_VsmShadowMeshlet.pageFlagsSrv);
+                ByteAddressBuffer pageFlagMips = GET_BUFFER(s_VsmShadowMeshlet.pageFlagMipsSrv);
+                isCulled = !VsmPageRectOverlapsFlagBit(triMinPage, triMaxPage, s_VsmShadowMeshlet.pageTableOffset, s_VsmShadowMeshlet.clipmapIndex, s_VsmShadowMeshlet.cornerOffset, pageFlags, pageFlagMips, s_VsmShadowMeshlet.targetFlagBit);
+            }
         }
 
         outPrims[primId].cullPrim = isCulled;

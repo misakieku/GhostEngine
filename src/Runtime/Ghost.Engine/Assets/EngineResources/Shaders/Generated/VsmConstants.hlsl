@@ -25,8 +25,8 @@ struct VSMProjectionData
     int4 cornerOffset;
     float lodErrorThreshold;
     uint dynamicPageTableSrv;
-    uint pad1;
-    uint pad2;
+    uint pageFlagsSrv;
+    uint pageFlagMipsSrv;
 };
 
 struct VsmDirtyBounds
