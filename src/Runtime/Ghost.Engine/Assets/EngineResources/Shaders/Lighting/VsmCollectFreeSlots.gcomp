@@ -8,8 +8,8 @@ compute "Lighting/VsmCollectFreeSlots"
         uint slotCountersUav;
         uint maxPhysicalPages;
         uint frameNumber;
+        uint passMode; // 0: free slots + age-bucket count, 1: bucket prefix sum, 2: scatter evict slots oldest-first
         uint pad0;
-        uint pad1;
     }
 
     includes
@@ -21,9 +21,43 @@ compute "Lighting/VsmCollectFreeSlots"
 
     hlsl
     {
+        // SlotCounters layout (80 bytes):
+        //   0: freeCount, 4: evictCount, 8: freeCursor, 12: evictCursor
+        //   16..44: ageBucketCounts[0..7]  (bucket 0 = oldest age >= 128, bucket 7 = youngest age == 1)
+        //   48..76: ageBucketCursors[0..7] (prefix sums for oldest-first scatter into evictSlots)
+        #define VSM_LRU_BUCKET_COUNT      8u
+        #define VSM_LRU_COUNTS_OFFSET     16u
+        #define VSM_LRU_CURSORS_OFFSET    48u
+
+        uint ComputeLruBucket(uint age)
+        {
+            return (VSM_LRU_BUCKET_COUNT - 1u) - min((uint)firstbithigh(max(age, 1u)), VSM_LRU_BUCKET_COUNT - 1u);
+        }
+
         [numthreads(64, 1, 1)]
         void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         {
+            RWByteAddressBuffer slotCounters = GET_BUFFER(g_Properties.slotCountersUav);
+
+            if (g_Properties.passMode == 1u)
+            {
+                if (dispatchThreadId.x != 0u)
+                {
+                    return;
+                }
+
+                uint running = 0u;
+                for (uint b = 0u; b < VSM_LRU_BUCKET_COUNT; ++b)
+                {
+                    uint count = slotCounters.Load(VSM_LRU_COUNTS_OFFSET + b * 4u);
+                    slotCounters.Store(VSM_LRU_CURSORS_OFFSET + b * 4u, running);
+                    running += count;
+                }
+
+                slotCounters.Store(4u, running);
+                return;
+            }
+
             uint physSlot = dispatchThreadId.x;
             if (physSlot >= g_Properties.maxPhysicalPages)
             {
@@ -31,7 +65,23 @@ compute "Lighting/VsmCollectFreeSlots"
             }
 
             RWByteAddressBuffer pageMeta = GET_BUFFER(g_Properties.pageMetaUav);
-            RWByteAddressBuffer slotCounters = GET_BUFFER(g_Properties.slotCountersUav);
+
+            if (g_Properties.passMode == 2u)
+            {
+                uint ownerPageIndex = pageMeta.Load(physSlot * VSM_META_STRIDE_BYTES);
+                uint lastUsedFrame = pageMeta.Load(physSlot * VSM_META_STRIDE_BYTES + 4u);
+                if (ownerPageIndex == VSM_META_FREE_INDEX || lastUsedFrame >= g_Properties.frameNumber)
+                {
+                    return;
+                }
+
+                uint bucket = ComputeLruBucket(g_Properties.frameNumber - lastUsedFrame);
+                uint idx;
+                slotCounters.InterlockedAdd(VSM_LRU_CURSORS_OFFSET + bucket * 4u, 1u, idx);
+                RWByteAddressBuffer evictSlots = GET_BUFFER(g_Properties.evictSlotsUav);
+                evictSlots.Store(idx * 4u, physSlot);
+                return;
+            }
 
             if (g_Properties.frameNumber <= 1u)
             {
@@ -56,10 +106,9 @@ compute "Lighting/VsmCollectFreeSlots"
             }
             else if (lastUsedFrame < g_Properties.frameNumber)
             {
-                uint idx;
-                slotCounters.InterlockedAdd(4u, 1u, idx);
-                RWByteAddressBuffer evictSlots = GET_BUFFER(g_Properties.evictSlotsUav);
-                evictSlots.Store(idx * 4u, physSlot);
+                uint bucket = ComputeLruBucket(g_Properties.frameNumber - lastUsedFrame);
+                uint unused;
+                slotCounters.InterlockedAdd(VSM_LRU_COUNTS_OFFSET + bucket * 4u, 1u, unused);
             }
         }
     }

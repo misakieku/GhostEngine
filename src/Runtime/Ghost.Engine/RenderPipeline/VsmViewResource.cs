@@ -15,7 +15,10 @@ public sealed class VsmViewResource : IViewResource<VsmViewResource, VsmViewReso
     public const uint PAGE_HZB_TILE_SIZE = 16u;
     public const uint PAGE_HZB_MIP_COUNT = 5u; // 16 -> 8 -> 4 -> 2 -> 1
     public const uint STATS_BUFFER_SIZE_BYTES = 48u;
-    public const uint SLOT_COUNTERS_SIZE_BYTES = 16u;
+    public const uint SLOT_COUNTERS_SIZE_BYTES = 80u;
+    public const uint SLOT_COUNTERS_READBACK_BYTES = 16u;
+    public const uint STATS_READBACK_SIZE_BYTES = STATS_BUFFER_SIZE_BYTES + SLOT_COUNTERS_READBACK_BYTES;
+    public const int STATS_READBACK_SLOT_COUNT = 4;
     public const uint INDIRECT_ARGS_SIZE_BYTES = 12u;
     public const uint META_STRIDE_BYTES = 16u;
     public const uint DYNAMIC_BITMASK_MAX_INSTANCES = 131072u; // 16 KB bitmask
@@ -57,6 +60,9 @@ public sealed class VsmViewResource : IViewResource<VsmViewResource, VsmViewReso
     public Handle<GPUBuffer> DynamicCopyArgsBuffer { get; private set; }
     public Handle<GPUBuffer> HzbPagesBuffer { get; private set; }
     public Handle<GPUBuffer> HzbBuildArgsBuffer { get; private set; }
+    private readonly Handle<GPUBuffer>[] _statsReadbackSlots = new Handle<GPUBuffer>[STATS_READBACK_SLOT_COUNT];
+    private readonly bool[] _statsReadbackPending = new bool[STATS_READBACK_SLOT_COUNT];
+    private uint _statsReadbackCursor;
 
     public uint MaxPhysicalPages { get; private set; }
     public uint PoolWidthPages { get; private set; }
@@ -70,9 +76,9 @@ public sealed class VsmViewResource : IViewResource<VsmViewResource, VsmViewReso
 
     public bool NeedsFullReset { get; set; } = true;
     public uint CacheFrameIndex { get; set; }
+    public float DynamicLodBias { get; set; }
     public float3 LastLightDir { get; set; }
     public float LastFirstLevelExtent { get; set; }
-    public float LastLodBias { get; set; }
     public ClipmapHistoryState[] ClipmapStates { get; private set; } = Array.Empty<ClipmapHistoryState>();
 
     public static VsmViewResource Create(IResourceAllocator allocator, IResourceDatabase database)
@@ -243,6 +249,58 @@ public sealed class VsmViewResource : IViewResource<VsmViewResource, VsmViewReso
         {
             DynamicCopyArgsBuffer = _allocator.CreateBuffer(in indirectDesc, "VSM_DynamicCopyArgs");
         }
+
+        var readbackDesc = new BufferDesc
+        {
+            Size = STATS_READBACK_SIZE_BYTES,
+            Stride = sizeof(uint),
+            Usage = BufferUsage.Raw,
+            HeapType = HeapType.Readback
+        };
+        for (var i = 0; i < STATS_READBACK_SLOT_COUNT; i++)
+        {
+            _statsReadbackSlots[i] = _allocator.CreateBuffer(in readbackDesc, $"VSM_StatsReadback_{i}");
+            _statsReadbackPending[i] = false;
+        }
+        _statsReadbackCursor = 0u;
+        DynamicLodBias = 0.0f;
+    }
+
+    public unsafe Handle<GPUBuffer> ConsumeCompletedAndAcquireReadbackSlot(out bool hasCompleted, out uint overflowCount, out float poolPressure)
+    {
+        hasCompleted = false;
+        overflowCount = 0u;
+        poolPressure = 0.0f;
+
+        var slot = (int)(_statsReadbackCursor % STATS_READBACK_SLOT_COUNT);
+        _statsReadbackCursor++;
+
+        var buffer = _statsReadbackSlots[slot];
+        if (!buffer.IsValid)
+        {
+            return Handle<GPUBuffer>.Invalid;
+        }
+
+        if (_statsReadbackPending[slot] && MaxPhysicalPages > 0u)
+        {
+            var pData = (uint*)_database.MapResource(buffer.AsResource(), 0, null);
+            if (pData != null)
+            {
+                // StatsBuffer layout (12 uints): offset 1 = VSM_STAT_OVERFLOW_COUNT; SlotCounters appended at uint 12..15.
+                overflowCount = pData[1];
+                var freeCount = Math.Min(pData[12], MaxPhysicalPages);
+                var evictCount = Math.Min(pData[13], MaxPhysicalPages - freeCount);
+                var freeCursor = Math.Min(pData[14], freeCount);
+                var evictCursor = Math.Min(pData[15], evictCount);
+                var usedSlots = (MaxPhysicalPages - freeCount - evictCount) + freeCursor + evictCursor;
+                poolPressure = usedSlots / (float)MaxPhysicalPages;
+                _database.UnmapResource(buffer.AsResource(), 0, null);
+                hasCompleted = true;
+            }
+        }
+
+        _statsReadbackPending[slot] = true;
+        return buffer;
     }
 
     public void OnResize(uint2 newSize)
@@ -291,6 +349,13 @@ public sealed class VsmViewResource : IViewResource<VsmViewResource, VsmViewReso
         DynamicCopyArgsBuffer = ReleaseBuffer(DynamicCopyArgsBuffer);
         HzbPagesBuffer = ReleaseBuffer(HzbPagesBuffer);
         HzbBuildArgsBuffer = ReleaseBuffer(HzbBuildArgsBuffer);
+        for (var i = 0; i < STATS_READBACK_SLOT_COUNT; i++)
+        {
+            _statsReadbackSlots[i] = ReleaseBuffer(_statsReadbackSlots[i]);
+            _statsReadbackPending[i] = false;
+        }
+        _statsReadbackCursor = 0u;
+        DynamicLodBias = 0.0f;
 
         MaxPhysicalPages = 0u;
         PoolWidthPages = 0u;

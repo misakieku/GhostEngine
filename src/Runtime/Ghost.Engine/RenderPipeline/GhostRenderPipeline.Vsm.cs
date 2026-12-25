@@ -24,6 +24,9 @@ internal unsafe partial class GhostRenderPipeline
     private const uint VSM_PROMOTE_MOVING_STREAK = 2u;
     private const uint VSM_DEMOTE_STILL_FRAMES = 32u;
     private const int VSM_MAX_STREAMING_INVALIDATIONS_PER_FRAME = 16;
+    private const float VSM_MAX_DYNAMIC_LOD_BIAS = 4.0f;
+    private const float VSM_PRESSURE_HIGH_WATERMARK = 0.92f;
+    private const float VSM_PRESSURE_LOW_WATERMARK = 0.75f;
 
     [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/VsmConstants.hlsl")]
     internal struct VsmConstants
@@ -152,6 +155,14 @@ internal unsafe partial class GhostRenderPipeline
         public Identifier<RGBuffer> slotCounters;
         public uint maxPhysicalPages;
         public uint frameNumber;
+        public uint passMode;
+    }
+
+    private struct VsmStatsCopyReadbackPassData
+    {
+        public Identifier<RGBuffer> statsBuffer;
+        public Identifier<RGBuffer> slotCounters;
+        public Handle<GPUBuffer> readbackBuffer;
     }
 
     private struct VsmAllocatePagesPassData
@@ -607,8 +618,7 @@ internal unsafe partial class GhostRenderPipeline
 
         var needsReset = vsmResource.NeedsFullReset
             || math.dot(vsmResource.LastLightDir, lightDir) < 0.99999f
-            || vsmResource.LastFirstLevelExtent != firstExtent
-            || vsmResource.LastLodBias != lodBias;
+            || vsmResource.LastFirstLevelExtent != firstExtent;
 
         if (needsReset)
         {
@@ -616,7 +626,6 @@ internal unsafe partial class GhostRenderPipeline
             vsmResource.CacheFrameIndex = 1u;
             vsmResource.LastLightDir = lightDir;
             vsmResource.LastFirstLevelExtent = firstExtent;
-            vsmResource.LastLodBias = lodBias;
             Array.Clear(vsmResource.ClipmapStates);
         }
         else
@@ -1115,6 +1124,24 @@ internal unsafe partial class GhostRenderPipeline
             return;
         }
 
+        var readbackSlot = vsmResource.ConsumeCompletedAndAcquireReadbackSlot(out var hasCompletedStats, out var lastOverflowCount, out var lastPoolPressure);
+        if (hasCompletedStats)
+        {
+            if (lastOverflowCount > 0u)
+            {
+                vsmResource.DynamicLodBias = Math.Min(vsmResource.DynamicLodBias + 0.5f, VSM_MAX_DYNAMIC_LOD_BIAS);
+            }
+            else if (lastPoolPressure > VSM_PRESSURE_HIGH_WATERMARK)
+            {
+                vsmResource.DynamicLodBias = Math.Min(vsmResource.DynamicLodBias + 0.05f, VSM_MAX_DYNAMIC_LOD_BIAS);
+            }
+            else if (lastPoolPressure < VSM_PRESSURE_LOW_WATERMARK && vsmResource.DynamicLodBias > 0.0f)
+            {
+                vsmResource.DynamicLodBias = Math.Max(vsmResource.DynamicLodBias - 0.02f, 0.0f);
+            }
+        }
+        var effectiveLodBias = Math.Clamp(_settings.VsmResolutionLodBias + vsmResource.DynamicLodBias, -4.0f, 8.0f);
+
         var projBufferSrv = ComputeVsmClipmapViewsAndScroll(ctx, in dirRequest, in request, vsmResource, out var scrollRectsSrv, out var scrollRectCount, out var maxStripPages, out var didFullReset);
         var dirtyBoundsSrv = UploadDirtyBounds(ctx, out var dirtyBoundsCount);
         var dynamicBitmaskSrv = UploadVsmDynamicBitmask(ctx, Math.Max(ghostPayload.SparseInstanceCount, ghostPayload.InstanceCount), out var dynamicBitmaskWordCount);
@@ -1223,7 +1250,7 @@ internal unsafe partial class GhostRenderPipeline
                 projBufferSrv = projBufferSrv,
                 clipmapCount = vsmResource.ClipmapLevelCount,
                 firstLevelExtent = _settings.VsmClipmapFirstLevelExtent,
-                lodBias = _settings.VsmResolutionLodBias,
+                lodBias = effectiveLodBias,
                 enableReceiverMask = useReceiverMask ? 1u : 0u
             });
 
@@ -1372,7 +1399,6 @@ internal unsafe partial class GhostRenderPipeline
         {
             builder.UseBuffer(pageMeta, AccessFlags.ReadWrite);
             builder.UseBuffer(freeSlots, AccessFlags.Write);
-            builder.UseBuffer(evictSlots, AccessFlags.Write);
             builder.UseBuffer(slotCounters, AccessFlags.ReadWrite);
 
             builder.SetPassData(new VsmCollectFreeSlotsPassData
@@ -1383,7 +1409,8 @@ internal unsafe partial class GhostRenderPipeline
                 evictSlots = evictSlots,
                 slotCounters = slotCounters,
                 maxPhysicalPages = vsmResource.MaxPhysicalPages,
-                frameNumber = frameNumber
+                frameNumber = frameNumber,
+                passMode = 0u
             });
 
             builder.SetRenderFunc<VsmCollectFreeSlotsPassData>(static (ref readonly passData, computeCtx) =>
@@ -1400,13 +1427,99 @@ internal unsafe partial class GhostRenderPipeline
                     evictSlotsUav = computeCtx.GetActualBindlessIndex(passData.evictSlots, BindlessAccess.UnorderedAccess),
                     slotCountersUav = computeCtx.GetActualBindlessIndex(passData.slotCounters, BindlessAccess.UnorderedAccess),
                     maxPhysicalPages = passData.maxPhysicalPages,
-                    frameNumber = passData.frameNumber
+                    frameNumber = passData.frameNumber,
+                    passMode = passData.passMode
                 };
 
                 computeCtx.SetActiveCompute(passData.shader, 0);
                 computeCtx.SetPassProperties(in props);
                 computeCtx.DispatchCompute((passData.maxPhysicalPages + 63u) / 64u, 1u, 1u);
             });
+        }
+
+        if (!didFullReset)
+        {
+            using (var builder = renderGraph.AddComputeRenderPass<VsmCollectFreeSlotsPassData>("VsmPrefixSumEvictBuckets"))
+            {
+                builder.UseBuffer(slotCounters, AccessFlags.ReadWrite);
+
+                builder.SetPassData(new VsmCollectFreeSlotsPassData
+                {
+                    shader = _vsmPipelineResource.vsmCollectFreeSlotsShader,
+                    pageMeta = pageMeta,
+                    freeSlots = freeSlots,
+                    evictSlots = evictSlots,
+                    slotCounters = slotCounters,
+                    maxPhysicalPages = vsmResource.MaxPhysicalPages,
+                    frameNumber = frameNumber,
+                    passMode = 1u
+                });
+
+                builder.SetRenderFunc<VsmCollectFreeSlotsPassData>(static (ref readonly passData, computeCtx) =>
+                {
+                    if (!passData.shader.IsValid)
+                    {
+                        return;
+                    }
+
+                    var props = new LightingVsmCollectFreeSlotsShaderProperties
+                    {
+                        pageMetaUav = computeCtx.GetActualBindlessIndex(passData.pageMeta, BindlessAccess.UnorderedAccess),
+                        freeSlotsUav = computeCtx.GetActualBindlessIndex(passData.freeSlots, BindlessAccess.UnorderedAccess),
+                        evictSlotsUav = computeCtx.GetActualBindlessIndex(passData.evictSlots, BindlessAccess.UnorderedAccess),
+                        slotCountersUav = computeCtx.GetActualBindlessIndex(passData.slotCounters, BindlessAccess.UnorderedAccess),
+                        maxPhysicalPages = passData.maxPhysicalPages,
+                        frameNumber = passData.frameNumber,
+                        passMode = passData.passMode
+                    };
+
+                    computeCtx.SetActiveCompute(passData.shader, 0);
+                    computeCtx.SetPassProperties(in props);
+                    computeCtx.DispatchCompute(1u, 1u, 1u);
+                });
+            }
+
+            using (var builder = renderGraph.AddComputeRenderPass<VsmCollectFreeSlotsPassData>("VsmScatterEvictSlots"))
+            {
+                builder.UseBuffer(pageMeta, AccessFlags.Read);
+                builder.UseBuffer(evictSlots, AccessFlags.Write);
+                builder.UseBuffer(slotCounters, AccessFlags.ReadWrite);
+
+                builder.SetPassData(new VsmCollectFreeSlotsPassData
+                {
+                    shader = _vsmPipelineResource.vsmCollectFreeSlotsShader,
+                    pageMeta = pageMeta,
+                    freeSlots = freeSlots,
+                    evictSlots = evictSlots,
+                    slotCounters = slotCounters,
+                    maxPhysicalPages = vsmResource.MaxPhysicalPages,
+                    frameNumber = frameNumber,
+                    passMode = 2u
+                });
+
+                builder.SetRenderFunc<VsmCollectFreeSlotsPassData>(static (ref readonly passData, computeCtx) =>
+                {
+                    if (!passData.shader.IsValid)
+                    {
+                        return;
+                    }
+
+                    var props = new LightingVsmCollectFreeSlotsShaderProperties
+                    {
+                        pageMetaUav = computeCtx.GetActualBindlessIndex(passData.pageMeta, BindlessAccess.UnorderedAccess),
+                        freeSlotsUav = computeCtx.GetActualBindlessIndex(passData.freeSlots, BindlessAccess.UnorderedAccess),
+                        evictSlotsUav = computeCtx.GetActualBindlessIndex(passData.evictSlots, BindlessAccess.UnorderedAccess),
+                        slotCountersUav = computeCtx.GetActualBindlessIndex(passData.slotCounters, BindlessAccess.UnorderedAccess),
+                        maxPhysicalPages = passData.maxPhysicalPages,
+                        frameNumber = passData.frameNumber,
+                        passMode = passData.passMode
+                    };
+
+                    computeCtx.SetActiveCompute(passData.shader, 0);
+                    computeCtx.SetPassProperties(in props);
+                    computeCtx.DispatchCompute((passData.maxPhysicalPages + 63u) / 64u, 1u, 1u);
+                });
+            }
         }
 
         using (var builder = renderGraph.AddComputeRenderPass<VsmAllocatePagesPassData>("VsmAllocatePages"))
@@ -1474,6 +1587,34 @@ internal unsafe partial class GhostRenderPipeline
                 computeCtx.SetActiveCompute(passData.shader, 0);
                 computeCtx.SetPassProperties(in props);
                 computeCtx.DispatchCompute((passData.totalVirtualPages + 63u) / 64u, 1u, 1u);
+            });
+        }
+
+        if (readbackSlot.IsValid)
+        {
+            using var builder = renderGraph.AddUnsafeRenderPass<VsmStatsCopyReadbackPassData>("VsmStatsCopyReadback");
+            builder.AllowPassCulling(false);
+            builder.UseBuffer(statsBuffer, AccessFlags.Read);
+            builder.UseBuffer(slotCounters, AccessFlags.Read);
+
+            builder.SetPassData(new VsmStatsCopyReadbackPassData
+            {
+                statsBuffer = statsBuffer,
+                slotCounters = slotCounters,
+                readbackBuffer = readbackSlot
+            });
+
+            builder.SetRenderFunc<VsmStatsCopyReadbackPassData>(static (ref readonly passData, unsafeCtx) =>
+            {
+                var cmd = unsafeCtx.GetCommandBufferUnsafe();
+                var actualStats = unsafeCtx.GetActualBuffer(passData.statsBuffer);
+                var actualCounters = unsafeCtx.GetActualBuffer(passData.slotCounters);
+                cmd.Barrier(BarrierDesc.Buffer(actualStats, BarrierSync.All, BarrierSync.Copy, BarrierAccess.ShaderResource, BarrierAccess.CopySource));
+                cmd.Barrier(BarrierDesc.Buffer(actualCounters, BarrierSync.All, BarrierSync.Copy, BarrierAccess.ShaderResource, BarrierAccess.CopySource));
+                cmd.CopyBuffer(passData.readbackBuffer, actualStats, 0ul, 0ul, VsmViewResource.STATS_BUFFER_SIZE_BYTES);
+                cmd.CopyBuffer(passData.readbackBuffer, actualCounters, VsmViewResource.STATS_BUFFER_SIZE_BYTES, 0ul, VsmViewResource.SLOT_COUNTERS_READBACK_BYTES);
+                cmd.Barrier(BarrierDesc.Buffer(actualStats, BarrierSync.Copy, BarrierSync.All, BarrierAccess.CopySource, BarrierAccess.ShaderResource));
+                cmd.Barrier(BarrierDesc.Buffer(actualCounters, BarrierSync.Copy, BarrierSync.All, BarrierAccess.CopySource, BarrierAccess.ShaderResource));
             });
         }
 
@@ -1715,7 +1856,7 @@ internal unsafe partial class GhostRenderPipeline
             clipmapCount = vsmResource.ClipmapLevelCount,
             maxPhysicalPages = vsmResource.MaxPhysicalPages,
             firstLevelExtent = _settings.VsmClipmapFirstLevelExtent,
-            lodBias = _settings.VsmResolutionLodBias,
+            lodBias = effectiveLodBias,
             dirPcssParams0 = dirPcssParams0,
             dirPcssParams1 = dirPcssParams1,
             pcssBlockerSampleCount = pcssBlockerSampleCount,

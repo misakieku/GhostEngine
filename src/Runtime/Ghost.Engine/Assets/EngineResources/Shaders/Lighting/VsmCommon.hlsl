@@ -473,6 +473,50 @@ bool VsmQuadCompareBilinear(VsmQuadPageCache cache, Texture2D<float> physPool, S
 }
 
 #if defined(_SHADOW_VIRTUALSHADOWMAP)
+// When the preferred clipmap's center page is unmapped (e.g. pool overflow), search up to 4 coarser levels before falling back to lit.
+#define VSM_MAX_COARSE_FALLBACK_LEVELS 4u
+
+bool VsmTryFindCoarserMappedClipmap(
+    float3 positionRWS,
+    float3 N,
+    ByteAddressBuffer projBuffer,
+    ByteAddressBuffer staticPageTable,
+    uint dynamicPageTableSrv,
+    uint startLevel,
+    uint clipmapCount,
+    inout uint sampledLevel,
+    inout VSMProjectionData proj,
+    inout float4 clipPos,
+    inout float2 uv)
+{
+    uint maxLevel = min(startLevel + VSM_MAX_COARSE_FALLBACK_LEVELS, clipmapCount - 1u);
+    for (uint fallbackLevel = startLevel + 1u; fallbackLevel <= maxLevel; ++fallbackLevel)
+    {
+        VSMProjectionData fbProj = projBuffer.Load<VSMProjectionData>(fallbackLevel * sizeof(VSMProjectionData));
+        float3 fbPosRWS = positionRWS + N * fbProj.params0.y;
+        float4 fbClipPos = mul(fbProj.worldToShadowViewProj, float4(fbPosRWS, 1.0f));
+        float2 fbUv = fbClipPos.xy * float2(0.5f, -0.5f) + 0.5f;
+        if (any(fbUv < 0.0f) || any(fbUv >= 1.0f))
+        {
+            continue;
+        }
+
+        uint2 fbVPage = (uint2)(fbUv * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY) >> VSM_LOG2_PAGE_SIZE;
+        uint2 dummyPhys;
+        bool dummyDyn;
+        if (VsmTryResolveCompositePage(staticPageTable, dynamicPageTableSrv, fbProj.meta0.x, fbProj.cornerOffset.xy, fbVPage, dummyPhys, dummyDyn))
+        {
+            sampledLevel = fallbackLevel;
+            proj = fbProj;
+            clipPos = fbClipPos;
+            uv = fbUv;
+            return true;
+        }
+    }
+
+    return false;
+}
+
 float SampleVsmDirectionalPCSS(
     float3 positionRWS,
     float3 N,
@@ -496,7 +540,8 @@ float SampleVsmDirectionalPCSS(
         return 1.0f;
     }
 
-    sampledLevel = VsmComputeClipmapLevel(positionRWS, clipmapCount, firstLevelExtent, lodBias);
+    uint preferredLevel = VsmComputeClipmapLevel(positionRWS, clipmapCount, firstLevelExtent, lodBias);
+    sampledLevel = preferredLevel;
     VSMProjectionData proj = projBuffer.Load<VSMProjectionData>(sampledLevel * sizeof(VSMProjectionData));
 
     float3 biasedPosRWS = positionRWS + N * proj.params0.y;
@@ -504,31 +549,46 @@ float SampleVsmDirectionalPCSS(
     float2 uv = clipPos.xy * float2(0.5f, -0.5f) + 0.5f;
     if (any(uv < 0.0f) || any(uv >= 1.0f))
     {
-        return 1.0f;
+        if (!VsmTryFindCoarserMappedClipmap(positionRWS, N, projBuffer, staticPageTable, dynamicPageTableSrv, preferredLevel, clipmapCount, sampledLevel, proj, clipPos, uv))
+        {
+            return 1.0f;
+        }
     }
-
-    float worldTexelSize = proj.params0.x;
-    float ndcDepthScale = max(abs(proj.params0.w), 1e-6f);
-    // Reversed-Z float32 bias scaled to the clipmap's world texel size to avoid curved-surface acne without large constant offset.
-    float baseBias = max(8.0f / 16777216.0f, 1.5f * worldTexelSize * ndcDepthScale);
-    float receiverDepth = clipPos.z + baseBias + (proj.params0.z * clampedSlope);
-
-    float invRes = rcp((float)VSM_VIRTUAL_MAX_RESOLUTION_XY);
-    float2 centerPxF = uv * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY;
-    int2 centerPx = (int2)centerPxF;
 
     uint poolW, poolH;
     physPool.GetDimensions(poolW, poolH);
     float2 invPoolSize = float2(rcp((float)poolW), rcp((float)poolH));
     SamplerState ptSamp = GET_SAMPLER(POINT_CLAMP_SAMPLER);
+    float invRes = rcp((float)VSM_VIRTUAL_MAX_RESOLUTION_XY);
+    float2 centerPxF = uv * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY;
+    int2 centerPx = (int2)centerPxF;
 
     if (pcssParams.blockerSampleCount == 0u || pcssParams.filterSampleCount == 0u || pcssParams.params0.x <= 0.0f)
     {
         VsmQuadPageCache singleCache = VsmBuildQuadPageCache(staticPageTable, dynamicPageTableSrv, proj.meta0.x, proj.cornerOffset.xy, centerPx, 2);
+        if ((singleCache.mappedMask & 1u) == 0u && sampledLevel + 1u < clipmapCount)
+        {
+            if (VsmTryFindCoarserMappedClipmap(positionRWS, N, projBuffer, staticPageTable, dynamicPageTableSrv, sampledLevel, clipmapCount, sampledLevel, proj, clipPos, uv))
+            {
+                centerPxF = uv * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY;
+                centerPx = (int2)centerPxF;
+                singleCache = VsmBuildQuadPageCache(staticPageTable, dynamicPageTableSrv, proj.meta0.x, proj.cornerOffset.xy, centerPx, 2);
+            }
+        }
+        float worldTexelSize0 = proj.params0.x;
+        float ndcDepthScale0 = max(abs(proj.params0.w), 1e-6f);
+        float baseBias0 = max(8.0f / 16777216.0f, 1.5f * worldTexelSize0 * ndcDepthScale0);
+        float receiverDepth0 = clipPos.z + baseBias0 + (proj.params0.z * clampedSlope);
         float lit;
-        wasMapped = VsmQuadCompareBilinear(singleCache, physPool, ptSamp, invPoolSize, centerPxF - 0.5f, receiverDepth, lit);
+        wasMapped = VsmQuadCompareBilinear(singleCache, physPool, ptSamp, invPoolSize, centerPxF - 0.5f, receiverDepth0, lit);
         return wasMapped ? lit : 1.0f;
     }
+
+    // Reversed-Z float32 bias scaled to the clipmap's world texel size to avoid curved-surface acne without large constant offset.
+    float worldTexelSize = proj.params0.x;
+    float ndcDepthScale = max(abs(proj.params0.w), 1e-6f);
+    float baseBias = max(8.0f / 16777216.0f, 1.5f * worldTexelSize * ndcDepthScale);
+    float receiverDepth = clipPos.z + baseBias + (proj.params0.z * clampedSlope);
 
     float shadowMapDepth2RadialScale = max(0.5f * abs(proj.lightDirAndProj11.w) / ndcDepthScale, 1e-6f);
     float depth2RadialScale = pcssParams.params0.x * shadowMapDepth2RadialScale;
@@ -549,6 +609,30 @@ float SampleVsmDirectionalPCSS(
     int radiusPx = (int)ceil(searchPx) + 2;
 
     VsmQuadPageCache pageCache = VsmBuildQuadPageCache(staticPageTable, dynamicPageTableSrv, proj.meta0.x, proj.cornerOffset.xy, centerPx, radiusPx);
+    if ((pageCache.mappedMask & 1u) == 0u && sampledLevel + 1u < clipmapCount)
+    {
+        if (VsmTryFindCoarserMappedClipmap(positionRWS, N, projBuffer, staticPageTable, dynamicPageTableSrv, sampledLevel, clipmapCount, sampledLevel, proj, clipPos, uv))
+        {
+            worldTexelSize = proj.params0.x;
+            ndcDepthScale = max(abs(proj.params0.w), 1e-6f);
+            baseBias = max(8.0f / 16777216.0f, 1.5f * worldTexelSize * ndcDepthScale);
+            receiverDepth = clipPos.z + baseBias + (proj.params0.z * clampedSlope);
+
+            shadowMapDepth2RadialScale = max(0.5f * abs(proj.lightDirAndProj11.w) / ndcDepthScale, 1e-6f);
+            depth2RadialScale = pcssParams.params0.x * shadowMapDepth2RadialScale;
+            maxSampleZDistance = pcssParams.params0.z * ndcDepthScale;
+            maxPCSSOffset = pcssParams.params0.w * ndcDepthScale;
+            minFilterRadial2DepthScale = pcssParams.params1.y / shadowMapDepth2RadialScale;
+            blockerRadial2DepthScale = pcssParams.params1.z / shadowMapDepth2RadialScale;
+            blockerSearchFilterSize = min(max(min(1.0f - receiverDepth, maxSampleZDistance) * depth2RadialScale, minFilterRadius), maxSearchUv);
+            searchPx = blockerSearchFilterSize * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY;
+            radiusPx = (int)ceil(searchPx) + 2;
+
+            centerPxF = uv * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY;
+            centerPx = (int2)centerPxF;
+            pageCache = VsmBuildQuadPageCache(staticPageTable, dynamicPageTableSrv, proj.meta0.x, proj.cornerOffset.xy, centerPx, radiusPx);
+        }
+    }
     wasMapped = (pageCache.mappedMask != 0u);
     if (!wasMapped)
     {

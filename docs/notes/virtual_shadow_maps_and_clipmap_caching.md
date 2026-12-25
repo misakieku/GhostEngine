@@ -22,8 +22,8 @@ flowchart TD
     SETUP --> MARK["VsmMarkPages (wave-coalesced VSM_REQ_ALLOCATE_STATIC + 4x4 receiver mask)"]
     MARK --> INV["VsmInvalidateInstances (dirty AABBs + receiver mask + 5-mip page HZB + ensureDynamicOnly)"]
     INV --> CACHE["VsmProcessCache (cache hits, static inv, dynamic refresh/copy, slot reclaim)"]
-    CACHE --> FREE["VsmCollectFreeSlots (full reset clears pageMeta on frame 1; collects free + LRU)"]
-    FREE --> ALLOC["VsmAllocatePages (claim slots from free/evict, push clear/copy/hzb lists)"]
+    CACHE --> FREE["VsmCollectFreeSlots (reset pageMeta on frame 1; 8-bucket oldest-first LRU count/prefix/scatter)"]
+    FREE --> ALLOC["VsmAllocatePages (claim slots from free/evict, push clear/copy/hzb lists; async stats readback)"]
     ALLOC --> MIPS["VsmBuildPageFlagMips (dual groupshared mip pyramid 1..7)"]
     MIPS --> ARGS["VsmPrepareClearArgs (indirect args for Clear / Copy / HZB)"]
     ARGS --> CLR["VsmClearPages (clear dirty/new physical pages to 0)"]
@@ -74,10 +74,14 @@ In `ComputeVsmClipmapViewsAndScroll`:
 
 To avoid collateral invalidation (one moving object forcing static forests/buildings to re-render), five defenses work together:
 
-1. **Separate Static & Dynamic Layers + Unified LRU:**
+1. **Separate Static & Dynamic Layers + 8-Bucket Oldest-First GPU LRU:**
    - Static and dynamic page tables share the single `PhysicalPagePool` (differentiated by `VSM_META_FLAG_DYNAMIC` in `PhysicalPageMeta`).
+   - [`VsmCollectFreeSlots.gcomp`](file:///f:/csharp/GhostEngine/src/Runtime/Ghost.Engine/Assets/EngineResources/Shaders/Lighting/VsmCollectFreeSlots.gcomp) partitions unused slots (`lastUsedFrame < frameNumber`) into 8 log2 age buckets (`bucket 0` = oldest `age >= 128`, `bucket 7` = youngest `age == 1`) via a 3-pass count → 1-thread prefix sum → scatter into `EvictSlotsBuffer`, so `VsmAllocatePages` always evicts oldest unused pages first.
    - `VsmCullGraph.ggraph` splits casters via a compact `1 bit / sparseInstanceId` dynamic bitmask (`DYNAMIC_BITMASK_MAX_INSTANCES = 131,072`, bounds-checked via `dynamicBitmaskWordCount`), packing the layer bit into `UnbinnedMeshletEntry.variantIndex` bit `15`.
    - `VsmCopyStaticToDynamic.gcomp` initializes dirty dynamic pages directly from the cached/fresh static page (no separate clear) after static rasterization and before dynamic rasterization.
+   - **Overflow Defenses (`OVF > 0`):**
+     - **Coarser-clipmap fallback:** when a pixel's preferred clipmap center page is unmapped, `SampleVsmDirectionalPCSS` (and `VolumetricFogLightInjection.gcomp`) probes up to `4` coarser clipmap levels before returning `1.0f` (lit).
+     - **Pool-pressure adaptive `lodBias`:** a 4-slot async readback ring copies `StatsBuffer` (48 B) + `SlotCounters[0..3]` (16 B) after `VsmAllocatePages` with zero GPU stall. When `OVF > 0` or pool usage exceeds `92%`, `DynamicLodBias` ramps up (max `+4.0`); below `75%` it decays back toward `0`. Changing `lodBias` does not reset the cache because clipmap world grids remain unchanged.
 2. **Auto Static ↔ Dynamic Promotion / Demotion:**
    - Instances that update for `>= VSM_PROMOTE_MOVING_STREAK (2)` consecutive frames promote to the dynamic layer; settled dynamic instances demote back after `VSM_DEMOTE_STILL_FRAMES (32)` still frames.
    - Both transitions invalidate both layers once and reclaim unused dynamic slots (`VSM_REQ_FREE_DYNAMIC`) when no other dynamic caster touches the page.

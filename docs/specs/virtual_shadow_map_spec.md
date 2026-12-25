@@ -240,6 +240,7 @@ The fundamental failure mode of VSM is **collateral invalidation**: a single mov
 - **Per-frame invalidation/update budget**: Sort/prioritize invalidated pages by screen relevance (camera distance / receiver coverage). When a sudden spike (explosion, large door, mass spawn) exceeds budget, defer distant/low-priority pages to subsequent frames (retaining the previous cached depth until refreshed).
 - **Bulk fallback**: If a single frame marks more than e.g. `60%` of a light/clipmap's allocated pages dirty (or a directional light rotates continuously), bypass per-instance invalidation loops and perform a single whole-level invalidation/uncached refresh.
 - **Streaming invalidation throttling**: Invalidate only pages overlapping *allocated* regions for instances referencing newly uploaded meshes, and rate-limit large streaming bursts across frames.
+- **Overflow defenses (implemented)**: 8-bucket log2 oldest-first GPU LRU eviction in `VsmCollectFreeSlots.gcomp` (count → prefix sum → scatter), up to 4-level coarser-clipmap fallback in `SampleVsmDirectionalPCSS` / `VolumetricFogLightInjection.gcomp` when a preferred center page is unmapped, and a 4-slot async readback ring driving `DynamicLodBias` (steps up on `OVF > 0` or `> 92%` pool usage, decays below `75%`, without resetting the cache).
 
 ### 6.7 Fast Static↔Dynamic Work-Graph Execution
 - Pass the compacted `PageFlags` & `PageReceiverMasks` directly into `VsmCullGraph.ggraph` nodes so entire chunks of static geometry are wave-culled when only dynamic pages are dirty.
