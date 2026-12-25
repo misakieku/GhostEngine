@@ -1,0 +1,45 @@
+compute "Lighting/VsmCopyStaticToDynamic"
+{
+    properties
+    {
+        uint physPoolUav;
+        uint copyPairsSrv;
+        uint statsSrv;
+        uint maxPhysicalPages;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Lighting/VsmCommon.hlsl";
+    }
+
+    hlsl
+    {
+        [numthreads(16, 16, 1)]
+        void CSMain(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
+        {
+            ByteAddressBuffer stats = GET_BUFFER(g_Properties.statsSrv);
+            uint copyCount = min(stats.Load(VSM_STAT_DYN_COPY_COUNT), g_Properties.maxPhysicalPages);
+            if (groupId.x >= copyCount)
+            {
+                return;
+            }
+
+            ByteAddressBuffer copyPairs = GET_BUFFER(g_Properties.copyPairsSrv);
+            uint2 pair = copyPairs.Load2(groupId.x * 8u);
+            uint2 srcPageXY = VsmUnpackPageCoord(pair.x);
+            uint2 dstPageXY = VsmUnpackPageCoord(pair.y);
+
+            uint2 localPx = groupId.yz * 16u + groupThreadId.xy;
+            uint2 srcPx = (srcPageXY << VSM_LOG2_PAGE_SIZE) | localPx;
+            uint2 dstPx = (dstPageXY << VSM_LOG2_PAGE_SIZE) | localPx;
+
+            RWTexture2D<uint> physPool = GET_TEXTURE2D(g_Properties.physPoolUav);
+            physPool[dstPx] = physPool[srcPx];
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

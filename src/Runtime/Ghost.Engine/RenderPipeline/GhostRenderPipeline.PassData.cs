@@ -74,7 +74,9 @@ internal partial class GhostRenderPipeline
     {
         public Identifier<RGTexture> physicalPagePool;
         public Identifier<RGBuffer> pageTable;
+        public Identifier<RGBuffer> dynamicPageTable;
         public Identifier<RGBuffer> pageFlags;
+        public Identifier<RGBuffer> receiverMask;
         public Identifier<RGBuffer> statsBuffer;
         public uint projectionDataBufferSrv;
         public uint clipmapCount;

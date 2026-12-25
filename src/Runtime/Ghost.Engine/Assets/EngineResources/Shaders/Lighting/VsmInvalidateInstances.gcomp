@@ -5,11 +5,15 @@ compute "Lighting/VsmInvalidateInstances"
         uint projBufferSrv;
         uint dirtyBoundsSrv;
         uint pageTableSrv;
+        uint dynamicPageTableSrv;
         uint pageFlagsUav;
+        uint receiverMaskSrv;
+        uint pageHzbPoolSrv;
+        uint statsUav;
         uint dirtyBoundsCount;
         uint clipmapCount;
-        uint pad0;
-        uint pad1;
+        uint enableSeparateStaticDynamic;
+        uint enableReceiverMask;
     }
 
     includes
@@ -23,9 +27,41 @@ compute "Lighting/VsmInvalidateInstances"
     {
         struct VsmDirtyBounds
         {
-            float4 worldMin;
-            float4 worldMax;
+            float4 worldMin; // w = asfloat(flags): bit 0 = isDynamic, bit 1 = invalidateBoth
+            float4 worldMax; // w = boundingRadius
         };
+
+        bool IsPageOccludedByHzb(Texture2D<float> hzbTex, uint2 physPageXY, float2 pageMinUV, float2 pageMaxUV, float objMaxZ)
+        {
+            // Conservative reversed-Z test: occluded iff object's closest depth < page's farthest stored depth.
+            // Small epsilon prevents light-plane-parallel geometry from self-occluding (UE5 pattern).
+            float mip4MinDepth = hzbTex.mips[4][physPageXY];
+            if (mip4MinDepth > 0.0f && (objMaxZ + 1e-6f) < mip4MinDepth)
+            {
+                return true;
+            }
+
+            int2 cellMin = clamp((int2)floor(pageMinUV * 16.0f), int2(0, 0), int2(15, 15));
+            int2 cellMax = clamp((int2)floor(pageMaxUV * 16.0f), cellMin, int2(15, 15));
+            int maxDim = max(cellMax.x - cellMin.x, cellMax.y - cellMin.y);
+            uint mip = maxDim > 0 ? min((uint)firstbithigh((uint)maxDim), 4u) : 0u;
+            if (any(((cellMax >> mip) - (cellMin >> mip)) > 1) && mip < 4u)
+            {
+                mip += 1u;
+            }
+
+            uint2 base = physPageXY * (16u >> mip);
+            uint2 c0 = base + uint2(cellMin >> mip);
+            uint2 c1 = base + uint2(cellMax >> mip);
+
+            float d00 = hzbTex.mips[mip][uint2(c0.x, c0.y)];
+            float d10 = hzbTex.mips[mip][uint2(c1.x, c0.y)];
+            float d01 = hzbTex.mips[mip][uint2(c0.x, c1.y)];
+            float d11 = hzbTex.mips[mip][uint2(c1.x, c1.y)];
+            float minDepth = min(min(d00, d10), min(d01, d11));
+
+            return minDepth > 0.0f && (objMaxZ + 1e-6f) < minDepth;
+        }
 
         [numthreads(64, 1, 1)]
         void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
@@ -39,6 +75,18 @@ compute "Lighting/VsmInvalidateInstances"
 
             VsmDirtyBounds b = LoadData<VsmDirtyBounds>(g_Properties.dirtyBoundsSrv, boundsIdx);
             VSMProjectionData proj = LoadData<VSMProjectionData>(g_Properties.projBufferSrv, clipmapIdx);
+
+            uint flags = asuint(b.worldMin.w);
+            bool isDynamic = (flags & 1u) != 0u;
+            bool invalidateBoth = (flags & 2u) != 0u;
+            float radius = b.worldMax.w;
+
+            // Detail-geometry cutoff: skip coarse clipmap levels where a small caster is sub-texel.
+            float worldTexelSize = proj.params0.x;
+            if (!invalidateBoth && radius > 0.0f && (radius / max(worldTexelSize, 1e-6f)) < 1.5f)
+            {
+                return;
+            }
 
             float3 rwsMin = b.worldMin.xyz - g_ViewData.cameraPositionWS;
             float3 rwsMax = b.worldMax.xyz - g_ViewData.cameraPositionWS;
@@ -60,31 +108,104 @@ compute "Lighting/VsmInvalidateInstances"
                 return;
             }
 
-            minUV = saturate(minUV);
-            maxUV = saturate(maxUV);
-
-            // Pad by 1 texel for PCF border safety.
             float margin = rcp((float)VSM_VIRTUAL_MAX_RESOLUTION_XY);
             minUV = saturate(minUV - margin);
             maxUV = saturate(maxUV + margin);
 
-            int2 minPage = clamp((int2)floor(minUV * (float)VSM_LEVEL0_DIM_PAGES_XY), int2(0, 0), int2((int)VSM_LEVEL0_DIM_PAGES_XY - 1, (int)VSM_LEVEL0_DIM_PAGES_XY - 1));
-            int2 maxPage = clamp((int2)floor(maxUV * (float)VSM_LEVEL0_DIM_PAGES_XY), minPage, int2((int)VSM_LEVEL0_DIM_PAGES_XY - 1, (int)VSM_LEVEL0_DIM_PAGES_XY - 1));
+            float2 minPageF = minUV * (float)VSM_LEVEL0_DIM_PAGES_XY;
+            float2 maxPageF = maxUV * (float)VSM_LEVEL0_DIM_PAGES_XY;
+            int2 minPage = clamp((int2)floor(minPageF), int2(0, 0), int2((int)VSM_LEVEL0_DIM_PAGES_XY - 1, (int)VSM_LEVEL0_DIM_PAGES_XY - 1));
+            int2 maxPage = clamp((int2)floor(maxPageF), minPage, int2((int)VSM_LEVEL0_DIM_PAGES_XY - 1, (int)VSM_LEVEL0_DIM_PAGES_XY - 1));
+
+            uint reqBits = 0u;
+            if (g_Properties.enableSeparateStaticDynamic == 0u)
+            {
+                reqBits = VSM_REQ_INVALIDATE_STATIC;
+            }
+            else if (invalidateBoth)
+            {
+                reqBits = VSM_REQ_INVALIDATE_STATIC | VSM_REQ_INVALIDATE_DYNAMIC | VSM_REQ_ALLOCATE_DYNAMIC;
+            }
+            else if (isDynamic)
+            {
+                reqBits = VSM_REQ_INVALIDATE_DYNAMIC | VSM_REQ_ALLOCATE_DYNAMIC;
+            }
+            else
+            {
+                reqBits = VSM_REQ_INVALIDATE_STATIC;
+            }
 
             ByteAddressBuffer pageTable = GET_BUFFER(g_Properties.pageTableSrv);
+            ByteAddressBuffer dynamicPageTable = GET_BUFFER(g_Properties.dynamicPageTableSrv);
+            ByteAddressBuffer receiverMask = GET_BUFFER(g_Properties.receiverMaskSrv);
             RWByteAddressBuffer pageFlags = GET_BUFFER(g_Properties.pageFlagsUav);
+            RWByteAddressBuffer stats = GET_BUFFER(g_Properties.statsUav);
+            Texture2D<float> hzbTex = GET_TEXTURE2D(g_Properties.pageHzbPoolSrv);
+            bool hasHzb = IS_VALID_TEXTURE(g_Properties.pageHzbPoolSrv);
+            float objMaxZ = saturate(clipMax.z);
 
             for (int y = minPage.y; y <= maxPage.y; ++y)
             {
                 for (int x = minPage.x; x <= maxPage.x; ++x)
                 {
                     uint pageIndex = VsmGetWrappedPageIndex(proj.meta0.x, uint2(x, y), proj.cornerOffset.xy);
-                    // Only invalidate pages that currently hold cached data.
-                    if ((pageTable.Load(pageIndex * 4u) & VSM_PAGE_MAPPED_BIT) != 0u)
+                    uint staticEntry = pageTable.Load(pageIndex * 4u);
+                    uint dynEntry = dynamicPageTable.Load(pageIndex * 4u);
+                    bool staticMapped = (staticEntry & VSM_PAGE_MAPPED_BIT) != 0u;
+                    bool dynMapped = (dynEntry & VSM_PAGE_MAPPED_BIT) != 0u;
+                    if (!staticMapped && !dynMapped)
                     {
-                        uint prev;
-                        pageFlags.InterlockedOr(pageIndex * 4u, VSM_REQ_INVALIDATE_STATIC, prev);
+                        continue;
                     }
+
+                    // Receiver mask check: skip invalidating pages with zero active receivers overlapping caster footprint.
+                    if (g_Properties.enableReceiverMask != 0u)
+                    {
+                        uint rm = receiverMask.Load(pageIndex * 4u);
+                        if (rm != 0u)
+                        {
+                            float2 pMin = saturate(minPageF - float2(x, y));
+                            float2 pMax = saturate(maxPageF - float2(x, y));
+                            int2 cMin = clamp((int2)floor(pMin * 4.0f), int2(0, 0), int2(3, 3));
+                            int2 cMax = clamp((int2)floor(pMax * 4.0f), cMin, int2(3, 3));
+                            uint testMask = 0u;
+                            for (int cy = cMin.y; cy <= cMax.y; ++cy)
+                            {
+                                for (int cx = cMin.x; cx <= cMax.x; ++cx)
+                                {
+                                    testMask |= 1u << (uint)(cy * 4 + cx);
+                                }
+                            }
+
+                            if ((rm & testMask) == 0u)
+                            {
+                                uint unused;
+                                stats.InterlockedAdd(VSM_STAT_RM_CULLED_COUNT, 1u, unused);
+                                continue;
+                            }
+                        }
+                    }
+
+                    // HZB occlusion check against previous frame's static page depth (with epsilon for parallel planes).
+                    if (hasHzb && staticMapped)
+                    {
+                        uint2 staticPhysXY;
+                        if (VsmUnpackPageTableEntry(staticEntry, staticPhysXY))
+                        {
+                            float2 pMin = saturate(minPageF - float2(x, y));
+                            float2 pMax = saturate(maxPageF - float2(x, y));
+                            if (IsPageOccludedByHzb(hzbTex, staticPhysXY, pMin, pMax, objMaxZ))
+                            {
+                                uint unused;
+                                stats.InterlockedAdd(VSM_STAT_HZB_CULLED_COUNT, 1u, unused);
+                                pageFlags.InterlockedOr(pageIndex * 4u, VSM_FLAG_HZB_CULLED, unused);
+                                continue;
+                            }
+                        }
+                    }
+
+                    uint prev;
+                    pageFlags.InterlockedOr(pageIndex * 4u, reqBits, prev);
                 }
             }
         }

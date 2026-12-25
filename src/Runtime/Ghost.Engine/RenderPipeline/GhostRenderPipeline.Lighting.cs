@@ -458,6 +458,7 @@ internal unsafe partial class GhostRenderPipeline
         public float contactShadowMaxThickness;
         public Identifier<RGTexture> vsmPhysicalPagePool;
         public Identifier<RGBuffer> vsmPageTable;
+        public Identifier<RGBuffer> vsmDynamicPageTable;
         public uint vsmProjectionBufferSrv;
         public uint vsmClipmapCount;
         public float vsmFirstLevelExtent;
@@ -507,6 +508,7 @@ internal unsafe partial class GhostRenderPipeline
         {
             builder.UseTexture(vsmData.physicalPagePool, AccessFlags.Read);
             builder.UseBuffer(vsmData.pageTable, AccessFlags.Read);
+            builder.UseBuffer(vsmData.dynamicPageTable, AccessFlags.Read);
         }
 
         builder.UseTexture(shadowMask, AccessFlags.Write);
@@ -544,6 +546,7 @@ internal unsafe partial class GhostRenderPipeline
             contactShadowMaxThickness = contactShadowSettings.maxThickness.GetValueOrDefault(),
             vsmPhysicalPagePool = hasVsmDirectional ? vsmData.physicalPagePool : Identifier<RGTexture>.Invalid,
             vsmPageTable = hasVsmDirectional ? vsmData.pageTable : Identifier<RGBuffer>.Invalid,
+            vsmDynamicPageTable = hasVsmDirectional ? vsmData.dynamicPageTable : Identifier<RGBuffer>.Invalid,
             vsmProjectionBufferSrv = hasVsmDirectional ? vsmData.projectionDataBufferSrv : RHIUtility.INVALID_BINDLESS_INDEX,
             vsmClipmapCount = hasVsmDirectional ? vsmData.clipmapCount : 0u,
             vsmFirstLevelExtent = hasVsmDirectional ? vsmData.firstLevelExtent : 0.0f,
@@ -595,6 +598,7 @@ internal unsafe partial class GhostRenderPipeline
                 pcssJitterFrameIndex = passData.pcssJitterFrameIndex,
                 vsmPhysicalPagePoolSrv = computeCtx.GetActualBindlessIndex(passData.vsmPhysicalPagePool, BindlessAccess.ShaderResource),
                 vsmPageTableSrv = computeCtx.GetActualBindlessIndex(passData.vsmPageTable, BindlessAccess.ShaderResource),
+                vsmDynamicPageTableSrv = computeCtx.GetActualBindlessIndex(passData.vsmDynamicPageTable, BindlessAccess.ShaderResource),
                 vsmProjectionBufferSrv = passData.vsmProjectionBufferSrv,
                 vsmClipmapCount = passData.vsmClipmapCount,
                 vsmFirstLevelExtent = passData.vsmFirstLevelExtent,

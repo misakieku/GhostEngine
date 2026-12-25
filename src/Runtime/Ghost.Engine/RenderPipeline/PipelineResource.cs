@@ -252,6 +252,12 @@ internal partial class VsmPipelineResource : IPipelineResource
     [ResolveAsset("EngineResources/Shaders/Lighting/VsmBuildPageFlagMips")]
     public Handle<ComputeShader> vsmBuildPageFlagMipsShader;
 
+    [ResolveAsset("EngineResources/Shaders/Lighting/VsmCopyStaticToDynamic")]
+    public Handle<ComputeShader> vsmCopyStaticToDynamicShader;
+
+    [ResolveAsset("EngineResources/Shaders/Lighting/VsmBuildPageHzb")]
+    public Handle<ComputeShader> vsmBuildPageHzbShader;
+
     [ResolveAsset("EngineResources/Shaders/Lighting/VsmAllocatePages")]
     public Handle<ComputeShader> vsmAllocatePagesShader;
 

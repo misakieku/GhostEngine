@@ -78,7 +78,8 @@ void MSMain(
         StructuredBuffer<UnbinnedMeshletEntry> visibleMeshlets = GET_BUFFER(visibleBufferIndex);
         UnbinnedMeshletEntry visible = visibleMeshlets[binnedSlot];
 
-        uint clipmapIndex = visible.variantIndex & 0xFFFFu;
+        uint clipmapIndex = visible.variantIndex & 0x7FFFu;
+        bool isDynamicPass = (visible.variantIndex & 0x8000u) != 0u;
         VSMProjectionData proj = LoadDataAtOffset<VSMProjectionData>(projBufferSrv, sizeof(VSMProjectionData) * clipmapIndex);
 
         InstanceData instanceData = LoadData<InstanceData>(g_FrameData.sceneBuffer, visible.instanceIndex);
@@ -116,7 +117,7 @@ void MSMain(
         s_VsmShadowMeshlet.triangleCount = triangleCount;
         s_VsmShadowMeshlet.materialBufferIndex = materialBufferIndex;
         s_VsmShadowMeshlet.pageTableOffset = proj.meta0.x;
-        s_VsmShadowMeshlet.pageTableSrv = proj.meta0.w;
+        s_VsmShadowMeshlet.pageTableSrv = isDynamicPass ? proj.pad0 : proj.meta0.w;
         s_VsmShadowMeshlet.cornerOffset = proj.cornerOffset.xy;
         s_VsmShadowMeshlet.doubleSided = doubleSided;
     }

@@ -6,7 +6,9 @@ compute "Lighting/VsmDebugVisualize"
         uint depthTextureSrv;
         uint vsmPhysicalPagePoolSrv;
         uint vsmPageTableSrv;
+        uint vsmDynamicPageTableSrv;
         uint vsmPageFlagsSrv;
+        uint vsmReceiverMaskSrv;
         uint vsmProjectionBufferSrv;
         uint vsmStatsSrv;
         uint debugMode;
@@ -14,6 +16,8 @@ compute "Lighting/VsmDebugVisualize"
         uint maxPhysicalPages;
         float firstLevelExtent;
         float lodBias;
+        uint pad0;
+        uint pad1;
     }
 
     includes
@@ -27,7 +31,6 @@ compute "Lighting/VsmDebugVisualize"
 
     hlsl
     {
-        // Matches RenderPipelineDebugMode enum values for VSM modes.
         #define VSM_DBG_PAGE_STATE      3u
         #define VSM_DBG_CLIPMAP_LEVELS  4u
         #define VSM_DBG_STATIC_DYNAMIC  5u
@@ -75,135 +78,150 @@ compute "Lighting/VsmDebugVisualize"
                     overlayRgb = s2h_indexToColor(level + 1u);
                     overlayAlpha = 0.45f;
                 }
-                else if (g_Properties.debugMode == VSM_DBG_PAGE_STATE && all(uv >= 0.0f) && all(uv < 1.0f))
+                else if (all(uv >= 0.0f) && all(uv < 1.0f))
                 {
                     uint2 virtPx = (uint2)(uv * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY);
                     uint2 vPage = virtPx >> VSM_LOG2_PAGE_SIZE;
                     uint2 localPx = virtPx & (VSM_PAGE_SIZE - 1u);
-
                     uint pageIndex = VsmGetWrappedPageIndex(proj.meta0.x, vPage, proj.cornerOffset.xy);
+
                     ByteAddressBuffer pageTable = GET_BUFFER(g_Properties.vsmPageTableSrv);
+                    ByteAddressBuffer dynPageTable = GET_BUFFER(g_Properties.vsmDynamicPageTableSrv);
                     ByteAddressBuffer pageFlags = GET_BUFFER(g_Properties.vsmPageFlagsSrv);
-                    uint entry = pageTable.Load(pageIndex * 4u);
+                    uint staticEntry = pageTable.Load(pageIndex * 4u);
+                    uint dynEntry = dynPageTable.Load(pageIndex * 4u);
                     uint flags = pageFlags.Load(pageIndex * 4u);
 
                     uint2 physPageXY;
-                    bool mapped = VsmUnpackPageTableEntry(entry, physPageXY);
+                    bool staticMapped = VsmUnpackPageTableEntry(staticEntry, physPageXY);
+                    bool dynMapped = VsmUnpackPageTableEntry(dynEntry, physPageXY);
                     bool isBorder = (localPx.x < 2u || localPx.y < 2u);
 
-                    if (mapped)
+                    if (g_Properties.debugMode == VSM_DBG_PAGE_STATE)
+                    {
+                        if (staticMapped || dynMapped)
+                        {
+                            if ((flags & VSM_FLAG_DIRTY) != 0u)
+                                overlayRgb = float3(0.95f, 0.20f, 0.15f); // Static invalidated
+                            else if ((flags & VSM_FLAG_DYNAMIC_INVALID) != 0u)
+                                overlayRgb = float3(1.0f, 0.55f, 0.10f); // Dynamic updated (static preserved!)
+                            else if ((flags & VSM_FLAG_NEWLY_ALLOCATED) != 0u)
+                                overlayRgb = float3(0.15f, 0.45f, 0.95f); // Newly allocated static
+                            else
+                                overlayRgb = float3(0.15f, 0.85f, 0.30f); // Cache hit
+                            overlayAlpha = isBorder ? 0.85f : 0.38f;
+                        }
+                        else if ((flags & VSM_REQ_ALLOCATE_STATIC) != 0u)
+                        {
+                            overlayRgb = float3(1.0f, 0.0f, 1.0f); // Overflow
+                            overlayAlpha = 0.65f;
+                        }
+                    }
+                    else if (g_Properties.debugMode == VSM_DBG_STATIC_DYNAMIC)
+                    {
+                        if (dynMapped)
+                            overlayRgb = (flags & VSM_FLAG_DYNAMIC_INVALID) != 0u ? float3(1.0f, 0.50f, 0.08f) : float3(0.15f, 0.78f, 0.95f);
+                        else if (staticMapped)
+                            overlayRgb = float3(0.15f, 0.80f, 0.30f);
+                        else
+                            overlayRgb = float3(0.25f, 0.25f, 0.25f);
+                        overlayAlpha = isBorder ? 0.85f : 0.40f;
+                    }
+                    else if (g_Properties.debugMode == VSM_DBG_RECEIVER_MASK)
+                    {
+                        ByteAddressBuffer rmBuf = GET_BUFFER(g_Properties.vsmReceiverMaskSrv);
+                        uint rm = rmBuf.Load(pageIndex * 4u);
+                        uint2 cell = clamp(localPx >> 5u, uint2(0u, 0u), uint2(3u, 3u));
+                        bool cellSet = ((rm >> (cell.y * 4u + cell.x)) & 1u) != 0u;
+                        bool cellBorder = ((localPx.x & 31u) < 2u || (localPx.y & 31u) < 2u);
+                        overlayRgb = cellSet ? float3(0.2f, 0.95f, 0.55f) : float3(0.45f, 0.15f, 0.15f);
+                        overlayAlpha = (isBorder || cellBorder) ? 0.75f : 0.35f;
+                    }
+                    else if (g_Properties.debugMode == VSM_DBG_INVALIDATION)
                     {
                         if ((flags & VSM_FLAG_DIRTY) != 0u)
-                        {
-                            // Invalidated & re-rendered this frame
-                            overlayRgb = float3(0.95f, 0.25f, 0.15f);
-                        }
-                        else if ((flags & VSM_FLAG_NEWLY_ALLOCATED) != 0u)
-                        {
-                            // Newly allocated this frame
-                            overlayRgb = float3(0.15f, 0.45f, 0.95f);
-                        }
+                            overlayRgb = float3(1.0f, 0.15f, 0.15f); // Static invalidation
+                        else if ((flags & VSM_FLAG_DYNAMIC_INVALID) != 0u)
+                            overlayRgb = float3(1.0f, 0.65f, 0.10f); // Dynamic invalidation
+                        else if ((flags & VSM_FLAG_HZB_CULLED) != 0u)
+                            overlayRgb = float3(0.20f, 0.85f, 1.0f); // Saved by HZB occlusion!
                         else
-                        {
-                            // Cached hit reused from previous frame
-                            overlayRgb = float3(0.15f, 0.85f, 0.30f);
-                        }
-                        overlayAlpha = isBorder ? 0.85f : 0.38f;
-                    }
-                    else if ((flags & VSM_REQ_ALLOCATE_STATIC) != 0u)
-                    {
-                        // Requested but unmapped: physical page pool overflow
-                        overlayRgb = float3(1.0f, 0.0f, 1.0f);
-                        overlayAlpha = 0.65f;
-                    }
-                    else
-                    {
-                        overlayRgb = float3(0.25f, 0.25f, 0.25f);
-                        overlayAlpha = 0.35f;
+                            overlayRgb = float3(0.10f, 0.25f, 0.12f);
+                        overlayAlpha = isBorder ? 0.75f : 0.42f;
                     }
                 }
             }
 
             float3 composited = lerp(baseColor.rgb, overlayRgb, overlayAlpha);
 
-            // Crisp integer-scale S2H stats panel reading live GPU counters without CPU readback.
             float2 pxPos = float2(pixelCoord) + 0.5f;
-            if (pxPos.x < 400.0f && pxPos.y < 140.0f)
+            if (pxPos.x < 440.0f && pxPos.y < 168.0f)
             {
                 ContextGather ui;
                 s2h_init(ui, pxPos);
-                s2h_drawRectangle(ui, float2(8.0f, 8.0f), float2(392.0f, 132.0f), float4(0.02f, 0.02f, 0.04f, 0.78f));
+                s2h_drawRectangle(ui, float2(8.0f, 8.0f), float2(432.0f, 160.0f), float4(0.02f, 0.02f, 0.04f, 0.80f));
 
                 s2h_setScale(ui, 2.0f);
                 ui.textColor = float4(0.96f, 0.96f, 0.96f, 1.0f);
                 s2h_setCursor(ui, float2(16.0f, 16.0f));
                 s2h_printTxt(ui, 86, 83, 77, 32); // "VSM "
                 if (g_Properties.debugMode == VSM_DBG_CLIPMAP_LEVELS)
-                {
-                    s2h_printTxt(ui, 67, 76, 73, 80, 77, 65); // "CLIPMA"
-                    s2h_printTxt(ui, 80); // "P"
-                }
+                { s2h_printTxt(ui, 67, 76, 73, 80, 77, 65); s2h_printTxt(ui, 80); }
                 else if (g_Properties.debugMode == VSM_DBG_PAGE_STATE)
-                {
-                    s2h_printTxt(ui, 80, 65, 71, 69, 83); // "PAGES"
-                }
+                { s2h_printTxt(ui, 80, 65, 71, 69, 83); }
+                else if (g_Properties.debugMode == VSM_DBG_STATIC_DYNAMIC)
+                { s2h_printTxt(ui, 83, 84, 65, 84, 47, 68); s2h_printTxt(ui, 89, 78); }
+                else if (g_Properties.debugMode == VSM_DBG_RECEIVER_MASK)
+                { s2h_printTxt(ui, 82, 69, 67, 86, 77, 83); s2h_printTxt(ui, 75); }
                 else
-                {
-                    s2h_printTxt(ui, 77, 79, 68, 69, 32); // "MODE "
-                    s2h_printInt(ui, (int)g_Properties.debugMode);
-                }
+                { s2h_printTxt(ui, 73, 78, 86, 65, 76); }
 
-                uint clearCount = 0u;
-                uint overflowCount = 0u;
-                uint reqCount = 0u;
-                uint hitCount = 0u;
-                uint invCount = 0u;
-                uint newCount = 0u;
-                uint evictCount = 0u;
+                uint clearCount = 0u, overflowCount = 0u, reqCount = 0u, hitCount = 0u;
+                uint staticInv = 0u, newCount = 0u, evictCount = 0u;
+                uint dynInv = 0u, dynCopy = 0u, hzbCulled = 0u, rmCulled = 0u;
                 if (IS_VALID_BUFFER(g_Properties.vsmStatsSrv))
                 {
                     ByteAddressBuffer stats = GET_BUFFER(g_Properties.vsmStatsSrv);
-                    clearCount = stats.Load(0u);
-                    overflowCount = stats.Load(4u);
-                    reqCount = stats.Load(8u);
-                    hitCount = stats.Load(12u);
-                    invCount = stats.Load(16u);
-                    newCount = stats.Load(20u);
-                    evictCount = stats.Load(24u);
+                    clearCount = stats.Load(VSM_STAT_CLEAR_COUNT);
+                    overflowCount = stats.Load(VSM_STAT_OVERFLOW_COUNT);
+                    reqCount = stats.Load(VSM_STAT_REQ_COUNT);
+                    hitCount = stats.Load(VSM_STAT_HIT_COUNT);
+                    staticInv = stats.Load(VSM_STAT_STATIC_INV_COUNT);
+                    newCount = stats.Load(VSM_STAT_NEW_ALLOC_COUNT);
+                    evictCount = stats.Load(VSM_STAT_EVICT_COUNT);
+                    dynInv = stats.Load(VSM_STAT_DYN_INV_COUNT);
+                    dynCopy = stats.Load(VSM_STAT_DYN_COPY_COUNT);
+                    hzbCulled = stats.Load(VSM_STAT_HZB_CULLED_COUNT);
+                    rmCulled = stats.Load(VSM_STAT_RM_CULLED_COUNT);
                 }
 
                 uint hitPct = reqCount > 0u ? (hitCount * 100u) / reqCount : 0u;
 
                 s2h_printLF(ui);
-                s2h_printTxt(ui, 82, 69, 81, 58); // "REQ:"
-                s2h_printInt(ui, (int)reqCount);
-                s2h_printTxt(ui, 32, 72, 73, 84, 58); // " HIT:"
+                s2h_printTxt(ui, 82, 69, 81, 58); s2h_printInt(ui, (int)reqCount);
+                s2h_printTxt(ui, 32, 72, 73, 84, 58);
                 ui.textColor = hitPct >= 90u ? float4(0.3f, 1.0f, 0.4f, 1.0f) : (hitPct >= 50u ? float4(1.0f, 0.85f, 0.3f, 1.0f) : float4(1.0f, 0.35f, 0.3f, 1.0f));
-                s2h_printInt(ui, (int)hitPct);
-                s2h_printTxt(ui, 37); // "%"
+                s2h_printInt(ui, (int)hitPct); s2h_printTxt(ui, 37);
 
-                ui.textColor = float4(0.90f, 0.90f, 0.90f, 1.0f);
+                ui.textColor = float4(0.92f, 0.92f, 0.92f, 1.0f);
                 s2h_printLF(ui);
-                s2h_printTxt(ui, 78, 69, 87, 58); // "NEW:"
-                s2h_printInt(ui, (int)newCount);
-                s2h_printTxt(ui, 32, 73, 78, 86, 58); // " INV:"
-                s2h_printInt(ui, (int)invCount);
-                s2h_printTxt(ui, 32, 67, 76, 82, 58); // " CLR:"
-                s2h_printInt(ui, (int)clearCount);
+                s2h_printTxt(ui, 83, 45, 73, 78, 86, 58); s2h_printInt(ui, (int)staticInv); // "S-INV:"
+                s2h_printTxt(ui, 32, 68, 45, 73, 78, 86); s2h_printTxt(ui, 58); s2h_printInt(ui, (int)dynInv); // " D-INV:"
 
                 s2h_printLF(ui);
-                s2h_printTxt(ui, 69, 86, 84, 58); // "EVT:"
-                s2h_printInt(ui, (int)evictCount);
-                s2h_printTxt(ui, 32, 79, 86, 70, 58); // " OVF:"
+                s2h_printTxt(ui, 78, 69, 87, 58); s2h_printInt(ui, (int)newCount);
+                s2h_printTxt(ui, 32, 67, 80, 89, 58); s2h_printInt(ui, (int)dynCopy);
+                s2h_printTxt(ui, 32, 67, 76, 82, 58); s2h_printInt(ui, (int)clearCount);
+
+                s2h_printLF(ui);
+                s2h_printTxt(ui, 72, 90, 66, 67, 58); s2h_printInt(ui, (int)hzbCulled); // "HZBC:"
+                s2h_printTxt(ui, 32, 82, 77, 67, 58); s2h_printInt(ui, (int)rmCulled); // " RMC:"
+
+                s2h_printLF(ui);
+                s2h_printTxt(ui, 69, 86, 84, 58); s2h_printInt(ui, (int)evictCount);
+                s2h_printTxt(ui, 32, 79, 86, 70, 58);
                 ui.textColor = overflowCount > 0u ? float4(1.0f, 0.25f, 0.25f, 1.0f) : float4(0.4f, 1.0f, 0.5f, 1.0f);
                 s2h_printInt(ui, (int)overflowCount);
-
-                ui.textColor = float4(0.80f, 0.80f, 0.80f, 1.0f);
-                s2h_printLF(ui);
-                s2h_printTxt(ui, 76, 86, 76, 58); // "LVL:"
-                s2h_printInt(ui, (int)g_Properties.clipmapCount);
-                s2h_printTxt(ui, 32, 69, 88, 84, 58); // " EXT:"
-                s2h_printInt(ui, (int)g_Properties.firstLevelExtent);
 
                 composited = composited * (1.0f - ui.dstColor.a) + ui.dstColor.rgb;
             }

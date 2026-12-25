@@ -40,12 +40,12 @@ compute "Lighting/ScreenSpaceDirectionalShadow"
         uint _pad5;
         uint vsmPhysicalPagePoolSrv;
         uint vsmPageTableSrv;
+        uint vsmDynamicPageTableSrv;
         uint vsmProjectionBufferSrv;
         uint vsmClipmapCount;
         float vsmFirstLevelExtent;
         float vsmLodBias;
         uint _pad6;
-        uint _pad7;
     }
 
     keywords
@@ -132,6 +132,7 @@ compute "Lighting/ScreenSpaceDirectionalShadow"
 
             ByteAddressBuffer vsmProjBuf = GET_BUFFER(g_Properties.vsmProjectionBufferSrv);
             ByteAddressBuffer vsmPageTable = GET_BUFFER(g_Properties.vsmPageTableSrv);
+            ByteAddressBuffer vsmDynamicPageTable = GET_BUFFER(g_Properties.vsmDynamicPageTableSrv);
             Texture2D<float> vsmPhysPool = GET_TEXTURE2D(g_Properties.vsmPhysicalPagePoolSrv);
 
             float vsmNdotL = saturate(dot(normalWS, L));
@@ -142,7 +143,7 @@ compute "Lighting/ScreenSpaceDirectionalShadow"
             bool wasMapped;
             float vsmShadow = SampleVsmDirectionalPCF3x3(
                 positionRWS, normalWS, vsmClampedSlope,
-                vsmProjBuf, vsmPageTable, vsmPhysPool,
+                vsmProjBuf, vsmPageTable, vsmDynamicPageTable, vsmPhysPool,
                 g_Properties.vsmClipmapCount, g_Properties.vsmFirstLevelExtent, g_Properties.vsmLodBias,
                 sampledLevel, wasMapped);
             return float3(vsmShadow, vsmShadow, vsmShadow);

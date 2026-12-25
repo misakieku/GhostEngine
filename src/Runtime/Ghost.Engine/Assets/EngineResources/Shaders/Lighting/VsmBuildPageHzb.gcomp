@@ -1,0 +1,112 @@
+compute "Lighting/VsmBuildPageHzb"
+{
+    properties
+    {
+        uint physPoolSrv;
+        uint hzbMip0Uav;
+        uint hzbMip1Uav;
+        uint hzbMip2Uav;
+        uint hzbMip3Uav;
+        uint hzbMip4Uav;
+        uint hzbPagesSrv;
+        uint statsSrv;
+        uint maxPhysicalPages;
+        uint pad0;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Lighting/VsmCommon.hlsl";
+    }
+
+    hlsl
+    {
+        groupshared float s_HzbA[16 * 16];
+        groupshared float s_HzbB[8 * 8];
+
+        // One 16x16 group builds all 5 HZB mips (16, 8, 4, 2, 1) for one rendered 128x128 physical page.
+        [numthreads(16, 16, 1)]
+        void CSMain(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID, uint groupIndex : SV_GroupIndex)
+        {
+            ByteAddressBuffer stats = GET_BUFFER(g_Properties.statsSrv);
+            uint buildCount = min(stats.Load(VSM_STAT_HZB_BUILD_COUNT), g_Properties.maxPhysicalPages);
+            if (groupId.x >= buildCount)
+            {
+                return;
+            }
+
+            ByteAddressBuffer hzbPages = GET_BUFFER(g_Properties.hzbPagesSrv);
+            uint2 physPageXY = VsmUnpackPageCoord(hzbPages.Load(groupId.x * 4u));
+            uint2 srcBase = (physPageXY << VSM_LOG2_PAGE_SIZE) + groupThreadId.xy * 8u;
+
+            Texture2D<float> physPool = GET_TEXTURE2D(g_Properties.physPoolSrv);
+            float minDepth = 1.0f;
+            [loop]
+            for (uint y = 0u; y < 8u; ++y)
+            {
+                [unroll]
+                for (uint x = 0u; x < 8u; ++x)
+                {
+                    minDepth = min(minDepth, physPool.Load(int3(srcBase + uint2(x, y), 0)));
+                }
+            }
+
+            uint2 tileBase0 = physPageXY * 16u;
+            RWTexture2D<float> mip0 = GET_TEXTURE2D(g_Properties.hzbMip0Uav);
+            mip0[tileBase0 + groupThreadId.xy] = minDepth;
+            s_HzbA[groupIndex] = minDepth;
+            GroupMemoryBarrierWithGroupSync();
+
+            // Mip 1 (8x8)
+            if (groupThreadId.x < 8u && groupThreadId.y < 8u)
+            {
+                uint sx = groupThreadId.x << 1u;
+                uint sy = groupThreadId.y << 1u;
+                float d = min(min(s_HzbA[sy * 16u + sx], s_HzbA[sy * 16u + sx + 1u]),
+                              min(s_HzbA[(sy + 1u) * 16u + sx], s_HzbA[(sy + 1u) * 16u + sx + 1u]));
+                s_HzbB[groupThreadId.y * 8u + groupThreadId.x] = d;
+                RWTexture2D<float> mip1 = GET_TEXTURE2D(g_Properties.hzbMip1Uav);
+                mip1[physPageXY * 8u + groupThreadId.xy] = d;
+            }
+            GroupMemoryBarrierWithGroupSync();
+
+            // Mip 2 (4x4)
+            if (groupThreadId.x < 4u && groupThreadId.y < 4u)
+            {
+                uint sx = groupThreadId.x << 1u;
+                uint sy = groupThreadId.y << 1u;
+                float d = min(min(s_HzbB[sy * 8u + sx], s_HzbB[sy * 8u + sx + 1u]),
+                              min(s_HzbB[(sy + 1u) * 8u + sx], s_HzbB[(sy + 1u) * 8u + sx + 1u]));
+                s_HzbA[groupThreadId.y * 4u + groupThreadId.x] = d;
+                RWTexture2D<float> mip2 = GET_TEXTURE2D(g_Properties.hzbMip2Uav);
+                mip2[physPageXY * 4u + groupThreadId.xy] = d;
+            }
+            GroupMemoryBarrierWithGroupSync();
+
+            // Mip 3 (2x2)
+            if (groupThreadId.x < 2u && groupThreadId.y < 2u)
+            {
+                uint sx = groupThreadId.x << 1u;
+                uint sy = groupThreadId.y << 1u;
+                float d = min(min(s_HzbA[sy * 4u + sx], s_HzbA[sy * 4u + sx + 1u]),
+                              min(s_HzbA[(sy + 1u) * 4u + sx], s_HzbA[(sy + 1u) * 4u + sx + 1u]));
+                s_HzbB[groupThreadId.y * 2u + groupThreadId.x] = d;
+                RWTexture2D<float> mip3 = GET_TEXTURE2D(g_Properties.hzbMip3Uav);
+                mip3[physPageXY * 2u + groupThreadId.xy] = d;
+            }
+            GroupMemoryBarrierWithGroupSync();
+
+            // Mip 4 (1x1)
+            if (groupIndex == 0u)
+            {
+                float d = min(min(s_HzbB[0], s_HzbB[1]), min(s_HzbB[2], s_HzbB[3]));
+                RWTexture2D<float> mip4 = GET_TEXTURE2D(g_Properties.hzbMip4Uav);
+                mip4[physPageXY] = d;
+            }
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

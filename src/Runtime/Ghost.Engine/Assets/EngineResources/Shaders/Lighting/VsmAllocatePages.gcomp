@@ -4,16 +4,20 @@ compute "Lighting/VsmAllocatePages"
     {
         uint pageFlagsUav;
         uint pageTableUav;
+        uint dynamicPageTableUav;
         uint pageMetaUav;
         uint freeSlotsSrv;
         uint evictSlotsSrv;
         uint slotCountersUav;
         uint statsUav;
         uint pagesToClearUav;
+        uint copyPairsUav;
+        uint hzbPagesUav;
         uint totalVirtualPages;
         uint maxPhysicalPages;
         uint poolWidthPages;
         uint frameNumber;
+        uint enableSeparateStaticDynamic;
     }
 
     includes
@@ -25,6 +29,74 @@ compute "Lighting/VsmAllocatePages"
 
     hlsl
     {
+        bool TryClaimPhysicalSlot(
+            RWByteAddressBuffer slotCounters,
+            ByteAddressBuffer freeSlots,
+            ByteAddressBuffer evictSlots,
+            RWByteAddressBuffer pageTable,
+            RWByteAddressBuffer dynamicPageTable,
+            RWByteAddressBuffer pageMeta,
+            RWByteAddressBuffer stats,
+            uint ownerPageIndex,
+            bool isDynamicLayer,
+            out uint2 physPageXY)
+        {
+            physPageXY = uint2(0u, 0u);
+            uint freeCount = slotCounters.Load(0u);
+            uint evictCount = slotCounters.Load(4u);
+
+            uint physSlot = VSM_META_FREE_INDEX;
+            bool evicted = false;
+
+            uint freeCursor;
+            slotCounters.InterlockedAdd(8u, 1u, freeCursor);
+            if (freeCursor < freeCount)
+            {
+                physSlot = freeSlots.Load(freeCursor * 4u);
+            }
+            else
+            {
+                uint evictCursor;
+                slotCounters.InterlockedAdd(12u, 1u, evictCursor);
+                if (evictCursor < evictCount)
+                {
+                    physSlot = evictSlots.Load(evictCursor * 4u);
+                    evicted = true;
+                }
+            }
+
+            uint unused;
+            if (physSlot == VSM_META_FREE_INDEX)
+            {
+                stats.InterlockedAdd(VSM_STAT_OVERFLOW_COUNT, 1u, unused);
+                return false;
+            }
+
+            if (evicted)
+            {
+                uint oldOwner = pageMeta.Load(physSlot * VSM_META_STRIDE_BYTES);
+                uint oldFlags = pageMeta.Load(physSlot * VSM_META_STRIDE_BYTES + 8u);
+                if (oldOwner < g_Properties.totalVirtualPages)
+                {
+                    if ((oldFlags & VSM_META_FLAG_DYNAMIC) != 0u)
+                    {
+                        dynamicPageTable.Store(oldOwner * 4u, 0u);
+                    }
+                    else
+                    {
+                        pageTable.Store(oldOwner * 4u, 0u);
+                    }
+                }
+                stats.InterlockedAdd(VSM_STAT_EVICT_COUNT, 1u, unused);
+            }
+
+            physPageXY = uint2(physSlot % g_Properties.poolWidthPages, physSlot / g_Properties.poolWidthPages);
+            pageMeta.Store(physSlot * VSM_META_STRIDE_BYTES, ownerPageIndex);
+            pageMeta.Store(physSlot * VSM_META_STRIDE_BYTES + 4u, g_Properties.frameNumber);
+            pageMeta.Store(physSlot * VSM_META_STRIDE_BYTES + 8u, isDynamicLayer ? VSM_META_FLAG_DYNAMIC : 0u);
+            return true;
+        }
+
         [numthreads(64, 1, 1)]
         void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         {
@@ -36,78 +108,91 @@ compute "Lighting/VsmAllocatePages"
 
             RWByteAddressBuffer pageFlags = GET_BUFFER(g_Properties.pageFlagsUav);
             uint flags = pageFlags.Load(pageIndex * 4u);
-            if ((flags & VSM_REQ_ALLOCATE_STATIC) == 0u)
+            bool reqStatic = (flags & VSM_REQ_ALLOCATE_STATIC) != 0u;
+            bool reqDynamic = (g_Properties.enableSeparateStaticDynamic != 0u) && reqStatic && ((flags & VSM_REQ_ALLOCATE_DYNAMIC) != 0u);
+            if (!reqStatic)
             {
                 return;
             }
 
             RWByteAddressBuffer pageTable = GET_BUFFER(g_Properties.pageTableUav);
-            if ((pageTable.Load(pageIndex * 4u) & VSM_PAGE_MAPPED_BIT) != 0u)
-            {
-                return; // Already handled by VsmProcessCache (hit or invalidated).
-            }
-
-            RWByteAddressBuffer stats = GET_BUFFER(g_Properties.statsUav);
-            uint unused;
-            stats.InterlockedAdd(8u, 1u, unused); // requestedPageCount
-
-            RWByteAddressBuffer slotCounters = GET_BUFFER(g_Properties.slotCountersUav);
-            uint freeCount = slotCounters.Load(0u);
-            uint evictCount = slotCounters.Load(4u);
-
-            uint physSlot = VSM_META_FREE_INDEX;
-            bool evicted = false;
-
-            uint freeCursor;
-            slotCounters.InterlockedAdd(8u, 1u, freeCursor);
-            if (freeCursor < freeCount)
-            {
-                ByteAddressBuffer freeSlots = GET_BUFFER(g_Properties.freeSlotsSrv);
-                physSlot = freeSlots.Load(freeCursor * 4u);
-            }
-            else
-            {
-                uint evictCursor;
-                slotCounters.InterlockedAdd(12u, 1u, evictCursor);
-                if (evictCursor < evictCount)
-                {
-                    ByteAddressBuffer evictSlots = GET_BUFFER(g_Properties.evictSlotsSrv);
-                    physSlot = evictSlots.Load(evictCursor * 4u);
-                    evicted = true;
-                }
-            }
-
-            if (physSlot == VSM_META_FREE_INDEX)
-            {
-                stats.InterlockedAdd(4u, 1u, unused); // overflowCount
-                return;
-            }
-
+            RWByteAddressBuffer dynamicPageTable = GET_BUFFER(g_Properties.dynamicPageTableUav);
             RWByteAddressBuffer pageMeta = GET_BUFFER(g_Properties.pageMetaUav);
-            if (evicted)
+            ByteAddressBuffer freeSlots = GET_BUFFER(g_Properties.freeSlotsSrv);
+            ByteAddressBuffer evictSlots = GET_BUFFER(g_Properties.evictSlotsSrv);
+            RWByteAddressBuffer slotCounters = GET_BUFFER(g_Properties.slotCountersUav);
+            RWByteAddressBuffer stats = GET_BUFFER(g_Properties.statsUav);
+            RWByteAddressBuffer pagesToClear = GET_BUFFER(g_Properties.pagesToClearUav);
+            RWByteAddressBuffer copyPairs = GET_BUFFER(g_Properties.copyPairsUav);
+            RWByteAddressBuffer hzbPages = GET_BUFFER(g_Properties.hzbPagesUav);
+
+            uint outFlags = flags;
+            uint unused;
+
+            uint staticEntry = pageTable.Load(pageIndex * 4u);
+            uint2 staticPhysXY;
+            bool staticMapped = VsmUnpackPageTableEntry(staticEntry, staticPhysXY);
+
+            if (!staticMapped)
             {
-                uint oldOwner = pageMeta.Load(physSlot * VSM_META_STRIDE_BYTES);
-                if (oldOwner < g_Properties.totalVirtualPages)
+                stats.InterlockedAdd(VSM_STAT_REQ_COUNT, 1u, unused);
+                if (TryClaimPhysicalSlot(slotCounters, freeSlots, evictSlots, pageTable, dynamicPageTable, pageMeta, stats, pageIndex, false, staticPhysXY))
                 {
-                    pageTable.Store(oldOwner * 4u, 0u);
+                    pageTable.Store(pageIndex * 4u, VsmPackPageTableEntry(staticPhysXY, true));
+                    outFlags |= VSM_FLAG_ALLOCATED | VSM_FLAG_STATIC_UNCACHED | VSM_FLAG_NEWLY_ALLOCATED;
+                    staticMapped = true;
+
+                    uint clearSlot;
+                    stats.InterlockedAdd(VSM_STAT_CLEAR_COUNT, 1u, clearSlot);
+                    if (clearSlot < g_Properties.maxPhysicalPages)
+                    {
+                        pagesToClear.Store(clearSlot * 4u, VsmPackPageCoord(staticPhysXY));
+                    }
+
+                    uint hzbSlot;
+                    stats.InterlockedAdd(VSM_STAT_HZB_BUILD_COUNT, 1u, hzbSlot);
+                    if (hzbSlot < g_Properties.maxPhysicalPages)
+                    {
+                        hzbPages.Store(hzbSlot * 4u, VsmPackPageCoord(staticPhysXY));
+                    }
+
+                    stats.InterlockedAdd(VSM_STAT_NEW_ALLOC_COUNT, 1u, unused);
                 }
-                stats.InterlockedAdd(24u, 1u, unused); // evictedCount
             }
 
-            uint2 physPageXY = uint2(physSlot % g_Properties.poolWidthPages, physSlot / g_Properties.poolWidthPages);
-            pageTable.Store(pageIndex * 4u, VsmPackPageTableEntry(physPageXY, true));
-            pageMeta.Store(physSlot * VSM_META_STRIDE_BYTES, pageIndex);
-            pageMeta.Store(physSlot * VSM_META_STRIDE_BYTES + 4u, g_Properties.frameNumber);
-            pageFlags.Store(pageIndex * 4u, flags | VSM_FLAG_ALLOCATED | VSM_FLAG_STATIC_UNCACHED | VSM_FLAG_NEWLY_ALLOCATED);
-
-            uint clearSlot;
-            stats.InterlockedAdd(0u, 1u, clearSlot); // pagesToClearCount
-            if (clearSlot < g_Properties.maxPhysicalPages)
+            if (reqDynamic && (dynamicPageTable.Load(pageIndex * 4u) & VSM_PAGE_MAPPED_BIT) == 0u)
             {
-                RWByteAddressBuffer pagesToClear = GET_BUFFER(g_Properties.pagesToClearUav);
-                pagesToClear.Store(clearSlot * 4u, VsmPackPageCoord(physPageXY));
+                uint2 dynPhysXY;
+                if (TryClaimPhysicalSlot(slotCounters, freeSlots, evictSlots, pageTable, dynamicPageTable, pageMeta, stats, pageIndex, true, dynPhysXY))
+                {
+                    dynamicPageTable.Store(pageIndex * 4u, VsmPackPageTableEntry(dynPhysXY, true));
+                    outFlags |= VSM_FLAG_DYNAMIC_UNCACHED | VSM_FLAG_DYNAMIC_INVALID;
+
+                    if (staticMapped)
+                    {
+                        uint copySlot;
+                        stats.InterlockedAdd(VSM_STAT_DYN_COPY_COUNT, 1u, copySlot);
+                        if (copySlot < g_Properties.maxPhysicalPages)
+                        {
+                            copyPairs.Store2(copySlot * 8u, uint2(VsmPackPageCoord(staticPhysXY), VsmPackPageCoord(dynPhysXY)));
+                        }
+                    }
+                    else
+                    {
+                        uint clearSlot;
+                        stats.InterlockedAdd(VSM_STAT_CLEAR_COUNT, 1u, clearSlot);
+                        if (clearSlot < g_Properties.maxPhysicalPages)
+                        {
+                            pagesToClear.Store(clearSlot * 4u, VsmPackPageCoord(dynPhysXY));
+                        }
+                    }
+                }
             }
-            stats.InterlockedAdd(20u, 1u, unused); // newlyAllocatedCount
+
+            if (outFlags != flags)
+            {
+                pageFlags.Store(pageIndex * 4u, outFlags);
+            }
         }
     }
 

@@ -3,9 +3,11 @@ compute "Lighting/VsmScrollInvalidate"
     properties
     {
         uint pageTableUav;
+        uint dynamicPageTableUav;
         uint pageMetaUav;
         uint scrollRectsSrv;
         uint scrollRectCount;
+        uint pad0;
     }
 
     includes
@@ -17,8 +19,18 @@ compute "Lighting/VsmScrollInvalidate"
 
     hlsl
     {
-        // Each uint4 encodes: (pageTableOffset, minColOrRow, count, axisAndCornerOffset)
-        // axis = 0 (X columns, cornerOffset.y unused), axis = 1 (Y rows)
+        void FreePageEntry(RWByteAddressBuffer table, RWByteAddressBuffer pageMeta, uint byteOffset)
+        {
+            uint prevEntry;
+            table.InterlockedExchange(byteOffset, 0u, prevEntry);
+            uint2 physPageXY;
+            if (VsmUnpackPageTableEntry(prevEntry, physPageXY))
+            {
+                uint physSlot = physPageXY.y * VSM_PHYSICAL_POOL_WIDTH_PAGES + physPageXY.x;
+                pageMeta.Store(physSlot * VSM_META_STRIDE_BYTES, VSM_META_FREE_INDEX);
+            }
+        }
+
         [numthreads(64, 1, 1)]
         void CSMain(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
         {
@@ -45,19 +57,13 @@ compute "Lighting/VsmScrollInvalidate"
             uint along = idx % VSM_LEVEL0_DIM_PAGES_XY;
             uint wrappedStrip = (startCoord + strip) & VSM_PAGE_WRAP_MASK;
             uint2 wrappedPage = (axis == 0u) ? uint2(wrappedStrip, along) : uint2(along, wrappedStrip);
-            uint pageIndex = VsmGetPageIndex(pageTableOffset, wrappedPage);
+            uint byteOffset = VsmGetPageIndex(pageTableOffset, wrappedPage) * 4u;
 
             RWByteAddressBuffer pageTable = GET_BUFFER(g_Properties.pageTableUav);
-            uint prevEntry;
-            pageTable.InterlockedExchange(pageIndex * 4u, 0u, prevEntry);
-
-            uint2 physPageXY;
-            if (VsmUnpackPageTableEntry(prevEntry, physPageXY))
-            {
-                uint physSlot = physPageXY.y * VSM_PHYSICAL_POOL_WIDTH_PAGES + physPageXY.x;
-                RWByteAddressBuffer pageMeta = GET_BUFFER(g_Properties.pageMetaUav);
-                pageMeta.Store(physSlot * VSM_META_STRIDE_BYTES, VSM_META_FREE_INDEX);
-            }
+            RWByteAddressBuffer dynamicPageTable = GET_BUFFER(g_Properties.dynamicPageTableUav);
+            RWByteAddressBuffer pageMeta = GET_BUFFER(g_Properties.pageMetaUav);
+            FreePageEntry(pageTable, pageMeta, byteOffset);
+            FreePageEntry(dynamicPageTable, pageMeta, byteOffset);
         }
     }
 

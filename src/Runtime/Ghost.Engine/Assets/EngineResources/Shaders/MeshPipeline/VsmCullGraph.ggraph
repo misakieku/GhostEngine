@@ -13,6 +13,9 @@ compute "Internal/VsmCullGraph"
         uint projBufferSrv;
         uint pageFlagsSrv;
         uint pageFlagMipsSrv;
+        uint dynamicBitmaskSrv;
+        uint targetFlagBit;
+        uint cullLayer; // 0 = static only, 1 = dynamic only, 2 = unified
         uint clipmapCount;
         float cullingThreshold;
     }
@@ -71,7 +74,7 @@ compute "Internal/VsmCullGraph"
         {
             ByteAddressBuffer pageFlags = GET_BUFFER(g_Properties.pageFlagsSrv);
             ByteAddressBuffer pageFlagMips = GET_BUFFER(g_Properties.pageFlagMipsSrv);
-            return VsmOverlapsAnyUncachedPage(rwsMin, rwsMax, proj, pageFlags, pageFlagMips);
+            return VsmOverlapsAnyFlagBit(rwsMin, rwsMax, proj, pageFlags, pageFlagMips, g_Properties.targetFlagBit);
         }
 
         [Shader("node")]
@@ -175,7 +178,17 @@ compute "Internal/VsmCullGraph"
 
                     if (AABBIntersectFrustum(worldMin, worldMax, proj.planes))
                     {
-                        isVisible = VsmOverlapsUncached(worldMin, worldMax, proj);
+                        bool layerMatch = true;
+                        if (g_Properties.cullLayer != 2u && IS_VALID_BUFFER(g_Properties.dynamicBitmaskSrv))
+                        {
+                            ByteAddressBuffer dynMask = GET_BUFFER(g_Properties.dynamicBitmaskSrv);
+                            bool instIsDynamic = ((dynMask.Load((instanceIndex >> 5u) * 4u) >> (instanceIndex & 31u)) & 1u) != 0u;
+                            layerMatch = (g_Properties.cullLayer == 1u) ? instIsDynamic : !instIsDynamic;
+                        }
+                        if (layerMatch)
+                        {
+                            isVisible = VsmOverlapsUncached(worldMin, worldMax, proj);
+                        }
                     }
                 }
             }
@@ -414,7 +427,8 @@ compute "Internal/VsmCullGraph"
                     UnbinnedMeshletEntry entry;
                     entry.instanceIndex = groupRec.instanceIndex;
                     entry.meshletIndex = meshletIndex;
-                    entry.variantIndex = (cullBin << 16u) | (groupRec.clipmapIndex & 0xFFFFu);
+                    uint layerBit = (g_Properties.cullLayer == 1u) ? 0x8000u : 0u;
+                    entry.variantIndex = (cullBin << 16u) | layerBit | (groupRec.clipmapIndex & 0x7FFFu);
                     visibleBuffer[slot] = entry;
                 }
             }

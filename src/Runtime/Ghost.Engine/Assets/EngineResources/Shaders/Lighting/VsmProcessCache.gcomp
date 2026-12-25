@@ -3,17 +3,17 @@ compute "Lighting/VsmProcessCache"
     properties
     {
         uint pageTableUav;
+        uint dynamicPageTableUav;
         uint pageFlagsUav;
         uint pageMetaUav;
         uint statsUav;
         uint pagesToClearUav;
+        uint copyPairsUav;
+        uint hzbPagesUav;
         uint totalVirtualPages;
         uint maxPhysicalPages;
         uint poolWidthPages;
         uint frameNumber;
-        uint pad0;
-        uint pad1;
-        uint pad2;
     }
 
     includes
@@ -35,66 +35,142 @@ compute "Lighting/VsmProcessCache"
             }
 
             RWByteAddressBuffer pageTable = GET_BUFFER(g_Properties.pageTableUav);
-            uint entry = pageTable.Load(pageIndex * 4u);
-            uint2 physPageXY;
-            bool isMapped = VsmUnpackPageTableEntry(entry, physPageXY);
-            if (!isMapped)
+            RWByteAddressBuffer dynamicPageTable = GET_BUFFER(g_Properties.dynamicPageTableUav);
+            RWByteAddressBuffer pageFlags = GET_BUFFER(g_Properties.pageFlagsUav);
+            RWByteAddressBuffer pageMeta = GET_BUFFER(g_Properties.pageMetaUav);
+            RWByteAddressBuffer stats = GET_BUFFER(g_Properties.statsUav);
+            RWByteAddressBuffer pagesToClear = GET_BUFFER(g_Properties.pagesToClearUav);
+            RWByteAddressBuffer copyPairs = GET_BUFFER(g_Properties.copyPairsUav);
+            RWByteAddressBuffer hzbPages = GET_BUFFER(g_Properties.hzbPagesUav);
+
+            uint staticEntry = pageTable.Load(pageIndex * 4u);
+            uint dynEntry = dynamicPageTable.Load(pageIndex * 4u);
+            uint2 staticPhysXY, dynPhysXY;
+            bool staticMapped = VsmUnpackPageTableEntry(staticEntry, staticPhysXY);
+            bool dynMapped = VsmUnpackPageTableEntry(dynEntry, dynPhysXY);
+            if (!staticMapped && !dynMapped)
             {
                 return;
             }
 
-            RWByteAddressBuffer pageFlags = GET_BUFFER(g_Properties.pageFlagsUav);
             uint flags = pageFlags.Load(pageIndex * 4u);
             bool isRequested = (flags & VSM_REQ_ALLOCATE_STATIC) != 0u;
-            bool isInvalidated = (flags & VSM_REQ_INVALIDATE_STATIC) != 0u;
+            bool staticInv = (flags & VSM_REQ_INVALIDATE_STATIC) != 0u;
+            bool dynInv = (flags & VSM_REQ_INVALIDATE_DYNAMIC) != 0u;
+            uint outFlags = flags;
+            uint unused;
 
-            uint physSlot = physPageXY.y * g_Properties.poolWidthPages + physPageXY.x;
-            RWByteAddressBuffer pageMeta = GET_BUFFER(g_Properties.pageMetaUav);
-            RWByteAddressBuffer stats = GET_BUFFER(g_Properties.statsUav);
-
-            if (isRequested)
+            if (staticMapped)
             {
-                pageMeta.Store(physSlot * VSM_META_STRIDE_BYTES + 4u, g_Properties.frameNumber);
-                uint unused;
-                stats.InterlockedAdd(8u, 1u, unused); // requestedPageCount
-
-                if (isInvalidated)
+                uint staticSlot = staticPhysXY.y * g_Properties.poolWidthPages + staticPhysXY.x;
+                if (isRequested)
                 {
-                    // Keep physical slot mapped, mark dirty for clear + re-rasterization.
-                    pageTable.Store(pageIndex * 4u, VsmPackPageTableEntry(physPageXY, true));
-                    pageFlags.Store(pageIndex * 4u, flags | VSM_FLAG_ALLOCATED | VSM_FLAG_STATIC_UNCACHED | VSM_FLAG_DIRTY);
+                    pageMeta.Store(staticSlot * VSM_META_STRIDE_BYTES + 4u, g_Properties.frameNumber);
+                    stats.InterlockedAdd(VSM_STAT_REQ_COUNT, 1u, unused);
 
-                    uint clearSlot;
-                    stats.InterlockedAdd(0u, 1u, clearSlot); // pagesToClearCount
-                    if (clearSlot < g_Properties.maxPhysicalPages)
+                    if (staticInv)
                     {
-                        RWByteAddressBuffer pagesToClear = GET_BUFFER(g_Properties.pagesToClearUav);
-                        pagesToClear.Store(clearSlot * 4u, VsmPackPageCoord(physPageXY));
+                        pageTable.Store(pageIndex * 4u, VsmPackPageTableEntry(staticPhysXY, true));
+                        outFlags |= VSM_FLAG_ALLOCATED | VSM_FLAG_STATIC_UNCACHED | VSM_FLAG_DIRTY;
+
+                        uint clearSlot;
+                        stats.InterlockedAdd(VSM_STAT_CLEAR_COUNT, 1u, clearSlot);
+                        if (clearSlot < g_Properties.maxPhysicalPages)
+                        {
+                            pagesToClear.Store(clearSlot * 4u, VsmPackPageCoord(staticPhysXY));
+                        }
+
+                        uint hzbSlot;
+                        stats.InterlockedAdd(VSM_STAT_HZB_BUILD_COUNT, 1u, hzbSlot);
+                        if (hzbSlot < g_Properties.maxPhysicalPages)
+                        {
+                            hzbPages.Store(hzbSlot * 4u, VsmPackPageCoord(staticPhysXY));
+                        }
+
+                        stats.InterlockedAdd(VSM_STAT_STATIC_INV_COUNT, 1u, unused);
                     }
-                    stats.InterlockedAdd(16u, 1u, unused); // invalidatedCount
+                    else
+                    {
+                        if ((staticEntry & VSM_PAGE_DIRTY_BIT) != 0u)
+                        {
+                            pageTable.Store(pageIndex * 4u, VsmPackPageTableEntry(staticPhysXY, false));
+                        }
+                        outFlags |= VSM_FLAG_ALLOCATED | VSM_FLAG_CACHE_HIT;
+                        stats.InterlockedAdd(VSM_STAT_HIT_COUNT, 1u, unused);
+                    }
                 }
-                else
+                else if (staticInv)
                 {
-                    // Cache hit: clear dirty bit so rasterization cannot overwrite cached depth.
-                    if ((entry & VSM_PAGE_DIRTY_BIT) != 0u)
-                    {
-                        pageTable.Store(pageIndex * 4u, VsmPackPageTableEntry(physPageXY, false));
-                    }
-                    pageFlags.Store(pageIndex * 4u, flags | VSM_FLAG_ALLOCATED | VSM_FLAG_CACHE_HIT);
-                    stats.InterlockedAdd(12u, 1u, unused); // cacheHitCount
+                    pageTable.Store(pageIndex * 4u, 0u);
+                    pageMeta.Store(staticSlot * VSM_META_STRIDE_BYTES, VSM_META_FREE_INDEX);
+                    staticMapped = false;
+                    stats.InterlockedAdd(VSM_STAT_STATIC_INV_COUNT, 1u, unused);
+                }
+                else if ((staticEntry & VSM_PAGE_DIRTY_BIT) != 0u)
+                {
+                    pageTable.Store(pageIndex * 4u, VsmPackPageTableEntry(staticPhysXY, false));
                 }
             }
-            else if (isInvalidated)
+
+            if (dynMapped)
             {
-                // Off-screen invalidated page: free it so stale shadow depth can never reappear.
-                pageTable.Store(pageIndex * 4u, 0u);
-                pageMeta.Store(physSlot * VSM_META_STRIDE_BYTES, VSM_META_FREE_INDEX);
-                uint unused;
-                stats.InterlockedAdd(16u, 1u, unused); // invalidatedCount
+                uint dynSlot = dynPhysXY.y * g_Properties.poolWidthPages + dynPhysXY.x;
+                bool needsDynRefresh = dynInv || staticInv;
+
+                if ((isRequested && !staticInv) || (isRequested && staticMapped))
+                {
+                    pageMeta.Store(dynSlot * VSM_META_STRIDE_BYTES + 4u, g_Properties.frameNumber);
+                    if (needsDynRefresh)
+                    {
+                        dynamicPageTable.Store(pageIndex * 4u, VsmPackPageTableEntry(dynPhysXY, true));
+                        outFlags |= VSM_FLAG_DYNAMIC_UNCACHED | VSM_FLAG_DYNAMIC_INVALID;
+
+                        if (staticMapped)
+                        {
+                            // Refresh dynamic page by copying clean cached/re-rendered static depth (no separate clear).
+                            uint copySlot;
+                            stats.InterlockedAdd(VSM_STAT_DYN_COPY_COUNT, 1u, copySlot);
+                            if (copySlot < g_Properties.maxPhysicalPages)
+                            {
+                                copyPairs.Store2(copySlot * 8u, uint2(VsmPackPageCoord(staticPhysXY), VsmPackPageCoord(dynPhysXY)));
+                            }
+                        }
+                        else
+                        {
+                            uint clearSlot;
+                            stats.InterlockedAdd(VSM_STAT_CLEAR_COUNT, 1u, clearSlot);
+                            if (clearSlot < g_Properties.maxPhysicalPages)
+                            {
+                                pagesToClear.Store(clearSlot * 4u, VsmPackPageCoord(dynPhysXY));
+                            }
+                        }
+
+                        stats.InterlockedAdd(VSM_STAT_DYN_INV_COUNT, 1u, unused);
+                    }
+                    else
+                    {
+                        if ((dynEntry & VSM_PAGE_DIRTY_BIT) != 0u)
+                        {
+                            dynamicPageTable.Store(pageIndex * 4u, VsmPackPageTableEntry(dynPhysXY, false));
+                        }
+                        outFlags |= VSM_FLAG_DYNAMIC_HIT;
+                    }
+                }
+                else if (needsDynRefresh)
+                {
+                    // Off-screen invalidated dynamic page: free cleanly.
+                    dynamicPageTable.Store(pageIndex * 4u, 0u);
+                    pageMeta.Store(dynSlot * VSM_META_STRIDE_BYTES, VSM_META_FREE_INDEX);
+                }
+                else if ((dynEntry & VSM_PAGE_DIRTY_BIT) != 0u)
+                {
+                    dynamicPageTable.Store(pageIndex * 4u, VsmPackPageTableEntry(dynPhysXY, false));
+                }
             }
-            else if ((entry & VSM_PAGE_DIRTY_BIT) != 0u)
+
+            if (outFlags != flags)
             {
-                pageTable.Store(pageIndex * 4u, VsmPackPageTableEntry(physPageXY, false));
+                pageFlags.Store(pageIndex * 4u, outFlags);
             }
         }
     }

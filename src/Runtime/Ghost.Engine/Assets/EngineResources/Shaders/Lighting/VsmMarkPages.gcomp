@@ -5,10 +5,11 @@ compute "Lighting/VsmMarkPages"
         uint depthTextureSrv;
         uint projBufferSrv;
         uint pageFlagsUav;
+        uint receiverMaskUav;
         uint clipmapCount;
         float firstLevelExtent;
         float lodBias;
-        uint pad0;
+        uint enableReceiverMask;
     }
 
     includes
@@ -21,7 +22,7 @@ compute "Lighting/VsmMarkPages"
 
     hlsl
     {
-        void MarkVirtualPage(RWByteAddressBuffer pageFlags, uint pageTableOffset, int2 cornerOffset, int2 vPage)
+        void MarkVirtualPage(RWByteAddressBuffer pageFlags, RWByteAddressBuffer receiverMask, uint pageTableOffset, int2 cornerOffset, int2 vPage, int2 localPx, bool stampReceiver)
         {
             if (any(vPage < 0) || any(vPage >= (int)VSM_LEVEL0_DIM_PAGES_XY))
             {
@@ -31,6 +32,14 @@ compute "Lighting/VsmMarkPages"
             uint byteOffset = VsmGetWrappedPageIndex(pageTableOffset, (uint2)vPage, cornerOffset) * 4u;
             uint prev;
             pageFlags.InterlockedOr(byteOffset, VSM_REQ_ALLOCATE_STATIC, prev);
+
+            if (stampReceiver && g_Properties.enableReceiverMask != 0u)
+            {
+                // 4x4 sub-page receiver cells (32x32 texels per cell).
+                uint2 cell = clamp((uint2)localPx >> 5u, uint2(0u, 0u), uint2(3u, 3u));
+                uint bit = 1u << (cell.y * 4u + cell.x);
+                receiverMask.InterlockedOr(byteOffset, bit, prev);
+            }
         }
 
         [numthreads(8, 8, 1)]
@@ -77,22 +86,23 @@ compute "Lighting/VsmMarkPages"
             int2 localPx = virtPx & (int)(VSM_PAGE_SIZE - 1u);
 
             RWByteAddressBuffer pageFlags = GET_BUFFER(g_Properties.pageFlagsUav);
-            MarkVirtualPage(pageFlags, proj.meta0.x, proj.cornerOffset.xy, vPage);
+            RWByteAddressBuffer receiverMask = GET_BUFFER(g_Properties.receiverMaskUav);
+            MarkVirtualPage(pageFlags, receiverMask, proj.meta0.x, proj.cornerOffset.xy, vPage, localPx, true);
 
-            // Also mark immediate neighbor pages when near a page border so PCF 3x3 stays seamless.
+            // Also mark immediate neighbor pages near a page border so PCF 3x3 stays seamless.
             int offX = (localPx.x <= 2) ? -1 : ((localPx.x >= (int)VSM_PAGE_SIZE - 3) ? 1 : 0);
             int offY = (localPx.y <= 2) ? -1 : ((localPx.y >= (int)VSM_PAGE_SIZE - 3) ? 1 : 0);
             if (offX != 0)
             {
-                MarkVirtualPage(pageFlags, proj.meta0.x, proj.cornerOffset.xy, vPage + int2(offX, 0));
+                MarkVirtualPage(pageFlags, receiverMask, proj.meta0.x, proj.cornerOffset.xy, vPage + int2(offX, 0), int2(offX < 0 ? 127 : 0, localPx.y), true);
             }
             if (offY != 0)
             {
-                MarkVirtualPage(pageFlags, proj.meta0.x, proj.cornerOffset.xy, vPage + int2(0, offY));
+                MarkVirtualPage(pageFlags, receiverMask, proj.meta0.x, proj.cornerOffset.xy, vPage + int2(0, offY), int2(localPx.x, offY < 0 ? 127 : 0), true);
             }
             if (offX != 0 && offY != 0)
             {
-                MarkVirtualPage(pageFlags, proj.meta0.x, proj.cornerOffset.xy, vPage + int2(offX, offY));
+                MarkVirtualPage(pageFlags, receiverMask, proj.meta0.x, proj.cornerOffset.xy, vPage + int2(offX, offY), int2(offX < 0 ? 127 : 0, offY < 0 ? 127 : 0), true);
             }
         }
     }
