@@ -42,6 +42,7 @@ compute "Lighting/VsmRasterizeSw"
             float4 wvp2 = 0.0f;
             float4 wvp3 = 0.0f;
             uint pageTableOffset = 0u;
+            int2 cornerOffset = int2(0, 0);
             uint pageBufferIndex = 0u;
             uint pageBase = 0u;
             uint vertexOffset = 0u;
@@ -77,6 +78,7 @@ compute "Lighting/VsmRasterizeSw"
                 wvp2 = worldViewProj[2];
                 wvp3 = worldViewProj[3];
                 pageTableOffset = proj.meta0.x;
+                cornerOffset = proj.cornerOffset.xy;
 
                 float det3x3 = determinant((float3x3)localToRWS);
                 bool reverseWinding = (det3x3 < 0.0f);
@@ -106,6 +108,7 @@ compute "Lighting/VsmRasterizeSw"
             wvp3 = WaveReadLaneFirst(wvp3);
             float4x4 worldViewProj = float4x4(wvp0, wvp1, wvp2, wvp3);
             pageTableOffset = WaveReadLaneFirst(pageTableOffset);
+            cornerOffset = int2(WaveReadLaneFirst(cornerOffset.x), WaveReadLaneFirst(cornerOffset.y));
             pageBufferIndex = WaveReadLaneFirst(pageBufferIndex);
             pageBase = WaveReadLaneFirst(pageBase);
             vertexOffset = WaveReadLaneFirst(vertexOffset);
@@ -195,7 +198,7 @@ compute "Lighting/VsmRasterizeSw"
                         if (w0 >= 0.0f && w1 >= 0.0f && w2 >= 0.0f)
                         {
                             uint2 physPx;
-                            if (VsmTryResolvePhysicalPixel(pageTable, pageTableOffset, int2(x, y), physPx))
+                            if (VsmTryResolveWritablePhysicalPixel(pageTable, pageTableOffset, cornerOffset, int2(x, y), physPx))
                             {
                                 float depth = saturate(z0 + w1 * z10 + w2 * z20);
                                 uint depthInt = asuint(depth);

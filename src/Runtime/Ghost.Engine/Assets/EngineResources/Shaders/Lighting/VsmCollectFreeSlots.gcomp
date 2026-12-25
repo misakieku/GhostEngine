@@ -1,0 +1,57 @@
+compute "Lighting/VsmCollectFreeSlots"
+{
+    properties
+    {
+        uint pageMetaSrv;
+        uint freeSlotsUav;
+        uint evictSlotsUav;
+        uint slotCountersUav;
+        uint maxPhysicalPages;
+        uint frameNumber;
+        uint pad0;
+        uint pad1;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Lighting/VsmCommon.hlsl";
+    }
+
+    hlsl
+    {
+        [numthreads(64, 1, 1)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint physSlot = dispatchThreadId.x;
+            if (physSlot >= g_Properties.maxPhysicalPages)
+            {
+                return;
+            }
+
+            ByteAddressBuffer pageMeta = GET_BUFFER(g_Properties.pageMetaSrv);
+            uint ownerPageIndex = pageMeta.Load(physSlot * VSM_META_STRIDE_BYTES);
+            uint lastUsedFrame = pageMeta.Load(physSlot * VSM_META_STRIDE_BYTES + 4u);
+
+            RWByteAddressBuffer slotCounters = GET_BUFFER(g_Properties.slotCountersUav);
+
+            if (g_Properties.frameNumber <= 1u || ownerPageIndex == VSM_META_FREE_INDEX)
+            {
+                uint idx;
+                slotCounters.InterlockedAdd(0u, 1u, idx);
+                RWByteAddressBuffer freeSlots = GET_BUFFER(g_Properties.freeSlotsUav);
+                freeSlots.Store(idx * 4u, physSlot);
+            }
+            else if (lastUsedFrame < g_Properties.frameNumber)
+            {
+                uint idx;
+                slotCounters.InterlockedAdd(4u, 1u, idx);
+                RWByteAddressBuffer evictSlots = GET_BUFFER(g_Properties.evictSlotsUav);
+                evictSlots.Store(idx * 4u, physSlot);
+            }
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

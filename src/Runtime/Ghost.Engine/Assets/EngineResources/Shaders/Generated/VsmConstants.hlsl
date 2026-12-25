@@ -29,6 +29,7 @@ struct VSMProjectionData
     float4 lightDirAndProj11;
     float4 params0;
     uint4 meta0;
+    int4 cornerOffset;
     float lodErrorThreshold;
     uint pad0;
     uint pad1;

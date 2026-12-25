@@ -9,9 +9,13 @@ public sealed class VsmViewResource : IViewResource<VsmViewResource, VsmViewReso
     public const uint PAGE_SIZE = 128u;
     public const uint LEVEL0_DIM_PAGES_XY = 128u;
     public const uint PAGES_PER_CLIPMAP = LEVEL0_DIM_PAGES_XY * LEVEL0_DIM_PAGES_XY;
+    // Sum of mips 1..7: 64^2 + 32^2 + 16^2 + 8^2 + 4^2 + 2^2 + 1^2 = 5461
+    public const uint FLAG_MIPS_PER_CLIPMAP = 5461u;
     public const uint PHYSICAL_POOL_WIDTH_PAGES = 64u;
-    public const uint STATS_BUFFER_SIZE_BYTES = 16u;
+    public const uint STATS_BUFFER_SIZE_BYTES = 32u;
+    public const uint SLOT_COUNTERS_SIZE_BYTES = 16u;
     public const uint CLEAR_INDIRECT_ARGS_SIZE_BYTES = 12u;
+    public const uint META_STRIDE_BYTES = 16u;
 
     public struct Desc
     {
@@ -21,12 +25,24 @@ public sealed class VsmViewResource : IViewResource<VsmViewResource, VsmViewReso
         public bool enableReceiverMask;
     }
 
+    public struct ClipmapHistoryState
+    {
+        public int2 snappedPageCoord;
+        public int2 cornerOffset;
+        public bool isInitialized;
+    }
+
     private readonly IResourceAllocator _allocator;
     private readonly IResourceDatabase _database;
 
     public Handle<GPUTexture> PhysicalPagePool { get; private set; }
     public Handle<GPUBuffer> PageTableBuffer { get; private set; }
     public Handle<GPUBuffer> PageFlagsBuffer { get; private set; }
+    public Handle<GPUBuffer> PageFlagMipsBuffer { get; private set; }
+    public Handle<GPUBuffer> PhysicalPageMetaBuffer { get; private set; }
+    public Handle<GPUBuffer> FreeSlotsBuffer { get; private set; }
+    public Handle<GPUBuffer> EvictSlotsBuffer { get; private set; }
+    public Handle<GPUBuffer> SlotCountersBuffer { get; private set; }
     public Handle<GPUBuffer> StatsBuffer { get; private set; }
     public Handle<GPUBuffer> PagesToClearBuffer { get; private set; }
     public Handle<GPUBuffer> ClearIndirectArgsBuffer { get; private set; }
@@ -37,8 +53,16 @@ public sealed class VsmViewResource : IViewResource<VsmViewResource, VsmViewReso
     public uint2 PoolResolution { get; private set; }
     public uint ClipmapLevelCount { get; private set; }
     public uint TotalVirtualPages { get; private set; }
+    public uint TotalFlagMipEntries { get; private set; }
     public bool SeparateStaticDynamicEnabled { get; private set; }
     public bool ReceiverMaskEnabled { get; private set; }
+
+    public bool NeedsFullReset { get; set; } = true;
+    public uint CacheFrameIndex { get; set; }
+    public float3 LastLightDir { get; set; }
+    public float LastFirstLevelExtent { get; set; }
+    public float LastLodBias { get; set; }
+    public ClipmapHistoryState[] ClipmapStates { get; private set; } = Array.Empty<ClipmapHistoryState>();
 
     public static VsmViewResource Create(IResourceAllocator allocator, IResourceDatabase database)
     {
@@ -71,8 +95,12 @@ public sealed class VsmViewResource : IViewResource<VsmViewResource, VsmViewReso
         PoolResolution = new uint2(PoolWidthPages * PAGE_SIZE, PoolHeightPages * PAGE_SIZE);
         ClipmapLevelCount = desc.clipmapLevelCount;
         TotalVirtualPages = ClipmapLevelCount * PAGES_PER_CLIPMAP;
+        TotalFlagMipEntries = ClipmapLevelCount * FLAG_MIPS_PER_CLIPMAP;
         SeparateStaticDynamicEnabled = desc.enableSeparateStaticDynamic;
         ReceiverMaskEnabled = desc.enableReceiverMask;
+        ClipmapStates = new ClipmapHistoryState[ClipmapLevelCount];
+        NeedsFullReset = true;
+        CacheFrameIndex = 0u;
 
         var poolDesc = new TextureDesc
         {
@@ -103,6 +131,48 @@ public sealed class VsmViewResource : IViewResource<VsmViewResource, VsmViewReso
         PageTableBuffer = _allocator.CreateBuffer(in virtualPagesDesc, "VSM_PageTable");
         PageFlagsBuffer = _allocator.CreateBuffer(in virtualPagesDesc, "VSM_PageFlags");
 
+        var flagMipsDesc = new BufferDesc
+        {
+            Size = (ulong)TotalFlagMipEntries * sizeof(uint),
+            Stride = sizeof(uint),
+            Usage = BufferUsage.Raw | BufferUsage.ShaderResource | BufferUsage.UnorderedAccess,
+            HeapType = HeapType.Default
+        };
+
+        PageFlagMipsBuffer = _allocator.CreateBuffer(in flagMipsDesc, "VSM_PageFlagMips");
+
+        var metaDesc = new BufferDesc
+        {
+            Size = (ulong)MaxPhysicalPages * META_STRIDE_BYTES,
+            Stride = META_STRIDE_BYTES,
+            Usage = BufferUsage.Raw | BufferUsage.ShaderResource | BufferUsage.UnorderedAccess,
+            HeapType = HeapType.Default
+        };
+
+        PhysicalPageMetaBuffer = _allocator.CreateBuffer(in metaDesc, "VSM_PhysicalPageMeta");
+
+        var physListDesc = new BufferDesc
+        {
+            Size = (ulong)MaxPhysicalPages * sizeof(uint),
+            Stride = sizeof(uint),
+            Usage = BufferUsage.Raw | BufferUsage.ShaderResource | BufferUsage.UnorderedAccess,
+            HeapType = HeapType.Default
+        };
+
+        FreeSlotsBuffer = _allocator.CreateBuffer(in physListDesc, "VSM_FreeSlots");
+        EvictSlotsBuffer = _allocator.CreateBuffer(in physListDesc, "VSM_EvictSlots");
+        PagesToClearBuffer = _allocator.CreateBuffer(in physListDesc, "VSM_PagesToClear");
+
+        var slotCountersDesc = new BufferDesc
+        {
+            Size = SLOT_COUNTERS_SIZE_BYTES,
+            Stride = sizeof(uint),
+            Usage = BufferUsage.Raw | BufferUsage.ShaderResource | BufferUsage.UnorderedAccess,
+            HeapType = HeapType.Default
+        };
+
+        SlotCountersBuffer = _allocator.CreateBuffer(in slotCountersDesc, "VSM_SlotCounters");
+
         var statsDesc = new BufferDesc
         {
             Size = STATS_BUFFER_SIZE_BYTES,
@@ -112,16 +182,6 @@ public sealed class VsmViewResource : IViewResource<VsmViewResource, VsmViewReso
         };
 
         StatsBuffer = _allocator.CreateBuffer(in statsDesc, "VSM_StatsBuffer");
-
-        var pagesToClearDesc = new BufferDesc
-        {
-            Size = (ulong)MaxPhysicalPages * sizeof(uint),
-            Stride = sizeof(uint),
-            Usage = BufferUsage.Raw | BufferUsage.ShaderResource | BufferUsage.UnorderedAccess,
-            HeapType = HeapType.Default
-        };
-
-        PagesToClearBuffer = _allocator.CreateBuffer(in pagesToClearDesc, "VSM_PagesToClear");
 
         var clearIndirectDesc = new BufferDesc
         {
@@ -139,6 +199,16 @@ public sealed class VsmViewResource : IViewResource<VsmViewResource, VsmViewReso
         // VSM resources are sized by virtual/physical page configuration rather than viewport dimensions.
     }
 
+    private Handle<GPUBuffer> ReleaseBuffer(Handle<GPUBuffer> handle)
+    {
+        if (handle.IsValid)
+        {
+            _database.ReleaseResource(handle.AsResource());
+        }
+
+        return Handle<GPUBuffer>.Invalid;
+    }
+
     public void Reset()
     {
         if (PhysicalPagePool.IsValid)
@@ -147,35 +217,16 @@ public sealed class VsmViewResource : IViewResource<VsmViewResource, VsmViewReso
             PhysicalPagePool = Handle<GPUTexture>.Invalid;
         }
 
-        if (PageTableBuffer.IsValid)
-        {
-            _database.ReleaseResource(PageTableBuffer.AsResource());
-            PageTableBuffer = Handle<GPUBuffer>.Invalid;
-        }
-
-        if (PageFlagsBuffer.IsValid)
-        {
-            _database.ReleaseResource(PageFlagsBuffer.AsResource());
-            PageFlagsBuffer = Handle<GPUBuffer>.Invalid;
-        }
-
-        if (StatsBuffer.IsValid)
-        {
-            _database.ReleaseResource(StatsBuffer.AsResource());
-            StatsBuffer = Handle<GPUBuffer>.Invalid;
-        }
-
-        if (PagesToClearBuffer.IsValid)
-        {
-            _database.ReleaseResource(PagesToClearBuffer.AsResource());
-            PagesToClearBuffer = Handle<GPUBuffer>.Invalid;
-        }
-
-        if (ClearIndirectArgsBuffer.IsValid)
-        {
-            _database.ReleaseResource(ClearIndirectArgsBuffer.AsResource());
-            ClearIndirectArgsBuffer = Handle<GPUBuffer>.Invalid;
-        }
+        PageTableBuffer = ReleaseBuffer(PageTableBuffer);
+        PageFlagsBuffer = ReleaseBuffer(PageFlagsBuffer);
+        PageFlagMipsBuffer = ReleaseBuffer(PageFlagMipsBuffer);
+        PhysicalPageMetaBuffer = ReleaseBuffer(PhysicalPageMetaBuffer);
+        FreeSlotsBuffer = ReleaseBuffer(FreeSlotsBuffer);
+        EvictSlotsBuffer = ReleaseBuffer(EvictSlotsBuffer);
+        SlotCountersBuffer = ReleaseBuffer(SlotCountersBuffer);
+        StatsBuffer = ReleaseBuffer(StatsBuffer);
+        PagesToClearBuffer = ReleaseBuffer(PagesToClearBuffer);
+        ClearIndirectArgsBuffer = ReleaseBuffer(ClearIndirectArgsBuffer);
 
         MaxPhysicalPages = 0u;
         PoolWidthPages = 0u;
@@ -183,8 +234,12 @@ public sealed class VsmViewResource : IViewResource<VsmViewResource, VsmViewReso
         PoolResolution = default;
         ClipmapLevelCount = 0u;
         TotalVirtualPages = 0u;
+        TotalFlagMipEntries = 0u;
         SeparateStaticDynamicEnabled = false;
         ReceiverMaskEnabled = false;
+        NeedsFullReset = true;
+        CacheFrameIndex = 0u;
+        ClipmapStates = Array.Empty<ClipmapHistoryState>();
     }
 
     public void Dispose()

@@ -13,6 +13,7 @@ struct VsmShadowPixelInput
     float4 clipDistances : SV_ClipDistance0;
     nointerpolation uint pageTableOffset : TEXCOORD1;
     nointerpolation uint pageTableSrv : TEXCOORD2;
+    nointerpolation int2 cornerOffset : TEXCOORD3;
 #if VSM_SHADOW_PIXEL_STAGE
     float2 uv : TEXCOORD0;
     nointerpolation uint materialBufferIndex : CBUFFER_ID;
@@ -43,6 +44,7 @@ struct SharedVsmShadowMeshletState
     uint materialBufferIndex;
     uint pageTableOffset;
     uint pageTableSrv;
+    int2 cornerOffset;
     float doubleSided;
 };
 
@@ -115,6 +117,7 @@ void MSMain(
         s_VsmShadowMeshlet.materialBufferIndex = materialBufferIndex;
         s_VsmShadowMeshlet.pageTableOffset = proj.meta0.x;
         s_VsmShadowMeshlet.pageTableSrv = proj.meta0.w;
+        s_VsmShadowMeshlet.cornerOffset = proj.cornerOffset.xy;
         s_VsmShadowMeshlet.doubleSided = doubleSided;
     }
 
@@ -139,6 +142,7 @@ void MSMain(
         outVerts[groupThreadID].position = clipPos;
         outVerts[groupThreadID].pageTableOffset = s_VsmShadowMeshlet.pageTableOffset;
         outVerts[groupThreadID].pageTableSrv = s_VsmShadowMeshlet.pageTableSrv;
+        outVerts[groupThreadID].cornerOffset = s_VsmShadowMeshlet.cornerOffset;
 
 #if VSM_SHADOW_PIXEL_STAGE
         outVerts[groupThreadID].uv = LoadMeshletUVOnly(pageBuffer, s_VsmShadowMeshlet.pageBase, s_VsmShadowMeshlet.packedFormat, groupThreadID);
@@ -185,7 +189,7 @@ void PSMain(VsmShadowPixelInput input)
     ByteAddressBuffer pageTable = GET_BUFFER(input.pageTableSrv);
 
     uint2 physPx;
-    if (!VsmTryResolvePhysicalPixel(pageTable, input.pageTableOffset, virtualPx, physPx))
+    if (!VsmTryResolveWritablePhysicalPixel(pageTable, input.pageTableOffset, input.cornerOffset, virtualPx, physPx))
     {
         return;
     }

@@ -1,0 +1,94 @@
+compute "Lighting/VsmInvalidateInstances"
+{
+    properties
+    {
+        uint projBufferSrv;
+        uint dirtyBoundsSrv;
+        uint pageTableSrv;
+        uint pageFlagsUav;
+        uint dirtyBoundsCount;
+        uint clipmapCount;
+        uint pad0;
+        uint pad1;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Lighting/VsmCommon.hlsl";
+    }
+
+    hlsl
+    {
+        struct VsmDirtyBounds
+        {
+            float4 worldMin;
+            float4 worldMax;
+        };
+
+        [numthreads(64, 1, 1)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint boundsIdx = dispatchThreadId.x;
+            uint clipmapIdx = dispatchThreadId.y;
+            if (boundsIdx >= g_Properties.dirtyBoundsCount || clipmapIdx >= g_Properties.clipmapCount)
+            {
+                return;
+            }
+
+            VsmDirtyBounds b = LoadData<VsmDirtyBounds>(g_Properties.dirtyBoundsSrv, boundsIdx);
+            VSMProjectionData proj = LoadData<VSMProjectionData>(g_Properties.projBufferSrv, clipmapIdx);
+
+            float3 rwsMin = b.worldMin.xyz - g_ViewData.cameraPositionWS;
+            float3 rwsMax = b.worldMax.xyz - g_ViewData.cameraPositionWS;
+            float3 center = (rwsMin + rwsMax) * 0.5f;
+            float3 extents = (rwsMax - rwsMin) * 0.5f;
+
+            float3 clipCenter = mul(proj.worldToShadowViewProj, float4(center, 1.0f)).xyz;
+            float3 clipExtents = abs(proj.worldToShadowViewProj._m00_m10_m20) * extents.x +
+                                 abs(proj.worldToShadowViewProj._m01_m11_m21) * extents.y +
+                                 abs(proj.worldToShadowViewProj._m02_m12_m22) * extents.z;
+
+            float3 clipMin = clipCenter - clipExtents;
+            float3 clipMax = clipCenter + clipExtents;
+
+            float2 minUV = float2(clipMin.x * 0.5f + 0.5f, clipMax.y * -0.5f + 0.5f);
+            float2 maxUV = float2(clipMax.x * 0.5f + 0.5f, clipMin.y * -0.5f + 0.5f);
+            if (any(maxUV < 0.0f) || any(minUV > 1.0f))
+            {
+                return;
+            }
+
+            minUV = saturate(minUV);
+            maxUV = saturate(maxUV);
+
+            // Pad by 1 texel for PCF border safety.
+            float margin = rcp((float)VSM_VIRTUAL_MAX_RESOLUTION_XY);
+            minUV = saturate(minUV - margin);
+            maxUV = saturate(maxUV + margin);
+
+            int2 minPage = clamp((int2)floor(minUV * (float)VSM_LEVEL0_DIM_PAGES_XY), int2(0, 0), int2((int)VSM_LEVEL0_DIM_PAGES_XY - 1, (int)VSM_LEVEL0_DIM_PAGES_XY - 1));
+            int2 maxPage = clamp((int2)floor(maxUV * (float)VSM_LEVEL0_DIM_PAGES_XY), minPage, int2((int)VSM_LEVEL0_DIM_PAGES_XY - 1, (int)VSM_LEVEL0_DIM_PAGES_XY - 1));
+
+            ByteAddressBuffer pageTable = GET_BUFFER(g_Properties.pageTableSrv);
+            RWByteAddressBuffer pageFlags = GET_BUFFER(g_Properties.pageFlagsUav);
+
+            for (int y = minPage.y; y <= maxPage.y; ++y)
+            {
+                for (int x = minPage.x; x <= maxPage.x; ++x)
+                {
+                    uint pageIndex = VsmGetWrappedPageIndex(proj.meta0.x, uint2(x, y), proj.cornerOffset.xy);
+                    // Only invalidate pages that currently hold cached data.
+                    if ((pageTable.Load(pageIndex * 4u) & VSM_PAGE_MAPPED_BIT) != 0u)
+                    {
+                        uint prev;
+                        pageFlags.InterlockedOr(pageIndex * 4u, VSM_REQ_INVALIDATE_STATIC, prev);
+                    }
+                }
+            }
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

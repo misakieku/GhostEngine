@@ -1,0 +1,65 @@
+compute "Lighting/VsmScrollInvalidate"
+{
+    properties
+    {
+        uint pageTableUav;
+        uint pageMetaUav;
+        uint scrollRectsSrv;
+        uint scrollRectCount;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Lighting/VsmCommon.hlsl";
+    }
+
+    hlsl
+    {
+        // Each uint4 encodes: (pageTableOffset, minColOrRow, count, axisAndCornerOffset)
+        // axis = 0 (X columns, cornerOffset.y unused), axis = 1 (Y rows)
+        [numthreads(64, 1, 1)]
+        void CSMain(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
+        {
+            uint rectIdx = groupId.y;
+            if (rectIdx >= g_Properties.scrollRectCount)
+            {
+                return;
+            }
+
+            uint4 rect = LoadData<uint4>(g_Properties.scrollRectsSrv, rectIdx);
+            uint pageTableOffset = rect.x;
+            uint startCoord = rect.y;
+            uint stripCount = rect.z;
+            uint axis = rect.w;
+
+            uint idx = groupId.x * 64u + groupThreadId.x;
+            uint total = stripCount * VSM_LEVEL0_DIM_PAGES_XY;
+            if (idx >= total)
+            {
+                return;
+            }
+
+            uint strip = idx / VSM_LEVEL0_DIM_PAGES_XY;
+            uint along = idx % VSM_LEVEL0_DIM_PAGES_XY;
+            uint wrappedStrip = (startCoord + strip) & VSM_PAGE_WRAP_MASK;
+            uint2 wrappedPage = (axis == 0u) ? uint2(wrappedStrip, along) : uint2(along, wrappedStrip);
+            uint pageIndex = VsmGetPageIndex(pageTableOffset, wrappedPage);
+
+            RWByteAddressBuffer pageTable = GET_BUFFER(g_Properties.pageTableUav);
+            uint prevEntry;
+            pageTable.InterlockedExchange(pageIndex * 4u, 0u, prevEntry);
+
+            uint2 physPageXY;
+            if (VsmUnpackPageTableEntry(prevEntry, physPageXY))
+            {
+                uint physSlot = physPageXY.y * VSM_PHYSICAL_POOL_WIDTH_PAGES + physPageXY.x;
+                RWByteAddressBuffer pageMeta = GET_BUFFER(g_Properties.pageMetaUav);
+                pageMeta.Store(physSlot * VSM_META_STRIDE_BYTES, VSM_META_FREE_INDEX);
+            }
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

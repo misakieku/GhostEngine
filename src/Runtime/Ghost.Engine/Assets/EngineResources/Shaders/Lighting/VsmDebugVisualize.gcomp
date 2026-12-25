@@ -81,7 +81,7 @@ compute "Lighting/VsmDebugVisualize"
                     uint2 vPage = virtPx >> VSM_LOG2_PAGE_SIZE;
                     uint2 localPx = virtPx & (VSM_PAGE_SIZE - 1u);
 
-                    uint pageIndex = VsmGetPageIndex(proj.meta0.x, vPage);
+                    uint pageIndex = VsmGetWrappedPageIndex(proj.meta0.x, vPage, proj.cornerOffset.xy);
                     ByteAddressBuffer pageTable = GET_BUFFER(g_Properties.vsmPageTableSrv);
                     ByteAddressBuffer pageFlags = GET_BUFFER(g_Properties.vsmPageFlagsSrv);
                     uint entry = pageTable.Load(pageIndex * 4u);
@@ -89,16 +89,30 @@ compute "Lighting/VsmDebugVisualize"
 
                     uint2 physPageXY;
                     bool mapped = VsmUnpackPageTableEntry(entry, physPageXY);
-                    bool isBorder = (localPx.x == 0u || localPx.y == 0u);
+                    bool isBorder = (localPx.x < 2u || localPx.y < 2u);
 
                     if (mapped)
                     {
-                        overlayRgb = (flags & VSM_FLAG_DIRTY) != 0u ? float3(0.95f, 0.25f, 0.15f) : float3(0.15f, 0.45f, 0.95f);
-                        overlayAlpha = isBorder ? 0.85f : 0.40f;
+                        if ((flags & VSM_FLAG_DIRTY) != 0u)
+                        {
+                            // Invalidated & re-rendered this frame
+                            overlayRgb = float3(0.95f, 0.25f, 0.15f);
+                        }
+                        else if ((flags & VSM_FLAG_NEWLY_ALLOCATED) != 0u)
+                        {
+                            // Newly allocated this frame
+                            overlayRgb = float3(0.15f, 0.45f, 0.95f);
+                        }
+                        else
+                        {
+                            // Cached hit reused from previous frame
+                            overlayRgb = float3(0.15f, 0.85f, 0.30f);
+                        }
+                        overlayAlpha = isBorder ? 0.85f : 0.38f;
                     }
                     else if ((flags & VSM_REQ_ALLOCATE_STATIC) != 0u)
                     {
-                        // Requested but unmapped means physical page pool overflow.
+                        // Requested but unmapped: physical page pool overflow
                         overlayRgb = float3(1.0f, 0.0f, 1.0f);
                         overlayAlpha = 0.65f;
                     }
@@ -112,18 +126,17 @@ compute "Lighting/VsmDebugVisualize"
 
             float3 composited = lerp(baseColor.rgb, overlayRgb, overlayAlpha);
 
-            // Top-left S2H HUD panel reading live GPU page stats without CPU readback.
+            // Crisp integer-scale S2H stats panel reading live GPU counters without CPU readback.
             float2 pxPos = float2(pixelCoord) + 0.5f;
-            if (pxPos.x < 340.0f && pxPos.y < 110.0f)
+            if (pxPos.x < 400.0f && pxPos.y < 140.0f)
             {
                 ContextGather ui;
                 s2h_init(ui, pxPos);
-                s2h_setScale(ui, 1.5f);
-                ui.frameFillColor = float4(0.02f, 0.02f, 0.04f, 0.72f);
-                ui.frameBorderColor = float4(0.5f, 0.7f, 1.0f, 0.9f);
-                ui.textColor = float4(0.95f, 0.95f, 0.95f, 1.0f);
+                s2h_drawRectangle(ui, float2(8.0f, 8.0f), float2(392.0f, 132.0f), float4(0.02f, 0.02f, 0.04f, 0.78f));
 
-                s2h_setCursor(ui, float2(12.0f, 12.0f));
+                s2h_setScale(ui, 2.0f);
+                ui.textColor = float4(0.96f, 0.96f, 0.96f, 1.0f);
+                s2h_setCursor(ui, float2(16.0f, 16.0f));
                 s2h_printTxt(ui, 86, 83, 77, 32); // "VSM "
                 if (g_Properties.debugMode == VSM_DBG_CLIPMAP_LEVELS)
                 {
@@ -140,33 +153,54 @@ compute "Lighting/VsmDebugVisualize"
                     s2h_printInt(ui, (int)g_Properties.debugMode);
                 }
 
-                uint allocCount = 0u;
+                uint clearCount = 0u;
                 uint overflowCount = 0u;
                 uint reqCount = 0u;
+                uint hitCount = 0u;
+                uint invCount = 0u;
+                uint newCount = 0u;
+                uint evictCount = 0u;
                 if (IS_VALID_BUFFER(g_Properties.vsmStatsSrv))
                 {
                     ByteAddressBuffer stats = GET_BUFFER(g_Properties.vsmStatsSrv);
-                    allocCount = stats.Load(0u);
+                    clearCount = stats.Load(0u);
                     overflowCount = stats.Load(4u);
                     reqCount = stats.Load(8u);
+                    hitCount = stats.Load(12u);
+                    invCount = stats.Load(16u);
+                    newCount = stats.Load(20u);
+                    evictCount = stats.Load(24u);
                 }
 
-                s2h_printLF(ui);
-                s2h_printTxt(ui, 65, 76, 76, 79, 67, 58); // "ALLOC:"
-                s2h_printInt(ui, (int)min(allocCount, g_Properties.maxPhysicalPages));
-                s2h_printTxt(ui, 47); // "/"
-                s2h_printInt(ui, (int)g_Properties.maxPhysicalPages);
+                uint hitPct = reqCount > 0u ? (hitCount * 100u) / reqCount : 0u;
 
                 s2h_printLF(ui);
                 s2h_printTxt(ui, 82, 69, 81, 58); // "REQ:"
                 s2h_printInt(ui, (int)reqCount);
+                s2h_printTxt(ui, 32, 72, 73, 84, 58); // " HIT:"
+                ui.textColor = hitPct >= 90u ? float4(0.3f, 1.0f, 0.4f, 1.0f) : (hitPct >= 50u ? float4(1.0f, 0.85f, 0.3f, 1.0f) : float4(1.0f, 0.35f, 0.3f, 1.0f));
+                s2h_printInt(ui, (int)hitPct);
+                s2h_printTxt(ui, 37); // "%"
+
+                ui.textColor = float4(0.90f, 0.90f, 0.90f, 1.0f);
+                s2h_printLF(ui);
+                s2h_printTxt(ui, 78, 69, 87, 58); // "NEW:"
+                s2h_printInt(ui, (int)newCount);
+                s2h_printTxt(ui, 32, 73, 78, 86, 58); // " INV:"
+                s2h_printInt(ui, (int)invCount);
+                s2h_printTxt(ui, 32, 67, 76, 82, 58); // " CLR:"
+                s2h_printInt(ui, (int)clearCount);
+
+                s2h_printLF(ui);
+                s2h_printTxt(ui, 69, 86, 84, 58); // "EVT:"
+                s2h_printInt(ui, (int)evictCount);
                 s2h_printTxt(ui, 32, 79, 86, 70, 58); // " OVF:"
-                ui.textColor = overflowCount > 0u ? float4(1.0f, 0.2f, 0.2f, 1.0f) : float4(0.5f, 1.0f, 0.5f, 1.0f);
+                ui.textColor = overflowCount > 0u ? float4(1.0f, 0.25f, 0.25f, 1.0f) : float4(0.4f, 1.0f, 0.5f, 1.0f);
                 s2h_printInt(ui, (int)overflowCount);
 
-                ui.textColor = float4(0.85f, 0.85f, 0.85f, 1.0f);
+                ui.textColor = float4(0.80f, 0.80f, 0.80f, 1.0f);
                 s2h_printLF(ui);
-                s2h_printTxt(ui, 76, 86, 76, 83, 58); // "LVLS:"
+                s2h_printTxt(ui, 76, 86, 76, 58); // "LVL:"
                 s2h_printInt(ui, (int)g_Properties.clipmapCount);
                 s2h_printTxt(ui, 32, 69, 88, 84, 58); // " EXT:"
                 s2h_printInt(ui, (int)g_Properties.firstLevelExtent);

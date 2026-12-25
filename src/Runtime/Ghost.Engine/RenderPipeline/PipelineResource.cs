@@ -237,6 +237,21 @@ internal partial class VsmPipelineResource : IPipelineResource
     [ResolveAsset("EngineResources/Shaders/Lighting/VsmMarkPages")]
     public Handle<ComputeShader> vsmMarkPagesShader;
 
+    [ResolveAsset("EngineResources/Shaders/Lighting/VsmScrollInvalidate")]
+    public Handle<ComputeShader> vsmScrollInvalidateShader;
+
+    [ResolveAsset("EngineResources/Shaders/Lighting/VsmInvalidateInstances")]
+    public Handle<ComputeShader> vsmInvalidateInstancesShader;
+
+    [ResolveAsset("EngineResources/Shaders/Lighting/VsmProcessCache")]
+    public Handle<ComputeShader> vsmProcessCacheShader;
+
+    [ResolveAsset("EngineResources/Shaders/Lighting/VsmCollectFreeSlots")]
+    public Handle<ComputeShader> vsmCollectFreeSlotsShader;
+
+    [ResolveAsset("EngineResources/Shaders/Lighting/VsmBuildPageFlagMips")]
+    public Handle<ComputeShader> vsmBuildPageFlagMipsShader;
+
     [ResolveAsset("EngineResources/Shaders/Lighting/VsmAllocatePages")]
     public Handle<ComputeShader> vsmAllocatePagesShader;
 

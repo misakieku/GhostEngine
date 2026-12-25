@@ -1,0 +1,150 @@
+compute "Lighting/VsmBuildPageFlagMips"
+{
+    properties
+    {
+        uint pageFlagsSrv;
+        uint pageFlagMipsUav;
+        uint clipmapCount;
+        uint pad0;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Lighting/VsmCommon.hlsl";
+    }
+
+    hlsl
+    {
+        // Two small buffers allow race-free reduction across all mips 1..7 inside one threadgroup.
+        groupshared uint s_MipA[64 * 64]; // 16 KB
+        groupshared uint s_MipB[32 * 32]; // 4 KB
+
+        [numthreads(256, 1, 1)]
+        void CSMain(uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupIndex)
+        {
+            uint clipmapIndex = groupId.x;
+            if (clipmapIndex >= g_Properties.clipmapCount)
+            {
+                return;
+            }
+
+            uint srcBase = clipmapIndex * VSM_PAGES_PER_CLIPMAP;
+            uint dstBase = clipmapIndex * VSM_FLAG_MIPS_PER_CLIPMAP;
+
+            ByteAddressBuffer pageFlags = GET_BUFFER(g_Properties.pageFlagsSrv);
+            RWByteAddressBuffer flagMips = GET_BUFFER(g_Properties.pageFlagMipsUav);
+
+            // Mip 1 (64x64) -> s_MipA
+            for (uint i = groupIndex; i < 4096u; i += 256u)
+            {
+                uint x = i & 63u;
+                uint y = i >> 6u;
+                uint sx = x << 1u;
+                uint sy = y << 1u;
+                uint f = pageFlags.Load((srcBase + sy * 128u + sx) * 4u)
+                       | pageFlags.Load((srcBase + sy * 128u + sx + 1u) * 4u)
+                       | pageFlags.Load((srcBase + (sy + 1u) * 128u + sx) * 4u)
+                       | pageFlags.Load((srcBase + (sy + 1u) * 128u + sx + 1u) * 4u);
+                s_MipA[i] = f;
+                flagMips.Store((dstBase + i) * 4u, f);
+            }
+            GroupMemoryBarrierWithGroupSync();
+
+            // Mip 2 (32x32): s_MipA -> s_MipB
+            uint off2 = VsmGetFlagMipOffset(2u);
+            for (uint i = groupIndex; i < 1024u; i += 256u)
+            {
+                uint x = i & 31u;
+                uint y = i >> 5u;
+                uint sx = x << 1u;
+                uint sy = y << 1u;
+                uint f = s_MipA[sy * 64u + sx]
+                       | s_MipA[sy * 64u + sx + 1u]
+                       | s_MipA[(sy + 1u) * 64u + sx]
+                       | s_MipA[(sy + 1u) * 64u + sx + 1u];
+                s_MipB[i] = f;
+                flagMips.Store((dstBase + off2 + i) * 4u, f);
+            }
+            GroupMemoryBarrierWithGroupSync();
+
+            // Mip 3 (16x16): s_MipB -> s_MipA (single loop iteration <= 256 threads)
+            uint off3 = VsmGetFlagMipOffset(3u);
+            if (groupIndex < 256u)
+            {
+                uint x = groupIndex & 15u;
+                uint y = groupIndex >> 4u;
+                uint sx = x << 1u;
+                uint sy = y << 1u;
+                uint f = s_MipB[sy * 32u + sx]
+                       | s_MipB[sy * 32u + sx + 1u]
+                       | s_MipB[(sy + 1u) * 32u + sx]
+                       | s_MipB[(sy + 1u) * 32u + sx + 1u];
+                s_MipA[groupIndex] = f;
+                flagMips.Store((dstBase + off3 + groupIndex) * 4u, f);
+            }
+            GroupMemoryBarrierWithGroupSync();
+
+            // Mip 4 (8x8): s_MipA -> s_MipB
+            uint off4 = VsmGetFlagMipOffset(4u);
+            if (groupIndex < 64u)
+            {
+                uint x = groupIndex & 7u;
+                uint y = groupIndex >> 3u;
+                uint sx = x << 1u;
+                uint sy = y << 1u;
+                uint f = s_MipA[sy * 16u + sx]
+                       | s_MipA[sy * 16u + sx + 1u]
+                       | s_MipA[(sy + 1u) * 16u + sx]
+                       | s_MipA[(sy + 1u) * 16u + sx + 1u];
+                s_MipB[groupIndex] = f;
+                flagMips.Store((dstBase + off4 + groupIndex) * 4u, f);
+            }
+            GroupMemoryBarrierWithGroupSync();
+
+            // Mip 5 (4x4): s_MipB -> s_MipA
+            uint off5 = VsmGetFlagMipOffset(5u);
+            if (groupIndex < 16u)
+            {
+                uint x = groupIndex & 3u;
+                uint y = groupIndex >> 2u;
+                uint sx = x << 1u;
+                uint sy = y << 1u;
+                uint f = s_MipB[sy * 8u + sx]
+                       | s_MipB[sy * 8u + sx + 1u]
+                       | s_MipB[(sy + 1u) * 8u + sx]
+                       | s_MipB[(sy + 1u) * 8u + sx + 1u];
+                s_MipA[groupIndex] = f;
+                flagMips.Store((dstBase + off5 + groupIndex) * 4u, f);
+            }
+            GroupMemoryBarrierWithGroupSync();
+
+            // Mip 6 (2x2): s_MipA -> s_MipB
+            uint off6 = VsmGetFlagMipOffset(6u);
+            if (groupIndex < 4u)
+            {
+                uint x = groupIndex & 1u;
+                uint y = groupIndex >> 1u;
+                uint sx = x << 1u;
+                uint sy = y << 1u;
+                uint f = s_MipA[sy * 4u + sx]
+                       | s_MipA[sy * 4u + sx + 1u]
+                       | s_MipA[(sy + 1u) * 4u + sx]
+                       | s_MipA[(sy + 1u) * 4u + sx + 1u];
+                s_MipB[groupIndex] = f;
+                flagMips.Store((dstBase + off6 + groupIndex) * 4u, f);
+            }
+            GroupMemoryBarrierWithGroupSync();
+
+            // Mip 7 (1x1): s_MipB -> output
+            if (groupIndex == 0u)
+            {
+                uint f = s_MipB[0] | s_MipB[1] | s_MipB[2] | s_MipB[3];
+                flagMips.Store((dstBase + VsmGetFlagMipOffset(7u)) * 4u, f);
+            }
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

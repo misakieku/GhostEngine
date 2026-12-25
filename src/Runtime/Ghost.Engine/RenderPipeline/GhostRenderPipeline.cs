@@ -655,6 +655,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         DisposeClassification();
         DisposeDeferredTexturing();
         DisposeOit();
+        DisposeVsm();
 #if GHOST_EDITOR
         DisposePicking();
         DisposeGizmos();

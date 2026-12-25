@@ -255,13 +255,13 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     } = 16u;
 
     /// <summary>
-    /// World-space extent (in meters) covered by the finest directional clipmap level. Default is 4.0f.
+    /// World-space extent (in meters) covered by the finest directional clipmap level. Default is 16.0f.
     /// </summary>
     public float VsmClipmapFirstLevelExtent
     {
         get;
-        set => field = Math.Clamp(value, 1.0f, 32.0f);
-    } = 4.0f;
+        set => field = Math.Clamp(value, 1.0f, 64.0f);
+    } = 16.0f;
 
     /// <summary>
     /// Resolution LOD bias applied during Virtual Shadow Map page marking. Default is 0.0f.

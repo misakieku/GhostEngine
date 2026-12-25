@@ -21,16 +21,16 @@ compute "Lighting/VsmMarkPages"
 
     hlsl
     {
-        void MarkVirtualPage(RWByteAddressBuffer pageFlags, uint pageTableOffset, int2 vPage)
+        void MarkVirtualPage(RWByteAddressBuffer pageFlags, uint pageTableOffset, int2 cornerOffset, int2 vPage)
         {
             if (any(vPage < 0) || any(vPage >= (int)VSM_LEVEL0_DIM_PAGES_XY))
             {
                 return;
             }
 
-            uint byteOffset = VsmGetPageIndex(pageTableOffset, (uint2)vPage) * 4u;
+            uint byteOffset = VsmGetWrappedPageIndex(pageTableOffset, (uint2)vPage, cornerOffset) * 4u;
             uint prev;
-            pageFlags.InterlockedOr(byteOffset, VSM_REQ_ALLOCATE_STATIC | VSM_FLAG_ALLOCATED, prev);
+            pageFlags.InterlockedOr(byteOffset, VSM_REQ_ALLOCATE_STATIC, prev);
         }
 
         [numthreads(8, 8, 1)]
@@ -77,22 +77,22 @@ compute "Lighting/VsmMarkPages"
             int2 localPx = virtPx & (int)(VSM_PAGE_SIZE - 1u);
 
             RWByteAddressBuffer pageFlags = GET_BUFFER(g_Properties.pageFlagsUav);
-            MarkVirtualPage(pageFlags, proj.meta0.x, vPage);
+            MarkVirtualPage(pageFlags, proj.meta0.x, proj.cornerOffset.xy, vPage);
 
             // Also mark immediate neighbor pages when near a page border so PCF 3x3 stays seamless.
             int offX = (localPx.x <= 2) ? -1 : ((localPx.x >= (int)VSM_PAGE_SIZE - 3) ? 1 : 0);
             int offY = (localPx.y <= 2) ? -1 : ((localPx.y >= (int)VSM_PAGE_SIZE - 3) ? 1 : 0);
             if (offX != 0)
             {
-                MarkVirtualPage(pageFlags, proj.meta0.x, vPage + int2(offX, 0));
+                MarkVirtualPage(pageFlags, proj.meta0.x, proj.cornerOffset.xy, vPage + int2(offX, 0));
             }
             if (offY != 0)
             {
-                MarkVirtualPage(pageFlags, proj.meta0.x, vPage + int2(0, offY));
+                MarkVirtualPage(pageFlags, proj.meta0.x, proj.cornerOffset.xy, vPage + int2(0, offY));
             }
             if (offX != 0 && offY != 0)
             {
-                MarkVirtualPage(pageFlags, proj.meta0.x, vPage + int2(offX, offY));
+                MarkVirtualPage(pageFlags, proj.meta0.x, proj.cornerOffset.xy, vPage + int2(offX, offY));
             }
         }
     }

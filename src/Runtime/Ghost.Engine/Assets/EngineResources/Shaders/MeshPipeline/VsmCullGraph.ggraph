@@ -12,6 +12,7 @@ compute "Internal/VsmCullGraph"
         uint chunkInstanceIndicesBuffer;
         uint projBufferSrv;
         uint pageFlagsSrv;
+        uint pageFlagMipsSrv;
         uint clipmapCount;
         float cullingThreshold;
     }
@@ -66,52 +67,11 @@ compute "Internal/VsmCullGraph"
             uint3 instanceCullGrid;
         };
 
-        bool VsmOverlapsAnyAllocatedPage(float3 rwsMin, float3 rwsMax, VSMProjectionData proj, uint pageFlagsSrv)
+        bool VsmOverlapsUncached(float3 rwsMin, float3 rwsMax, VSMProjectionData proj)
         {
-            float3 center = (rwsMin + rwsMax) * 0.5f;
-            float3 extents = (rwsMax - rwsMin) * 0.5f;
-
-            float3 clipCenter = mul(proj.worldToShadowViewProj, float4(center, 1.0f)).xyz;
-            float3 clipExtents = abs(proj.worldToShadowViewProj._m00_m10_m20) * extents.x +
-                                 abs(proj.worldToShadowViewProj._m01_m11_m21) * extents.y +
-                                 abs(proj.worldToShadowViewProj._m02_m12_m22) * extents.z;
-
-            float3 clipMin = clipCenter - clipExtents;
-            float3 clipMax = clipCenter + clipExtents;
-
-            float2 minUV = float2(clipMin.x * 0.5f + 0.5f, clipMax.y * -0.5f + 0.5f);
-            float2 maxUV = float2(clipMax.x * 0.5f + 0.5f, clipMin.y * -0.5f + 0.5f);
-
-            if (any(maxUV < 0.0f) || any(minUV > 1.0f))
-            {
-                return false;
-            }
-
-            minUV = saturate(minUV);
-            maxUV = saturate(maxUV);
-
-            int2 minPage = clamp((int2)floor(minUV * (float)VSM_LEVEL0_DIM_PAGES_XY), int2(0, 0), int2((int)VSM_LEVEL0_DIM_PAGES_XY - 1, (int)VSM_LEVEL0_DIM_PAGES_XY - 1));
-            int2 maxPage = clamp((int2)floor(maxUV * (float)VSM_LEVEL0_DIM_PAGES_XY), minPage, int2((int)VSM_LEVEL0_DIM_PAGES_XY - 1, (int)VSM_LEVEL0_DIM_PAGES_XY - 1));
-
-            // For very large bounds in Milestone 1 (before hierarchical flag mips exist in M2), conservatively accept.
-            if ((maxPage.x - minPage.x) > 15 || (maxPage.y - minPage.y) > 15)
-            {
-                return true;
-            }
-
-            ByteAddressBuffer pageFlags = GET_BUFFER(pageFlagsSrv);
-            for (int y = minPage.y; y <= maxPage.y; ++y)
-            {
-                for (int x = minPage.x; x <= maxPage.x; ++x)
-                {
-                    if ((pageFlags.Load(VsmGetPageIndex(proj.meta0.x, uint2(x, y)) * 4u) & VSM_FLAG_ALLOCATED) != 0u)
-                    {
-                        return true;
-                    }
-                }
-            }
-
-            return false;
+            ByteAddressBuffer pageFlags = GET_BUFFER(g_Properties.pageFlagsSrv);
+            ByteAddressBuffer pageFlagMips = GET_BUFFER(g_Properties.pageFlagMipsSrv);
+            return VsmOverlapsAnyUncachedPage(rwsMin, rwsMax, proj, pageFlags, pageFlagMips);
         }
 
         [Shader("node")]
@@ -167,7 +127,7 @@ compute "Internal/VsmCullGraph"
                     float3 rwsMax = chunk.boundsMax - g_ViewData.cameraPositionWS;
                     if (AABBIntersectFrustum(rwsMin, rwsMax, proj.planes))
                     {
-                        isChunkVisible = VsmOverlapsAnyAllocatedPage(rwsMin, rwsMax, proj, g_Properties.pageFlagsSrv);
+                        isChunkVisible = VsmOverlapsUncached(rwsMin, rwsMax, proj);
                     }
                 }
             }
@@ -215,7 +175,7 @@ compute "Internal/VsmCullGraph"
 
                     if (AABBIntersectFrustum(worldMin, worldMax, proj.planes))
                     {
-                        isVisible = VsmOverlapsAnyAllocatedPage(worldMin, worldMax, proj, g_Properties.pageFlagsSrv);
+                        isVisible = VsmOverlapsUncached(worldMin, worldMax, proj);
                     }
                 }
             }
@@ -412,7 +372,7 @@ compute "Internal/VsmCullGraph"
                     float3 worldBoxMin, worldBoxMax;
                     TransformAABB(meshlet.boundingBoxMin, meshlet.boundingBoxMax, localToRWS, worldBoxMin, worldBoxMax);
                     if (AABBIntersectFrustum(worldBoxMin, worldBoxMax, proj.planes) &&
-                        VsmOverlapsAnyAllocatedPage(worldBoxMin, worldBoxMax, proj, g_Properties.pageFlagsSrv))
+                        VsmOverlapsUncached(worldBoxMin, worldBoxMax, proj))
                     {
                         uint localMaterialIndex = (meshlet.packedCounts >> 16) & 0xFFu;
                         uint packedMaterial = LoadMaterialBindlessIndex(g_FrameData.paletteOffsetBuffer, g_FrameData.materialIndexBuffer, materialPaletteIndex, localMaterialIndex);

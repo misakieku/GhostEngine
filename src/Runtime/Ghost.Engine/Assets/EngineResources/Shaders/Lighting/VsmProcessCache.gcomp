@@ -1,0 +1,103 @@
+compute "Lighting/VsmProcessCache"
+{
+    properties
+    {
+        uint pageTableUav;
+        uint pageFlagsUav;
+        uint pageMetaUav;
+        uint statsUav;
+        uint pagesToClearUav;
+        uint totalVirtualPages;
+        uint maxPhysicalPages;
+        uint poolWidthPages;
+        uint frameNumber;
+        uint pad0;
+        uint pad1;
+        uint pad2;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Lighting/VsmCommon.hlsl";
+    }
+
+    hlsl
+    {
+        [numthreads(64, 1, 1)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint pageIndex = dispatchThreadId.x;
+            if (pageIndex >= g_Properties.totalVirtualPages)
+            {
+                return;
+            }
+
+            RWByteAddressBuffer pageTable = GET_BUFFER(g_Properties.pageTableUav);
+            uint entry = pageTable.Load(pageIndex * 4u);
+            uint2 physPageXY;
+            bool isMapped = VsmUnpackPageTableEntry(entry, physPageXY);
+            if (!isMapped)
+            {
+                return;
+            }
+
+            RWByteAddressBuffer pageFlags = GET_BUFFER(g_Properties.pageFlagsUav);
+            uint flags = pageFlags.Load(pageIndex * 4u);
+            bool isRequested = (flags & VSM_REQ_ALLOCATE_STATIC) != 0u;
+            bool isInvalidated = (flags & VSM_REQ_INVALIDATE_STATIC) != 0u;
+
+            uint physSlot = physPageXY.y * g_Properties.poolWidthPages + physPageXY.x;
+            RWByteAddressBuffer pageMeta = GET_BUFFER(g_Properties.pageMetaUav);
+            RWByteAddressBuffer stats = GET_BUFFER(g_Properties.statsUav);
+
+            if (isRequested)
+            {
+                pageMeta.Store(physSlot * VSM_META_STRIDE_BYTES + 4u, g_Properties.frameNumber);
+                uint unused;
+                stats.InterlockedAdd(8u, 1u, unused); // requestedPageCount
+
+                if (isInvalidated)
+                {
+                    // Keep physical slot mapped, mark dirty for clear + re-rasterization.
+                    pageTable.Store(pageIndex * 4u, VsmPackPageTableEntry(physPageXY, true));
+                    pageFlags.Store(pageIndex * 4u, flags | VSM_FLAG_ALLOCATED | VSM_FLAG_STATIC_UNCACHED | VSM_FLAG_DIRTY);
+
+                    uint clearSlot;
+                    stats.InterlockedAdd(0u, 1u, clearSlot); // pagesToClearCount
+                    if (clearSlot < g_Properties.maxPhysicalPages)
+                    {
+                        RWByteAddressBuffer pagesToClear = GET_BUFFER(g_Properties.pagesToClearUav);
+                        pagesToClear.Store(clearSlot * 4u, VsmPackPageCoord(physPageXY));
+                    }
+                    stats.InterlockedAdd(16u, 1u, unused); // invalidatedCount
+                }
+                else
+                {
+                    // Cache hit: clear dirty bit so rasterization cannot overwrite cached depth.
+                    if ((entry & VSM_PAGE_DIRTY_BIT) != 0u)
+                    {
+                        pageTable.Store(pageIndex * 4u, VsmPackPageTableEntry(physPageXY, false));
+                    }
+                    pageFlags.Store(pageIndex * 4u, flags | VSM_FLAG_ALLOCATED | VSM_FLAG_CACHE_HIT);
+                    stats.InterlockedAdd(12u, 1u, unused); // cacheHitCount
+                }
+            }
+            else if (isInvalidated)
+            {
+                // Off-screen invalidated page: free it so stale shadow depth can never reappear.
+                pageTable.Store(pageIndex * 4u, 0u);
+                pageMeta.Store(physSlot * VSM_META_STRIDE_BYTES, VSM_META_FREE_INDEX);
+                uint unused;
+                stats.InterlockedAdd(16u, 1u, unused); // invalidatedCount
+            }
+            else if ((entry & VSM_PAGE_DIRTY_BIT) != 0u)
+            {
+                pageTable.Store(pageIndex * 4u, VsmPackPageTableEntry(physPageXY, false));
+            }
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}
