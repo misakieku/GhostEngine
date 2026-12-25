@@ -128,7 +128,7 @@ void MSMain(
 
         BYTE_ADDRESS_BUFFER pageBufferIndex;
         uint pageBase;
-        GetMeshletPageBufferAndBase(meshData, meshlet.pageIndex, pageBufferIndex, pageBase);
+        GetMeshletPageBufferAndBase(meshData, UnpackMeshletPageIndex(meshlet.pageIndex), pageBufferIndex, pageBase);
 
         s_Meshlet.worldViewProj = worldViewProj;
         s_Meshlet.worldBoundsMin = meshData.worldBoundsMin;

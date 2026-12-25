@@ -258,7 +258,7 @@ internal unsafe class ExportMeshLodTest : ITest
         {
             var mIdx = lodMeshletIndices[i];
             var meshlet = meshlets[mIdx];
-            writer.WriteLine($"g Meshlet_{mIdx}_group_{meshlet.pageIndex}");
+            writer.WriteLine($"g Meshlet_{mIdx}_group_{meshlet.PageIndex}");
 
             for (var t = 0; t < meshlet.triangleCount; t++)
             {

@@ -58,8 +58,7 @@ compute "Internal/ShadowCullGraph"
             uint pageIndex;
             uint pagePhysicalSlot;
             uint shadowViewIndex;
-            uint childGlobalPageID;
-            uint childPageCount;
+            uint globalPageTableOffset;
         };
 
         struct InstanceChunkRecord
@@ -449,11 +448,7 @@ compute "Internal/ShadowCullGraph"
                 outGroup.Get().pageIndex = group.pageIndex;
                 outGroup.Get().pagePhysicalSlot = physicalSlot;
                 outGroup.Get().shadowViewIndex = rec.shadowViewIndex;
-                uint childPage = group.childPageIndex;
-                uint childCount = group.packedChildCountAndLod & 0xFFFFu;
-                bool hasChild = (childPage != 0xFFFFFFFFu) && (childCount > 0u);
-                outGroup.Get().childGlobalPageID = hasChild ? (mesh.globalPageTableOffset + childPage) : 0xFFFFFFFFu;
-                outGroup.Get().childPageCount = hasChild ? childCount : 0u;
+                outGroup.Get().globalPageTableOffset = mesh.globalPageTableOffset;
                 outGroup.OutputComplete();
             }
         }
@@ -491,7 +486,6 @@ compute "Internal/ShadowCullGraph"
             float4 localToRWS_row3 = 0.0f;
             float maxScale = 1.0f;
             uint materialPaletteIndex = 0;
-            bool canRefine = false;
 
             if (WaveIsFirstLane())
             {
@@ -508,20 +502,6 @@ compute "Internal/ShadowCullGraph"
                     length(mat._m01_m11_m21),
                     length(mat._m02_m12_m22));
                 maxScale = max(scale3.x, max(scale3.y, scale3.z));
-
-                if (groupRec.childGlobalPageID != 0xFFFFFFFFu && IS_VALID_BUFFER(g_FrameData.pageTableBuffer))
-                {
-                    ByteAddressBuffer pageTable = GET_BUFFER(g_FrameData.pageTableBuffer);
-                    canRefine = true;
-                    for (uint cp = 0; cp < groupRec.childPageCount; ++cp)
-                    {
-                        if (pageTable.Load((groupRec.childGlobalPageID + cp) * 4u) == 0xFFFFFFFFu)
-                        {
-                            canRefine = false;
-                            break;
-                        }
-                    }
-                }
             }
 
             localToRWS_row0 = WaveReadLaneFirst(localToRWS_row0);
@@ -531,7 +511,6 @@ compute "Internal/ShadowCullGraph"
             float4x4 localToRWS = float4x4(localToRWS_row0, localToRWS_row1, localToRWS_row2, localToRWS_row3);
             maxScale = WaveReadLaneFirst(maxScale);
             materialPaletteIndex = WaveReadLaneFirst(materialPaletteIndex);
-            canRefine = WaveReadLaneFirst(canRefine);
 
             bool isVisible = false;
             bool isTransparentVisible = false;
@@ -552,12 +531,26 @@ compute "Internal/ShadowCullGraph"
                     shadowCull.lodErrorThreshold);
 
                 // Dual-Error Cut Condition 2: Cluster Error test (Upper bound)
-                // Refinement gate: can only refine if finer child page is resident in GPUPageTable
-                bool isClusterDetailSufficient = !canRefine || (meshlet.clusterError <= 0.0f) || EvaluateOrthoLODDetailSufficient(
-                    meshlet.clusterError * maxScale,
-                    shadowCull.lightPosRWSAndProj11.w,
-                    shadowCull.size.z,
-                    shadowCull.lodErrorThreshold);
+                bool isClusterDetailSufficient = true;
+                if (!isParentDetailSufficient && meshlet.clusterError > 0.0f)
+                {
+                    bool canRefine = false;
+                    uint childPageIndex = UnpackMeshletChildPageIndex(meshlet.pageIndex);
+                    if (childPageIndex != MESHLET_INVALID_CHILD_PAGE_INDEX && IS_VALID_BUFFER(g_FrameData.pageTableBuffer))
+                    {
+                        ByteAddressBuffer pageTable = GET_BUFFER(g_FrameData.pageTableBuffer);
+                        canRefine = (pageTable.Load((groupRec.globalPageTableOffset + childPageIndex) * 4u) != 0xFFFFFFFFu);
+                    }
+
+                    if (canRefine)
+                    {
+                        isClusterDetailSufficient = EvaluateOrthoLODDetailSufficient(
+                            meshlet.clusterError * maxScale,
+                            shadowCull.lightPosRWSAndProj11.w,
+                            shadowCull.size.z,
+                            shadowCull.lodErrorThreshold);
+                    }
+                }
 #else
                 float3 meshletParentWorldCenter = mul(localToRWS, float4(meshlet.parentBoundingSphere.xyz, 1.0f)).xyz;
                 float meshletParentWorldRadius = meshlet.parentBoundingSphere.w * maxScale;
@@ -573,15 +566,29 @@ compute "Internal/ShadowCullGraph"
                     shadowCull.lodErrorThreshold);
 
                 // Dual-Error Cut Condition 2: Cluster Error test (Upper bound)
-                // Refinement gate: can only refine if finer child page is resident in GPUPageTable
-                bool isClusterDetailSufficient = !canRefine || (meshlet.clusterError <= 0.0f) || EvaluateLODDetailSufficient(
-                    meshlet.clusterError * maxScale,
-                    meshletWorldCenter,
-                    meshletWorldRadius,
-                    shadowCull.lightPosRWSAndProj11.xyz,
-                    shadowCull.lightPosRWSAndProj11.w,
-                    shadowCull.size.z,
-                    shadowCull.lodErrorThreshold);
+                bool isClusterDetailSufficient = true;
+                if (!isParentDetailSufficient && meshlet.clusterError > 0.0f)
+                {
+                    bool canRefine = false;
+                    uint childPageIndex = UnpackMeshletChildPageIndex(meshlet.pageIndex);
+                    if (childPageIndex != MESHLET_INVALID_CHILD_PAGE_INDEX && IS_VALID_BUFFER(g_FrameData.pageTableBuffer))
+                    {
+                        ByteAddressBuffer pageTable = GET_BUFFER(g_FrameData.pageTableBuffer);
+                        canRefine = (pageTable.Load((groupRec.globalPageTableOffset + childPageIndex) * 4u) != 0xFFFFFFFFu);
+                    }
+
+                    if (canRefine)
+                    {
+                        isClusterDetailSufficient = EvaluateLODDetailSufficient(
+                            meshlet.clusterError * maxScale,
+                            meshletWorldCenter,
+                            meshletWorldRadius,
+                            shadowCull.lightPosRWSAndProj11.xyz,
+                            shadowCull.lightPosRWSAndProj11.w,
+                            shadowCull.size.z,
+                            shadowCull.lodErrorThreshold);
+                    }
+                }
 #endif
 
                 if (isParentDetailSufficient || !isClusterDetailSufficient)

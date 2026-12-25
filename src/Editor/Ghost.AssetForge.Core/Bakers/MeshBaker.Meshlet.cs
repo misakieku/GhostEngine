@@ -363,6 +363,30 @@ internal static unsafe partial class MeshProcessor
             partitions[(int)clusterPart[i]].Add(pending[i]);
         }
 
+        const int MAX_GROUP_CLUSTERS = 32;
+        var origPartitionCount = partitions.Count;
+        for (var i = 0; i < origPartitionCount; i++)
+        {
+            var part = partitions[i];
+            if (part.Count <= MAX_GROUP_CLUSTERS)
+            {
+                continue;
+            }
+
+            // Ensure every logical CLOD group fits in one MeshletGroup (<= 32 meshlets) so each refined child lives on a single page.
+            var offset = MAX_GROUP_CLUSTERS;
+            while (offset < part.Count)
+            {
+                var count = Math.Min(MAX_GROUP_CLUSTERS, part.Count - offset);
+                var extra = new UnsafeList<int>(count, allocationHandle);
+                extra.AddRange(part.AsSpan().Slice(offset, count));
+                partitions.Add(extra);
+                offset += count;
+            }
+            part.UnsafeSetCount(MAX_GROUP_CLUSTERS);
+            partitions[i] = part;
+        }
+
         return partitions;
     }
 
@@ -617,7 +641,7 @@ internal static unsafe partial class MeshProcessor
 
                 if ((nuint)simplified.Length > (nuint)(merged.Count * config.simplifyThreshold))
                 {
-                    bounds.error = Math.Max(bounds.error * 2.0f, bounds.radius * 2.0f);
+                    bounds.error = float.MaxValue;
                     OutputGroup(in config, in mesh, clusters, groups[i], bounds, depth, outputContext, outputCallback, allocationHandle);
                     continue;
                 }
@@ -654,7 +678,7 @@ internal static unsafe partial class MeshProcessor
             var bounds = (pending.Count == 1)
                 ? clusters[pending[0]].bounds
                 : MergeBounds(clusters, pending, allocationHandle);
-            bounds.error = Math.Max(bounds.error * 2.0f, bounds.radius * 2.0f);
+            bounds.error = float.MaxValue;
             OutputGroup(in config, in mesh, clusters, pending, bounds, depth, outputContext, outputCallback, allocationHandle);
         }
 
@@ -756,6 +780,7 @@ internal static unsafe partial class MeshProcessor
             maxEdgeLength = math.sqrt(maxEdgeSq)
         };
         meshletData->meshlets.Add(meshlet);
+        meshletData->meshletRefinedGroups.Add(cluster.refined);
 
         for (nuint j = 0; j < cluster.vertexCount; j++)
         {
@@ -790,6 +815,11 @@ internal static unsafe partial class MeshProcessor
             meshletData->meshlets = new UnsafeList<Meshlet>(64, handle);
         }
 
+        if (!meshletData->meshletRefinedGroups.IsCreated)
+        {
+            meshletData->meshletRefinedGroups = new UnsafeList<int>(64, handle);
+        }
+
         if (!meshletData->meshletVertices.IsCreated)
         {
             meshletData->meshletVertices = new UnsafeList<PackedVertex>(128, handle);
@@ -805,70 +835,39 @@ internal static unsafe partial class MeshProcessor
         var currentLod = (uint)group.depth;
         var groupSphere = new SphereBounds(group.simplified.center, group.simplified.radius);
 
-        if (totalClusters <= MAX_GROUP_MESHLETS)
+        if (totalClusters > MAX_GROUP_MESHLETS)
         {
-            var groupIndex = (uint)meshletData->groups.Count;
-            var groupMin = new float3(float.MaxValue);
-            var groupMax = new float3(float.MinValue);
-            var meshletStart = (uint)meshletData->meshlets.Count;
-
-            for (var i = 0; i < totalClusters; i++)
-            {
-                AppendClusterMeshlet(in context, in group, in clusters[i], ref groupMin, ref groupMax);
-            }
-
-            if (totalClusters == 0)
-            {
-                groupMin = group.simplified.center - group.simplified.radius;
-                groupMax = group.simplified.center + group.simplified.radius;
-            }
-
-            var meshletGroup = new MeshletGroup
-            {
-                boundingSphere = groupSphere,
-                boundingBox = new AABB(groupMin, groupMax),
-                parentError = group.simplified.error,
-                meshletStartIndex = meshletStart,
-                meshletCount = (uint)totalClusters,
-                lodLevel = (ushort)currentLod
-            };
-            meshletData->groups.Add(meshletGroup);
-
-            return meshletData->groups.Count - 1;
+            throw new InvalidOperationException($"CLOD group has {totalClusters} clusters, exceeding MAX_GROUP_MESHLETS ({MAX_GROUP_MESHLETS}); cannot split a refined child group across multiple MeshletGroups.");
         }
-        else
+
+        var groupIndex = (uint)meshletData->groups.Count;
+        var groupMin = new float3(float.MaxValue);
+        var groupMax = new float3(float.MinValue);
+        var meshletStart = (uint)meshletData->meshlets.Count;
+
+        for (var i = 0; i < totalClusters; i++)
         {
-            var chunkStart = 0;
-            var lastGroupIdx = -1;
-            while (chunkStart < totalClusters)
-            {
-                var chunkSize = Math.Min(MAX_GROUP_MESHLETS, totalClusters - chunkStart);
-                var groupIndex = (uint)meshletData->groups.Count;
-                var groupMin = new float3(float.MaxValue);
-                var groupMax = new float3(float.MinValue);
-                var meshletStart = (uint)meshletData->meshlets.Count;
-
-                for (var i = 0; i < chunkSize; i++)
-                {
-                    AppendClusterMeshlet(in context, in group, in clusters[chunkStart + i], ref groupMin, ref groupMax);
-                }
-
-                var meshletGroup = new MeshletGroup
-                {
-                    boundingSphere = groupSphere,
-                    boundingBox = new AABB(groupMin, groupMax),
-                    parentError = group.simplified.error,
-                    meshletStartIndex = meshletStart,
-                    meshletCount = (uint)chunkSize,
-                    lodLevel = (ushort)currentLod
-                };
-                meshletData->groups.Add(meshletGroup);
-                lastGroupIdx = (int)groupIndex;
-                chunkStart += chunkSize;
-            }
-
-            return lastGroupIdx;
+            AppendClusterMeshlet(in context, in group, in clusters[i], ref groupMin, ref groupMax);
         }
+
+        if (totalClusters == 0)
+        {
+            groupMin = group.simplified.center - group.simplified.radius;
+            groupMax = group.simplified.center + group.simplified.radius;
+        }
+
+        var meshletGroup = new MeshletGroup
+        {
+            boundingSphere = groupSphere,
+            boundingBox = new AABB(groupMin, groupMax),
+            parentError = group.simplified.error,
+            meshletStartIndex = meshletStart,
+            meshletCount = (uint)totalClusters,
+            lodLevel = currentLod
+        };
+        meshletData->groups.Add(meshletGroup);
+
+        return (int)groupIndex;
     }
 
     public static DisposablePtr<MeshletMeshData> BuildMeshlets(
@@ -889,7 +888,7 @@ internal static unsafe partial class MeshProcessor
             maxTriangles = MAX_TRIANGLES_PER_MESHLET,
 
             partitionSpatial = true,
-            partitionSize = (nuint)Math.Clamp(settings.PartitionSize, 4, 32),
+            partitionSize = (nuint)Math.Clamp(settings.PartitionSize, 4, 24),
 
             clusterSpatial = false,
             clusterSplitFactor = 2.0f,
@@ -1061,11 +1060,10 @@ internal static unsafe partial class MeshProcessor
             }
             meshletData->hierarchyNodes.Clear();
             var bounds = meshletData->groups[0].boundingSphere;
-            var safeError = Math.Max(meshletData->groups[0].parentError, Math.Max(bounds.Radius * 2.0f, 1.0f));
             meshletData->hierarchyNodes.Add(new MeshletHierarchyNode
             {
                 bounds = bounds,
-                error = safeError,
+                error = float.MaxValue,
                 groupIndex = 0,
                 childOffset = 0,
                 childCount = 0

@@ -49,8 +49,7 @@ compute "Internal/VsmCullGraph"
             uint pageIndex;
             uint pagePhysicalSlot;
             uint clipmapIndex;
-            uint childGlobalPageID;
-            uint childPageCount;
+            uint globalPageTableOffset;
         };
 
         struct VsmInstanceChunkRecord
@@ -289,11 +288,7 @@ compute "Internal/VsmCullGraph"
                 outGroup.Get().pageIndex = group.pageIndex;
                 outGroup.Get().pagePhysicalSlot = physicalSlot;
                 outGroup.Get().clipmapIndex = rec.clipmapIndex;
-                uint childPage = group.childPageIndex;
-                uint childCount = group.packedChildCountAndLod & 0xFFFFu;
-                bool hasChild = (childPage != 0xFFFFFFFFu) && (childCount > 0u);
-                outGroup.Get().childGlobalPageID = hasChild ? (mesh.globalPageTableOffset + childPage) : 0xFFFFFFFFu;
-                outGroup.Get().childPageCount = hasChild ? childCount : 0u;
+                outGroup.Get().globalPageTableOffset = mesh.globalPageTableOffset;
                 outGroup.OutputComplete();
             }
         }
@@ -328,7 +323,6 @@ compute "Internal/VsmCullGraph"
             float4 row3 = 0.0f;
             float maxScale = 1.0f;
             uint materialPaletteIndex = 0u;
-            bool canRefine = false;
 
             if (WaveIsFirstLane())
             {
@@ -342,20 +336,6 @@ compute "Internal/VsmCullGraph"
 
                 float3 scale3 = float3(length(mat._m00_m10_m20), length(mat._m01_m11_m21), length(mat._m02_m12_m22));
                 maxScale = max(scale3.x, max(scale3.y, scale3.z));
-
-                if (groupRec.childGlobalPageID != 0xFFFFFFFFu && IS_VALID_BUFFER(g_FrameData.pageTableBuffer))
-                {
-                    ByteAddressBuffer pageTable = GET_BUFFER(g_FrameData.pageTableBuffer);
-                    canRefine = true;
-                    for (uint cp = 0u; cp < groupRec.childPageCount; ++cp)
-                    {
-                        if (pageTable.Load((groupRec.childGlobalPageID + cp) * 4u) == 0xFFFFFFFFu)
-                        {
-                            canRefine = false;
-                            break;
-                        }
-                    }
-                }
             }
 
             row0 = WaveReadLaneFirst(row0);
@@ -365,7 +345,6 @@ compute "Internal/VsmCullGraph"
             float4x4 localToRWS = float4x4(row0, row1, row2, row3);
             maxScale = WaveReadLaneFirst(maxScale);
             materialPaletteIndex = WaveReadLaneFirst(materialPaletteIndex);
-            canRefine = WaveReadLaneFirst(canRefine);
 
             bool isVisible = false;
             uint cullBin = 0u;
@@ -378,11 +357,26 @@ compute "Internal/VsmCullGraph"
                     (float)VSM_VIRTUAL_MAX_RESOLUTION_XY,
                     proj.lodErrorThreshold);
 
-                bool isClusterDetailSufficient = !canRefine || (meshlet.clusterError <= 0.0f) || EvaluateOrthoLODDetailSufficient(
-                    meshlet.clusterError * maxScale,
-                    proj.lightDirAndProj11.w,
-                    (float)VSM_VIRTUAL_MAX_RESOLUTION_XY,
-                    proj.lodErrorThreshold);
+                bool isClusterDetailSufficient = true;
+                if (!isParentDetailSufficient && meshlet.clusterError > 0.0f)
+                {
+                    bool canRefine = false;
+                    uint childPageIndex = UnpackMeshletChildPageIndex(meshlet.pageIndex);
+                    if (childPageIndex != MESHLET_INVALID_CHILD_PAGE_INDEX && IS_VALID_BUFFER(g_FrameData.pageTableBuffer))
+                    {
+                        ByteAddressBuffer pageTable = GET_BUFFER(g_FrameData.pageTableBuffer);
+                        canRefine = (pageTable.Load((groupRec.globalPageTableOffset + childPageIndex) * 4u) != 0xFFFFFFFFu);
+                    }
+
+                    if (canRefine)
+                    {
+                        isClusterDetailSufficient = EvaluateOrthoLODDetailSufficient(
+                            meshlet.clusterError * maxScale,
+                            proj.lightDirAndProj11.w,
+                            (float)VSM_VIRTUAL_MAX_RESOLUTION_XY,
+                            proj.lodErrorThreshold);
+                    }
+                }
 
                 if (!isParentDetailSufficient && isClusterDetailSufficient)
                 {

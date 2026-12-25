@@ -7,7 +7,19 @@
 #define MESHLET_PAGE_HEADER_SIZE 32u
 #define MESHLET_PAGE_SHIFT 10u
 #define MESHLET_LOCAL_MASK 0x3FFu
+#define MESHLET_PAGE_INDEX_MASK 0xFFFFu
+#define MESHLET_INVALID_CHILD_PAGE_INDEX 0xFFFFu
 #define ROOT_PAGE_IN_MESH_BUFFER 0xFFFFFFFEu
+
+uint UnpackMeshletPageIndex(uint packedPageIndices)
+{
+    return packedPageIndices & MESHLET_PAGE_INDEX_MASK;
+}
+
+uint UnpackMeshletChildPageIndex(uint packedPageIndices)
+{
+    return (packedPageIndices >> 16u) & MESHLET_PAGE_INDEX_MASK;
+}
 
 struct MeshData
 {
@@ -37,7 +49,7 @@ struct Meshlet
     float3 boundingBoxMax;
     uint vertexOffset;
     uint triangleOffset;
-    uint pageIndex;
+    uint pageIndex; // low 16 bits: owner pageIndex, high 16 bits: refined childPageIndex or MESHLET_INVALID_CHILD_PAGE_INDEX
     float clusterError;
     float parentError;
     uint packedCounts; // byte vertexCount, byte triangleCount, byte localMaterialIndex, byte lodLevel
@@ -56,8 +68,8 @@ struct MeshletGroup
     uint meshletStartIndex; // page-local meshlet index inside pageIndex
     uint meshletCount;
     uint pageIndex;
-    uint childPageIndex;    // 0xFFFFFFFFu if finest/LOD 0
-    uint packedChildCountAndLod; // low 16 bits: childPageCount, high 16 bits: lodLevel
+    uint lodLevel;
+    uint _reserved;
 };
 
 struct MeshletHierarchyNode
@@ -243,7 +255,7 @@ PackedVertex LoadMeshletPackedVertex(uint localVertexIndex, MeshData meshData, M
 {
     BYTE_ADDRESS_BUFFER pageBufferIndex;
     uint pageBase;
-    GetMeshletPageBufferAndBase(meshData, meshlet.pageIndex, pageBufferIndex, pageBase);
+    GetMeshletPageBufferAndBase(meshData, UnpackMeshletPageIndex(meshlet.pageIndex), pageBufferIndex, pageBase);
     ByteAddressBuffer pageBuffer = GET_BUFFER(pageBufferIndex);
 
     bool hasColor = HasMeshletVertexColor(meshlet.packedFormat);
@@ -263,7 +275,7 @@ float3 LoadMeshletPositionOnly(MeshData meshData, Meshlet meshlet, uint localVer
 {
     BYTE_ADDRESS_BUFFER pageBufferIndex;
     uint pageBase;
-    GetMeshletPageBufferAndBase(meshData, meshlet.pageIndex, pageBufferIndex, pageBase);
+    GetMeshletPageBufferAndBase(meshData, UnpackMeshletPageIndex(meshlet.pageIndex), pageBufferIndex, pageBase);
     ByteAddressBuffer pageBuffer = GET_BUFFER(pageBufferIndex);
     return UnpackMeshletPosition(pageBuffer, pageBase, meshlet.vertexOffset, meshlet.packedQuantOrigin0, meshlet.packedQuantOrigin1, meshlet.packedFormat, meshData.worldBoundsMin, meshData.positionQuantStep, localVertexIndex);
 }
@@ -281,7 +293,7 @@ float2 LoadMeshletUVOnly(MeshData meshData, Meshlet meshlet, uint localVertexInd
 {
     BYTE_ADDRESS_BUFFER pageBufferIndex;
     uint pageBase;
-    GetMeshletPageBufferAndBase(meshData, meshlet.pageIndex, pageBufferIndex, pageBase);
+    GetMeshletPageBufferAndBase(meshData, UnpackMeshletPageIndex(meshlet.pageIndex), pageBufferIndex, pageBase);
     ByteAddressBuffer pageBuffer = GET_BUFFER(pageBufferIndex);
     return LoadMeshletUVOnly(pageBuffer, pageBase, meshlet.packedFormat, localVertexIndex);
 }
@@ -290,7 +302,7 @@ uint LoadMeshletTriangle(MeshData meshData, Meshlet meshlet, uint localTriangleI
 {
     BYTE_ADDRESS_BUFFER pageBufferIndex;
     uint pageBase;
-    GetMeshletPageBufferAndBase(meshData, meshlet.pageIndex, pageBufferIndex, pageBase);
+    GetMeshletPageBufferAndBase(meshData, UnpackMeshletPageIndex(meshlet.pageIndex), pageBufferIndex, pageBase);
     ByteAddressBuffer pageBuffer = GET_BUFFER(pageBufferIndex);
     uint3 idx = UnpackMeshletTriangleIndices(pageBuffer, pageBase, meshlet.triangleOffset, localTriangleIndex);
     return idx.x | (idx.y << 8u) | (idx.z << 16u);

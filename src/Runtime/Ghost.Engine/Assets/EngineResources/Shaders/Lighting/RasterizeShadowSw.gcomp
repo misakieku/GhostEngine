@@ -82,7 +82,7 @@ compute "Internal/RasterizeShadowSw"
                 float doubleSided = asfloat(matBuf.Load(materialBufferIndex + 12u));
                 bool backfaceCull = (doubleSided == 0.0f);
 
-                GetMeshletPageBufferAndBase(meshData, meshlet.pageIndex, pageBufferIndex, pageBase);
+                GetMeshletPageBufferAndBase(meshData, UnpackMeshletPageIndex(meshlet.pageIndex), pageBufferIndex, pageBase);
                 vertexOffset = meshlet.vertexOffset;
                 triangleOffset = meshlet.triangleOffset;
                 packedQuantOrigin0 = meshlet.packedQuantOrigin0;

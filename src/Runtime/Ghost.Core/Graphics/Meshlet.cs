@@ -25,7 +25,7 @@ public struct Meshlet
     public AABB boundingBox;                    // 24 bytes
     public uint vertexOffset;                   // 4 bytes (byte offset from page start to quantized position bitstream)
     public uint triangleOffset;                 // 4 bytes (byte offset from page start to 18-bit packed triangle bitstream)
-    public uint pageIndex;                      // 4 bytes (owning page index)
+    public uint pageIndex;                      // 4 bytes (low 16b: owning pageIndex, high 16b: refined childPageIndex or 0xFFFF)
     public float clusterError;                  // 4 bytes (geometric error of this meshlet/cluster)
     public float parentError;                   // 4 bytes (geometric refinement error carried into runtime LOD tests)
     public byte vertexCount;                    // 1 byte (max 64)
@@ -36,6 +36,15 @@ public struct Meshlet
     public uint packedQuantOrigin0;             // 4 bytes (qMin.x [21b] | qMin.y_low [11b])
     public uint packedQuantOrigin1;             // 4 bytes (qMin.y_high [10b] | qMin.z [21b])
     public uint packedFormat;                   // 4 bytes (bitsX [5b] | bitsY [5b] | bitsZ [5b] | hasColor [1b] | attrWordOffset [15b])
+
+    public const uint PAGE_INDEX_MASK = 0xFFFFu;
+    public const uint INVALID_CHILD_PAGE_INDEX = 0xFFFFu;
+
+    public static uint PackPageIndices(uint ownerPageIndex, uint childPageIndex) => (ownerPageIndex & PAGE_INDEX_MASK) | ((childPageIndex & PAGE_INDEX_MASK) << 16);
+
+    public readonly uint PageIndex => pageIndex & PAGE_INDEX_MASK;
+
+    public readonly uint ChildPageIndex => (pageIndex >> 16) & PAGE_INDEX_MASK;
 }
 
 [StructLayout(LayoutKind.Sequential, Size = 64)]
@@ -47,11 +56,8 @@ public struct MeshletGroup
     public uint meshletStartIndex;              // 4 bytes (page-local meshlet index inside pageIndex)
     public uint meshletCount;                   // 4 bytes (number of meshlets in the group)
     public uint pageIndex;                      // 4 bytes (page owning this group)
-    public uint childPageIndex;                 // 4 bytes (finer LOD child starting page index, uint.MaxValue if finest/LOD 0)
-    public ushort childPageCount;               // 2 bytes (number of finer LOD child pages, 0 if finest/LOD 0)
-    public ushort lodLevel;                     // 2 bytes (group LOD level)
-
-    public readonly uint PackedChildCountAndLod => childPageCount | ((uint)lodLevel << 16);
+    public uint lodLevel;                       // 4 bytes (group LOD level)
+    private uint _reserved;                     // 4 bytes
 }
 
 [StructLayout(LayoutKind.Sequential, Size = 32)]
@@ -68,6 +74,7 @@ public struct MeshletHierarchyNode
 public struct MeshletMeshData : IDisposable
 {
     public UnsafeList<Meshlet> meshlets;
+    public UnsafeList<int> meshletRefinedGroups;
     public UnsafeList<MeshletGroup> groups;
     public UnsafeList<MeshletHierarchyNode> hierarchyNodes;
     public UnsafeList<PackedVertex> meshletVertices;
@@ -82,6 +89,7 @@ public struct MeshletMeshData : IDisposable
         var newData = this;
 
         newData.meshlets = meshlets.Clone(AllocationHandle.Persistent);
+        newData.meshletRefinedGroups = meshletRefinedGroups.IsCreated ? meshletRefinedGroups.Clone(AllocationHandle.Persistent) : default;
         newData.groups = groups.Clone(AllocationHandle.Persistent);
         newData.hierarchyNodes = hierarchyNodes.Clone(AllocationHandle.Persistent);
         newData.meshletVertices = meshletVertices.Clone(AllocationHandle.Persistent);
@@ -93,6 +101,7 @@ public struct MeshletMeshData : IDisposable
     public void Dispose()
     {
         meshlets.Dispose();
+        meshletRefinedGroups.Dispose();
         groups.Dispose();
         hierarchyNodes.Dispose();
         meshletVertices.Dispose();
@@ -104,7 +113,7 @@ public struct MeshletMeshData : IDisposable
 public struct MeshContentHeader
 {
     public const uint MAGIC = 0x48534D47; // GMSH
-    public const uint VERSION = 8;
+    public const uint VERSION = 9;
 
     public const byte METADATA_MASK_HIERARCHY = 1 << 0;
     public const byte METADATA_MASK_GROUP = 1 << 1;

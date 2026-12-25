@@ -60,7 +60,10 @@ public static unsafe class PagePacker
         PrecomputeMeshletEncodingInfos(meshletData, meshBounds.Min, quantStep, maxGrid, encodingInfos.AsSpan());
 
         var reorderedMeshlets = new UnsafeList<Meshlet>(totalMeshletCount, handle);
-        var pageDirectory = new UnsafeList<PageDirectoryEntry>(16, handle);
+        var reorderedRefinedGroups = new UnsafeList<int>(totalMeshletCount, handle);
+        try
+        {
+            var pageDirectory = new UnsafeList<PageDirectoryEntry>(16, handle);
         var pageBuffers = new List<byte[]>();
         var packedPageIndices = new List<PackedPageVertexIndex>();
 
@@ -128,6 +131,7 @@ public static unsafe class PagePacker
             quantStep: quantStep,
             maxGrid: maxGrid,
             reorderedMeshlets: ref reorderedMeshlets,
+            reorderedRefinedGroups: ref reorderedRefinedGroups,
             pageDirectory: ref pageDirectory,
             pageBuffers: pageBuffers,
             packedPageIndices: packedPageIndices,
@@ -165,6 +169,7 @@ public static unsafe class PagePacker
                         quantStep: quantStep,
                         maxGrid: maxGrid,
                         reorderedMeshlets: ref reorderedMeshlets,
+                        reorderedRefinedGroups: ref reorderedRefinedGroups,
                         pageDirectory: ref pageDirectory,
                         pageBuffers: pageBuffers,
                         packedPageIndices: packedPageIndices,
@@ -202,6 +207,7 @@ public static unsafe class PagePacker
                     quantStep: quantStep,
                     maxGrid: maxGrid,
                     reorderedMeshlets: ref reorderedMeshlets,
+                    reorderedRefinedGroups: ref reorderedRefinedGroups,
                     pageDirectory: ref pageDirectory,
                     pageBuffers: pageBuffers,
                     packedPageIndices: packedPageIndices,
@@ -209,79 +215,81 @@ public static unsafe class PagePacker
             }
         }
 
-        // Compute child page span for each group:
-        // Groups at LOD 0 have no finer LOD, so childPageIndex = uint.MaxValue, childPageCount = 0.
-        // For groups at LOD L > 0, find all groups at LOD L - 1 whose bounding sphere intersects or overlaps this group.
-        for (var g = 0; g < groupCount; g++)
+        // Patch each meshlet's packed pageIndex (low 16b: owner, high 16b: refined child page or 0xFFFF) in both reorderedMeshlets and serialized page buffers.
+        for (var p = 0; p < pageDirectory.Count; p++)
         {
-            ref var grp = ref meshletData->groups[g];
-            if (grp.lodLevel == 0)
+            if ((uint)p >= Meshlet.INVALID_CHILD_PAGE_INDEX)
             {
-                grp.childPageIndex = uint.MaxValue;
-                grp.childPageCount = 0;
+                throw new InvalidOperationException($"Page index {p} exceeds 16-bit Meshlet packed limit ({Meshlet.INVALID_CHILD_PAGE_INDEX - 1u}).");
             }
-            else
+
+            var dir = pageDirectory[p];
+            var mlStart = (int)dir.meshletStartIndex;
+            var mlCount = (int)dir.meshletCount;
+            if (mlCount == 0)
             {
-                var finerLod = grp.lodLevel - 1;
-                var reorderedStart = (int)pageDirectory[(int)grp.pageIndex].meshletStartIndex + (int)grp.meshletStartIndex;
-                var grpMaterial = grp.meshletCount > 0 ? reorderedMeshlets[reorderedStart].localMaterialIndex : byte.MaxValue;
-                var minChildPage = uint.MaxValue;
-                var maxChildPage = 0u;
+                continue;
+            }
 
-                // Match overlapping child groups from the same material part first so unrelated adjacent parts do not inflate childPageCount
-                var found = grpMaterial != byte.MaxValue && TryFindIntersectingChildPageSpan(meshletData, pageDirectory.AsReadOnly(), reorderedMeshlets.AsReadOnly(), in grp, (uint)finerLod, grpMaterial, out minChildPage, out maxChildPage);
-                if (!found)
+            var pageBuf = pageBuffers[p];
+            fixed (byte* pBuf = pageBuf)
+            {
+                var magic = *(uint*)pBuf;
+                uint meshletByteOffset;
+                if (magic == PageHeader.MAGIC)
                 {
-                    found = TryFindIntersectingChildPageSpan(meshletData, pageDirectory.AsReadOnly(), reorderedMeshlets.AsReadOnly(), in grp, (uint)finerLod, byte.MaxValue, out minChildPage, out maxChildPage);
+                    meshletByteOffset = ((PageHeader*)pBuf)->meshletOffset;
                 }
-
-                if (!found)
+                else if (magic == DiskPageHeader.MAGIC)
                 {
-                    var minDistanceSq = float.MaxValue;
-                    var bestChildPage = uint.MaxValue;
-
-                    for (var p = 0; p < meshletData->groups.Count; p++)
-                    {
-                        ref readonly var cand = ref meshletData->groups[p];
-                        if (cand.lodLevel == finerLod)
-                        {
-                            var d = math.lengthsq(cand.boundingSphere.Center - grp.boundingSphere.Center);
-                            if (d < minDistanceSq)
-                            {
-                                minDistanceSq = d;
-                                bestChildPage = cand.pageIndex;
-                            }
-                        }
-                    }
-
-                    minChildPage = bestChildPage;
-                    maxChildPage = bestChildPage;
-                }
-
-                if (minChildPage != uint.MaxValue)
-                {
-                    grp.childPageIndex = minChildPage;
-                    grp.childPageCount = (ushort)Math.Min(maxChildPage - minChildPage + 1u, ushort.MaxValue);
+                    meshletByteOffset = ((DiskPageHeader*)pBuf)->meshletOffset;
                 }
                 else
                 {
-                    grp.childPageIndex = uint.MaxValue;
-                    grp.childPageCount = 0;
+                    throw new InvalidOperationException($"Unexpected page magic 0x{magic:X8} in page {p}.");
+                }
+
+                var pDiskMeshlets = (Meshlet*)(pBuf + meshletByteOffset);
+                for (var m = 0; m < mlCount; m++)
+                {
+                    var refinedGroup = reorderedRefinedGroups[mlStart + m];
+                    var childPageIndex = (refinedGroup >= 0 && refinedGroup < groupCount)
+                        ? meshletData->groups[refinedGroup].pageIndex
+                        : Meshlet.INVALID_CHILD_PAGE_INDEX;
+
+                    if (childPageIndex != Meshlet.INVALID_CHILD_PAGE_INDEX && childPageIndex >= Meshlet.INVALID_CHILD_PAGE_INDEX)
+                    {
+                        throw new InvalidOperationException($"Child page index {childPageIndex} exceeds 16-bit Meshlet packed limit ({Meshlet.INVALID_CHILD_PAGE_INDEX - 1u}).");
+                    }
+
+                    var packed = Meshlet.PackPageIndices((uint)p, childPageIndex);
+                    reorderedMeshlets[mlStart + m].pageIndex = packed;
+                    pDiskMeshlets[m].pageIndex = packed;
                 }
             }
         }
 
-        // Update meshletData->meshlets with reordered meshlets
-        meshletData->meshlets.Clear();
-        meshletData->meshlets.AddRange(reorderedMeshlets.AsSpan());
+            // Update meshletData->meshlets and meshletRefinedGroups with reordered meshlets
+            meshletData->meshlets.Clear();
+            meshletData->meshlets.AddRange(reorderedMeshlets.AsSpan());
+            if (meshletData->meshletRefinedGroups.IsCreated)
+            {
+                meshletData->meshletRefinedGroups.Clear();
+                meshletData->meshletRefinedGroups.AddRange(reorderedRefinedGroups.AsSpan());
+            }
 
-        return new PackedMeshPages
+            return new PackedMeshPages
+            {
+                reorderedMeshlets = reorderedMeshlets,
+                pageDirectory = pageDirectory,
+                pageBuffers = pageBuffers.ToArray(),
+                positionQuantStep = quantStep,
+            };
+        }
+        finally
         {
-            reorderedMeshlets = reorderedMeshlets,
-            pageDirectory = pageDirectory,
-            pageBuffers = pageBuffers.ToArray(),
-            positionQuantStep = quantStep,
-        };
+            reorderedRefinedGroups.Dispose();
+        }
     }
 
     private static void PrecomputeMeshletEncodingInfos(MeshletMeshData* meshletData, float3 boundsMin, float quantStep, uint maxGrid, Span<MeshletEncodingInfo> infos)
@@ -407,43 +415,6 @@ public static unsafe class PagePacker
         v = (v * 0x00000011u) & 0xC30C30C3u;
         v = (v * 0x00000005u) & 0x49249249u;
         return v;
-    }
-
-    private static bool TryFindIntersectingChildPageSpan(MeshletMeshData* meshletData, ReadOnlyView<PageDirectoryEntry> pageDirectory, ReadOnlyView<Meshlet> reorderedMeshlets, in MeshletGroup grp, uint finerLod, byte materialFilter, out uint minChildPage, out uint maxChildPage)
-    {
-        minChildPage = uint.MaxValue;
-        maxChildPage = 0u;
-        var found = false;
-        var groupCount = meshletData->groups.Count;
-
-        for (var p = 0; p < groupCount; p++)
-        {
-            ref readonly var cand = ref meshletData->groups[p];
-            if (cand.lodLevel != finerLod)
-            {
-                continue;
-            }
-
-            if (materialFilter != byte.MaxValue && cand.meshletCount > 0)
-            {
-                var candGlobalStart = (int)pageDirectory[(int)cand.pageIndex].meshletStartIndex + (int)cand.meshletStartIndex;
-                if (reorderedMeshlets[candGlobalStart].localMaterialIndex != materialFilter)
-                {
-                    continue;
-                }
-            }
-
-            var distSq = math.lengthsq(cand.boundingSphere.Center - grp.boundingSphere.Center);
-            var rSum = cand.boundingSphere.Radius + grp.boundingSphere.Radius;
-            if (distSq <= rSum * rSum)
-            {
-                if (cand.pageIndex < minChildPage) minChildPage = cand.pageIndex;
-                if (cand.pageIndex > maxChildPage) maxChildPage = cand.pageIndex;
-                found = true;
-            }
-        }
-
-        return found;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -883,7 +854,7 @@ public static unsafe class PagePacker
         return diskBuffer;
     }
 
-    private static void PackSinglePage(uint pageIndex, bool isRootPage, ReadOnlySpan<int> groupIndices, byte predominantLod, MeshletMeshData* meshletData, ReadOnlyView<MeshletEncodingInfo> encodingInfos, float3 boundsMin, float quantStep, uint maxGrid, ref UnsafeList<Meshlet> reorderedMeshlets, ref UnsafeList<PageDirectoryEntry> pageDirectory, List<byte[]> pageBuffers, List<PackedPageVertexIndex> packedPageIndices, AllocationHandle handle)
+    private static void PackSinglePage(uint pageIndex, bool isRootPage, ReadOnlySpan<int> groupIndices, byte predominantLod, MeshletMeshData* meshletData, ReadOnlyView<MeshletEncodingInfo> encodingInfos, float3 boundsMin, float quantStep, uint maxGrid, ref UnsafeList<Meshlet> reorderedMeshlets, ref UnsafeList<int> reorderedRefinedGroups, ref UnsafeList<PageDirectoryEntry> pageDirectory, List<byte[]> pageBuffers, List<PackedPageVertexIndex> packedPageIndices, AllocationHandle handle)
     {
         var pageMeshletGlobalStart = (uint)reorderedMeshlets.Count;
 
@@ -914,7 +885,7 @@ public static unsafe class PagePacker
                 ref readonly var info = ref encodingInfos[origIdx];
 
                 var dstMl = srcMl;
-                dstMl.pageIndex = pageIndex;
+                dstMl.pageIndex = Meshlet.PackPageIndices(pageIndex, Meshlet.INVALID_CHILD_PAGE_INDEX);
                 dstMl.vertexOffset = totalPosBytes;
                 dstMl.triangleOffset = totalTriBytes;
                 PackedVertex.PackQuantOrigin(info.minX, info.minY, info.minZ, out dstMl.packedQuantOrigin0, out dstMl.packedQuantOrigin1);
@@ -957,6 +928,9 @@ public static unsafe class PagePacker
             ml.packedFormat = PackedVertex.PackMeshletFormat(info.bitsX, info.bitsY, info.bitsZ, info.hasVertexColor, attrOffset + relAttrOffset);
 
             reorderedMeshlets.Add(ml);
+            var origMlIdx = pageOrigMeshletIndices[m];
+            var refinedGroup = meshletData->meshletRefinedGroups.IsCreated && origMlIdx < meshletData->meshletRefinedGroups.Count ? meshletData->meshletRefinedGroups[origMlIdx] : -1;
+            reorderedRefinedGroups.Add(refinedGroup);
         }
 
         var pageBuffer = new byte[totalPayloadBytes];

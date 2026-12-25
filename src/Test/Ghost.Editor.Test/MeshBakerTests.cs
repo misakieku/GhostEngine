@@ -512,9 +512,8 @@ public class MeshBakerTests
                         var childIdx = node.childOffset + c;
                         ref readonly var childNode = ref pMeshletData->hierarchyNodes[(int)childIdx];
 
-                        // Error must not be poisoned with float.MaxValue / infinity
-                        Assert.IsFalse(float.IsPositiveInfinity(node.error) || node.error >= 3.4e38f,
-                            $"Node {i} error was poisoned to float.MaxValue/infinity: {node.error}");
+                        // Terminal root groups intentionally use float.MaxValue so they never cull out at extreme distance; NaN/Inf are invalid.
+                        Assert.IsFalse(float.IsNaN(node.error) || float.IsPositiveInfinity(node.error), $"Node {i} error must be finite or float.MaxValue: {node.error}");
 
                         // Monotonicity: parent error must be >= child error
                         Assert.IsGreaterThanOrEqualTo(childNode.error - 1e-5f,
@@ -533,6 +532,56 @@ dist + childNode.bounds.Radius, $"Parent bounding sphere does not enclose child 
                     Assert.IsLessThan(pMeshletData->groups.Count, node.groupIndex, $"Leaf node {i} groupIndex out of range");
                 }
             }
+
+            // Validate exact CLOD DAG links and packed per-meshlet childPageIndex after page packing.
+            Assert.AreEqual(pMeshletData->meshlets.Count, pMeshletData->meshletRefinedGroups.Count);
+            for (var m = 0; m < pMeshletData->meshlets.Count; m++)
+            {
+                var refinedGroup = pMeshletData->meshletRefinedGroups[m];
+                ref readonly var ml = ref pMeshletData->meshlets[m];
+                if (ml.lodLevel == 0)
+                {
+                    Assert.AreEqual(-1, refinedGroup, $"LOD 0 meshlet {m} must not have a refined child group.");
+                    Assert.AreEqual(0.0f, ml.clusterError);
+                }
+                else
+                {
+                    Assert.IsTrue(refinedGroup >= 0 && refinedGroup < pMeshletData->groups.Count, $"Meshlet {m} refinedGroup {refinedGroup} out of range.");
+                    ref readonly var childGrp = ref pMeshletData->groups[refinedGroup];
+                    Assert.AreEqual(childGrp.parentError, ml.clusterError, $"Meshlet {m} clusterError must exactly match child group {refinedGroup} parentError.");
+                    Assert.AreEqual(childGrp.boundingSphere.Center, ml.boundingSphere.Center, $"Meshlet {m} boundingSphere.Center must match child group {refinedGroup}.");
+                    Assert.AreEqual(childGrp.boundingSphere.Radius, ml.boundingSphere.Radius, $"Meshlet {m} boundingSphere.Radius must match child group {refinedGroup}.");
+                }
+            }
+
+            using var packed = PagePacker.PackPages(pMeshletData, mesh.boundingBox, 21, Misaki.HighPerformance.LowLevel.Buffer.AllocationHandle.Persistent);
+            var refinedCount = 0;
+            for (var p = 0; p < packed.pageDirectory.Count; p++)
+            {
+                var dir = packed.pageDirectory[p];
+                fixed (byte* pBuf = packed.pageBuffers[p])
+                {
+                    var magic = *(uint*)pBuf;
+                    var mlOffset = magic == PageHeader.MAGIC ? ((PageHeader*)pBuf)->meshletOffset : ((DiskPageHeader*)pBuf)->meshletOffset;
+                    var pDiskMls = (Meshlet*)(pBuf + mlOffset);
+                    for (var m = 0; m < dir.meshletCount; m++)
+                    {
+                        ref readonly var ml = ref packed.reorderedMeshlets[(int)dir.meshletStartIndex + m];
+                        Assert.AreEqual((uint)p, ml.PageIndex);
+                        Assert.AreEqual(ml.pageIndex, pDiskMls[m].pageIndex, "Serialized disk meshlet pageIndex must match reordered meshlet.");
+                        if (ml.lodLevel == 0)
+                        {
+                            Assert.AreEqual(Meshlet.INVALID_CHILD_PAGE_INDEX, ml.ChildPageIndex);
+                        }
+                        else
+                        {
+                            Assert.IsLessThan((uint)packed.pageDirectory.Count, ml.ChildPageIndex, $"Meshlet in page {p} has invalid childPageIndex {ml.ChildPageIndex}.");
+                            refinedCount++;
+                        }
+                    }
+                }
+            }
+            Assert.IsGreaterThan(0, refinedCount, "Expected multi-LOD mesh to contain refined meshlets with exact childPageIndex links.");
         }
         finally
         {
@@ -1117,13 +1166,15 @@ dist + childNode.bounds.Radius, $"Parent bounding sphere does not enclose child 
                     $"Bulk page {p} (LOD {packed.pageDirectory[p].lodLevel}) must not precede coarser LOD after page {p - 1} (LOD {packed.pageDirectory[p - 1].lodLevel}).");
             }
 
-            // Spatial + material grouping should keep child page spans compact even across overlapping multi-material bounds.
-            for (var g = 0; g < meshletData->groups.Count; g++)
+            // Verify packed pageIndex low 16b matches owning page and unset refined groups encode INVALID_CHILD_PAGE_INDEX.
+            for (var p = 0; p < packed.pageDirectory.Count; p++)
             {
-                ref readonly var grp = ref meshletData->groups[g];
-                if (grp.lodLevel > 0)
+                var dir = packed.pageDirectory[p];
+                for (var m = 0; m < dir.meshletCount; m++)
                 {
-                    Assert.IsTrue(grp.childPageCount >= 1 && grp.childPageCount <= 3, $"Expected compact childPageCount for group {g}, got {grp.childPageCount}.");
+                    ref readonly var ml = ref packed.reorderedMeshlets[(int)dir.meshletStartIndex + m];
+                    Assert.AreEqual((uint)p, ml.PageIndex);
+                    Assert.AreEqual(Meshlet.INVALID_CHILD_PAGE_INDEX, ml.ChildPageIndex);
                 }
             }
         }
