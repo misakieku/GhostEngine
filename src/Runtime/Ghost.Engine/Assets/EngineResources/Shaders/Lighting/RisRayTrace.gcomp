@@ -16,6 +16,9 @@ compute "Internal/RisRayTrace"
         uint swInstanceInfosSrv;
         uint swTraceStackUav;
         uint swMaxRayCount;
+        uint rtInstanceMetaSrv;
+        uint rtAlphaMaskBufferSrv;
+        uint hasNonOpaqueInstances;
         uint viewId;
         uint frameIndex;
         float rayBias;
@@ -103,7 +106,14 @@ compute "Internal/RisRayTrace"
                     ray.Direction = rayDirRWS;
                     ray.TMin = 0.01f;
                     ray.TMax = remainingDist;
-                    shadow = TraceRayShadow(rtEngine, ray, 0xFFu);
+                    if (rtScene.hasNonOpaqueInstances != 0u)
+                    {
+                        shadow = TraceRayShadow(rtEngine, ray, 0xFFu, 0u, StaticAlphaMaskFilter::Create(rtScene));
+                    }
+                    else
+                    {
+                        shadow = TraceRayShadow(rtEngine, ray, 0xFFu);
+                    }
                     shadow = lerp(1.0f, shadow, dirLight.shadowDimmer);
                 }
             }
@@ -124,7 +134,14 @@ compute "Internal/RisRayTrace"
                 ray.Direction = rayDirRWS;
                 ray.TMin = 0.01f;
                 ray.TMax = max(remainingDist - 0.02f, 0.01f);
-                shadow = TraceRayShadow(rtEngine, ray, 0xFFu);
+                if (rtScene.hasNonOpaqueInstances != 0u)
+                {
+                    shadow = TraceRayShadow(rtEngine, ray, 0xFFu, 0u, StaticAlphaMaskFilter::Create(rtScene));
+                }
+                else
+                {
+                    shadow = TraceRayShadow(rtEngine, ray, 0xFFu);
+                }
                 shadow = lerp(1.0f, shadow, light.shadowDimmer);
             }
 

@@ -78,7 +78,7 @@ internal partial class GhostRenderPipeline
 
                 if (_hardwareFeatures.useRayTracing)
                 {
-                    _rayTracingManager.OnInstanceUpdated(addRequest.instanceId, in addRequest.localToWorld, addRequest.meshInstance.mesh);
+                    _rayTracingManager.OnInstanceUpdated(addRequest.instanceId, in addRequest.localToWorld, addRequest.meshInstance.mesh, addRequest.meshInstance.materialPalette);
                 }
                 var localBounds = mesh.Get().BoundingBox;
                 var localMin = localBounds.Min;

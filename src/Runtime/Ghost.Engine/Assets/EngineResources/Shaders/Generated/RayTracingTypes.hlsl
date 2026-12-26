@@ -5,6 +5,34 @@
 #define RT_INSTANCE_FLAG_NON_OPAQUE 1u << 0
 #define RT_INSTANCE_FLAG_DISABLE_CULL 1u << 1
 #define RT_INSTANCE_FLAG_FRONT_CCW 1u << 2
+#define RT_ALPHA_MASK_CHANNEL_MASK 0x3u
+#define RT_ALPHA_MASK_FLAG_POINT_SAMPLE 1u << 2
+#define RT_ALPHA_MASK_FLAG_INVERT 1u << 3
+#define RT_ALPHA_MASK_FLAG_CLAMP 1u << 4
+#define RT_INSTANCE_META_FLAG_HAS_ALPHA_MASK 1u << 0
+#define RT_PROXY_INDEX_STRIDE_BYTES 12u
+#define RT_PROXY_UV_STRIDE_BYTES 4u
+struct RTInstanceMeta
+{
+    uint meshBufferSrv;
+    uint proxyIndexByteOffset;
+    uint proxyUvByteOffset;
+    uint proxyMatSlotByteOffset;
+    uint alphaMaskBaseIndex;
+    uint materialSlotCount;
+    uint flags;
+    uint _pad0;
+};
+
+struct RTAlphaMaskGpuData
+{
+    uint textureSrv;
+    uint flagsAndChannel;
+    float cutoff;
+    uint _pad0;
+    float4 uvScaleOffset;
+};
+
 struct RTSceneParams
 {
     uint hwTlasSrv;
@@ -14,7 +42,11 @@ struct RTSceneParams
     uint swInstanceInfosSrv;
     uint swTraceStackUav;
     uint swMaxRayCount;
+    uint rtInstanceMetaSrv;
+    uint rtAlphaMaskBufferSrv;
+    uint hasNonOpaqueInstances;
     uint _pad0;
+    uint _pad1;
 };
 
 #endif // ENGINERESOURCES_SHADERS_GENERATED_RAYTRACINGTYPES_HLSL

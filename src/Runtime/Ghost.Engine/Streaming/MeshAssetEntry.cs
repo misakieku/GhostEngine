@@ -603,6 +603,13 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
                 MeshletHierarchyBufferOffset = 0,
                 RayTracingProxyVertexBufferOffset = proxyBytes > 0 ? proxyBaseOffset : 0,
                 RayTracingProxyIndexBufferOffset = proxyBytes > 0 ? (proxyBaseOffset + (ulong)(_header.rayTracingProxyVertexCount * sizeof(float3))) : 0,
+                RayTracingProxyUvBufferOffset = (proxyBytes > 0 && (_header.rayTracingProxyFlags & MeshContentHeader.RT_PROXY_FLAG_HAS_UV0) != 0)
+                    ? (proxyBaseOffset + (ulong)(_header.rayTracingProxyVertexCount * sizeof(float3)) + (ulong)(_header.rayTracingProxyIndexCount * sizeof(uint)))
+                    : 0,
+                RayTracingProxyMaterialSlotBufferOffset = (proxyBytes > 0 && (_header.rayTracingProxyFlags & MeshContentHeader.RT_PROXY_FLAG_HAS_MATERIAL_SLOTS) != 0)
+                    ? (proxyBaseOffset + (ulong)(_header.rayTracingProxyVertexCount * sizeof(float3)) + (ulong)(_header.rayTracingProxyIndexCount * sizeof(uint))
+                        + (((_header.rayTracingProxyFlags & MeshContentHeader.RT_PROXY_FLAG_HAS_UV0) != 0) ? (ulong)(_header.rayTracingProxyVertexCount * sizeof(uint)) : 0ul))
+                    : 0,
                 RayTracingProxyVertexCount = _header.rayTracingProxyVertexCount,
                 RayTracingProxyIndexCount = _header.rayTracingProxyIndexCount,
             };

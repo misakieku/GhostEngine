@@ -4,6 +4,7 @@ using Ghost.Engine.Utilities;
 using Ghost.Graphics.Core;
 using Ghost.Graphics.RenderGraphModule;
 using Ghost.Graphics.RHI;
+using Ghost.Graphics.Services;
 using Misaki.HighPerformance.Mathematics;
 using Misaki.HighPerformance.Mathematics.Geometry;
 
@@ -28,6 +29,7 @@ public struct RTInstanceDesc
 {
     public float4x4 localToWorld;
     public Handle<Mesh> mesh;
+    public Identifier<MaterialPalette> materialPalette;
     public uint instanceMask;
     public RTInstanceFlags flags;
 }
@@ -70,6 +72,36 @@ public struct RTConstants
     public const uint RT_INSTANCE_FLAG_NON_OPAQUE = 1u << 0;
     public const uint RT_INSTANCE_FLAG_DISABLE_CULL = 1u << 1;
     public const uint RT_INSTANCE_FLAG_FRONT_CCW = 1u << 2;
+    public const uint RT_ALPHA_MASK_CHANNEL_MASK = 0x3u;
+    public const uint RT_ALPHA_MASK_FLAG_POINT_SAMPLE = 1u << 2;
+    public const uint RT_ALPHA_MASK_FLAG_INVERT = 1u << 3;
+    public const uint RT_ALPHA_MASK_FLAG_CLAMP = 1u << 4;
+    public const uint RT_INSTANCE_META_FLAG_HAS_ALPHA_MASK = 1u << 0;
+    public const uint RT_PROXY_INDEX_STRIDE_BYTES = 12u;
+    public const uint RT_PROXY_UV_STRIDE_BYTES = 4u;
+}
+
+[GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/RayTracingTypes.hlsl")]
+public struct RTInstanceMeta
+{
+    public uint meshBufferSrv;
+    public uint proxyIndexByteOffset;
+    public uint proxyUvByteOffset;
+    public uint proxyMatSlotByteOffset;
+    public uint alphaMaskBaseIndex;
+    public uint materialSlotCount;
+    public uint flags;
+    public uint _pad0;
+}
+
+[GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/RayTracingTypes.hlsl")]
+public struct RTAlphaMaskGpuData
+{
+    public uint textureSrv;
+    public uint flagsAndChannel;
+    public float cutoff;
+    public uint _pad0;
+    public float4 uvScaleOffset;
 }
 
 public struct RTSceneResources
@@ -96,5 +128,9 @@ public struct RTSceneParams
     public uint swInstanceInfosSrv;
     public uint swTraceStackUav;
     public uint swMaxRayCount;
+    public uint rtInstanceMetaSrv;
+    public uint rtAlphaMaskBufferSrv;
+    public uint hasNonOpaqueInstances;
     public uint _pad0;
+    public uint _pad1;
 }

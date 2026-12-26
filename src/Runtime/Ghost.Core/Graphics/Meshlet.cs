@@ -120,6 +120,9 @@ public struct MeshContentHeader
     public const byte METADATA_MASK_MESHLET = 1 << 2;
     public const byte METADATA_MASK_RAYTRACING_PROXY = 1 << 3;
 
+    public const byte RT_PROXY_FLAG_HAS_UV0 = 1 << 0;
+    public const byte RT_PROXY_FLAG_HAS_MATERIAL_SLOTS = 1 << 1;
+
     public uint magic;
     public uint version;
 
@@ -163,7 +166,8 @@ public struct MeshContentHeader
     public long rayTracingProxyUncompressedSize;
     public PageCompressionMethod metadataCompression;
     public byte metadataCompressionMask;
-    private ushort _reserved0;
+    public byte rayTracingProxyFlags;
+    private byte _reserved0;
     public float positionQuantStep;
 }
 

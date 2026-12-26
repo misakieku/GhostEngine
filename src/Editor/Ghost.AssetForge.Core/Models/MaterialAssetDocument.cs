@@ -5,6 +5,7 @@ namespace Ghost.AssetForge.Core.Models;
 
 [JsonSourceGenerationOptions(WriteIndented = true)]
 [JsonSerializable(typeof(MaterialAssetDocument))]
+[JsonSerializable(typeof(RTAlphaMaskDocument))]
 [JsonSerializable(typeof(float))]
 [JsonSerializable(typeof(float[]))]
 [JsonSerializable(typeof(int))]
@@ -13,6 +14,17 @@ namespace Ghost.AssetForge.Core.Models;
 [JsonSerializable(typeof(string))]
 public partial class MaterialAssetDocumentContext : JsonSerializerContext
 {
+}
+
+public sealed class RTAlphaMaskDocument
+{
+    public Guid Texture { get; set; } = Guid.Empty;
+    public int Channel { get; set; } = 3;
+    public float Cutoff { get; set; } = 0.5f;
+    public float[]? UvScaleOffset { get; set; }
+    public bool PointSample { get; set; }
+    public bool Invert { get; set; }
+    public bool Clamp { get; set; }
 }
 
 public sealed class MaterialAssetDocument
@@ -25,4 +37,6 @@ public sealed class MaterialAssetDocument
     public Dictionary<string, JsonElement> Properties { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     public Dictionary<string, Guid> Textures { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public RTAlphaMaskDocument? RayTracingAlphaMask { get; set; }
 }

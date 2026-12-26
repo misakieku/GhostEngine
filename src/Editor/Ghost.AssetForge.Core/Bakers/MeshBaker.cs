@@ -616,14 +616,40 @@ public unsafe partial class MeshBaker : IAssetBaker
         header.rayTracingProxyIndexCount = proxyMesh.indices.Count;
         var proxyPosBytes = MemoryMarshal.AsBytes(proxyMesh.positions.AsSpan());
         var proxyIdxBytes = MemoryMarshal.AsBytes(proxyMesh.indices.AsSpan());
-        var proxyUncompressedBytes = proxyPosBytes.Length + proxyIdxBytes.Length;
+        var proxyUvBytes = MemoryMarshal.AsBytes(proxyMesh.packedUvs.AsSpan());
+        var proxySlotBytes = MemoryMarshal.AsBytes(proxyMesh.materialSlots.AsSpan());
+        var proxySlotPaddedLen = (proxySlotBytes.Length + 3) & ~3;
+        var proxyUncompressedBytes = proxyPosBytes.Length + proxyIdxBytes.Length + proxyUvBytes.Length + proxySlotPaddedLen;
         header.rayTracingProxyUncompressedSize = proxyUncompressedBytes;
+
+        if (proxyUvBytes.Length > 0)
+        {
+            header.rayTracingProxyFlags |= MeshContentHeader.RT_PROXY_FLAG_HAS_UV0;
+        }
+
+        if (proxySlotBytes.Length > 0)
+        {
+            header.rayTracingProxyFlags |= MeshContentHeader.RT_PROXY_FLAG_HAS_MATERIAL_SLOTS;
+        }
 
         if (proxyUncompressedBytes > 0)
         {
             var combinedProxy = new byte[proxyUncompressedBytes];
-            proxyPosBytes.CopyTo(combinedProxy);
-            proxyIdxBytes.CopyTo(combinedProxy.AsSpan(proxyPosBytes.Length));
+            var writeOffset = 0;
+            proxyPosBytes.CopyTo(combinedProxy.AsSpan(writeOffset));
+            writeOffset += proxyPosBytes.Length;
+            proxyIdxBytes.CopyTo(combinedProxy.AsSpan(writeOffset));
+            writeOffset += proxyIdxBytes.Length;
+            if (proxyUvBytes.Length > 0)
+            {
+                proxyUvBytes.CopyTo(combinedProxy.AsSpan(writeOffset));
+                writeOffset += proxyUvBytes.Length;
+            }
+            if (proxySlotBytes.Length > 0)
+            {
+                proxySlotBytes.CopyTo(combinedProxy.AsSpan(writeOffset));
+            }
+
             header.rayTracingProxySize = WriteCompressedBytes(stream, combinedProxy, compression, quality, ref scratch, out var proxyMethod);
             if (proxyMethod == PageCompressionMethod.Zstd)
             {
@@ -648,34 +674,76 @@ public unsafe partial class MeshBaker : IAssetBaker
     {
         public UnsafeList<float3> positions;
         public UnsafeList<uint> indices;
+        public UnsafeList<uint> packedUvs;
+        public UnsafeList<byte> materialSlots;
 
         public void Dispose()
         {
             positions.Dispose();
             indices.Dispose();
+            packedUvs.Dispose();
+            materialSlots.Dispose();
         }
+    }
+
+    private static uint PackHalf2(float2 uv)
+    {
+        var hx = BitConverter.HalfToUInt16Bits((Half)uv.x);
+        var hy = BitConverter.HalfToUInt16Bits((Half)uv.y);
+        return hx | ((uint)hy << 16);
+    }
+
+    private static RayTracingProxyMesh BuildFallbackProxy(ParsedMesh mesh, Vertex* pVertices, AllocationHandle allocationHandle)
+    {
+        var triCount = mesh.indices.Count / 3;
+        var hasMultiMaterial = mesh.materialParts.Count > 1;
+        var fallbackProxy = new RayTracingProxyMesh
+        {
+            positions = new UnsafeList<float3>(mesh.vertices.Count, allocationHandle),
+            indices = new UnsafeList<uint>(mesh.indices.Count, allocationHandle),
+            packedUvs = new UnsafeList<uint>(mesh.vertices.Count, allocationHandle),
+            materialSlots = hasMultiMaterial ? new UnsafeList<byte>(triCount, allocationHandle) : default
+        };
+
+        for (var i = 0; i < mesh.vertices.Count; i++)
+        {
+            fallbackProxy.positions.Add(pVertices[i].position);
+            fallbackProxy.packedUvs.Add(PackHalf2(pVertices[i].uv));
+        }
+
+        fallbackProxy.indices.AddRange(mesh.indices.AsSpan());
+
+        if (hasMultiMaterial)
+        {
+            fallbackProxy.materialSlots.UnsafeSetCount(triCount);
+            fallbackProxy.materialSlots.AsSpan().Clear();
+
+            for (var p = 0; p < mesh.materialParts.Count; p++)
+            {
+                var part = mesh.materialParts[p];
+                var slot = (byte)Math.Clamp(part.materialIndex, 0, 255);
+                var startTri = Math.Max(0, part.indexStart / 3);
+                var endTri = Math.Min(triCount, (part.indexStart + part.indexCount) / 3);
+                for (var t = startTri; t < endTri; t++)
+                {
+                    fallbackProxy.materialSlots[t] = slot;
+                }
+            }
+        }
+
+        return fallbackProxy;
     }
 
     private static RayTracingProxyMesh BuildRayTracingProxy(ParsedMesh mesh, MeshBakeSettings settings, AllocationHandle allocationHandle)
     {
         var pVertices = (Vertex*)mesh.vertices.GetUnsafePtr();
         var triCount = mesh.indices.Count / 3;
-
         var percent = Math.Clamp(settings.FallbackPercentage, 0.0f, 1.0f);
 
-        if (percent >= 1.0f || triCount <= 1000)
+        // Multi-material meshes keep exact triangle-to-material-slot mapping without cross-part simplification.
+        if (percent >= 1.0f || triCount <= 1000 || mesh.materialParts.Count > 1)
         {
-            var fallbackProxy = new RayTracingProxyMesh
-            {
-                positions = new UnsafeList<float3>(mesh.vertices.Count, allocationHandle),
-                indices = new UnsafeList<uint>(mesh.indices.Count, allocationHandle)
-            };
-            for (var i = 0; i < mesh.vertices.Count; i++)
-            {
-                fallbackProxy.positions.Add(pVertices[i].position);
-            }
-            fallbackProxy.indices.AddRange(mesh.indices.AsSpan());
-            return fallbackProxy;
+            return BuildFallbackProxy(mesh, pVertices, allocationHandle);
         }
 
         nuint targetIndexCount;
@@ -709,17 +777,7 @@ public unsafe partial class MeshBaker : IAssetBaker
 
         if (simplifiedIndexCount == 0 || simplifiedIndexCount > (nuint)mesh.indices.Count)
         {
-            var fallbackProxy = new RayTracingProxyMesh
-            {
-                positions = new UnsafeList<float3>(mesh.vertices.Count, allocationHandle),
-                indices = new UnsafeList<uint>(mesh.indices.Count, allocationHandle)
-            };
-            for (var i = 0; i < mesh.vertices.Count; i++)
-            {
-                fallbackProxy.positions.Add(pVertices[i].position);
-            }
-            fallbackProxy.indices.AddRange(mesh.indices.AsSpan());
-            return fallbackProxy;
+            return BuildFallbackProxy(mesh, pVertices, allocationHandle);
         }
 
         using var remap = new UnsafeArray<uint>(mesh.vertices.Count, allocationHandle);
@@ -734,10 +792,12 @@ public unsafe partial class MeshBaker : IAssetBaker
         var proxy = new RayTracingProxyMesh
         {
             positions = new UnsafeList<float3>((int)numUniqueVertices, allocationHandle),
-            indices = new UnsafeList<uint>((int)simplifiedIndexCount, allocationHandle)
+            indices = new UnsafeList<uint>((int)simplifiedIndexCount, allocationHandle),
+            packedUvs = new UnsafeList<uint>((int)numUniqueVertices, allocationHandle)
         };
         proxy.positions.UnsafeSetCount((int)numUniqueVertices);
         proxy.indices.UnsafeSetCount((int)simplifiedIndexCount);
+        proxy.packedUvs.UnsafeSetCount((int)numUniqueVertices);
 
         for (var i = 0; i < mesh.vertices.Count; i++)
         {
@@ -745,6 +805,7 @@ public unsafe partial class MeshBaker : IAssetBaker
             if (newIdx != ~0u && newIdx < numUniqueVertices)
             {
                 proxy.positions[(int)newIdx] = pVertices[i].position;
+                proxy.packedUvs[(int)newIdx] = PackHalf2(pVertices[i].uv);
             }
         }
 

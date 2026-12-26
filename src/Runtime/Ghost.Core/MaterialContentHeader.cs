@@ -1,12 +1,22 @@
+using Misaki.HighPerformance.Mathematics;
 using System.Runtime.InteropServices;
 
 namespace Ghost.Core;
 
 [StructLayout(LayoutKind.Sequential, Pack = 4)]
+public struct MaterialRTAlphaMaskData
+{
+    public Guid textureGuid;
+    public uint flagsAndChannel;
+    public float cutoff;
+    public float4 uvScaleOffset;
+}
+
+[StructLayout(LayoutKind.Sequential, Pack = 4)]
 public struct MaterialContentHeader
 {
     public const uint MAGIC = 0x54414D47; // 'GMAT'
-    public const uint VERSION = 2;
+    public const uint VERSION = 3;
 
     public uint magic;
     public uint version;
@@ -17,6 +27,7 @@ public struct MaterialContentHeader
     public long propertyBufferOffset;
     public long textureFixupOffset;
     public long samplerFixupOffset;
+    public MaterialRTAlphaMaskData rtAlphaMask;
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 4)]

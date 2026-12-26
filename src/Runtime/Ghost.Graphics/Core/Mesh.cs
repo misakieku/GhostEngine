@@ -166,6 +166,22 @@ public struct Mesh : IResourceReleasable
     }
 
     /// <summary>
+    /// Gets the offset of the packed half2 ray tracing proxy UV0 buffer in the GPU buffer (0 if absent).
+    /// </summary>
+    public ulong RayTracingProxyUvBufferOffset
+    {
+        get; internal set;
+    }
+
+    /// <summary>
+    /// Gets the offset of the per-triangle uint8 material slot buffer in the GPU buffer (0 if single-material/absent).
+    /// </summary>
+    public ulong RayTracingProxyMaterialSlotBufferOffset
+    {
+        get; internal set;
+    }
+
+    /// <summary>
     /// Gets the number of vertices in the ray tracing proxy.
     /// </summary>
     public int RayTracingProxyVertexCount

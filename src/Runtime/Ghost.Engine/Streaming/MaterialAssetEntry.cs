@@ -1,4 +1,5 @@
 using Ghost.Core;
+using Ghost.Core.Graphics;
 using Ghost.Graphics;
 using Ghost.Graphics.Core;
 using Ghost.Graphics.RHI;
@@ -106,6 +107,21 @@ internal unsafe class MaterialAssetEntry : AssetEntry, ILoadableAssetEntry
                 }
             }
 
+            if (header.rtAlphaMask.textureGuid != Guid.Empty && Manager.TryGetEntry(header.rtAlphaMask.textureGuid, out var maskTexEntry))
+            {
+                var maskTexHandle = default(Handle<GPUTexture>);
+                maskTexEntry.ReadAssetData(ref maskTexHandle);
+                var maskSrv = ResourceDatabase.GetBindlessIndex(maskTexHandle.AsResource());
+                var maskDesc = new RTAlphaMaskDesc
+                {
+                    textureSrv = maskSrv,
+                    flagsAndChannel = header.rtAlphaMask.flagsAndChannel,
+                    cutoff = header.rtAlphaMask.cutoff,
+                    uvScaleOffset = header.rtAlphaMask.uvScaleOffset
+                };
+                ResourceManager.SetMaterialRTAlphaMask(newHandle, in maskDesc);
+            }
+
             var oldHandle = _actualHandle;
             _actualHandle = newHandle;
             _shaderHandle = shaderHandle;
@@ -148,6 +164,9 @@ internal unsafe class MaterialAssetEntry : AssetEntry, ILoadableAssetEntry
                     return Result.Failure($"Failed to update material property cache: {err}.");
                 }
             }
+
+            var srcMask = srcRef.Value.RTAlphaMask;
+            ResourceManager.SetMaterialRTAlphaMask(_actualHandle, in srcMask);
 
             return Result.Success();
         }

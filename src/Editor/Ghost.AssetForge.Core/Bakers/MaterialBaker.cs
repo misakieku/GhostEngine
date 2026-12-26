@@ -1,5 +1,7 @@
 using Ghost.AssetForge.Core.Models;
 using Ghost.Core;
+using Ghost.Core.Graphics;
+using Misaki.HighPerformance.Mathematics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 
@@ -32,6 +34,35 @@ public class MaterialBaker : IAssetBaker
             }
         }
 
+        var rtAlphaMask = default(MaterialRTAlphaMaskData);
+        if (doc.RayTracingAlphaMask != null && doc.RayTracingAlphaMask.Texture != Guid.Empty)
+        {
+            ctx.AddAssetDependency(doc.RayTracingAlphaMask.Texture);
+            var flags = (uint)Math.Clamp(doc.RayTracingAlphaMask.Channel, 0, 3);
+            if (doc.RayTracingAlphaMask.PointSample)
+            {
+                flags |= RTAlphaMaskDesc.FLAG_POINT_SAMPLE;
+            }
+            if (doc.RayTracingAlphaMask.Invert)
+            {
+                flags |= RTAlphaMaskDesc.FLAG_INVERT;
+            }
+            if (doc.RayTracingAlphaMask.Clamp)
+            {
+                flags |= RTAlphaMaskDesc.FLAG_CLAMP;
+            }
+
+            var st = doc.RayTracingAlphaMask.UvScaleOffset;
+            var uvScaleOffset = st != null && st.Length >= 4 ? new float4(st[0], st[1], st[2], st[3]) : new float4(1.0f, 1.0f, 0.0f, 0.0f);
+            rtAlphaMask = new MaterialRTAlphaMaskData
+            {
+                textureGuid = doc.RayTracingAlphaMask.Texture,
+                flagsAndChannel = flags,
+                cutoff = doc.RayTracingAlphaMask.Cutoff,
+                uvScaleOffset = uvScaleOffset
+            };
+        }
+
         var propertyBufferOffset = (uint)Marshal.SizeOf<MaterialContentHeader>();
         var textureFixupOffset = propertyBufferOffset + (uint)propertyBytes.Length;
         var samplerFixupOffset = textureFixupOffset + (uint)(fixups.Count * Marshal.SizeOf<MaterialTextureFixup>());
@@ -46,7 +77,8 @@ public class MaterialBaker : IAssetBaker
             samplerFixupCount = (uint)samplerFixups.Count,
             propertyBufferOffset = propertyBufferOffset,
             textureFixupOffset = textureFixupOffset,
-            samplerFixupOffset = samplerFixupOffset
+            samplerFixupOffset = samplerFixupOffset,
+            rtAlphaMask = rtAlphaMask
         };
 
         var headerSpan = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref header, 1));

@@ -5,6 +5,7 @@ using Ghost.Graphics.RHI;
 using Misaki.HighPerformance.LowLevel;
 using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.LowLevel.Collections;
+using Misaki.HighPerformance.Mathematics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -345,6 +346,49 @@ public sealed partial class ResourceManager : IDisposable
 
             return Error.None;
         }
+    }
+
+    private uint _rtAlphaMaskVersion;
+
+    /// <summary>
+    /// Monotonically incremented whenever a material's static ray-tracing alpha mask changes.
+    /// </summary>
+    public uint RTAlphaMaskVersion => _rtAlphaMaskVersion;
+
+    /// <summary>
+    /// Configures the static alpha-mask descriptor used by inline ray tracing (RIS, Realtime GI, RT AO/reflections).
+    /// Pass default/zero textureSrv to clear and treat the material as opaque for ray tracing.
+    /// </summary>
+    public Error SetMaterialRTAlphaMask(Handle<Material> handle, in RTAlphaMaskDesc alphaMask)
+    {
+        Logger.DebugAssert(!_disposed);
+
+        lock (_materialWriteLock)
+        {
+            var r = GetMaterialReference(handle);
+            if (r.IsFailure)
+            {
+                return r.Error;
+            }
+
+            ref var material = ref r.Value;
+            if (!material.RTAlphaMask.Equals(alphaMask))
+            {
+                material.SetRTAlphaMask(in alphaMask);
+                Interlocked.Increment(ref _rtAlphaMaskVersion);
+            }
+
+            return Error.None;
+        }
+    }
+
+    /// <summary>
+    /// Convenience overload to configure a material's static ray-tracing alpha mask from explicit parameters.
+    /// </summary>
+    public Error SetMaterialRTAlphaMask(Handle<Material> handle, uint textureSrv, float cutoff = 0.5f, int channel = 3, float4? uvScaleOffset = null, bool pointSample = false, bool invert = false, bool clamp = false)
+    {
+        var desc = RTAlphaMaskDesc.Create(textureSrv, cutoff, channel, uvScaleOffset, pointSample, invert, clamp);
+        return SetMaterialRTAlphaMask(handle, in desc);
     }
 
     /// <summary>

@@ -142,7 +142,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         IRayTracingBackend rtBackend = _hardwareFeatures.rtBackend == RayTracingBackendMode.Hardware
             ? new HardwareRayTracingBackend(renderEngine.GraphicsEngine.Device, renderEngine.GraphicsEngine.ResourceAllocator, renderEngine.GraphicsEngine.ResourceDatabase, renderEngine.ResourceManager, jobScheduler)
             : new SoftwareRayTracingBackend(renderEngine.GraphicsEngine.ResourceAllocator, renderEngine.GraphicsEngine.ResourceDatabase, renderEngine.ResourceManager, jobScheduler, _rayTracingPipelineResource);
-        _rayTracingManager = new RayTracingManager(rtBackend);
+        _rayTracingManager = new RayTracingManager(rtBackend, renderEngine.GraphicsEngine.ResourceAllocator, renderEngine.GraphicsEngine.ResourceDatabase, renderEngine.ResourceManager);
 
         _punctualShadowCache = new PunctualShadowCache(renderEngine.GraphicsEngine.ResourceAllocator, renderEngine.GraphicsEngine.ResourceDatabase, settings.ShadowAtlasResolution);
 
@@ -272,7 +272,8 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
                 _rayTracingManager.OnMeshesInvalidated(CollectionsMarshal.AsSpan(_streamedMeshesScratch));
             }
 
-            // Build any newly added or invalidated mesh proxy BLASes
+            // Update static alpha-mask instance metadata and build any newly added or invalidated mesh proxy BLASes
+            _rayTracingManager.PrepareInstanceMetadata(in ctx, commandBuffer);
             _rayTracingManager.BuildPendingBlas(in ctx, commandBuffer);
         }
     }

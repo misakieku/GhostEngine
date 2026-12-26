@@ -23,6 +23,7 @@ public struct Material : IResourceReleasable
     private uint _poolOffset;
     private uint _propertySize;
     private MaterialSurfaceType _surfaceType;
+    private RTAlphaMaskDesc _rtAlphaMask;
     private bool _chromaticTransmittance;
     private bool _isDirty;
 
@@ -35,6 +36,7 @@ public struct Material : IResourceReleasable
     public readonly bool IsTransparent => _surfaceType >= MaterialSurfaceType.Transparent;
     public readonly bool IsTransparentDepth => _surfaceType == MaterialSurfaceType.TransparentDepth;
     public readonly bool ChromaticTransmittance => _chromaticTransmittance;
+    public readonly RTAlphaMaskDesc RTAlphaMask => _rtAlphaMask;
     public readonly bool IsCreated => _propertySize != 0 && _cpuData.IsCreated;
 
     /// <summary>
@@ -51,6 +53,7 @@ public struct Material : IResourceReleasable
     internal void SetHasAlphaClip(bool hasAlpha) => _surfaceType = hasAlpha ? MaterialSurfaceType.AlphaClip : MaterialSurfaceType.Opaque;
     internal void SetSurfaceType(MaterialSurfaceType surfaceType) => _surfaceType = surfaceType;
     internal void SetChromaticTransmittance(bool chromatic) => _chromaticTransmittance = chromatic;
+    internal void SetRTAlphaMask(in RTAlphaMaskDesc alphaMask) => _rtAlphaMask = alphaMask;
 
     /// <summary>
     /// Sets the shader for the material, records its pool offset, and initializes the CPU property buffer and pipeline overrides.
@@ -80,6 +83,7 @@ public struct Material : IResourceReleasable
         VariantIndex = shader.VariantIndex;
         _propertySize = shader.PropertyBufferSize;
         _surfaceType = MaterialSurfaceType.Opaque;
+        _rtAlphaMask = default;
         _chromaticTransmittance = false;
         _isDirty = true;
 
