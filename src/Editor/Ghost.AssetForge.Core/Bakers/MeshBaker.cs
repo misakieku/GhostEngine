@@ -734,57 +734,100 @@ public unsafe partial class MeshBaker : IAssetBaker
         return fallbackProxy;
     }
 
+    private static nuint SimplifyIndexSlice(uint* pDst, uint* pSrc, int indexCount, Vertex* pVertices, int vertexCount, float percent, float fallbackRelativeError, bool forceLockBorder)
+    {
+        var triCount = indexCount / 3;
+        if (triCount < 64)
+        {
+            Buffer.MemoryCopy(pSrc, pDst, (long)indexCount * sizeof(uint), (long)indexCount * sizeof(uint));
+            return (nuint)indexCount;
+        }
+
+        nuint targetIndexCount;
+        float targetError;
+        if (percent > 0.0f)
+        {
+            targetIndexCount = (nuint)Math.Max(3, ((int)(indexCount * percent) / 3) * 3);
+            targetError = 1.0f;
+        }
+        else
+        {
+            targetIndexCount = (nuint)Math.Max(3, ((int)(indexCount * 0.1f) / 3) * 3);
+            targetError = Math.Max(1e-4f, fallbackRelativeError);
+        }
+
+        var resultError = 0.0f;
+        var options = (forceLockBorder || percent <= 0.0f) ? SimplifyOptions.LockBorder : SimplifyOptions.None;
+        var outCount = MeshOptApi.Simplify(pDst, pSrc, (nuint)indexCount, (float*)&pVertices->position, (nuint)vertexCount, (nuint)sizeof(Vertex), targetIndexCount, targetError, options, &resultError);
+        if (outCount == 0 || outCount > (nuint)indexCount)
+        {
+            Buffer.MemoryCopy(pSrc, pDst, (long)indexCount * sizeof(uint), (long)indexCount * sizeof(uint));
+            return (nuint)indexCount;
+        }
+
+        return outCount;
+    }
+
     private static RayTracingProxyMesh BuildRayTracingProxy(ParsedMesh mesh, MeshBakeSettings settings, AllocationHandle allocationHandle)
     {
         var pVertices = (Vertex*)mesh.vertices.GetUnsafePtr();
         var triCount = mesh.indices.Count / 3;
         var percent = Math.Clamp(settings.FallbackPercentage, 0.0f, 1.0f);
 
-        // Multi-material meshes keep exact triangle-to-material-slot mapping without cross-part simplification.
-        if (percent >= 1.0f || triCount <= 1000 || mesh.materialParts.Count > 1)
+        if (percent >= 1.0f || triCount <= 1000)
         {
             return BuildFallbackProxy(mesh, pVertices, allocationHandle);
         }
 
-        nuint targetIndexCount;
-        float targetError;
+        var hasMultiMaterial = mesh.materialParts.Count > 1;
+        using var destIndices = new UnsafeArray<uint>(mesh.indices.Count, allocationHandle);
+        var pSrcIndices = (uint*)mesh.indices.GetUnsafePtr();
+        var pDstIndices = (uint*)destIndices.GetUnsafePtr();
+        nuint totalIndexCount = 0;
+        var materialSlots = hasMultiMaterial ? new UnsafeList<byte>(triCount, allocationHandle) : default;
 
-        if (percent > 0.0f)
+        if (hasMultiMaterial)
         {
-            targetIndexCount = (nuint)Math.Max(3, (int)(mesh.indices.Count * percent));
-            targetError = 1.0f;
+            // Simplify each material part independently with LockBorder to prevent cracks across slot seams and preserve exact per-triangle slot mapping.
+            for (var p = 0; p < mesh.materialParts.Count; p++)
+            {
+                var part = mesh.materialParts[p];
+                if (part.indexCount < 3 || part.indexStart < 0 || part.indexStart + part.indexCount > mesh.indices.Count)
+                {
+                    continue;
+                }
+
+                var outCount = SimplifyIndexSlice(pDstIndices + totalIndexCount, pSrcIndices + part.indexStart, part.indexCount, pVertices, mesh.vertices.Count, percent, settings.FallbackRelativeError, forceLockBorder: true);
+                var outTris = (int)(outCount / 3);
+                var slot = (byte)Math.Clamp(part.materialIndex, 0, 255);
+                var prevTriCount = materialSlots.Count;
+                materialSlots.UnsafeSetCount(prevTriCount + outTris);
+                materialSlots.AsSpan().Slice(prevTriCount, outTris).Fill(slot);
+
+                MeshOptApi.OptimizeVertexCache(pDstIndices + totalIndexCount, pDstIndices + totalIndexCount, outCount, (nuint)mesh.vertices.Count);
+                totalIndexCount += outCount;
+            }
+
+            if (totalIndexCount == 0)
+            {
+                materialSlots.Dispose();
+                return BuildFallbackProxy(mesh, pVertices, allocationHandle);
+            }
         }
         else
         {
-            targetIndexCount = (nuint)Math.Max(3, (int)(mesh.indices.Count * 0.1f));
-            targetError = Math.Max(1e-4f, settings.FallbackRelativeError);
-        }
-
-        using var destIndices = new UnsafeArray<uint>(mesh.indices.Count, allocationHandle);
-        var resultError = 0.0f;
-
-        var simplifiedIndexCount = MeshOptApi.Simplify(
-            (uint*)destIndices.GetUnsafePtr(),
-            (uint*)mesh.indices.GetUnsafePtr(),
-            (nuint)mesh.indices.Count,
-            (float*)&pVertices->position,
-            (nuint)mesh.vertices.Count,
-            (nuint)sizeof(Vertex),
-            targetIndexCount,
-            targetError,
-            percent > 0.0f ? SimplifyOptions.None : SimplifyOptions.LockBorder,
-            &resultError);
-
-        if (simplifiedIndexCount == 0 || simplifiedIndexCount > (nuint)mesh.indices.Count)
-        {
-            return BuildFallbackProxy(mesh, pVertices, allocationHandle);
+            totalIndexCount = SimplifyIndexSlice(pDstIndices, pSrcIndices, mesh.indices.Count, pVertices, mesh.vertices.Count, percent, settings.FallbackRelativeError, forceLockBorder: false);
+            if (totalIndexCount == 0 || totalIndexCount > (nuint)mesh.indices.Count)
+            {
+                return BuildFallbackProxy(mesh, pVertices, allocationHandle);
+            }
         }
 
         using var remap = new UnsafeArray<uint>(mesh.vertices.Count, allocationHandle);
         var numUniqueVertices = (uint)MeshOptApi.GenerateVertexRemap(
             (uint*)remap.GetUnsafePtr(),
-            (uint*)destIndices.GetUnsafePtr(),
-            simplifiedIndexCount,
+            pDstIndices,
+            totalIndexCount,
             pVertices,
             (nuint)mesh.vertices.Count,
             (nuint)sizeof(Vertex));
@@ -792,11 +835,12 @@ public unsafe partial class MeshBaker : IAssetBaker
         var proxy = new RayTracingProxyMesh
         {
             positions = new UnsafeList<float3>((int)numUniqueVertices, allocationHandle),
-            indices = new UnsafeList<uint>((int)simplifiedIndexCount, allocationHandle),
-            packedUvs = new UnsafeList<uint>((int)numUniqueVertices, allocationHandle)
+            indices = new UnsafeList<uint>((int)totalIndexCount, allocationHandle),
+            packedUvs = new UnsafeList<uint>((int)numUniqueVertices, allocationHandle),
+            materialSlots = materialSlots
         };
         proxy.positions.UnsafeSetCount((int)numUniqueVertices);
-        proxy.indices.UnsafeSetCount((int)simplifiedIndexCount);
+        proxy.indices.UnsafeSetCount((int)totalIndexCount);
         proxy.packedUvs.UnsafeSetCount((int)numUniqueVertices);
 
         for (var i = 0; i < mesh.vertices.Count; i++)
@@ -809,17 +853,12 @@ public unsafe partial class MeshBaker : IAssetBaker
             }
         }
 
-        MeshOptApi.RemapIndexBuffer(
-            (uint*)proxy.indices.GetUnsafePtr(),
-            (uint*)destIndices.GetUnsafePtr(),
-            simplifiedIndexCount,
-            (uint*)remap.GetUnsafePtr());
+        MeshOptApi.RemapIndexBuffer((uint*)proxy.indices.GetUnsafePtr(), pDstIndices, totalIndexCount, (uint*)remap.GetUnsafePtr());
 
-        MeshOptApi.OptimizeVertexCache(
-            (uint*)proxy.indices.GetUnsafePtr(),
-            (uint*)proxy.indices.GetUnsafePtr(),
-            simplifiedIndexCount,
-            numUniqueVertices);
+        if (!hasMultiMaterial)
+        {
+            MeshOptApi.OptimizeVertexCache((uint*)proxy.indices.GetUnsafePtr(), (uint*)proxy.indices.GetUnsafePtr(), totalIndexCount, numUniqueVertices);
+        }
 
         return proxy;
     }
