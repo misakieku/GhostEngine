@@ -187,8 +187,14 @@ public sealed partial class ProjectBrowserPanelControl : UserControl
 
         var createSceneItem = new MenuEntry { Header = "Scene" };
         createSceneItem.Click += (_, _) => CreateSceneInDirectory(targetDir);
+        var createBlendSpaceItem = new MenuEntry { Header = "BlendSpace (.gblend)" };
+        createBlendSpaceItem.Click += (_, _) => CreateBlendSpaceInDirectory(targetDir);
+        var createRetargetItem = new MenuEntry { Header = "Retarget Profile (.gretarget)" };
+        createRetargetItem.Click += (_, _) => CreateRetargetProfileInDirectory(targetDir);
         var createMenu = new MenuEntry { Header = "Create" };
         createMenu.Items.Add(createSceneItem);
+        createMenu.Items.Add(createBlendSpaceItem);
+        createMenu.Items.Add(createRetargetItem);
         menu.Items.Add(createMenu);
 
         var refreshItem = new MenuEntry { Header = "Refresh" };
@@ -481,6 +487,13 @@ public sealed partial class ProjectBrowserPanelControl : UserControl
                     }
                 }
 
+                if (selectedEntries.Count == 1 && string.Equals(item.Extension, ".fbx", StringComparison.OrdinalIgnoreCase))
+                {
+                    var animEditorItem = new MenuEntry { Header = "Open Animation Editor" };
+                    animEditorItem.Click += (_, _) => _workspace?.OpenAnimationEditor?.Invoke(item.FullPath);
+                    menu.Items.Add(animEditorItem);
+                }
+
                 var hasAnyBakeable = bakeablePaths.Count > 0;
                 var importSettingsHeader = bakeablePaths.Count > 1 ? $"Import Settings ({bakeablePaths.Count})..." : "Import Settings...";
                 var importSettingsItem = new MenuEntry
@@ -577,9 +590,15 @@ public sealed partial class ProjectBrowserPanelControl : UserControl
         var createSceneMenuItem = new MenuEntry { Header = "Scene" };
         var targetDirectory = CurrentDirectory;
         createSceneMenuItem.Click += (_, _) => CreateSceneInDirectory(targetDirectory);
+        var createBlendSpaceMenuItem = new MenuEntry { Header = "BlendSpace (.gblend)" };
+        createBlendSpaceMenuItem.Click += (_, _) => CreateBlendSpaceInDirectory(targetDirectory);
+        var createRetargetMenuItem = new MenuEntry { Header = "Retarget Profile (.gretarget)" };
+        createRetargetMenuItem.Click += (_, _) => CreateRetargetProfileInDirectory(targetDirectory);
 
         var createSubMenu = new MenuEntry { Header = "Create" };
         createSubMenu.Items.Add(createSceneMenuItem);
+        createSubMenu.Items.Add(createBlendSpaceMenuItem);
+        createSubMenu.Items.Add(createRetargetMenuItem);
         menu.Items.Add(createSubMenu);
 
         var bgRefreshItem = new MenuEntry { Header = "Refresh" };
@@ -782,6 +801,61 @@ public sealed partial class ProjectBrowserPanelControl : UserControl
     private void CreateSceneInDirectory(string targetDirectory)
     {
         _ = CreateSceneSafeAsync(targetDirectory);
+    }
+
+    private void CreateBlendSpaceInDirectory(string targetDirectory)
+    {
+        try
+        {
+            var path = AllocateUniqueAssetPath(targetDirectory, "NewBlendSpace", BlendSpaceDocument.EXTENSION);
+            var doc = new BlendSpaceDocument { Name = Path.GetFileNameWithoutExtension(path) };
+            File.WriteAllText(path, doc.ToJson());
+            _workspace?.AssetCatalog?.MarkDirty();
+            _dirty = true;
+            RefreshIfNeeded();
+            SelectAndRevealAsset(path);
+            _workspace?.OpenAssetInEditor?.Invoke(path);
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"Failed to create BlendSpace in '{targetDirectory}': {ex.Message}");
+        }
+    }
+
+    private void CreateRetargetProfileInDirectory(string targetDirectory)
+    {
+        try
+        {
+            var path = AllocateUniqueAssetPath(targetDirectory, "NewRetargetProfile", Documents.RetargetProfileEditorControl.EXTENSION);
+            var profile = new Ghost.Core.Animation.RetargetProfile { Name = Path.GetFileNameWithoutExtension(path) };
+            File.WriteAllText(path, profile.ToJson());
+            _workspace?.AssetCatalog?.MarkDirty();
+            _dirty = true;
+            RefreshIfNeeded();
+            SelectAndRevealAsset(path);
+            _workspace?.OpenAssetInEditor?.Invoke(path);
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"Failed to create RetargetProfile in '{targetDirectory}': {ex.Message}");
+        }
+    }
+
+    private static string AllocateUniqueAssetPath(string directory, string baseName, string extension)
+    {
+        var candidate = Path.Combine(directory, baseName + extension);
+        if (!File.Exists(candidate))
+        {
+            return candidate;
+        }
+        for (var i = 1; ; i++)
+        {
+            candidate = Path.Combine(directory, $"{baseName}_{i}{extension}");
+            if (!File.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
     }
 
     private async Task CreateSceneSafeAsync(string targetDirectory)

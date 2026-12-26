@@ -46,7 +46,9 @@ internal unsafe partial class GhostRenderPipeline
             vtIndirectionBuffer = desc.vtIndirectionBuffer,
             vtIndirectionCount = desc.vtIndirectionCount,
             vtMinMipBuffer = desc.vtMinMipBuffer,
-            vtTouchedBitmaskUav = desc.vtTouchedBitmaskUav
+            vtTouchedBitmaskUav = desc.vtTouchedBitmaskUav,
+            skinInstanceBuffer = desc.skinInstanceBuffer,
+            bonePaletteBuffer = desc.bonePaletteBuffer
         };
 
         var alignedSize = ((uint)sizeof(FrameBuffer) + 255u) & ~255u;
@@ -214,6 +216,8 @@ internal unsafe partial class GhostRenderPipeline
             vtMinMipBuffer = _assetManager.VirtualTextureStreamingManager.MinMipBufferSrvIndex,
             vtTouchedBitmaskUav = _assetManager.VirtualTextureStreamingManager.TouchedBitmaskUavIndex,
             activeInstanceIndicesBuffer = _gpuScene.ActiveIndicesBufferSrvIndex,
+            skinInstanceBuffer = _gpuSkinManager.SkinInstanceBufferSrvIndex,
+            bonePaletteBuffer = _gpuSkinManager.BonePaletteBufferSrvIndex,
         };
 
         var frameBuffer = CreateFrameBuffer(ctx, frameBufferDesc);

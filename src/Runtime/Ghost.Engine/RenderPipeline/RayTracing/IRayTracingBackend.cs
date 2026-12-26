@@ -13,7 +13,9 @@ internal interface IRayTracingBackend : IDisposable
 
     void NotifyMeshBlasNeeded(Handle<Mesh> mesh);
     void NotifyMeshReleased(Handle<Mesh> mesh);
+    void OnInstanceRemoved(uint instanceId);
     void BuildPendingBlas(scoped in RenderContext ctx, ICommandBuffer cmd);
+    void UpdateSkinnedBlas(scoped in RenderContext ctx, ICommandBuffer cmd, ReadOnlySpan<SkinnedBlasUpdate> updates);
 
     RTSceneResources AddBuildTLASPass(RenderGraph rg, in RTSceneBuildSettings settings, RayTracingManager manager, uint activeInstanceCount, uint maxTraceRayCount);
     void DeclareSceneReads(IRenderGraphBuilder builder, in RTSceneResources scene);

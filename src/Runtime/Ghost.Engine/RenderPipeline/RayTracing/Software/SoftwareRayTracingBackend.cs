@@ -20,6 +20,7 @@ internal sealed unsafe class SoftwareRayTracingBackend : IRayTracingBackend
         public Handle<Mesh> mesh;
         public SwPoolAllocation nodes;
         public SwPoolAllocation leaves;
+        public SwPoolAllocation leafParents;
         public uint meshBufferSrv;
         public uint vertexByteOffset;
     }
@@ -43,6 +44,7 @@ internal sealed unsafe class SoftwareRayTracingBackend : IRayTracingBackend
         public ReadOnlyView<uint> activeIndices;
         public ResourceManager resourceManager;
         public UnsafeHashMap<uint, SwBlasEntry> blasMap;
+        public UnsafeHashMap<uint, SwBlasEntry> skinnedBlasMap;
         public RTCullingParams culling;
 
         public uint* pSurvivingCount;
@@ -62,7 +64,12 @@ internal sealed unsafe class SoftwareRayTracingBackend : IRayTracingBackend
                 return;
             }
 
-            if (!blasMap.TryGetValue((uint)inst.mesh.ID, out var blas) || blas.mesh != inst.mesh || !blas.nodes.IsValid)
+            SwBlasEntry blas;
+            if (inst.skinInstanceIndex != GPUSkinManager.INVALID_SKIN_INSTANCE && skinnedBlasMap.TryGetValue(instanceId, out var skinnedBlas) && skinnedBlas.mesh == inst.mesh && skinnedBlas.nodes.IsValid)
+            {
+                blas = skinnedBlas;
+            }
+            else if (!blasMap.TryGetValue((uint)inst.mesh.ID, out blas) || blas.mesh != inst.mesh || !blas.nodes.IsValid)
             {
                 return;
             }
@@ -73,7 +80,7 @@ internal sealed unsafe class SoftwareRayTracingBackend : IRayTracingBackend
                 return;
             }
 
-            var bounds = meshRes.Value.BoundingBox;
+            var bounds = inst.hasDynamicBounds != 0 ? inst.dynamicLocalBounds : meshRes.Value.BoundingBox;
             if (!RayTracingManager.PassesCulling(in bounds, in inst.localToWorld, in culling))
             {
                 return;
@@ -109,9 +116,12 @@ internal sealed unsafe class SoftwareRayTracingBackend : IRayTracingBackend
 
     private readonly SwGpuSubPool _bottomBvhsPool;
     private readonly SwGpuSubPool _bottomBvhLeavesPool;
+    private readonly SwGpuSubPool _skinnedLeafParentsPool;
     private UnsafeHashMap<uint, SwBlasEntry> _blasMap;
+    private UnsafeHashMap<uint, SwBlasEntry> _skinnedBlasMap;
     private UnsafeList<Handle<Mesh>> _pendingBlasBuilds;
     private UnsafeHashSet<uint> _pendingBlasSet;
+    private UnsafeList<int> _refitIndicesScratch;
 
     private Handle<GPUBuffer> _sharedBlasScratchBuffer;
     private uint _sharedBlasScratchDwords;
@@ -131,9 +141,12 @@ internal sealed unsafe class SoftwareRayTracingBackend : IRayTracingBackend
 
         _bottomBvhsPool = new SwGpuSubPool(resourceAllocator, resourceDatabase, "SW_RT_BottomBvhs", SwBvhConstants.SW_BVH_NODE_SIZE_BYTES, INITIAL_BLAS_NODE_CAPACITY);
         _bottomBvhLeavesPool = new SwGpuSubPool(resourceAllocator, resourceDatabase, "SW_RT_BottomBvhLeaves", SwBvhConstants.SW_BVH_LEAF_SIZE_BYTES, INITIAL_BLAS_LEAF_CAPACITY);
+        _skinnedLeafParentsPool = new SwGpuSubPool(resourceAllocator, resourceDatabase, "SW_RT_SkinnedLeafParents", sizeof(uint), INITIAL_BLAS_LEAF_CAPACITY);
         _blasMap = new UnsafeHashMap<uint, SwBlasEntry>(256, AllocationHandle.Persistent);
+        _skinnedBlasMap = new UnsafeHashMap<uint, SwBlasEntry>(64, AllocationHandle.Persistent);
         _pendingBlasBuilds = new UnsafeList<Handle<Mesh>>(64, AllocationHandle.Persistent);
         _pendingBlasSet = new UnsafeHashSet<uint>(64, AllocationHandle.Persistent);
+        _refitIndicesScratch = new UnsafeList<int>(64, AllocationHandle.Persistent);
     }
 
     private bool AreShadersReady(scoped in RenderContext ctx)
@@ -155,6 +168,7 @@ internal sealed unsafe class SoftwareRayTracingBackend : IRayTracingBackend
         }
 
         _shadersReady = ctx.ShaderLibrary.GetCompiledHash(blasRef.Value.UniqueID, 0).Error.IsSuccess
+            && ctx.ShaderLibrary.GetCompiledHash(blasRef.Value.UniqueID, 4).Error.IsSuccess
             && ctx.ShaderLibrary.GetCompiledHash(tlasRef.Value.UniqueID, 0).Error.IsSuccess
             && ctx.ShaderLibrary.GetCompiledHash(sortRef.Value.UniqueID, 0).Error.IsSuccess
             && ctx.ShaderLibrary.GetCompiledHash(scanRef.Value.UniqueID, 0).Error.IsSuccess;
@@ -218,13 +232,162 @@ internal sealed unsafe class SoftwareRayTracingBackend : IRayTracingBackend
         }
     }
 
+    public void OnInstanceRemoved(uint instanceId)
+    {
+        if (_skinnedBlasMap.TryGetValue(instanceId, out var entry))
+        {
+            _bottomBvhsPool.Free(entry.nodes);
+            _bottomBvhLeavesPool.Free(entry.leaves);
+            _skinnedLeafParentsPool.Free(entry.leafParents);
+            _skinnedBlasMap.Remove(instanceId);
+        }
+    }
+
+    public void UpdateSkinnedBlas(scoped in RenderContext ctx, ICommandBuffer cmd, ReadOnlySpan<SkinnedBlasUpdate> updates)
+    {
+        if (updates.IsEmpty || !_poolsInitialized || !AreShadersReady(in ctx))
+        {
+            return;
+        }
+
+        // First pass: build HLBVH once for newly added or mesh-swapped skinned instances (time-sliced per frame to prevent spikes on large spawns / RT toggles).
+        _refitIndicesScratch.Clear();
+        var anyBuilt = false;
+        var builtCount = 0u;
+        var builtTriangles = 0u;
+        for (var i = 0; i < updates.Length; i++)
+        {
+            ref readonly var upd = ref updates[i];
+            if (_skinnedBlasMap.TryGetValue(upd.instanceId, out var existing) && existing.mesh == upd.mesh && existing.nodes.IsValid)
+            {
+                _refitIndicesScratch.Add(i);
+                continue;
+            }
+
+            if (builtCount > 0u && (builtCount >= RayTracingManager.MAX_SKINNED_INITIAL_BLAS_BUILDS_PER_FRAME || builtTriangles >= RayTracingManager.MAX_SKINNED_INITIAL_BLAS_TRIANGLES_PER_FRAME))
+            {
+                continue;
+            }
+
+            var meshRes = _resourceManager.GetMeshReference(upd.mesh);
+            if (meshRes.IsFailure)
+            {
+                continue;
+            }
+
+            ref readonly var mesh = ref meshRes.Value;
+            var triangleCount = (uint)(mesh.RayTracingProxyIndexCount / 3);
+            if (triangleCount == 0u || !mesh.MeshBuffer.IsValid || !upd.skinnedVertexBuffer.IsValid)
+            {
+                continue;
+            }
+
+            if (!anyBuilt)
+            {
+                cmd.Barrier(
+                    BarrierDesc.Buffer(_bottomBvhsPool.Buffer, BarrierSync.AllShading, BarrierSync.ComputeShading, BarrierAccess.ShaderResource, BarrierAccess.UnorderedAccess, force: true),
+                    BarrierDesc.Buffer(_bottomBvhLeavesPool.Buffer, BarrierSync.AllShading, BarrierSync.ComputeShading, BarrierAccess.ShaderResource, BarrierAccess.UnorderedAccess, force: true),
+                    BarrierDesc.Buffer(_skinnedLeafParentsPool.Buffer, BarrierSync.AllShading, BarrierSync.ComputeShading, BarrierAccess.ShaderResource, BarrierAccess.UnorderedAccess, force: true));
+                anyBuilt = true;
+            }
+
+            if (existing.nodes.IsValid)
+            {
+                _bottomBvhsPool.Free(existing.nodes);
+                _bottomBvhLeavesPool.Free(existing.leaves);
+                _skinnedLeafParentsPool.Free(existing.leafParents);
+                _skinnedBlasMap.Remove(upd.instanceId);
+            }
+
+            var nodeCount = SwBvhMath.GetBlasNodeCount(triangleCount);
+            var nodesAlloc = _bottomBvhsPool.Allocate(nodeCount, cmd);
+            var leavesAlloc = _bottomBvhLeavesPool.Allocate(triangleCount, cmd);
+            var leafParentsAlloc = _skinnedLeafParentsPool.Allocate(triangleCount, cmd);
+
+            var layout = SwBlasScratchLayout.Create(triangleCount);
+            EnsureBlasScratchBuffer(layout.totalDwords, cmd);
+
+            SwHlbvhDispatcher.BuildBlas(in ctx, cmd, _shaders,
+                mesh.MeshBuffer, upd.skinnedVertexBuffer, 0u, (uint)mesh.RayTracingProxyIndexBufferOffset, triangleCount,
+                _bottomBvhsPool.Buffer, nodesAlloc.offset, _bottomBvhLeavesPool.Buffer, leavesAlloc.offset, _sharedBlasScratchBuffer,
+                _skinnedLeafParentsPool.Buffer, leafParentsAlloc.offset);
+
+            var skinnedVertSrv = _resourceDatabase.GetBindlessIndex(upd.skinnedVertexBuffer.AsResource(), BindlessAccess.ShaderResource);
+            _skinnedBlasMap[upd.instanceId] = new SwBlasEntry
+            {
+                mesh = upd.mesh,
+                nodes = nodesAlloc,
+                leaves = leavesAlloc,
+                leafParents = leafParentsAlloc,
+                meshBufferSrv = skinnedVertSrv,
+                vertexByteOffset = 0u
+            };
+            builtCount++;
+            builtTriangles += triangleCount;
+        }
+
+        if (anyBuilt)
+        {
+            cmd.Barrier(
+                BarrierDesc.Buffer(_bottomBvhsPool.Buffer, BarrierSync.ComputeShading, BarrierSync.ComputeShading | BarrierSync.AllShading, BarrierAccess.UnorderedAccess, BarrierAccess.ShaderResource, force: true),
+                BarrierDesc.Buffer(_bottomBvhLeavesPool.Buffer, BarrierSync.ComputeShading, BarrierSync.ComputeShading | BarrierSync.AllShading, BarrierAccess.UnorderedAccess, BarrierAccess.ShaderResource, force: true),
+                BarrierDesc.Buffer(_skinnedLeafParentsPool.Buffer, BarrierSync.ComputeShading, BarrierSync.ComputeShading | BarrierSync.AllShading, BarrierAccess.UnorderedAccess, BarrierAccess.ShaderResource, force: true));
+        }
+
+        // Steady-state path: refit all existing skinned BLASes in-place with 1 dispatch per instance and ZERO inter-instance barriers (disjoint pool slices).
+        var anyRefit = false;
+        for (var r = 0; r < _refitIndicesScratch.Count; r++)
+        {
+            ref readonly var upd = ref updates[_refitIndicesScratch[r]];
+            if (!_skinnedBlasMap.TryGetValue(upd.instanceId, out var existing) || existing.mesh != upd.mesh || !existing.nodes.IsValid || !upd.skinnedVertexBuffer.IsValid)
+            {
+                continue;
+            }
+
+            var meshRes = _resourceManager.GetMeshReference(upd.mesh);
+            if (meshRes.IsFailure)
+            {
+                continue;
+            }
+
+            var triangleCount = (uint)(meshRes.Value.RayTracingProxyIndexCount / 3);
+            if (triangleCount == 0u)
+            {
+                continue;
+            }
+
+            if (!anyRefit)
+            {
+                cmd.Barrier(BarrierDesc.Buffer(_bottomBvhsPool.Buffer, BarrierSync.AllShading, BarrierSync.ComputeShading, BarrierAccess.ShaderResource, BarrierAccess.UnorderedAccess, force: true));
+                anyRefit = true;
+            }
+
+            SwHlbvhDispatcher.RefitBlas(in ctx, cmd, _shaders,
+                upd.skinnedVertexBuffer, 0u, triangleCount,
+                _bottomBvhsPool.Buffer, existing.nodes.offset, _bottomBvhLeavesPool.Buffer, existing.leaves.offset, _skinnedLeafParentsPool.Buffer, existing.leafParents.offset);
+
+            var skinnedVertSrv = _resourceDatabase.GetBindlessIndex(upd.skinnedVertexBuffer.AsResource(), BindlessAccess.ShaderResource);
+            if (existing.meshBufferSrv != skinnedVertSrv)
+            {
+                existing.meshBufferSrv = skinnedVertSrv;
+                _skinnedBlasMap[upd.instanceId] = existing;
+            }
+        }
+
+        if (anyRefit)
+        {
+            cmd.Barrier(BarrierDesc.Buffer(_bottomBvhsPool.Buffer, BarrierSync.ComputeShading, BarrierSync.ComputeShading | BarrierSync.AllShading, BarrierAccess.UnorderedAccess, BarrierAccess.ShaderResource, force: true));
+        }
+    }
+
     public void BuildPendingBlas(scoped in RenderContext ctx, ICommandBuffer cmd)
     {
         if (!_poolsInitialized)
         {
             cmd.Barrier(
                 BarrierDesc.Buffer(_bottomBvhsPool.Buffer, BarrierSync.None, BarrierSync.AllShading, BarrierAccess.NoAccess, BarrierAccess.ShaderResource, force: true),
-                BarrierDesc.Buffer(_bottomBvhLeavesPool.Buffer, BarrierSync.None, BarrierSync.AllShading, BarrierAccess.NoAccess, BarrierAccess.ShaderResource, force: true));
+                BarrierDesc.Buffer(_bottomBvhLeavesPool.Buffer, BarrierSync.None, BarrierSync.AllShading, BarrierAccess.NoAccess, BarrierAccess.ShaderResource, force: true),
+                BarrierDesc.Buffer(_skinnedLeafParentsPool.Buffer, BarrierSync.None, BarrierSync.AllShading, BarrierAccess.NoAccess, BarrierAccess.ShaderResource, force: true));
             _poolsInitialized = true;
         }
 
@@ -233,10 +396,22 @@ internal sealed unsafe class SoftwareRayTracingBackend : IRayTracingBackend
             return;
         }
 
+        // Drain pending static BLAS builds within per-frame budget so enabling RT mid-game never freezes large scenes.
         var anyBuilt = false;
-        for (var i = 0; i < _pendingBlasBuilds.Count; i++)
+        var builtCount = 0u;
+        var builtTriangles = 0u;
+        while (_pendingBlasBuilds.Count > 0)
         {
-            var meshHandle = _pendingBlasBuilds[i];
+            if (builtCount > 0u && (builtCount >= RayTracingManager.MAX_STATIC_BLAS_BUILDS_PER_FRAME || builtTriangles >= RayTracingManager.MAX_STATIC_BLAS_TRIANGLES_PER_FRAME))
+            {
+                break;
+            }
+
+            var lastIdx = _pendingBlasBuilds.Count - 1;
+            var meshHandle = _pendingBlasBuilds[lastIdx];
+            _pendingBlasBuilds.UnsafeSetCount(lastIdx);
+            _pendingBlasSet.Remove((uint)meshHandle.ID);
+
             if (_blasMap.TryGetValue((uint)meshHandle.ID, out var existing) && existing.mesh == meshHandle)
             {
                 continue;
@@ -271,7 +446,7 @@ internal sealed unsafe class SoftwareRayTracingBackend : IRayTracingBackend
             EnsureBlasScratchBuffer(layout.totalDwords, cmd);
 
             SwHlbvhDispatcher.BuildBlas(in ctx, cmd, _shaders,
-                mesh.MeshBuffer, (uint)mesh.RayTracingProxyVertexBufferOffset, (uint)mesh.RayTracingProxyIndexBufferOffset, triangleCount,
+                mesh.MeshBuffer, mesh.MeshBuffer, (uint)mesh.RayTracingProxyVertexBufferOffset, (uint)mesh.RayTracingProxyIndexBufferOffset, triangleCount,
                 _bottomBvhsPool.Buffer, nodesAlloc.offset, _bottomBvhLeavesPool.Buffer, leavesAlloc.offset, _sharedBlasScratchBuffer);
 
             var meshSrv = _resourceDatabase.GetBindlessIndex(mesh.MeshBuffer.AsResource(), BindlessAccess.ShaderResource);
@@ -283,6 +458,8 @@ internal sealed unsafe class SoftwareRayTracingBackend : IRayTracingBackend
                 meshBufferSrv = meshSrv,
                 vertexByteOffset = (uint)mesh.RayTracingProxyVertexBufferOffset
             });
+            builtCount++;
+            builtTriangles += triangleCount;
         }
 
         if (anyBuilt)
@@ -291,9 +468,6 @@ internal sealed unsafe class SoftwareRayTracingBackend : IRayTracingBackend
                 BarrierDesc.Buffer(_bottomBvhsPool.Buffer, BarrierSync.ComputeShading, BarrierSync.ComputeShading | BarrierSync.AllShading, BarrierAccess.UnorderedAccess, BarrierAccess.ShaderResource, force: true),
                 BarrierDesc.Buffer(_bottomBvhLeavesPool.Buffer, BarrierSync.ComputeShading, BarrierSync.ComputeShading | BarrierSync.AllShading, BarrierAccess.UnorderedAccess, BarrierAccess.ShaderResource, force: true));
         }
-
-        _pendingBlasBuilds.Clear();
-        _pendingBlasSet.Clear();
     }
 
     public RTSceneResources AddBuildTLASPass(RenderGraph rg, in RTSceneBuildSettings settings, RayTracingManager manager, uint activeInstanceCount, uint maxTraceRayCount)
@@ -354,9 +528,9 @@ internal sealed unsafe class SoftwareRayTracingBackend : IRayTracingBackend
 
         builder.UseBuffer(uploadInfos, AccessFlags.Read);
         builder.UseBuffer(bottomBvhs, AccessFlags.Read);
-        builder.UseBuffer(instanceInfos, AccessFlags.ReadWrite);
-        builder.UseBuffer(topBvh, AccessFlags.ReadWrite);
-        builder.UseBuffer(scratchBuffer, AccessFlags.ReadWrite);
+        builder.UseRandomAccessBuffer(instanceInfos);
+        builder.UseRandomAccessBuffer(topBvh);
+        builder.UseRandomAccessBuffer(scratchBuffer);
 
         builder.SetPassData(new BuildSwTlasPassData
         {
@@ -415,6 +589,7 @@ internal sealed unsafe class SoftwareRayTracingBackend : IRayTracingBackend
             activeIndices = activeIndices,
             resourceManager = _resourceManager,
             blasMap = _blasMap,
+            skinnedBlasMap = _skinnedBlasMap,
             culling = culling,
             pSurvivingCount = &survivingCount,
             pMapped = pMapped
@@ -495,10 +670,13 @@ internal sealed unsafe class SoftwareRayTracingBackend : IRayTracingBackend
         }
 
         _blasMap.Dispose();
+        _skinnedBlasMap.Dispose();
         _pendingBlasBuilds.Dispose();
         _pendingBlasSet.Dispose();
+        _refitIndicesScratch.Dispose();
         _bottomBvhsPool.Dispose();
         _bottomBvhLeavesPool.Dispose();
+        _skinnedLeafParentsPool.Dispose();
 
         if (_sharedBlasScratchBuffer.IsValid)
         {

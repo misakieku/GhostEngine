@@ -1,4 +1,5 @@
 using Ghost.Core;
+using Ghost.Engine.Animation;
 using Ghost.Engine.Components;
 using Ghost.Engine.Streaming;
 using Ghost.Engine.Utilities;
@@ -660,6 +661,31 @@ internal sealed unsafe class PendingSceneLoad : ISceneReferenceResolver
             }
         }
 
+        if (prefabData.AnimatorFixups.Length > 0 && em.HasComponent<Animator>(entity))
+        {
+            var deps = prefabEntry.Dependencies;
+            for (var f = 0; f < prefabData.AnimatorFixups.Length; f++)
+            {
+                ref readonly var fixup = ref prefabData.AnimatorFixups[f];
+                if (fixup.EntityIndex != templateIndex)
+                {
+                    continue;
+                }
+
+                ref var animator = ref em.GetComponent<Animator>(entity);
+                if ((uint)fixup.SkeletonDependencyIndex < (uint)deps.Length && prefabEntry.Manager.TryGetEntry(deps[fixup.SkeletonDependencyIndex], out var skelAsset))
+                {
+                    skelAsset.ReadAssetData(ref animator.skeleton);
+                }
+
+                if ((uint)fixup.ClipDependencyIndex < (uint)deps.Length && prefabEntry.Manager.TryGetEntry(deps[fixup.ClipDependencyIndex], out var clipAsset))
+                {
+                    clipAsset.ReadAssetData(ref animator.clip);
+                }
+                break;
+            }
+        }
+
         for (var a = 0; a < spawn.addedComponentCount; a++)
         {
             ref readonly var added = ref data.AddedComponents[spawn.addedComponentStartIndex + a];
@@ -763,6 +789,26 @@ internal sealed unsafe class PendingSceneLoad : ISceneReferenceResolver
         if (!entity.IsValid)
         {
             return;
+        }
+
+        var skinnedPrefabData = _prefabEntries[prefabIndex].PrefabData;
+        if (skinnedPrefabData != null && skinnedPrefabData.SkinnedMeshFixups.Length > 0 && em.HasComponent<SkinnedMesh>(entity))
+        {
+            for (var f = 0; f < skinnedPrefabData.SkinnedMeshFixups.Length; f++)
+            {
+                ref readonly var fixup = ref skinnedPrefabData.SkinnedMeshFixups[f];
+                if (fixup.EntityIndex != templateIndex)
+                {
+                    continue;
+                }
+
+                if ((uint)fixup.AnimatorEntityIndex < (uint)_prefabSlots[prefabIndex].Length)
+                {
+                    ref var sm = ref em.GetComponent<SkinnedMesh>(entity);
+                    sm.animatorEntity = _prefabSlots[prefabIndex][fixup.AnimatorEntityIndex];
+                }
+                break;
+            }
         }
 
         ref readonly var spawn = ref data.PrefabInstances[prefabIndex];

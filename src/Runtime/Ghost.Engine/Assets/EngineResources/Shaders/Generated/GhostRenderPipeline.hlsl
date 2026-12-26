@@ -253,8 +253,8 @@ struct UpdateInstanceData
     uint renderingLayerMask;
     uint shadowCastingMode;
     uint pickingEntityId;
-    uint pad1;
-    uint pad2;
+    uint skinInstanceIndex;
+    uint instanceFlags;
 };
 
 struct ActiveIndexPatchData
@@ -272,7 +272,22 @@ struct InstanceData
     uint pickingEntityId;
     uint renderingLayerMask;
     uint shadowCastingMode;
-    uint3 padding;
+    uint skinInstanceIndex;
+    uint instanceFlags;
+    uint _pad;
+};
+
+#define FLAG_BYPASS_MESHLET_VFC 1u
+struct SkinInstanceData
+{
+    uint currBonePaletteOffset;
+    uint prevBonePaletteOffset;
+    float3 dynamicBoundsMin;
+    float boundsInflation;
+    float3 dynamicBoundsMax;
+    uint flags;
+    uint _pad0;
+    uint _pad1;
 };
 
 

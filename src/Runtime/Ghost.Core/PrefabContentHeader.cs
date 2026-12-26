@@ -12,6 +12,8 @@ public static class PrefabComponentTypeNames
     public const string DIRECTIONAL_LIGHT = "Ghost.Engine.Components.DirectionalLight";
     public const string PUNCTUAL_LIGHT = "Ghost.Engine.Components.PunctualLight";
     public const string CAMERA = "Ghost.Engine.Components.Camera";
+    public const string ANIMATOR = "Ghost.Engine.Components.Animator";
+    public const string SKINNED_MESH = "Ghost.Engine.Components.SkinnedMesh";
 }
 
 public enum PrefabLocalTransformField : ushort
@@ -57,6 +59,19 @@ public enum PrefabCameraField : ushort
     FarClipPlane = 2,
     FocalLength = 3,
     SensorSize = 4,
+}
+
+public enum PrefabAnimatorField : ushort
+{
+    SkeletonDependencyIndex = 1,
+    ClipDependencyIndex = 2,
+    Speed = 3,
+    Flags = 4,
+}
+
+public enum PrefabSkinnedMeshField : ushort
+{
+    AnimatorEntityIndex = 1,
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 4)]

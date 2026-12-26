@@ -263,8 +263,17 @@ compute "Internal/ShadowCullGraph"
                         && IS_VALID_BUFFER(instance.meshBuffer))
                     {
                         MeshData mesh = LoadData<MeshData>(instance.meshBuffer, 0);
+                        float3 instBoundsMin = mesh.worldBoundsMin;
+                        float3 instBoundsMax = mesh.worldBoundsMax;
+                        if (instance.skinInstanceIndex != INVALID_SKIN_INSTANCE && IS_VALID_BUFFER(g_FrameData.skinInstanceBuffer))
+                        {
+                            StructuredBuffer<SkinInstanceData> skinBuf = GET_BUFFER(g_FrameData.skinInstanceBuffer);
+                            SkinInstanceData skinInst = skinBuf[instance.skinInstanceIndex];
+                            instBoundsMin = skinInst.dynamicBoundsMin;
+                            instBoundsMax = skinInst.dynamicBoundsMax;
+                        }
                         float4x4 localToRWS = ApplyCameraTranslationToMatrix(instance.localToWorld);
-                        WorldBox worldBox = ComputeWorldBox(mesh.worldBoundsMin, mesh.worldBoundsMax, localToRWS);
+                        WorldBox worldBox = ComputeWorldBox(instBoundsMin, instBoundsMax, localToRWS);
                         float3 worldExtents = abs(worldBox.dXWorld) + abs(worldBox.dYWorld) + abs(worldBox.dZWorld);
                         float3 worldMin = worldBox.centerWorld - worldExtents;
                         float3 worldMax = worldBox.centerWorld + worldExtents;
@@ -334,7 +343,8 @@ compute "Internal/ShadowCullGraph"
             float worldRadius = node.bounds.w * maxScale;
 
             GPUShadowCullingData shadowCull = LoadDataAtOffset<GPUShadowCullingData>(g_Properties.shadowViewsBuffer, sizeof(GPUShadowViewData) * rec.shadowViewIndex); // Cull data at offset 0
-            if (!SphereIntersectFrustum(worldCenter, worldRadius, shadowCull.planes))
+            bool isSkinned = (instance.skinInstanceIndex != INVALID_SKIN_INSTANCE);
+            if (!isSkinned && !SphereIntersectFrustum(worldCenter, worldRadius, shadowCull.planes))
             {
                 return;
             }
@@ -486,6 +496,10 @@ compute "Internal/ShadowCullGraph"
             float4 localToRWS_row3 = 0.0f;
             float maxScale = 1.0f;
             uint materialPaletteIndex = 0;
+            uint meshFlags = 0u;
+            uint skinFlags = 0u;
+            uint currBonePaletteOffset = INVALID_SKIN_INSTANCE;
+            float boundsInflation = 0.0f;
 
             if (WaveIsFirstLane())
             {
@@ -496,6 +510,16 @@ compute "Internal/ShadowCullGraph"
                 localToRWS_row2 = mat[2];
                 localToRWS_row3 = mat[3];
                 materialPaletteIndex = instanceData.materialPaletteIndex;
+                if (instanceData.skinInstanceIndex != INVALID_SKIN_INSTANCE && IS_VALID_BUFFER(g_FrameData.skinInstanceBuffer))
+                {
+                    MeshData meshData = LoadData<MeshData>(instanceData.meshBuffer, 0);
+                    meshFlags = meshData.meshFlags;
+                    StructuredBuffer<SkinInstanceData> skinBuf = GET_BUFFER(g_FrameData.skinInstanceBuffer);
+                    SkinInstanceData skinInst = skinBuf[instanceData.skinInstanceIndex];
+                    skinFlags = skinInst.flags;
+                    currBonePaletteOffset = skinInst.currBonePaletteOffset;
+                    boundsInflation = skinInst.boundsInflation;
+                }
 
                 float3 scale3 = float3(
                     length(mat._m00_m10_m20),
@@ -511,6 +535,18 @@ compute "Internal/ShadowCullGraph"
             float4x4 localToRWS = float4x4(localToRWS_row0, localToRWS_row1, localToRWS_row2, localToRWS_row3);
             maxScale = WaveReadLaneFirst(maxScale);
             materialPaletteIndex = WaveReadLaneFirst(materialPaletteIndex);
+            meshFlags = WaveReadLaneFirst(meshFlags);
+            skinFlags = WaveReadLaneFirst(skinFlags);
+            currBonePaletteOffset = WaveReadLaneFirst(currBonePaletteOffset);
+            boundsInflation = WaveReadLaneFirst(boundsInflation);
+
+            bool isSkinnedGroup = (currBonePaletteOffset != INVALID_SKIN_INSTANCE) && ((meshFlags & MESH_FLAG_SKINNED) != 0u);
+            SkinnedMeshletBounds skinnedBounds = (SkinnedMeshletBounds)0;
+            bool hasSkinnedBounds = false;
+            if (isSkinnedGroup && ((meshFlags & MESH_FLAG_HAS_SKINNED_BOUNDS) != 0u) && IS_VALID_BUFFER(g_FrameData.bonePaletteBuffer))
+            {
+                hasSkinnedBounds = LoadSkinnedMeshletBoundsFromPage(groupRec.pagePhysicalSlot, safeLocalMeshletIndex, groupRec.rawBuffer, groupRec.rootPageOffset, skinnedBounds);
+            }
 
             bool isVisible = false;
             bool isTransparentVisible = false;
@@ -597,16 +633,48 @@ compute "Internal/ShadowCullGraph"
                 }
                 else
                 {
-                    float3 worldBoxMin, worldBoxMax;
-                    TransformAABB(meshlet.boundingBoxMin, meshlet.boundingBoxMax, localToRWS, worldBoxMin, worldBoxMax);
-                    isVisible = AABBIntersectFrustum(worldBoxMin, worldBoxMax, shadowCull.planes);
+                    if (isSkinnedGroup)
+                    {
+                        uint skinnedCullClass = hasSkinnedBounds ? ((skinnedBounds.packedBoneAndFlags >> 16u) & 3u) : SKINNED_CULL_NONE;
+                        bool skinnedIsRigid = hasSkinnedBounds && ((skinnedBounds.packedBoneAndFlags & SKINNED_BOUNDS_FLAG_RIGID_SINGLE_BONE) != 0u);
+                        bool bypassVfc = !hasSkinnedBounds || (skinnedCullClass == SKINNED_CULL_NONE) || (((skinFlags & FLAG_BYPASS_MESHLET_VFC) != 0u) && !skinnedIsRigid);
+
+                        if (bypassVfc)
+                        {
+                            isVisible = true;
+                        }
+                        else
+                        {
+                            float3 skinnedWorldCenter;
+                            float skinnedWorldRadius;
+                            ComputeSkinnedMeshletWorldSphere(skinnedBounds, currBonePaletteOffset, boundsInflation, localToRWS, maxScale, skinnedWorldCenter, skinnedWorldRadius);
+                            meshletWorldCenter = skinnedWorldCenter;
+                            meshletWorldRadius = skinnedWorldRadius;
+
+                            isVisible = SphereIntersectFrustum(skinnedWorldCenter, skinnedWorldRadius, shadowCull.planes);
+#if defined(SHADOWCULL_DIRECTIONAL)
+                            if (isVisible)
+                            {
+                                float3 worldBoxMin = skinnedWorldCenter - skinnedWorldRadius;
+                                float3 worldBoxMax = skinnedWorldCenter + skinnedWorldRadius;
+                                isVisible = !IsAABBOccludedByHZB(worldBoxMin, worldBoxMax, groupRec.shadowViewIndex, g_Properties.occluderHzbSrv, g_Properties.shadowViewsBuffer);
+                            }
+#endif
+                        }
+                    }
+                    else
+                    {
+                        float3 worldBoxMin, worldBoxMax;
+                        TransformAABB(meshlet.boundingBoxMin, meshlet.boundingBoxMax, localToRWS, worldBoxMin, worldBoxMax);
+                        isVisible = AABBIntersectFrustum(worldBoxMin, worldBoxMax, shadowCull.planes);
 
 #if defined(SHADOWCULL_DIRECTIONAL)
-                    if (isVisible)
-                    {
-                        isVisible = !IsAABBOccludedByHZB(worldBoxMin, worldBoxMax, groupRec.shadowViewIndex, g_Properties.occluderHzbSrv, g_Properties.shadowViewsBuffer);
-                    }
+                        if (isVisible)
+                        {
+                            isVisible = !IsAABBOccludedByHZB(worldBoxMin, worldBoxMax, groupRec.shadowViewIndex, g_Properties.occluderHzbSrv, g_Properties.shadowViewsBuffer);
+                        }
 #endif
+                    }
 
                     if (isVisible)
                     {

@@ -49,6 +49,8 @@ struct SharedVsmShadowMeshletState
     uint pageFlagMipsSrv;
     uint targetFlagBit;
     int2 cornerOffset;
+    uint meshFlags;
+    uint currBonePaletteOffset;
     float doubleSided;
 };
 
@@ -143,7 +145,16 @@ void MSMain(
         s_VsmShadowMeshlet.pageFlagsSrv = proj.pageFlagsSrv;
         s_VsmShadowMeshlet.pageFlagMipsSrv = proj.pageFlagMipsSrv;
         s_VsmShadowMeshlet.targetFlagBit = isDynamicPass ? VSM_FLAG_DYNAMIC_UNCACHED : VSM_FLAG_STATIC_UNCACHED;
+        uint currBonePaletteOffset = INVALID_SKIN_INSTANCE;
+        if (instanceData.skinInstanceIndex != INVALID_SKIN_INSTANCE && (meshData.meshFlags & MESH_FLAG_SKINNED) != 0u && IS_VALID_BUFFER(g_FrameData.skinInstanceBuffer))
+        {
+            StructuredBuffer<SkinInstanceData> skinBuf = GET_BUFFER(g_FrameData.skinInstanceBuffer);
+            currBonePaletteOffset = skinBuf[instanceData.skinInstanceIndex].currBonePaletteOffset;
+        }
+
         s_VsmShadowMeshlet.cornerOffset = proj.cornerOffset.xy;
+        s_VsmShadowMeshlet.meshFlags = meshData.meshFlags;
+        s_VsmShadowMeshlet.currBonePaletteOffset = currBonePaletteOffset;
         s_VsmShadowMeshlet.doubleSided = doubleSided;
 
         s_VsmMinPageX = VSM_LEVEL0_DIM_PAGES_XY - 1u;
@@ -169,6 +180,7 @@ void MSMain(
     {
         ByteAddressBuffer pageBuffer = GET_BUFFER(s_VsmShadowMeshlet.pageBufferIndex);
         float3 pos = UnpackMeshletPosition(pageBuffer, s_VsmShadowMeshlet.pageBase, s_VsmShadowMeshlet.vertexOffset, s_VsmShadowMeshlet.packedQuantOrigin0, s_VsmShadowMeshlet.packedQuantOrigin1, s_VsmShadowMeshlet.packedFormat, s_VsmShadowMeshlet.worldBoundsMin, s_VsmShadowMeshlet.positionQuantStep, groupThreadID);
+        pos = SkinMeshletPosition(pageBuffer, s_VsmShadowMeshlet.pageBase, s_VsmShadowMeshlet.packedFormat, s_VsmShadowMeshlet.meshFlags, s_VsmShadowMeshlet.currBonePaletteOffset, groupThreadID, pos);
 
         localClipPos = mul(s_VsmShadowMeshlet.worldViewProj, float4(pos, 1.0f));
         if (localClipPos.w <= 0.0f)
@@ -189,7 +201,7 @@ void MSMain(
         outVerts[groupThreadID].cornerOffset = s_VsmShadowMeshlet.cornerOffset;
 
 #if VSM_SHADOW_PIXEL_STAGE
-        outVerts[groupThreadID].uv = LoadMeshletUVOnly(pageBuffer, s_VsmShadowMeshlet.pageBase, s_VsmShadowMeshlet.packedFormat, groupThreadID);
+        outVerts[groupThreadID].uv = LoadMeshletUVOnly(pageBuffer, s_VsmShadowMeshlet.pageBase, s_VsmShadowMeshlet.packedFormat, s_VsmShadowMeshlet.meshFlags, groupThreadID);
         outVerts[groupThreadID].materialBufferIndex = s_VsmShadowMeshlet.materialBufferIndex;
 #endif
     }

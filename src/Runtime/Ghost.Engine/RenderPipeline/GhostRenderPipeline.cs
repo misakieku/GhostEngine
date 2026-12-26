@@ -51,6 +51,8 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         public uint vtMinMipBuffer;
         public uint vtTouchedBitmaskUav;
         public uint activeInstanceIndicesBuffer;
+        public uint skinInstanceBuffer;
+        public uint bonePaletteBuffer;
     }
 
     private ref struct ViewBufferDesc
@@ -104,6 +106,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
     private readonly RayTracingPipelineResource _rayTracingPipelineResource;
 
     private readonly GPUScene _gpuScene;
+    private readonly GPUSkinManager _gpuSkinManager;
     private readonly GPUViewManager _gpuViewManager;
     private readonly RayTracingManager _rayTracingManager;
     private readonly PunctualShadowCache _punctualShadowCache;
@@ -116,6 +119,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
     private uint _lastInstanceCount = uint.MaxValue;
 
     public GPUScene GPUScene => _gpuScene;
+    internal GPUSkinManager GPUSkinManager => _gpuSkinManager;
     public GPUViewManager GPUViewManager => _gpuViewManager;
 
     public GhostRenderPipeline(RenderEngine renderEngine, AssetManager assetManager, JobScheduler jobScheduler, GhostRenderPipelineSettings settings)
@@ -137,12 +141,13 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         _rayTracingPipelineResource = new RayTracingPipelineResource(assetManager);
 
         _gpuScene = new GPUScene(renderEngine.GraphicsEngine.ResourceAllocator, renderEngine.GraphicsEngine.ResourceDatabase, settings.MaxVisibleMeshletsOnScreen / 64);
+        _gpuSkinManager = new GPUSkinManager(renderEngine.GraphicsEngine.ResourceAllocator, renderEngine.GraphicsEngine.ResourceDatabase);
         _gpuViewManager = new GPUViewManager(renderEngine.GraphicsEngine.ResourceAllocator, renderEngine.GraphicsEngine.ResourceDatabase, renderEngine.GraphicsEngine.PipelineLibrary, renderEngine.ResourceManager, renderEngine.ShaderLibrary);
 
         IRayTracingBackend rtBackend = _hardwareFeatures.rtBackend == RayTracingBackendMode.Hardware
             ? new HardwareRayTracingBackend(renderEngine.GraphicsEngine.Device, renderEngine.GraphicsEngine.ResourceAllocator, renderEngine.GraphicsEngine.ResourceDatabase, renderEngine.ResourceManager, jobScheduler)
             : new SoftwareRayTracingBackend(renderEngine.GraphicsEngine.ResourceAllocator, renderEngine.GraphicsEngine.ResourceDatabase, renderEngine.ResourceManager, jobScheduler, _rayTracingPipelineResource);
-        _rayTracingManager = new RayTracingManager(rtBackend, renderEngine.GraphicsEngine.ResourceAllocator, renderEngine.GraphicsEngine.ResourceDatabase, renderEngine.ResourceManager);
+        _rayTracingManager = new RayTracingManager(rtBackend, renderEngine.GraphicsEngine.ResourceAllocator, renderEngine.GraphicsEngine.ResourceDatabase, renderEngine.ResourceManager, _rayTracingPipelineResource);
 
         _punctualShadowCache = new PunctualShadowCache(renderEngine.GraphicsEngine.ResourceAllocator, renderEngine.GraphicsEngine.ResourceDatabase, settings.ShadowAtlasResolution);
 
@@ -245,6 +250,35 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
 #pragma warning restore Ghsot501 // Type is for evaluation purposes only and is subject to change or removal in future updates. Suppress this diagnostic to proceed.
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool AnyViewUsesRT(GhostRenderPayload ghostPayload)
+    {
+        if (!_hardwareFeatures.useRayTracing)
+        {
+            return false;
+        }
+
+#pragma warning disable Ghsot501 // Type is for evaluation purposes only and is subject to change or removal in future updates. Suppress this diagnostic to proceed.
+        if (_settings.DirectLightingMode == DirectLightingMode.Stochastic)
+        {
+            return true;
+        }
+#pragma warning restore Ghsot501 // Type is for evaluation purposes only and is subject to change or removal in future updates. Suppress this diagnostic to proceed.
+
+        var requests = ghostPayload.RenderRequests;
+        for (var i = 0; i < requests.Length; i++)
+        {
+            var shadowSettings = ghostPayload.GetViewVolumeData<ShadowSettings>(requests[i].viewId);
+            ModifyVolumeSettings(ref shadowSettings);
+            if (shadowSettings.shadowMode == ShadowMode.RayTraced)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public void RecordPrelude(scoped in RenderContext ctx, ICommandBuffer commandBuffer, int frameIndex, IRenderPayload payload)
     {
         var ghostPayload = (GhostRenderPayload)payload;
@@ -252,8 +286,9 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         ctx.ResourceManager.UploadMaterials(ctx, commandBuffer);
         ctx.ResourceManager.UploadMaterialPaletteData(ctx, commandBuffer);
 
-        // Update GPU scene instance buffer once per frame prelude
+        // Update GPU scene instance buffer and double-buffered skinning palettes once per frame prelude
         UpdateGPUScene(ctx, commandBuffer, ghostPayload);
+        _gpuSkinManager.UploadSkinUpdates(commandBuffer, ctx.ResourceManager, ghostPayload);
 
         _streamedMeshesScratch.Clear();
         _assetManager.MeshletStreamingManager.ConsumeUploadedMeshes(_streamedMeshesScratch);
@@ -272,9 +307,13 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
                 _rayTracingManager.OnMeshesInvalidated(CollectionsMarshal.AsSpan(_streamedMeshesScratch));
             }
 
-            // Update static alpha-mask instance metadata and build any newly added or invalidated mesh proxy BLASes
-            _rayTracingManager.PrepareInstanceMetadata(in ctx, commandBuffer);
-            _rayTracingManager.BuildPendingBlas(in ctx, commandBuffer);
+            // Do zero RT work when no view uses ray tracing; pending static BLASes stay queued and build within per-frame budget once RT is enabled.
+            if (AnyViewUsesRT(ghostPayload))
+            {
+                _rayTracingManager.PrepareInstanceMetadata(in ctx, commandBuffer);
+                _rayTracingManager.BuildPendingBlas(in ctx, commandBuffer);
+                _rayTracingManager.UpdateSkinnedBlas(in ctx, commandBuffer, _gpuSkinManager);
+            }
         }
     }
 
@@ -644,6 +683,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         _rayTracingPipelineResource.Dispose();
 
         _gpuScene.Dispose();
+        _gpuSkinManager.Dispose();
         _gpuViewManager.Dispose();
         _rayTracingManager.Dispose();
         _punctualShadowCache.Dispose();

@@ -1,4 +1,5 @@
 using Ghost.Core;
+using Ghost.Engine.Animation;
 using Ghost.Engine.Components;
 using Ghost.Engine.Streaming;
 using Ghost.Entities;
@@ -252,6 +253,67 @@ public static unsafe class PrefabUtility
                 meshInstance.mesh = resolvedMeshes[f];
                 meshInstance.materialPalette = resolvedPalettes[f];
                 world.EntityManager.SetComponentsSequential(tSlice, in meshInstance);
+            }
+        }
+
+        // Apply animator skeleton/clip handle fixups in bulk
+        if (data.AnimatorFixups.Length > 0)
+        {
+            var deps = prefabEntry.Dependencies;
+            for (var f = 0; f < data.AnimatorFixups.Length; f++)
+            {
+                ref readonly var fixup = ref data.AnimatorFixups[f];
+                if ((uint)fixup.EntityIndex >= (uint)templateEntityCount)
+                {
+                    continue;
+                }
+
+                var tSlice = spawned.AsSpan().Slice(fixup.EntityIndex * count, count);
+                if (tSlice.Length == 0 || !world.EntityManager.HasComponent<Animator>(tSlice[0]))
+                {
+                    continue;
+                }
+
+                var skelHandle = Handle<Skeleton>.Invalid;
+                if ((uint)fixup.SkeletonDependencyIndex < (uint)deps.Length && prefabEntry.Manager.TryGetEntry(deps[fixup.SkeletonDependencyIndex], out var skelAsset))
+                {
+                    skelAsset.ReadAssetData(ref skelHandle);
+                }
+
+                var clipHandle = Handle<AnimationClip>.Invalid;
+                if ((uint)fixup.ClipDependencyIndex < (uint)deps.Length && prefabEntry.Manager.TryGetEntry(deps[fixup.ClipDependencyIndex], out var clipAsset))
+                {
+                    clipAsset.ReadAssetData(ref clipHandle);
+                }
+
+                var animator = world.EntityManager.GetComponent<Animator>(tSlice[0]);
+                animator.skeleton = skelHandle;
+                animator.clip = clipHandle;
+                world.EntityManager.SetComponentsSequential(tSlice, in animator);
+            }
+        }
+
+        // Apply SkinnedMesh -> Animator entity links
+        if (data.SkinnedMeshFixups.Length > 0)
+        {
+            for (var f = 0; f < data.SkinnedMeshFixups.Length; f++)
+            {
+                ref readonly var fixup = ref data.SkinnedMeshFixups[f];
+                if ((uint)fixup.EntityIndex >= (uint)templateEntityCount || (uint)fixup.AnimatorEntityIndex >= (uint)templateEntityCount)
+                {
+                    continue;
+                }
+
+                var tSlice = spawned.AsSpan().Slice(fixup.EntityIndex * count, count);
+                var animSlice = spawned.AsSpan().Slice(fixup.AnimatorEntityIndex * count, count);
+                for (var i = 0; i < count; i++)
+                {
+                    if (world.EntityManager.HasComponent<SkinnedMesh>(tSlice[i]))
+                    {
+                        var sm = new SkinnedMesh { animatorEntity = animSlice[i] };
+                        world.EntityManager.SetComponent(tSlice[i], in sm);
+                    }
+                }
             }
         }
 

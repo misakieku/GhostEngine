@@ -123,6 +123,25 @@ public partial class MainWindow : ArcWindow
             _dockFactory.FocusDockable(StudioDockFactory.PROJECT_ID);
             _projectPanel.SelectAndRevealAsset(path);
         };
+        _workspace.OpenAnimationEditor = path =>
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return;
+            }
+
+            var fullPath = Path.GetFullPath(path);
+            var docId = $"AnimDoc:{fullPath.ToLowerInvariant()}";
+            if (!_dockFactory.IsDockableOpen(docId))
+            {
+                var editor = new AnimationAssetEditorControl(fullPath, _workspace);
+                _dockFactory.OpenOrFocusDocument(docId, editor.DisplayTitle, editor);
+            }
+            else
+            {
+                _dockFactory.FocusDockable(docId);
+            }
+        };
         _workspace.OpenAssetInEditor = path =>
         {
             if (path.EndsWith(SceneAssetDocument.EXTENSION, StringComparison.OrdinalIgnoreCase))
@@ -145,6 +164,46 @@ public partial class MainWindow : ArcWindow
                     _dockFactory.FocusDockable(docId);
                 }
 
+                return;
+            }
+
+            if (path.EndsWith(BlendSpaceDocument.EXTENSION, StringComparison.OrdinalIgnoreCase))
+            {
+                var fullPath = Path.GetFullPath(path);
+                var docId = $"AssetDoc:{fullPath.ToLowerInvariant()}";
+                if (!_dockFactory.IsDockableOpen(docId))
+                {
+                    var editor = new BlendSpaceEditorControl(fullPath, _workspace);
+                    _dockFactory.OpenOrFocusDocument(docId, editor.DisplayTitle, editor);
+                }
+                else
+                {
+                    _dockFactory.FocusDockable(docId);
+                }
+
+                return;
+            }
+
+            if (path.EndsWith(RetargetProfileEditorControl.EXTENSION, StringComparison.OrdinalIgnoreCase))
+            {
+                var fullPath = Path.GetFullPath(path);
+                var docId = $"AssetDoc:{fullPath.ToLowerInvariant()}";
+                if (!_dockFactory.IsDockableOpen(docId))
+                {
+                    var editor = new RetargetProfileEditorControl(fullPath, _workspace);
+                    _dockFactory.OpenOrFocusDocument(docId, editor.DisplayTitle, editor);
+                }
+                else
+                {
+                    _dockFactory.FocusDockable(docId);
+                }
+
+                return;
+            }
+
+            if (path.EndsWith(".fbx", StringComparison.OrdinalIgnoreCase))
+            {
+                _workspace.OpenAnimationEditor?.Invoke(path);
                 return;
             }
 

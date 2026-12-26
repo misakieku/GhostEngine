@@ -39,6 +39,7 @@ public sealed class StudioWorkspaceContext : IEditorWorkspace
     public Func<string, SceneLoadingType, Task>? OpenSceneAsync { get; set; }
     public Action<string>? PingAssetInProject { get; set; }
     public Action<string>? OpenAssetInEditor { get; set; }
+    public Action<string>? OpenAnimationEditor { get; set; }
     public Action<IReadOnlyList<string>>? OpenImportSettings { get; set; }
     public Action<IReadOnlyList<string>>? RequestReimportAssets { get; set; }
     public Func<IReadOnlyList<string>, Task<bool>>? DeleteAssetsAsync { get; set; }

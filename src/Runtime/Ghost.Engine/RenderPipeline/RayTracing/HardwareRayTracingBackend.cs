@@ -24,6 +24,7 @@ internal sealed unsafe class HardwareRayTracingBackend : IRayTracingBackend
         public Handle<Mesh> mesh;
         public Handle<GPUBuffer> buffer;
         public ulong gpuAddress;
+        public ulong updateScratchSize;
     }
 
     private struct BuildTLASPassData
@@ -43,6 +44,7 @@ internal sealed unsafe class HardwareRayTracingBackend : IRayTracingBackend
         public ReadOnlyView<uint> activeIndices;
         public ResourceManager resourceManager;
         public UnsafeHashMap<uint, BlasEntry> blasMap;
+        public UnsafeHashMap<uint, BlasEntry> skinnedBlasMap;
         public RTCullingParams culling;
 
         public uint* pSurvivingCount;
@@ -62,7 +64,12 @@ internal sealed unsafe class HardwareRayTracingBackend : IRayTracingBackend
                 return;
             }
 
-            if (!blasMap.TryGetValue((uint)inst.mesh.ID, out var blas) || blas.mesh != inst.mesh || blas.gpuAddress == 0)
+            BlasEntry blas;
+            if (inst.skinInstanceIndex != GPUSkinManager.INVALID_SKIN_INSTANCE && skinnedBlasMap.TryGetValue(instanceId, out var skinnedBlas) && skinnedBlas.mesh == inst.mesh && skinnedBlas.gpuAddress != 0)
+            {
+                blas = skinnedBlas;
+            }
+            else if (!blasMap.TryGetValue((uint)inst.mesh.ID, out blas) || blas.mesh != inst.mesh || blas.gpuAddress == 0)
             {
                 return;
             }
@@ -73,7 +80,7 @@ internal sealed unsafe class HardwareRayTracingBackend : IRayTracingBackend
                 return;
             }
 
-            var bounds = meshRes.Value.BoundingBox;
+            var bounds = inst.hasDynamicBounds != 0 ? inst.dynamicLocalBounds : meshRes.Value.BoundingBox;
             if (!RayTracingManager.PassesCulling(in bounds, in inst.localToWorld, in culling))
             {
                 return;
@@ -98,9 +105,21 @@ internal sealed unsafe class HardwareRayTracingBackend : IRayTracingBackend
     private readonly ResourceManager _resourceManager;
     private readonly JobScheduler _jobScheduler;
 
+    private struct PendingHwRefit
+    {
+        public RaytracingGeometryDesc geomDesc;
+        public Handle<GPUBuffer> buffer;
+        public ulong gpuAddress;
+        public ulong scratchOffset;
+    }
+
     private UnsafeHashMap<uint, BlasEntry> _blasMap;
+    private UnsafeHashMap<uint, BlasEntry> _skinnedBlasMap;
     private UnsafeList<Handle<Mesh>> _pendingBlasBuilds;
     private UnsafeHashSet<uint> _pendingBlasSet;
+    private UnsafeList<PendingHwRefit> _pendingRefitsScratch;
+    private UnsafeList<BarrierDesc> _refitPreBarriersScratch;
+    private UnsafeList<BarrierDesc> _refitPostBarriersScratch;
     private Handle<GPUBuffer> _sharedBlasScratchBuffer;
     private ulong _sharedBlasScratchCapacity;
     private bool _disposed;
@@ -116,8 +135,12 @@ internal sealed unsafe class HardwareRayTracingBackend : IRayTracingBackend
         _jobScheduler = jobScheduler;
 
         _blasMap = new UnsafeHashMap<uint, BlasEntry>(256, AllocationHandle.Persistent);
+        _skinnedBlasMap = new UnsafeHashMap<uint, BlasEntry>(64, AllocationHandle.Persistent);
         _pendingBlasBuilds = new UnsafeList<Handle<Mesh>>(64, AllocationHandle.Persistent);
         _pendingBlasSet = new UnsafeHashSet<uint>(64, AllocationHandle.Persistent);
+        _pendingRefitsScratch = new UnsafeList<PendingHwRefit>(64, AllocationHandle.Persistent);
+        _refitPreBarriersScratch = new UnsafeList<BarrierDesc>(64, AllocationHandle.Persistent);
+        _refitPostBarriersScratch = new UnsafeList<BarrierDesc>(64, AllocationHandle.Persistent);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -200,6 +223,186 @@ internal sealed unsafe class HardwareRayTracingBackend : IRayTracingBackend
         }
     }
 
+    public void OnInstanceRemoved(uint instanceId)
+    {
+        if (_skinnedBlasMap.TryGetValue(instanceId, out var entry))
+        {
+            if (entry.buffer.IsValid)
+            {
+                _resourceDatabase.ReleaseResource(entry.buffer.AsResource());
+            }
+
+            _skinnedBlasMap.Remove(instanceId);
+        }
+    }
+
+    public void UpdateSkinnedBlas(scoped in RenderContext ctx, ICommandBuffer cmd, ReadOnlySpan<SkinnedBlasUpdate> updates)
+    {
+        if (updates.IsEmpty)
+        {
+            return;
+        }
+
+        _pendingRefitsScratch.Clear();
+        _refitPreBarriersScratch.Clear();
+        _refitPostBarriersScratch.Clear();
+        var totalRefitScratch = 0ul;
+        var initialBuiltCount = 0u;
+        var initialBuiltTriangles = 0u;
+
+        for (var i = 0; i < updates.Length; i++)
+        {
+            ref readonly var upd = ref updates[i];
+            var meshRes = _resourceManager.GetMeshReference(upd.mesh);
+            if (meshRes.IsFailure || meshRes.Value.RayTracingProxyIndexCount < 3 || !meshRes.Value.MeshBuffer.IsValid || !upd.skinnedVertexBuffer.IsValid)
+            {
+                continue;
+            }
+
+            ref readonly var mesh = ref meshRes.Value;
+            var indexVA = _resourceDatabase.GetGPUVirtualAddress(mesh.MeshBuffer.AsResource()) + mesh.RayTracingProxyIndexBufferOffset;
+            var vertexVA = _resourceDatabase.GetGPUVirtualAddress(upd.skinnedVertexBuffer.AsResource());
+            if (indexVA == 0 || vertexVA == 0)
+            {
+                continue;
+            }
+
+            var geomDesc = new RaytracingGeometryDesc
+            {
+                type = RaytracingGeometryType.Triangles,
+                flags = RaytracingGeometryFlags.None,
+                triangles = new RaytracingGeometryTrianglesDesc
+                {
+                    transform3x4 = 0,
+                    indexFormat = IndexType.UInt32,
+                    vertexFormat = TextureFormat.R32G32B32_Float,
+                    indexCount = (uint)mesh.RayTracingProxyIndexCount,
+                    vertexCount = upd.vertexCount,
+                    indexBuffer = indexVA,
+                    vertexBuffer = vertexVA,
+                    vertexStride = (uint)sizeof(float3)
+                }
+            };
+
+            if (_skinnedBlasMap.TryGetValue(upd.instanceId, out var existing) && existing.mesh == upd.mesh && existing.gpuAddress != 0)
+            {
+                // Queue true in-place DXR BLAS refit (PerformUpdate) with a disjoint scratch slice so all refits execute in parallel.
+                var sliceSize = RayTracingManager.Align256(Math.Max(existing.updateScratchSize, 256ul));
+                _pendingRefitsScratch.Add(new PendingHwRefit
+                {
+                    geomDesc = geomDesc,
+                    buffer = existing.buffer,
+                    gpuAddress = existing.gpuAddress,
+                    scratchOffset = totalRefitScratch,
+                });
+                totalRefitScratch += sliceSize;
+                continue;
+            }
+
+            if (initialBuiltCount > 0u && (initialBuiltCount >= RayTracingManager.MAX_SKINNED_INITIAL_BLAS_BUILDS_PER_FRAME || initialBuiltTriangles >= RayTracingManager.MAX_SKINNED_INITIAL_BLAS_TRIANGLES_PER_FRAME))
+            {
+                continue;
+            }
+
+            if (existing.buffer.IsValid)
+            {
+                _resourceDatabase.ReleaseResource(existing.buffer.AsResource());
+                _skinnedBlasMap.Remove(upd.instanceId);
+            }
+
+            var buildInputs = new AccelerationStructureBuildInputs
+            {
+                type = AccelerationStructureType.BottomLevel,
+                flags = AccelerationStructureBuildFlags.AllowUpdate | AccelerationStructureBuildFlags.PreferFastBuild,
+                numDescs = 1,
+                pGeometries = &geomDesc
+            };
+
+            var prebuildInfo = _renderDevice.GetAccelerationStructurePrebuildInfo(in buildInputs);
+            var alignedResultSize = RayTracingManager.Align256(prebuildInfo.resultDataMaxSizeInBytes);
+            var alignedScratchSize = RayTracingManager.Align256(prebuildInfo.scratchDataSizeInBytes);
+            var alignedUpdateScratch = RayTracingManager.Align256(Math.Max(prebuildInfo.updateScratchDataSizeInBytes, 256ul));
+
+            var blasDesc = new BufferDesc
+            {
+                Size = alignedResultSize,
+                Stride = 1,
+                Usage = BufferUsage.AccelerationStructure,
+                HeapType = HeapType.Default
+            };
+
+            var blasBuffer = _resourceAllocator.CreateBuffer(in blasDesc, $"SkinnedBLAS_Inst_{upd.instanceId}");
+            var blasGpuVA = _resourceDatabase.GetGPUVirtualAddress(blasBuffer.AsResource());
+
+            EnsureBlasScratchBuffer(alignedScratchSize);
+            var initialScratchVA = _resourceDatabase.GetGPUVirtualAddress(_sharedBlasScratchBuffer.AsResource());
+
+            cmd.Barrier(
+                BarrierDesc.Buffer(blasBuffer, BarrierSync.None, BarrierSync.BuildRaytracingAccelerationStructure, BarrierAccess.NoAccess, BarrierAccess.RaytracingAccelerationStructureWrite, force: true),
+                BarrierDesc.Buffer(_sharedBlasScratchBuffer, BarrierSync.All, BarrierSync.BuildRaytracingAccelerationStructure, BarrierAccess.Common, BarrierAccess.UnorderedAccess, force: true));
+
+            var buildDesc = new BuildAccelerationStructureDesc
+            {
+                inputs = buildInputs,
+                destinationAddress = blasGpuVA,
+                scratchAddress = initialScratchVA,
+                sourceAddress = 0
+            };
+
+            cmd.BuildRaytracingAccelerationStructure(in buildDesc);
+            cmd.Barrier(BarrierDesc.Buffer(blasBuffer,
+                BarrierSync.BuildRaytracingAccelerationStructure, BarrierSync.BuildRaytracingAccelerationStructure | BarrierSync.AllShading,
+                BarrierAccess.RaytracingAccelerationStructureWrite, BarrierAccess.RaytracingAccelerationStructureRead, force: true));
+
+            _skinnedBlasMap.Add(upd.instanceId, new BlasEntry
+            {
+                mesh = upd.mesh,
+                buffer = blasBuffer,
+                gpuAddress = blasGpuVA,
+                updateScratchSize = alignedUpdateScratch
+            });
+            initialBuiltCount++;
+            initialBuiltTriangles += (uint)(mesh.RayTracingProxyIndexCount / 3);
+        }
+
+        if (_pendingRefitsScratch.Count > 0)
+        {
+            EnsureBlasScratchBuffer(totalRefitScratch);
+            var scratchGpuVA = _resourceDatabase.GetGPUVirtualAddress(_sharedBlasScratchBuffer.AsResource());
+
+            _refitPreBarriersScratch.Add(BarrierDesc.Buffer(_sharedBlasScratchBuffer, BarrierSync.All, BarrierSync.BuildRaytracingAccelerationStructure, BarrierAccess.Common, BarrierAccess.UnorderedAccess, force: true));
+            for (var i = 0; i < _pendingRefitsScratch.Count; i++)
+            {
+                var buf = _pendingRefitsScratch[i].buffer;
+                _refitPreBarriersScratch.Add(BarrierDesc.Buffer(buf, BarrierSync.AllShading | BarrierSync.BuildRaytracingAccelerationStructure, BarrierSync.BuildRaytracingAccelerationStructure, BarrierAccess.RaytracingAccelerationStructureRead, BarrierAccess.RaytracingAccelerationStructureWrite, force: true));
+                _refitPostBarriersScratch.Add(BarrierDesc.Buffer(buf, BarrierSync.BuildRaytracingAccelerationStructure, BarrierSync.BuildRaytracingAccelerationStructure | BarrierSync.AllShading, BarrierAccess.RaytracingAccelerationStructureWrite, BarrierAccess.RaytracingAccelerationStructureRead, force: true));
+            }
+
+            cmd.Barrier(_refitPreBarriersScratch.AsSpan());
+            for (var i = 0; i < _pendingRefitsScratch.Count; i++)
+            {
+                var entry = _pendingRefitsScratch[i];
+                var geom = entry.geomDesc;
+                var refitInputs = new AccelerationStructureBuildInputs
+                {
+                    type = AccelerationStructureType.BottomLevel,
+                    flags = AccelerationStructureBuildFlags.AllowUpdate | AccelerationStructureBuildFlags.PreferFastBuild | AccelerationStructureBuildFlags.PerformUpdate,
+                    numDescs = 1,
+                    pGeometries = &geom
+                };
+                var refitDesc = new BuildAccelerationStructureDesc
+                {
+                    inputs = refitInputs,
+                    destinationAddress = entry.gpuAddress,
+                    scratchAddress = scratchGpuVA + entry.scratchOffset,
+                    sourceAddress = entry.gpuAddress
+                };
+                cmd.BuildRaytracingAccelerationStructure(in refitDesc);
+            }
+            cmd.Barrier(_refitPostBarriersScratch.AsSpan());
+        }
+    }
+
     public void BuildPendingBlas(scoped in RenderContext ctx, ICommandBuffer cmd)
     {
         if (_pendingBlasBuilds.Count == 0)
@@ -207,9 +410,21 @@ internal sealed unsafe class HardwareRayTracingBackend : IRayTracingBackend
             return;
         }
 
-        for (var i = 0; i < _pendingBlasBuilds.Count; i++)
+        // Drain pending static BLAS builds within per-frame budget so enabling RT mid-game never freezes large scenes.
+        var builtCount = 0u;
+        var builtTriangles = 0u;
+        while (_pendingBlasBuilds.Count > 0)
         {
-            var meshHandle = _pendingBlasBuilds[i];
+            if (builtCount > 0u && (builtCount >= RayTracingManager.MAX_STATIC_BLAS_BUILDS_PER_FRAME || builtTriangles >= RayTracingManager.MAX_STATIC_BLAS_TRIANGLES_PER_FRAME))
+            {
+                break;
+            }
+
+            var lastIdx = _pendingBlasBuilds.Count - 1;
+            var meshHandle = _pendingBlasBuilds[lastIdx];
+            _pendingBlasBuilds.UnsafeSetCount(lastIdx);
+            _pendingBlasSet.Remove((uint)meshHandle.ID);
+
             if (_blasMap.ContainsKey((uint)meshHandle.ID))
             {
                 continue;
@@ -299,10 +514,9 @@ internal sealed unsafe class HardwareRayTracingBackend : IRayTracingBackend
                 BarrierAccess.RaytracingAccelerationStructureWrite, BarrierAccess.RaytracingAccelerationStructureRead, force: true));
 
             _blasMap.Add((uint)meshHandle.ID, new BlasEntry { mesh = meshHandle, buffer = blasBuffer, gpuAddress = blasGpuVA });
+            builtCount++;
+            builtTriangles += (uint)(mesh.RayTracingProxyIndexCount / 3);
         }
-
-        _pendingBlasBuilds.Clear();
-        _pendingBlasSet.Clear();
     }
 
     public RTSceneResources AddBuildTLASPass(RenderGraph rg, in RTSceneBuildSettings settings, RayTracingManager manager, uint activeInstanceCount, uint maxTraceRayCount)
@@ -399,6 +613,7 @@ internal sealed unsafe class HardwareRayTracingBackend : IRayTracingBackend
             activeIndices = activeIndices,
             resourceManager = _resourceManager,
             blasMap = _blasMap,
+            skinnedBlasMap = _skinnedBlasMap,
             culling = culling,
             pSurvivingCount = &survivingCount,
             pMapped = pMapped
@@ -484,9 +699,21 @@ internal sealed unsafe class HardwareRayTracingBackend : IRayTracingBackend
             }
         }
 
+        foreach (var kvp in _skinnedBlasMap)
+        {
+            if (kvp.Value.buffer.IsValid)
+            {
+                _resourceDatabase.ReleaseResource(kvp.Value.buffer.AsResource());
+            }
+        }
+
         _blasMap.Dispose();
+        _skinnedBlasMap.Dispose();
         _pendingBlasBuilds.Dispose();
         _pendingBlasSet.Dispose();
+        _pendingRefitsScratch.Dispose();
+        _refitPreBarriersScratch.Dispose();
+        _refitPostBarriersScratch.Dispose();
 
         if (_sharedBlasScratchBuffer.IsValid)
         {

@@ -1,4 +1,5 @@
 using Ghost.Core;
+using Ghost.Engine.Animation;
 using Ghost.Engine.Components;
 using Ghost.Entities;
 using Ghost.Graphics;
@@ -13,6 +14,32 @@ using System.Text;
 
 namespace Ghost.Engine.Streaming;
 
+internal readonly struct PrefabAnimatorFixup
+{
+    public readonly int EntityIndex;
+    public readonly int SkeletonDependencyIndex;
+    public readonly int ClipDependencyIndex;
+
+    public PrefabAnimatorFixup(int entityIndex, int skeletonDependencyIndex, int clipDependencyIndex)
+    {
+        EntityIndex = entityIndex;
+        SkeletonDependencyIndex = skeletonDependencyIndex;
+        ClipDependencyIndex = clipDependencyIndex;
+    }
+}
+
+internal readonly struct PrefabSkinnedMeshFixup
+{
+    public readonly int EntityIndex;
+    public readonly int AnimatorEntityIndex;
+
+    public PrefabSkinnedMeshFixup(int entityIndex, int animatorEntityIndex)
+    {
+        EntityIndex = entityIndex;
+        AnimatorEntityIndex = animatorEntityIndex;
+    }
+}
+
 internal sealed class LoadedPrefabData
 {
     public PrefabContentHeader Header;
@@ -20,6 +47,8 @@ internal sealed class LoadedPrefabData
     public LoadedPrefabEntity[] Entities = Array.Empty<LoadedPrefabEntity>();
     public PrefabMeshMaterialFixup[] MeshMaterialFixups = Array.Empty<PrefabMeshMaterialFixup>();
     public int[] MaterialDependencyIndices = Array.Empty<int>();
+    public PrefabAnimatorFixup[] AnimatorFixups = Array.Empty<PrefabAnimatorFixup>();
+    public PrefabSkinnedMeshFixup[] SkinnedMeshFixups = Array.Empty<PrefabSkinnedMeshFixup>();
 }
 
 internal struct LoadedPrefabEntity
@@ -115,6 +144,9 @@ internal unsafe class PrefabAssetEntry : AssetEntry, ILoadableAssetEntry
                 loadedData.ComponentTypes[i] = compId;
             }
 
+            var animatorFixups = new List<PrefabAnimatorFixup>();
+            var skinnedMeshFixups = new List<PrefabSkinnedMeshFixup>();
+
             curOffset = header.entitiesOffset;
             for (var i = 0; i < header.entityCount; i++)
             {
@@ -137,7 +169,7 @@ internal unsafe class PrefabAssetEntry : AssetEntry, ILoadableAssetEntry
                     var encodedData = payload.Slice(curOffset, cHeader.dataSize);
                     curOffset += cHeader.dataSize;
 
-                    var decodeResult = DecodeComponentData(componentTypeNames[cHeader.componentTypeIndex], encodedData, out var decodedBytes);
+                    var decodeResult = DecodeComponentData(componentTypeNames[cHeader.componentTypeIndex], i, encodedData, animatorFixups, skinnedMeshFixups, out var decodedBytes);
                     if (decodeResult.IsFailure)
                     {
                         return decodeResult;
@@ -147,6 +179,16 @@ internal unsafe class PrefabAssetEntry : AssetEntry, ILoadableAssetEntry
                 }
 
                 loadedData.Entities[i] = entity;
+            }
+
+            if (animatorFixups.Count > 0)
+            {
+                loadedData.AnimatorFixups = animatorFixups.ToArray();
+            }
+
+            if (skinnedMeshFixups.Count > 0)
+            {
+                loadedData.SkinnedMeshFixups = skinnedMeshFixups.ToArray();
             }
 
             for (var i = 0; i < header.meshMaterialFixupCount; i++)
@@ -170,7 +212,7 @@ internal unsafe class PrefabAssetEntry : AssetEntry, ILoadableAssetEntry
         }
     }
 
-    private static Result DecodeComponentData(string typeName, ReadOnlySpan<byte> encodedData, out byte[] decodedBytes)
+    private static Result DecodeComponentData(string typeName, int entityIndex, ReadOnlySpan<byte> encodedData, List<PrefabAnimatorFixup> animatorFixups, List<PrefabSkinnedMeshFixup> skinnedMeshFixups, out byte[] decodedBytes)
     {
         decodedBytes = Array.Empty<byte>();
         var reader = new PrefabFieldReader(encodedData);
@@ -324,6 +366,58 @@ internal unsafe class PrefabAssetEntry : AssetEntry, ILoadableAssetEntry
                             break;
                     }
                 }
+                decodedBytes = StructToBytes(in value);
+                return Result.Success();
+            }
+            case PrefabComponentTypeNames.ANIMATOR:
+            {
+                var value = new Animator
+                {
+                    skeleton = Handle<Skeleton>.Invalid,
+                    clip = Handle<AnimationClip>.Invalid,
+                    time = 0.0f,
+                    speed = 1.0f,
+                    flags = AnimatorFlags.Loop,
+                };
+                var skelDepIndex = -1;
+                var clipDepIndex = -1;
+                while (reader.TryReadNext(out var fieldId, out var fieldBytes))
+                {
+                    switch ((PrefabAnimatorField)fieldId)
+                    {
+                        case PrefabAnimatorField.SkeletonDependencyIndex:
+                            if (!TryReadField(fieldBytes, out skelDepIndex)) return InvalidFieldSizeResult(typeName, fieldId, sizeof(int), fieldBytes.Length);
+                            break;
+                        case PrefabAnimatorField.ClipDependencyIndex:
+                            if (!TryReadField(fieldBytes, out clipDepIndex)) return InvalidFieldSizeResult(typeName, fieldId, sizeof(int), fieldBytes.Length);
+                            break;
+                        case PrefabAnimatorField.Speed:
+                            if (!TryReadField(fieldBytes, out value.speed)) return InvalidFieldSizeResult(typeName, fieldId, sizeof(float), fieldBytes.Length);
+                            break;
+                        case PrefabAnimatorField.Flags:
+                            if (!TryReadField<uint>(fieldBytes, out var flags)) return InvalidFieldSizeResult(typeName, fieldId, sizeof(uint), fieldBytes.Length);
+                            value.flags = (AnimatorFlags)flags;
+                            break;
+                    }
+                }
+                animatorFixups.Add(new PrefabAnimatorFixup(entityIndex, skelDepIndex, clipDepIndex));
+                decodedBytes = StructToBytes(in value);
+                return Result.Success();
+            }
+            case PrefabComponentTypeNames.SKINNED_MESH:
+            {
+                var value = new SkinnedMesh { animatorEntity = Entity.Invalid };
+                var animatorEntityIndex = 0;
+                while (reader.TryReadNext(out var fieldId, out var fieldBytes))
+                {
+                    switch ((PrefabSkinnedMeshField)fieldId)
+                    {
+                        case PrefabSkinnedMeshField.AnimatorEntityIndex:
+                            if (!TryReadField(fieldBytes, out animatorEntityIndex)) return InvalidFieldSizeResult(typeName, fieldId, sizeof(int), fieldBytes.Length);
+                            break;
+                    }
+                }
+                skinnedMeshFixups.Add(new PrefabSkinnedMeshFixup(entityIndex, animatorEntityIndex));
                 decodedBytes = StructToBytes(in value);
                 return Result.Success();
             }

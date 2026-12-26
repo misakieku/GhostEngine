@@ -11,6 +11,7 @@ using Ghost.Entities;
 using Ghost.Graphics.Core;
 using Ghost.Graphics.RHI;
 using Misaki.HighPerformance.Mathematics;
+using SDL;
 
 namespace TestGame.Scenes;
 
@@ -18,7 +19,9 @@ internal sealed class RenderingTestScene : ITestScene
 {
     private IAssetEntry? _prefab;
     private IAssetEntry? _floorPrefab;
+    private IAssetEntry? _dwarfPrefab;
     private IAssetEntry? _skyAsset;
+    private Entity _dwarfRoot;
 
     public int EntityCapacity => 100;
 
@@ -59,8 +62,10 @@ internal sealed class RenderingTestScene : ITestScene
 
         _prefab = engine.AssetManager.ResolveAsset("Meshes/dragon");
         _floorPrefab = engine.AssetManager.ResolveAsset("Meshes/cube");
+        _dwarfPrefab = engine.AssetManager.ResolveAsset("Meshes/Dwarf Idle");
 
         PrefabUtility.Instantiate(world, _floorPrefab, new float3(0.0f, -3.0f, 0.0f), quaternion.identity, new float3(20.0f, 0.25f, 20.0f));
+        _dwarfRoot = PrefabUtility.Instantiate(world, _dwarfPrefab, new float3(0.0f, -2.75f, -5.5f), quaternion.identity, new float3(1.0f)).GetValueOrThrow();
 
         var mat = engine.AssetManager.ResolveAsset("Meshes/cube#Materials/Material_0");
         Task.Run(async () =>
@@ -194,10 +199,21 @@ internal sealed class RenderingTestScene : ITestScene
             volumeData);
     }
 
+    public void OnKeyDown(EngineCore engine, World world, SDL_Keycode key)
+    {
+        if (key == SDL_Keycode.SDLK_SPACE && _dwarfRoot.IsValid && world.EntityManager.Exists(_dwarfRoot) && world.EntityManager.HasComponent<Animator>(_dwarfRoot))
+        {
+            ref var animator = ref world.EntityManager.GetComponent<Animator>(_dwarfRoot);
+            animator.flags ^= AnimatorFlags.Paused;
+            Logger.Info($"[TestGame] Dwarf animation {((animator.flags & AnimatorFlags.Paused) != 0 ? "paused" : "resumed")}");
+        }
+    }
+
     public void Dispose()
     {
         _prefab?.Release();
         _floorPrefab?.Release();
+        _dwarfPrefab?.Release();
         _skyAsset?.Release();
     }
 }

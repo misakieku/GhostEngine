@@ -21,7 +21,9 @@ internal unsafe class GPUScene : IDisposable
         public uint pickingEntityId;
         public uint renderingLayerMask;
         public uint shadowCastingMode;
-        public uint3 padding;
+        public uint skinInstanceIndex;     // 0xFFFFFFFF = static mesh, else index into SkinInstanceBuffer
+        public uint instanceFlags;
+        public uint _pad;
     }
 
     internal struct ActiveIndexPatch

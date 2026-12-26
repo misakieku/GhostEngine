@@ -8,20 +8,20 @@ using Misaki.HighPerformance.Mathematics;
 namespace Ghost.Engine.Systems;
 
 /// <summary>
-/// Registers newly spawned entities carrying <see cref="PhysicsCollider"/> or <see cref="CharacterController"/> inside <see cref="PhysicsWorld"/>.
+/// Registers newly spawned entities carrying <see cref="PhysicsCollider"/> or <see cref="CharacterController"/> inside <see cref="PhysicsService"/>.
 /// </summary>
 [UpdateAfter<PhysicsCleanupSystem>]
 public sealed class PhysicsBuildSystem : SystemBase
 {
     private const int OPTIMIZE_BROADPHASE_THRESHOLD = 16;
 
-    private PhysicsWorld _physicsWorld = null!;
+    private PhysicsService _physicsService = null!;
     private Identifier<EntityQuery> _newBodiesQueryID;
     private Identifier<EntityQuery> _newCharactersQueryID;
 
     protected override void OnInitialize(scoped in SystemAPI systemAPI)
     {
-        _physicsWorld = systemAPI.World.GetService<PhysicsWorld>();
+        _physicsService = systemAPI.World.GetService<PhysicsService>();
 
         _newBodiesQueryID = QueryBuilder.New()
             .WithAll<PhysicsCollider, LocalTransform>()
@@ -97,7 +97,7 @@ public sealed class PhysicsBuildSystem : SystemBase
                     rotation = transform.rotation,
                 };
 
-                var bodyId = _physicsWorld.CreateBody(in desc);
+                var bodyId = _physicsService.CreateBody(systemAPI.World, in desc);
                 if (bodyId != PhysicsBodyRef.INVALID_ID)
                 {
                     systemAPI.EntityCommandBuffer.AddComponent(entity, new PhysicsBodyRef { bodyId = bodyId });
@@ -108,7 +108,7 @@ public sealed class PhysicsBuildSystem : SystemBase
 
         if (createdCount >= OPTIMIZE_BROADPHASE_THRESHOLD)
         {
-            _physicsWorld.OptimizeBroadPhase();
+            _physicsService.OptimizeBroadPhase(systemAPI.World);
         }
 
         ref var charQuery = ref systemAPI.World.ComponentManager.GetEntityQueryReference(_newCharactersQueryID);
@@ -140,7 +140,7 @@ public sealed class PhysicsBuildSystem : SystemBase
                     entity = entity,
                 };
 
-                var characterId = _physicsWorld.CreateCharacter(in desc);
+                var characterId = _physicsService.CreateCharacter(systemAPI.World, in desc);
                 if (characterId != PhysicsCharacterRef.INVALID_ID)
                 {
                     systemAPI.EntityCommandBuffer.AddComponent(entity, new PhysicsCharacterRef { characterId = characterId });

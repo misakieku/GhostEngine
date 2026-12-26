@@ -13,7 +13,7 @@ public class JoltPhysicsIntegrationTests
 {
     private JobScheduler _scheduler = null!;
     private World _world = null!;
-    private PhysicsWorld _physics = null!;
+    private PhysicsService _physics = null!;
 
     [TestInitialize]
     public void Setup()
@@ -26,7 +26,8 @@ public class JoltPhysicsIntegrationTests
         };
         _scheduler = new JobScheduler(in desc);
         _world = World.Create(_scheduler, 128);
-        _physics = new PhysicsWorld(_world, PhysicsConfig.Default, _scheduler);
+        _physics = new PhysicsService(_scheduler);
+        _physics.RegisterWorld(_world, PhysicsConfig.Default);
         _world.AddService(_physics);
         _world.SystemManager.AddSystem(new PhysicsSystemGroup());
         _world.SystemManager.InitializeAll();
@@ -37,6 +38,7 @@ public class JoltPhysicsIntegrationTests
     {
         _world.SystemManager.CleanupAll();
         _world.Dispose();
+        _physics.Dispose();
         _scheduler.Dispose();
     }
 
@@ -133,7 +135,7 @@ public class JoltPhysicsIntegrationTests
         {
             StepFrames(1);
 
-            foreach (ref readonly var c in _physics.ContactEvents)
+            foreach (ref readonly var c in _physics.GetContactEvents(_world))
             {
                 if (c.type == ContactEventType.Added &&
                     ((c.entityA == box && c.entityB == floor) || (c.entityA == floor && c.entityB == box)))
@@ -142,7 +144,7 @@ public class JoltPhysicsIntegrationTests
                 }
             }
 
-            foreach (ref readonly var t in _physics.TriggerEvents)
+            foreach (ref readonly var t in _physics.GetTriggerEvents(_world))
             {
                 if (t.type == TriggerEventType.Enter && t.triggerEntity == trigger && t.otherEntity == box)
                 {
@@ -175,29 +177,29 @@ public class JoltPhysicsIntegrationTests
 
         StepFrames(1);
 
-        var hitNear = _physics.RayCast(float3.zero, new float3(0.0f, 0.0f, 1.0f), 20.0f, out var hit);
+        var hitNear = _physics.RayCast(_world, float3.zero, new float3(0.0f, 0.0f, 1.0f), 20.0f, out var hit);
         Assert.IsTrue(hitNear);
         Assert.AreEqual(near, hit.entity);
         Assert.IsLessThan(0.05f, MathF.Abs(hit.position.z - 2.5f), $"Expected hit near Z=2.5, got {hit.position.z}");
 
         // Ignore near entity -> should hit far entity.
-        var hitFarIgnore = _physics.RayCast(float3.zero, new float3(0.0f, 0.0f, 1.0f), 20.0f, out var hit2, ignoreEntity: near);
+        var hitFarIgnore = _physics.RayCast(_world, float3.zero, new float3(0.0f, 0.0f, 1.0f), 20.0f, out var hit2, ignoreEntity: near);
         Assert.IsTrue(hitFarIgnore);
         Assert.AreEqual(far, hit2.entity);
 
         // Layer mask excludes Dynamic (near) -> should hit Default (far).
-        var hitFarMask = _physics.RayCast(float3.zero, new float3(0.0f, 0.0f, 1.0f), 20.0f, out var hit3, layerMask: PhysicsLayer.MaskOf(PhysicsLayer.Default));
+        var hitFarMask = _physics.RayCast(_world, float3.zero, new float3(0.0f, 0.0f, 1.0f), 20.0f, out var hit3, layerMask: PhysicsLayer.MaskOf(PhysicsLayer.Default));
         Assert.IsTrue(hitFarMask);
         Assert.AreEqual(far, hit3.entity);
 
         // RayCastAll hits both.
         Span<RayHit> allHits = stackalloc RayHit[8];
-        var hitCount = _physics.RayCastAll(float3.zero, new float3(0.0f, 0.0f, 1.0f), 20.0f, allHits);
+        var hitCount = _physics.RayCastAll(_world, float3.zero, new float3(0.0f, 0.0f, 1.0f), 20.0f, allHits);
         Assert.AreEqual(2, hitCount);
 
         // OverlapSphere around near.
         Span<Entity> overlaps = stackalloc Entity[8];
-        var overlapCount = _physics.OverlapSphere(new float3(0.0f, 0.0f, 3.0f), 1.0f, overlaps);
+        var overlapCount = _physics.OverlapSphere(_world, new float3(0.0f, 0.0f, 3.0f), 1.0f, overlaps);
         Assert.AreEqual(1, overlapCount);
         Assert.AreEqual(near, overlaps[0]);
     }
@@ -240,6 +242,7 @@ public class JoltPhysicsIntegrationTests
         };
 
         using var singleScheduler = new JobScheduler(in singleDesc);
+        using var pw = new PhysicsService(singleScheduler);
         for (var iter = 0; iter < 5; iter++)
         {
             using var w = World.Create(singleScheduler, 32);
@@ -249,7 +252,7 @@ public class JoltPhysicsIntegrationTests
             cfg.maxContactConstraints = 256;
             cfg.tempAllocatorSizeBytes = 2 * 1024 * 1024;
 
-            var pw = new PhysicsWorld(w, in cfg, singleScheduler);
+            pw.RegisterWorld(w, in cfg);
             w.AddService(pw);
             w.SystemManager.AddSystem(new PhysicsSystemGroup());
             w.SystemManager.InitializeAll();

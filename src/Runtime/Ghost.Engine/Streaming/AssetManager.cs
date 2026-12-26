@@ -128,6 +128,7 @@ public partial class AssetManager : IDisposable
     private readonly ResourceStreamingProcessor _streamingProcessor;
     private readonly MeshletStreamingManager _meshletStreamingManager;
     private readonly VirtualTextureStreamingManager _virtualTextureStreamingManager;
+    private readonly Animation.AnimationAssetStore _animationAssets;
     private readonly JobScheduler _jobScheduler;
     private readonly ShaderVariantRegistry _shaderVariants;
     private readonly ShaderBytecodePool? _bytecodePool;
@@ -158,6 +159,11 @@ public partial class AssetManager : IDisposable
     /// Owned and managed by AssetManager.
     /// </summary>
     public VirtualTextureStreamingManager VirtualTextureStreamingManager => _virtualTextureStreamingManager;
+
+    /// <summary>
+    /// Stores loaded unmanaged <see cref="Animation.Skeleton"/> and <see cref="Animation.AnimationClip"/> assets.
+    /// </summary>
+    public Animation.AnimationAssetStore AnimationAssets => _animationAssets;
 
     internal AssetManager(RenderEngine renderEngine, IContentProvider contentProvider, ResourceStreamingProcessor streamingProcessor, JobScheduler jobScheduler, uint frameBufferCount, StreamingSettings? streamingSettings = null)
         : this(renderEngine.GraphicsEngine.ResourceDatabase, renderEngine.ResourceManager, contentProvider, streamingProcessor, jobScheduler, renderEngine.GraphicsEngine, renderEngine.ShaderLibrary, frameBufferCount, streamingSettings)
@@ -214,6 +220,7 @@ public partial class AssetManager : IDisposable
 
         _entries = new ConcurrentDictionary<Guid, AssetEntry>();
         _stagingEntries = new ConcurrentDictionary<Guid, AssetEntry>();
+        _animationAssets = new Animation.AnimationAssetStore();
     }
 
     internal bool TryGetPooledBytecode(ulong hash, out ShaderByteCode byteCode)
@@ -933,6 +940,7 @@ public partial class AssetManager : IDisposable
         _contentProvider.Dispose();
         _meshletStreamingManager.Dispose();
         _virtualTextureStreamingManager.Dispose();
+        _animationAssets.Dispose();
 
         GC.SuppressFinalize(this);
     }

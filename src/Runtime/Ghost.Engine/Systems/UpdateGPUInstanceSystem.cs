@@ -50,9 +50,12 @@ internal class UpdateGPUInstanceSystem : SystemBase
         ref var instanceQuery = ref systemAPI.World.ComponentManager.GetEntityQueryReference(_gpuInstanceQueryID);
 
         var isFirstRun = LastSystemVersion == uint.MaxValue - 1;
+        var entityManager = systemAPI.World.EntityManager;
         foreach (var chunk in instanceQuery.GetChunkIterator())
         {
-            if (!isFirstRun && !chunk.HasChanged<MeshInstance>(LastSystemVersion) && !chunk.HasChanged<LocalToWorld>(LastSystemVersion))
+            var hasAnimRef = chunk.HasComponent<AnimatorRef>();
+            var hasSkinnedMesh = chunk.HasComponent<SkinnedMesh>();
+            if (!isFirstRun && !hasSkinnedMesh && !chunk.HasChanged<MeshInstance>(LastSystemVersion) && !chunk.HasChanged<LocalToWorld>(LastSystemVersion) && (!hasAnimRef || !chunk.HasChanged<AnimatorRef>(LastSystemVersion)))
             {
                 continue;
             }
@@ -60,6 +63,8 @@ internal class UpdateGPUInstanceSystem : SystemBase
             var ltws = chunk.GetComponentData<LocalToWorld>();
             var meshs = chunk.GetComponentData<MeshInstance>();
             var gpuInstances = chunk.GetComponentData<GPUInstanceRef>();
+            var animRefs = hasAnimRef ? chunk.GetComponentData<AnimatorRef>() : default;
+            var skinnedMeshes = hasSkinnedMesh ? chunk.GetComponentData<SkinnedMesh>() : default;
             var entities = chunk.GetEntities();
 
             for (var i = 0; i < chunk.EntityCount; i++)
@@ -70,7 +75,38 @@ internal class UpdateGPUInstanceSystem : SystemBase
                 var entity = entities.GetElementUnsafe(i);
                 var pickingEntityId = entity.ID >= 0 ? (uint)entity.ID + 1u : 0u;
 
-                playload.UpdateInstance(instance.gpuInstanceIndex, ltw.matrix, in mesh, pickingEntityId);
+                var skinInstanceIndex = GPUSkinManager.INVALID_SKIN_INSTANCE;
+                var hasDynamicBounds = false;
+                var dynMin = default(Misaki.HighPerformance.Mathematics.float3);
+                var dynMax = default(Misaki.HighPerformance.Mathematics.float3);
+                if (hasAnimRef)
+                {
+                    ref readonly var animRef = ref animRefs.GetElementUnsafe(i);
+                    skinInstanceIndex = animRef.skinInstanceIndex;
+                    if (animRef.initialized != 0)
+                    {
+                        hasDynamicBounds = true;
+                        dynMin = animRef.dynamicBoundsMin;
+                        dynMax = animRef.dynamicBoundsMax;
+                    }
+                }
+                else if (hasSkinnedMesh)
+                {
+                    var animatorEntity = skinnedMeshes.GetElementUnsafe(i).animatorEntity;
+                    if (animatorEntity.IsValid && entityManager.Exists(animatorEntity) && entityManager.HasComponent<AnimatorRef>(animatorEntity))
+                    {
+                        ref readonly var animRef = ref entityManager.GetComponent<AnimatorRef>(animatorEntity);
+                        skinInstanceIndex = animRef.skinInstanceIndex;
+                        if (animRef.initialized != 0)
+                        {
+                            hasDynamicBounds = true;
+                            dynMin = animRef.dynamicBoundsMin;
+                            dynMax = animRef.dynamicBoundsMax;
+                        }
+                    }
+                }
+
+                playload.UpdateInstance(instance.gpuInstanceIndex, ltw.matrix, in mesh, pickingEntityId, skinInstanceIndex, hasDynamicBounds, dynMin, dynMax);
             }
         }
     }

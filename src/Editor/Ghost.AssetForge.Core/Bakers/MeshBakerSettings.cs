@@ -19,9 +19,27 @@ public enum VertexDataSource
     ComputedIfMissing
 }
 
+public sealed class SocketAuthoringEntry
+{
+    public string Name { get; set; } = "Socket";
+    public string BoneName { get; set; } = string.Empty;
+    public float[] LocalPosition { get; set; } = [0.0f, 0.0f, 0.0f];
+    public float[] LocalRotationEulerDeg { get; set; } = [0.0f, 0.0f, 0.0f];
+    public float[] LocalScale { get; set; } = [1.0f, 1.0f, 1.0f];
+}
+
+public sealed class ClipNotifyAuthoringEntry
+{
+    public string ClipName { get; set; } = string.Empty;
+    public string Name { get; set; } = "Notify";
+    public float Time { get; set; }
+    public float Duration { get; set; }
+    public uint UserData { get; set; }
+}
+
 public class MeshBakeSettings : IBakeSettings
 {
-    public const int VERSION = 4;
+    public const int VERSION = 5;
 
     public int Version { get; set; } = VERSION;
 
@@ -72,4 +90,16 @@ public class MeshBakeSettings : IBakeSettings
     public int PositionQuantizationBits { get; set; } = 21;
 
     public Dictionary<string, Guid> MaterialSlotRemap { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public Guid ExternalSkeletonGuid { get; set; } = Guid.Empty;
+
+    public bool BakeAnimations { get; set; } = true;
+
+    public float AnimationSampleRate { get; set; } = 30.0f;
+
+    public bool TightenSkinnedBounds { get; set; } = false;
+
+    public List<SocketAuthoringEntry> Sockets { get; set; } = new();
+
+    public List<ClipNotifyAuthoringEntry> ClipNotifies { get; set; } = new();
 }

@@ -24,6 +24,10 @@ internal class AddGPUInstanceSystem : SystemBase
         {
             var meshInstances = chunk.GetComponentData<MeshInstance>();
             var localToWorlds = chunk.GetComponentData<LocalToWorld>();
+            var hasAnimRef = chunk.HasComponent<AnimatorRef>();
+            var animRefs = hasAnimRef ? chunk.GetComponentData<AnimatorRef>() : default;
+            var hasSkinnedMesh = chunk.HasComponent<SkinnedMesh>();
+            var skinnedMeshes = hasSkinnedMesh ? chunk.GetComponentData<SkinnedMesh>() : default;
             var entities = chunk.GetEntities();
 
             ref var cmd = ref world.GetThreadLocalEntityCommandBufferRef(ctx.ThreadIndex);
@@ -57,8 +61,39 @@ internal class AddGPUInstanceSystem : SystemBase
                     continue;
                 }
 
+                var skinInstanceIndex = GPUSkinManager.INVALID_SKIN_INSTANCE;
+                var hasDynamicBounds = false;
+                var dynMin = default(Misaki.HighPerformance.Mathematics.float3);
+                var dynMax = default(Misaki.HighPerformance.Mathematics.float3);
+                if (hasAnimRef)
+                {
+                    ref readonly var animRef = ref animRefs.GetElementUnsafe(i);
+                    skinInstanceIndex = animRef.skinInstanceIndex;
+                    if (animRef.initialized != 0)
+                    {
+                        hasDynamicBounds = true;
+                        dynMin = animRef.dynamicBoundsMin;
+                        dynMax = animRef.dynamicBoundsMax;
+                    }
+                }
+                else if (hasSkinnedMesh)
+                {
+                    var animatorEntity = skinnedMeshes.GetElementUnsafe(i).animatorEntity;
+                    if (animatorEntity.IsValid && world.EntityManager.Exists(animatorEntity) && world.EntityManager.HasComponent<AnimatorRef>(animatorEntity))
+                    {
+                        ref readonly var animRef = ref world.EntityManager.GetComponent<AnimatorRef>(animatorEntity);
+                        skinInstanceIndex = animRef.skinInstanceIndex;
+                        if (animRef.initialized != 0)
+                        {
+                            hasDynamicBounds = true;
+                            dynMin = animRef.dynamicBoundsMin;
+                            dynMax = animRef.dynamicBoundsMax;
+                        }
+                    }
+                }
+
                 var pickingEntityId = entity.ID >= 0 ? (uint)entity.ID + 1u : 0u;
-                var index = payload.AddInstance(localToWorld.matrix, in meshInstance, pickingEntityId);
+                var index = payload.AddInstance(localToWorld.matrix, in meshInstance, pickingEntityId, skinInstanceIndex, hasDynamicBounds, dynMin, dynMax);
                 var materialPalette = meshInstance.materialPalette;
 
                 cmd.AddComponent(entity, new GPUInstanceRef { gpuInstanceIndex = index, materialPalette = materialPalette });

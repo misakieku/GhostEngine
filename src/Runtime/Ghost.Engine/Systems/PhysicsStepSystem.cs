@@ -17,14 +17,14 @@ public sealed class PhysicsStepSystem : SystemBase
     private const float VELOCITY_EPSILON_SQ = 1e-6f;
     private const float ROTATION_DOT_EPSILON = 0.99999f;
 
-    private PhysicsWorld _physicsWorld = null!;
+    private PhysicsService _physicsService = null!;
     private Identifier<EntityQuery> _syncBodiesQueryID;
     private Identifier<EntityQuery> _charactersQueryID;
     private float _accumulator;
 
     protected override void OnInitialize(scoped in SystemAPI systemAPI)
     {
-        _physicsWorld = systemAPI.World.GetService<PhysicsWorld>();
+        _physicsService = systemAPI.World.GetService<PhysicsService>();
 
         _syncBodiesQueryID = QueryBuilder.New()
             .WithAll<PhysicsBodyRef, PhysicsBody, LocalTransform>()
@@ -38,12 +38,12 @@ public sealed class PhysicsStepSystem : SystemBase
 
     protected override void OnUpdate(scoped in SystemUpdateAPI systemAPI)
     {
-        if (_physicsWorld.IsPaused)
+        if (!_physicsService.TryGetWorldState(systemAPI.World, out var worldState) || worldState.IsPaused)
         {
             return;
         }
 
-        var config = _physicsWorld.Config;
+        var config = worldState.Config;
         var fixedDt = config.fixedDeltaTime;
         if (fixedDt <= 0.0f)
         {
@@ -55,22 +55,22 @@ public sealed class PhysicsStepSystem : SystemBase
 
         if (_accumulator < fixedDt)
         {
-            _physicsWorld.InterpolationAlpha = _accumulator / fixedDt;
+            worldState.InterpolationAlpha = _accumulator / fixedDt;
             return;
         }
 
-        var backend = _physicsWorld.Backend;
+        var backend = worldState.Backend;
         var em = systemAPI.World.EntityManager;
         var isFirstRun = LastSystemVersion == uint.MaxValue - 1;
 
-        SyncEcsToPhysics(systemAPI.World, fixedDt, isFirstRun);
+        SyncEcsToPhysics(systemAPI.World, backend, fixedDt, isFirstRun);
 
         var substeps = 0;
         while (_accumulator >= fixedDt && substeps < config.maxSubstepsPerFrame)
         {
             backend.Step(fixedDt, config.collisionStepsPerSubstep);
 
-            UpdateCharacters(systemAPI.World, em, fixedDt);
+            UpdateCharacters(systemAPI.World, backend, em, fixedDt);
 
             _accumulator -= fixedDt;
             substeps++;
@@ -82,13 +82,12 @@ public sealed class PhysicsStepSystem : SystemBase
             _accumulator = 0.0f;
         }
 
-        SyncPhysicsToEcs(em);
-        _physicsWorld.InterpolationAlpha = _accumulator / fixedDt;
+        SyncPhysicsToEcs(backend, em);
+        worldState.InterpolationAlpha = _accumulator / fixedDt;
     }
 
-    private void SyncEcsToPhysics(World world, float fixedDt, bool isFirstRun)
+    private void SyncEcsToPhysics(World world, Ghost.Engine.Physics.Backend.JoltPhysicsBackend backend, float fixedDt, bool isFirstRun)
     {
-        var backend = _physicsWorld.Backend;
         ref var query = ref world.ComponentManager.GetEntityQueryReference(_syncBodiesQueryID);
 
         foreach (var chunk in query.GetChunkIterator())
@@ -146,9 +145,8 @@ public sealed class PhysicsStepSystem : SystemBase
         }
     }
 
-    private void UpdateCharacters(World world, EntityManager em, float fixedDt)
+    private void UpdateCharacters(World world, Ghost.Engine.Physics.Backend.JoltPhysicsBackend backend, EntityManager em, float fixedDt)
     {
-        var backend = _physicsWorld.Backend;
         ref var charQuery = ref world.ComponentManager.GetEntityQueryReference(_charactersQueryID);
 
         foreach (var chunk in charQuery.GetChunkIterator())
@@ -191,9 +189,8 @@ public sealed class PhysicsStepSystem : SystemBase
         }
     }
 
-    private void SyncPhysicsToEcs(EntityManager em)
+    private static void SyncPhysicsToEcs(Ghost.Engine.Physics.Backend.JoltPhysicsBackend backend, EntityManager em)
     {
-        var backend = _physicsWorld.Backend;
         var activeIds = backend.GetActiveDynamicBodies();
 
         for (var i = 0; i < activeIds.Length; i++)

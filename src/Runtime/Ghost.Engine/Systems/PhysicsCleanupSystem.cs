@@ -10,13 +10,13 @@ namespace Ghost.Engine.Systems;
 /// </summary>
 public sealed class PhysicsCleanupSystem : SystemBase
 {
-    private PhysicsWorld _physicsWorld = null!;
+    private PhysicsService _physicsService = null!;
     private Identifier<EntityQuery> _bodyCleanupQueryID;
     private Identifier<EntityQuery> _characterCleanupQueryID;
 
     protected override void OnInitialize(scoped in SystemAPI systemAPI)
     {
-        _physicsWorld = systemAPI.World.GetService<PhysicsWorld>();
+        _physicsService = systemAPI.World.GetService<PhysicsService>();
 
         _bodyCleanupQueryID = QueryBuilder.New()
             .WithAll<PhysicsBodyRef>()
@@ -53,7 +53,7 @@ public sealed class PhysicsCleanupSystem : SystemBase
             {
                 if (bodyRefs[i].IsValid)
                 {
-                    _physicsWorld.DestroyBody(bodyRefs[i].bodyId);
+                    _physicsService.DestroyBody(systemAPI.World, bodyRefs[i].bodyId);
                 }
 
                 systemAPI.EntityCommandBuffer.RemoveComponent<PhysicsBodyRef>(entities[i]);
@@ -70,7 +70,7 @@ public sealed class PhysicsCleanupSystem : SystemBase
             {
                 if (charRefs[i].IsValid)
                 {
-                    _physicsWorld.DestroyCharacter(charRefs[i].characterId);
+                    _physicsService.DestroyCharacter(systemAPI.World, charRefs[i].characterId);
                 }
 
                 systemAPI.EntityCommandBuffer.RemoveComponent<PhysicsCharacterRef>(entities[i]);
@@ -80,6 +80,6 @@ public sealed class PhysicsCleanupSystem : SystemBase
 
     protected override void OnCleanup(scoped in SystemAPI systemAPI)
     {
-        _physicsWorld.Dispose();
+        _physicsService.UnregisterWorld(systemAPI.World);
     }
 }

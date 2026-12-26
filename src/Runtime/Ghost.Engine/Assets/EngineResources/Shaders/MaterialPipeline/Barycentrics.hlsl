@@ -42,6 +42,52 @@ InterpolatedAttributes EvaluateBarycentricsAndDerivatives(uint2 pixelCoord, floa
     PackedVertex v2 = LoadMeshletPackedVertex(localIndices.z, meshData, meshlet);
 
     InstanceData instanceData = LoadData<InstanceData>(g_FrameData.sceneBuffer, instanceIndex);
+
+    float3 prevPos0 = v0.position;
+    float3 prevPos1 = v1.position;
+    float3 prevPos2 = v2.position;
+    bool isSkinned = (instanceData.skinInstanceIndex != INVALID_SKIN_INSTANCE)
+        && ((meshData.meshFlags & MESH_FLAG_SKINNED) != 0u)
+        && IS_VALID_BUFFER(g_FrameData.skinInstanceBuffer)
+        && IS_VALID_BUFFER(g_FrameData.bonePaletteBuffer);
+
+    if (isSkinned)
+    {
+        StructuredBuffer<SkinInstanceData> skinBuf = GET_BUFFER(g_FrameData.skinInstanceBuffer);
+        SkinInstanceData skinInst = skinBuf[instanceData.skinInstanceIndex];
+
+        BYTE_ADDRESS_BUFFER pageBufferIndex;
+        uint pageBase;
+        GetMeshletPageBufferAndBase(meshData, UnpackMeshletPageIndex(meshlet.pageIndex), pageBufferIndex, pageBase);
+        ByteAddressBuffer pageBuffer = GET_BUFFER(pageBufferIndex);
+
+        uint4 bi0, bi1, bi2;
+        float4 bw0, bw1, bw2;
+        LoadMeshletSkinWeights(pageBuffer, pageBase, meshlet.packedFormat, meshData.meshFlags, localIndices.x, bi0, bw0);
+        LoadMeshletSkinWeights(pageBuffer, pageBase, meshlet.packedFormat, meshData.meshFlags, localIndices.y, bi1, bw1);
+        LoadMeshletSkinWeights(pageBuffer, pageBase, meshlet.packedFormat, meshData.meshFlags, localIndices.z, bi2, bw2);
+
+        float3x4 currM0 = ComputeBlendedSkinMatrix(skinInst.currBonePaletteOffset, bi0, bw0);
+        float3x4 currM1 = ComputeBlendedSkinMatrix(skinInst.currBonePaletteOffset, bi1, bw1);
+        float3x4 currM2 = ComputeBlendedSkinMatrix(skinInst.currBonePaletteOffset, bi2, bw2);
+
+        float3x4 prevM0 = ComputeBlendedSkinMatrix(skinInst.prevBonePaletteOffset, bi0, bw0);
+        float3x4 prevM1 = ComputeBlendedSkinMatrix(skinInst.prevBonePaletteOffset, bi1, bw1);
+        float3x4 prevM2 = ComputeBlendedSkinMatrix(skinInst.prevBonePaletteOffset, bi2, bw2);
+
+        prevPos0 = mul(prevM0, float4(v0.position, 1.0f));
+        prevPos1 = mul(prevM1, float4(v1.position, 1.0f));
+        prevPos2 = mul(prevM2, float4(v2.position, 1.0f));
+
+        v0.position = mul(currM0, float4(v0.position, 1.0f));
+        v1.position = mul(currM1, float4(v1.position, 1.0f));
+        v2.position = mul(currM2, float4(v2.position, 1.0f));
+
+        v0.normal = normalize(mul((float3x3)currM0, v0.normal));
+        v1.normal = normalize(mul((float3x3)currM1, v1.normal));
+        v2.normal = normalize(mul((float3x3)currM2, v2.normal));
+    }
+
     float4x4 localToRWS = ApplyCameraTranslationToMatrix(instanceData.localToWorld);
     float4x4 worldViewProj = mul(g_ViewData.viewProjectionMatrix, localToRWS);
 
@@ -104,8 +150,17 @@ InterpolatedAttributes EvaluateBarycentricsAndDerivatives(uint2 pixelCoord, floa
     float4 color = bary.x * v0.color + bary.y * v1.color + bary.z * v2.color;
 
     // Motion Vectors (de-jittered so stationary geometry yields zero motion under TAA jitter)
+    float3 prevPositionRWS = positionRWS;
+    if (isSkinned)
+    {
+        float3 prevPw0 = mul(localToRWS, float4(prevPos0, 1.0f)).xyz;
+        float3 prevPw1 = mul(localToRWS, float4(prevPos1, 1.0f)).xyz;
+        float3 prevPw2 = mul(localToRWS, float4(prevPos2, 1.0f)).xyz;
+        prevPositionRWS = bary.x * prevPw0 + bary.y * prevPw1 + bary.z * prevPw2;
+    }
+
     float2 currentScreenUV = pixelPos * g_ViewData.screenSize.zw - g_ViewData.jitterParams.xy;
-    float4 prevClip = mul(g_ViewData.preVPMatrix, float4(positionRWS, 1.0f));
+    float4 prevClip = mul(g_ViewData.preVPMatrix, float4(prevPositionRWS, 1.0f));
     float prevInvW = (abs(prevClip.w) > 1e-7f) ? rcp(prevClip.w) : 0.0f;
     float2 prevScreenUV = float2(prevClip.x * prevInvW * 0.5f + 0.5f, 1.0f - (prevClip.y * prevInvW * 0.5f + 0.5f));
     float2 motionVectors = currentScreenUV - prevScreenUV;

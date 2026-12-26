@@ -310,6 +310,8 @@ public sealed class EditorAssetCatalog
                 ".GSHDR" or ".GCOMP" or ".GGRAPH" or ".HLSL" => "[SHD]",
                 ".OBJ" or ".FBX" or ".GLTF" or ".GLB" => "[MSH]",
                 ".PNG" or ".JPG" or ".TGA" or ".DDS" => "[TEX]",
+                ".GBLEND" => "[BLD]",
+                ".GRETARGET" => "[RTG]",
                 _ => GetTagFromAssetType(type),
             };
         }
@@ -329,6 +331,8 @@ public sealed class EditorAssetCatalog
             AssetType.EntityPrefab => "[PFB]",
             AssetType.Scene => "[SCN]",
             AssetType.Audio => "[AUD]",
+            AssetType.Skeleton => "[SKL]",
+            AssetType.AnimationClip => "[ANM]",
             _ => "[AST]",
         };
     }

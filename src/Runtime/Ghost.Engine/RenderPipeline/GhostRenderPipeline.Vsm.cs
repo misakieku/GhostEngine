@@ -340,13 +340,13 @@ internal unsafe partial class GhostRenderPipeline
         });
     }
 
-    private void OnVsmInstanceUpdated(uint instanceId, in float4x4 localToWorld, Handle<Mesh> mesh, in AABB localBounds, ShadowCastingMode shadowCastingMode)
+    private void OnVsmInstanceUpdated(uint instanceId, in float4x4 localToWorld, Handle<Mesh> mesh, in AABB localBounds, ShadowCastingMode shadowCastingMode, bool isSkinned = false)
     {
         var idx = (int)instanceId;
         var castsShadow = shadowCastingMode != ShadowCastingMode.Off;
         var castsShadowByte = (byte)(castsShadow ? 1 : 0);
 
-        if (idx < _vsmInstances.Count)
+        if (!isSkinned && idx < _vsmInstances.Count)
         {
             ref readonly var existing = ref _vsmInstances[idx];
             if (existing.mesh == mesh && existing.castsShadow == castsShadowByte && MathUtility.MatrixEquals(in existing.localToWorld, in localToWorld))
@@ -371,7 +371,7 @@ internal unsafe partial class GhostRenderPipeline
         var wasDynamic = record.isDynamic != 0;
         var transitionToDynamic = false;
 
-        if (record.castsShadow != 0 && castsShadow)
+        if (castsShadow && (isSkinned || record.castsShadow != 0))
         {
             if (record.movingStreak < 255)
             {
@@ -380,7 +380,7 @@ internal unsafe partial class GhostRenderPipeline
             record.stillFrames = 0;
             record.touchedThisFrame = 1;
 
-            if (!wasDynamic && _settings.VsmEnableSeparateStaticDynamic && record.movingStreak >= VSM_PROMOTE_MOVING_STREAK)
+            if (!wasDynamic && _settings.VsmEnableSeparateStaticDynamic && (isSkinned || record.movingStreak >= VSM_PROMOTE_MOVING_STREAK))
             {
                 record.isDynamic = 1;
                 transitionToDynamic = true;

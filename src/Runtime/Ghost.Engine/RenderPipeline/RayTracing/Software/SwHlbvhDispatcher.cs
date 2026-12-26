@@ -21,6 +21,7 @@ internal static class SwHlbvhDispatcher
     private const int KERNEL_HLBVH_AABB = 1;
     private const int KERNEL_HLBVH_MORTON = 2;
     private const int KERNEL_HLBVH_BUILD_BOTTOM_UP = 3;
+    private const int KERNEL_HLBVH_REFIT = 4;
     private const int KERNEL_TLAS_INIT_EMPTY = 4;
 
     private readonly struct DispatchTarget
@@ -79,34 +80,43 @@ internal static class SwHlbvhDispatcher
     }
 
     public static void BuildBlas(scoped in RenderContext ctx, ICommandBuffer cmd, RayTracingPipelineResource res,
-        Handle<GPUBuffer> meshBuffer, uint vertexByteOffset, uint indexByteOffset, uint triangleCount,
-        Handle<GPUBuffer> bvhPool, uint bvhOffset, Handle<GPUBuffer> leavesPool, uint leavesOffset, Handle<GPUBuffer> scratchBuffer)
+        Handle<GPUBuffer> meshBuffer, Handle<GPUBuffer> vertexBuffer, uint vertexByteOffset, uint indexByteOffset, uint triangleCount,
+        Handle<GPUBuffer> bvhPool, uint bvhOffset, Handle<GPUBuffer> leavesPool, uint leavesOffset, Handle<GPUBuffer> scratchBuffer,
+        Handle<GPUBuffer> leafParentsPool = default, uint leafParentsOffset = 0u)
     {
         var layout = SwBlasScratchLayout.Create(triangleCount);
         var groups = SwBvhMath.CeilDivide(triangleCount, SwBvhMath.HLBVH_PRIMS_PER_GROUP);
 
         var meshSrv = ctx.ResourceDatabase.GetBindlessIndex(meshBuffer.AsResource(), BindlessAccess.ShaderResource);
+        var vertSrv = ctx.ResourceDatabase.GetBindlessIndex(vertexBuffer.AsResource(), BindlessAccess.ShaderResource);
         var bvhUav = ctx.ResourceDatabase.GetBindlessIndex(bvhPool.AsResource(), BindlessAccess.UnorderedAccess);
         var leavesUav = ctx.ResourceDatabase.GetBindlessIndex(leavesPool.AsResource(), BindlessAccess.UnorderedAccess);
         var scratchUav = ctx.ResourceDatabase.GetBindlessIndex(scratchBuffer.AsResource(), BindlessAccess.UnorderedAccess);
+        var usePersistentLeafParents = leafParentsPool.IsValid;
+        var leafParentsUav = usePersistentLeafParents ? ctx.ResourceDatabase.GetBindlessIndex(leafParentsPool.AsResource(), BindlessAccess.UnorderedAccess) : scratchUav;
+        var resolvedLeafParentsOffset = usePersistentLeafParents ? leafParentsOffset : layout.leafParents;
 
         var target = new DispatchTarget(in ctx, cmd, scratchBuffer, scratchUav);
         var props = new InternalSwBvhBuildHlbvhBlasShaderProperties
         {
             meshBufferSrv = meshSrv,
+            vertexBufferSrv = vertSrv,
             vertexByteOffset = vertexByteOffset,
             indexByteOffset = indexByteOffset,
             triangleCount = triangleCount,
             bvhUav = bvhUav,
             bvhOffset = bvhOffset,
             bvhLeavesUav = leavesUav,
+            bvhLeavesSrv = 0u,
             bvhLeavesOffset = leavesOffset,
+            leafParentsUav = leafParentsUav,
+            leafParentsSrv = 0u,
+            leafParentsOffset = resolvedLeafParentsOffset,
             scratchUav = scratchUav,
             aabbOffset = layout.aabb,
             mortonCodesOffset = layout.mortonCodes,
             primitiveRefsOffset = layout.primitiveRefs,
-            internalNodeRangeOffset = layout.internalNodeRange,
-            leafParentsOffset = layout.leafParents
+            internalNodeRangeOffset = layout.internalNodeRange
         };
 
         target.Dispatch(res.swBvhBuildHlbvhBlasShader, KERNEL_HLBVH_INIT, in props, 1u);
@@ -129,6 +139,31 @@ internal static class SwHlbvhDispatcher
         target.Dispatch(res.swBvhBuildHlbvhBlasShader, KERNEL_HLBVH_BUILD_BOTTOM_UP, in props, groups);
         EmitUavBarrier(cmd, bvhPool);
         EmitUavBarrier(cmd, leavesPool);
+        if (usePersistentLeafParents)
+        {
+            EmitUavBarrier(cmd, leafParentsPool);
+        }
+    }
+
+    public static void RefitBlas(scoped in RenderContext ctx, ICommandBuffer cmd, RayTracingPipelineResource res,
+        Handle<GPUBuffer> vertexBuffer, uint vertexByteOffset, uint triangleCount,
+        Handle<GPUBuffer> bvhPool, uint bvhOffset, Handle<GPUBuffer> leavesPool, uint leavesOffset, Handle<GPUBuffer> leafParentsPool, uint leafParentsOffset)
+    {
+        var groups = SwBvhMath.CeilDivide(triangleCount, SwBvhMath.HLBVH_PRIMS_PER_GROUP);
+        var props = new InternalSwBvhBuildHlbvhBlasShaderProperties
+        {
+            vertexBufferSrv = ctx.ResourceDatabase.GetBindlessIndex(vertexBuffer.AsResource(), BindlessAccess.ShaderResource),
+            vertexByteOffset = vertexByteOffset,
+            triangleCount = triangleCount,
+            bvhUav = ctx.ResourceDatabase.GetBindlessIndex(bvhPool.AsResource(), BindlessAccess.UnorderedAccess),
+            bvhOffset = bvhOffset,
+            bvhLeavesSrv = ctx.ResourceDatabase.GetBindlessIndex(leavesPool.AsResource(), BindlessAccess.ShaderResource),
+            bvhLeavesOffset = leavesOffset,
+            leafParentsSrv = ctx.ResourceDatabase.GetBindlessIndex(leafParentsPool.AsResource(), BindlessAccess.ShaderResource),
+            leafParentsOffset = leafParentsOffset,
+        };
+
+        ctx.DispatchCompute(cmd, res.swBvhBuildHlbvhBlasShader, KERNEL_HLBVH_REFIT, in props, new uint3(groups, 1u, 1u));
     }
 
     public static void BuildEmptyTlas(IComputeRenderContext computeCtx, RayTracingPipelineResource res, Identifier<RGBuffer> topBvh)

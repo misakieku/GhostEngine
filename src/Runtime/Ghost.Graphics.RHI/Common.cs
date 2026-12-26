@@ -1843,6 +1843,7 @@ public enum AccelerationStructureBuildFlags : uint
     PreferFastTrace = 1 << 2,
     PreferFastBuild = 1 << 3,
     MinimizeMemory = 1 << 4,
+    PerformUpdate = 1 << 5,
 }
 
 public enum RaytracingGeometryType : byte

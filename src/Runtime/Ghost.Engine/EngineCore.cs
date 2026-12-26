@@ -1,4 +1,5 @@
 using Ghost.Core;
+using Ghost.Engine.Animation;
 using Ghost.Engine.Core;
 using Ghost.Engine.Input;
 using Ghost.Engine.Physics;
@@ -85,6 +86,8 @@ public sealed partial class EngineCore : IDisposable
     private readonly RenderEngine _renderEngine;
     private readonly AssetManager _assetManager;
     private readonly RawInputManager _inputManager;
+    private readonly AnimationService _animationService;
+    private readonly PhysicsService _physicsService;
 
     private readonly Stopwatch _stopwatch;
     private float _lastFrameTime;
@@ -94,6 +97,8 @@ public sealed partial class EngineCore : IDisposable
     public RenderEngine RenderEngine => _renderEngine;
     public AssetManager AssetManager => _assetManager;
     public RawInputManager InputManager => _inputManager;
+    public AnimationService AnimationService => _animationService;
+    public PhysicsService PhysicsService => _physicsService;
 
     public int FrameIndex => _frameIndex;
 
@@ -125,6 +130,8 @@ public sealed partial class EngineCore : IDisposable
         _renderEngine.SetRenderPipeline(pipeline);
 
         _inputManager = new RawInputManager();
+        _animationService = new AnimationService(_assetManager.AnimationAssets, AnimationConfig.Default, _jobScheduler.WorkerCount);
+        _physicsService = new PhysicsService(_jobScheduler);
         _stopwatch = new Stopwatch();
 
         _renderEngine.AddPreRenderLoopCommand(new StreamingCommand(_streamingProcessor), new MeshletStreamingPreCommand(_assetManager.MeshletStreamingManager), new VirtualTexturePreCommand(_assetManager.VirtualTextureStreamingManager));
@@ -145,6 +152,7 @@ public sealed partial class EngineCore : IDisposable
     /// Registers the standard ordered frame-phase system groups on <paramref name="world"/> and populates them with essential engine and render pipeline systems.
     /// Pass a non-null <paramref name="physicsConfig"/> to enable physics (e.g., <see cref="PhysicsConfig.Default"/>).
     /// </summary>
+    // TODO: Collapse into 4 parallel DAG groups (PreSimulation, Simulation, PostSimulation, Render) once SystemGroup supports automatic query component Read/Write dependency analysis to prevent data races.
     public void SetupDefaultSystemGroups(World world, bool includeStaticTransforms = false, PhysicsConfig? physicsConfig = null)
     {
         var preSim = new PreSimulationSystemGroup();
@@ -157,15 +165,22 @@ public sealed partial class EngineCore : IDisposable
 
         if (physicsConfig is { } resolvedPhysicsConfig)
         {
-            if (!world.HasService<PhysicsWorld>())
+            _physicsService.RegisterWorld(world, in resolvedPhysicsConfig);
+            if (!world.HasService<PhysicsService>())
             {
-                world.AddService(new PhysicsWorld(world, in resolvedPhysicsConfig, _jobScheduler));
+                world.AddService(_physicsService);
             }
 
             world.SystemManager.AddSystem(new PhysicsSystemGroup());
         }
 
+        if (!world.HasService<AnimationService>())
+        {
+            world.AddService(_animationService);
+        }
+
         world.SystemManager.AddSystem(sim);
+        world.SystemManager.AddSystem(new AnimationSystemGroup());
         world.SystemManager.AddSystem(transform);
         world.SystemManager.AddSystem(render);
     }
@@ -183,6 +198,14 @@ public sealed partial class EngineCore : IDisposable
             if (!world.HasService<AssetManager>())
             {
                 world.AddService(_assetManager);
+            }
+            if (!world.HasService<AnimationService>())
+            {
+                world.AddService(_animationService);
+            }
+            if (!world.HasService<PhysicsService>())
+            {
+                world.AddService(_physicsService);
             }
 
             world.SystemManager.InitializeAll();
@@ -298,6 +321,8 @@ public sealed partial class EngineCore : IDisposable
 
         _renderEngine.ReleasePipeline();
 
+        _animationService.Dispose();
+        _physicsService.Dispose();
         _inputManager.Dispose();
         _assetManager.Dispose();
         _renderEngine.Dispose();

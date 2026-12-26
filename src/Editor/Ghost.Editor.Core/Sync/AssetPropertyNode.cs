@@ -285,6 +285,16 @@ public sealed class AssetPropertyNode : PropertyNode
             return AssetType.Shader;
         }
 
+        if (resourceType == typeof(Ghost.Engine.Animation.Skeleton))
+        {
+            return AssetType.Skeleton;
+        }
+
+        if (resourceType == typeof(Ghost.Engine.Animation.AnimationClip))
+        {
+            return AssetType.AnimationClip;
+        }
+
         return AssetType.Unknown;
     }
 }

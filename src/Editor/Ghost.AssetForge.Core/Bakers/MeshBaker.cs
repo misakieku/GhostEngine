@@ -43,9 +43,9 @@ public unsafe partial class MeshBaker : IAssetBaker
         using var modelScene = parseResult.Value;
         var assetId = ctx.AssetId != Guid.Empty ? ctx.AssetId : Guid.NewGuid();
 
-        // Step 1: Bake each mesh into a sub-asset
         var meshDependencies = new int[modelScene.Meshes.Count];
         var dependencies = new List<Guid>();
+        var usedSubPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         for (var i = 0; i < modelScene.Meshes.Count; i++)
         {
@@ -57,12 +57,20 @@ public unsafe partial class MeshBaker : IAssetBaker
                 mesh.indices.AsReadOnly(),
                 mesh.materialParts.AsReadOnly(),
                 meshSettings,
-                AllocationHandle.Persistent);
+                AllocationHandle.Persistent,
+                mesh.skinWeights.IsCreated ? mesh.skinWeights.AsReadOnly() : default,
+                mesh.meshFlags);
 
             var pMeshletData = meshletDataPtr.Get();
             MeshProcessor.BuildClusterLodHierarchy(pMeshletData, AllocationHandle.Persistent);
+            if ((mesh.meshFlags & MeshFlags.Skinned) != 0 && modelScene.Skeleton != null)
+            {
+                MeshProcessor.BuildSkinnedMeshletBounds(pMeshletData, modelScene.Skeleton, modelScene.AnimationClips, meshSettings, AllocationHandle.Persistent);
+                mesh.meshFlags = pMeshletData->meshFlags;
+            }
 
-            var subPath = string.IsNullOrWhiteSpace(mesh.Name) ? $"Mesh_{i}" : mesh.Name;
+            var baseSubPath = SanitizeAssetFileName(mesh.Name, $"Mesh_{i}");
+            var subPath = MakeUniqueSubPath(baseSubPath, usedSubPaths);
             using var subStream = ctx.AddSubAsset(subPath, AssetType.Mesh);
             WriteMeshContent(subStream, mesh, pMeshletData, meshSettings);
 
@@ -70,20 +78,93 @@ public unsafe partial class MeshBaker : IAssetBaker
             meshDependencies[i] = GetDependencyIndex(dependencies, meshSubGuid, ctx);
         }
 
-        // Step 2: Build node hierarchy and entities
+        // Bake Skeleton and AnimationClip sub-assets when present
+        var skeletonGuid = Guid.Empty;
+        var skeletonDepIndex = -1;
+        var defaultClipDepIndex = -1;
+        if (modelScene.Skeleton != null)
+        {
+            if (meshSettings.ExternalSkeletonGuid != Guid.Empty)
+            {
+                skeletonGuid = meshSettings.ExternalSkeletonGuid;
+                skeletonDepIndex = GetDependencyIndex(dependencies, skeletonGuid, ctx);
+            }
+            else
+            {
+                const string SKEL_SUB_PATH = "Skeleton";
+                usedSubPaths.Add(SKEL_SUB_PATH);
+                using var skelStream = ctx.AddSubAsset(SKEL_SUB_PATH, AssetType.Skeleton);
+                var skelToWrite = meshSettings.Sockets is { Count: > 0 }
+                    ? new ParsedSkeleton(
+                        modelScene.Skeleton.BoneNodes, modelScene.Skeleton.ParentIndices, modelScene.Skeleton.BoneNames,
+                        modelScene.Skeleton.NameHashes, modelScene.Skeleton.RefTranslations, modelScene.Skeleton.RefRotations,
+                        modelScene.Skeleton.RefScales, modelScene.Skeleton.InverseBindMatrices, modelScene.Skeleton.RetargetModes,
+                        modelScene.Skeleton.BoneLocalBounds, BuildMergedSockets(modelScene.Skeleton, meshSettings.Sockets),
+                        modelScene.Skeleton.NodeToBoneIndex, modelScene.Skeleton.PelvisBoneIndex, modelScene.Skeleton.PelvisRestHeight)
+                    : modelScene.Skeleton;
+                WriteSkeletonContent(skelStream, skelToWrite);
+                skeletonGuid = GuidUtility.DeriveSubAssetGuid(assetId, SKEL_SUB_PATH);
+                skeletonDepIndex = GetDependencyIndex(dependencies, skeletonGuid, ctx);
+            }
+
+            if (meshSettings.BakeAnimations)
+            {
+                var bestClipScore = -1L;
+                for (var c = 0; c < modelScene.AnimationClips.Count; c++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var clip = modelScene.AnimationClips[c];
+                    if (meshSettings.ClipNotifies is { Count: > 0 })
+                    {
+                        clip.Notifies = BuildMergedClipNotifies(clip, meshSettings.ClipNotifies);
+                    }
+                    var safeClipName = SanitizeAssetFileName(clip.Name, c.ToString());
+                    var clipSubPath = MakeUniqueSubPath($"Anim_{safeClipName}", usedSubPaths);
+                    using var clipStream = ctx.AddSubAsset(clipSubPath, AssetType.AnimationClip);
+                    WriteAnimationClipContent(clipStream, clip, skeletonGuid);
+                    var clipGuid = GuidUtility.DeriveSubAssetGuid(assetId, clipSubPath);
+                    var clipDepIdx = GetDependencyIndex(dependencies, clipGuid, ctx);
+                    var score = (long)clip.TrackHeaders.Length * 1000000L + clip.FrameData.Length;
+                    if (score > bestClipScore)
+                    {
+                        bestClipScore = score;
+                        defaultClipDepIndex = clipDepIdx;
+                    }
+                }
+            }
+        }
+
+        // Build node hierarchy and entities
         var componentTypes = new List<string>();
         var entities = new List<SerializedEntityRecord>();
         var meshMaterialFixups = new List<PrefabMeshMaterialFixup>();
         var materialDependencyIndices = new List<int>();
         var materialState = new MaterialResolutionState(src, modelScene.Scene, meshSettings, ctx);
 
-        BuildPrefabEntities(modelScene, assetId, meshSettings, ctx, meshDependencies, dependencies, componentTypes, entities, meshMaterialFixups, materialDependencyIndices, materialState);
+        BuildPrefabEntities(modelScene, assetId, meshSettings, ctx, meshDependencies, skeletonDepIndex, defaultClipDepIndex, dependencies, componentTypes, entities, meshMaterialFixups, materialDependencyIndices, materialState);
         ExtractRemainingEmbeddedTextures(materialState);
 
-        // Step 3: Write EntityPrefab to primary dst
+        // Write EntityPrefab to primary dst
         WritePrefabContent(dst, componentTypes, entities, meshMaterialFixups, materialDependencyIndices);
 
         return Task.CompletedTask;
+    }
+
+    private static string MakeUniqueSubPath(string basePath, HashSet<string> usedSubPaths)
+    {
+        if (usedSubPaths.Add(basePath))
+        {
+            return basePath;
+        }
+
+        for (var suffix = 1; ; suffix++)
+        {
+            var candidate = $"{basePath}_{suffix}";
+            if (usedSubPaths.Add(candidate))
+            {
+                return candidate;
+            }
+        }
     }
 
     private static int GetDependencyIndex(List<Guid> dependencies, Guid assetGuid, AssetBakerContext ctx)
@@ -115,7 +196,7 @@ public unsafe partial class MeshBaker : IAssetBaker
         return idx;
     }
 
-    private static void BuildPrefabEntities(ParsedModelScene modelScene, Guid assetId, MeshBakeSettings meshSettings, AssetBakerContext ctx, int[] meshDependencies, List<Guid> dependencies, List<string> componentTypes, List<SerializedEntityRecord> entities, List<PrefabMeshMaterialFixup> meshMaterialFixups, List<int> materialDependencyIndices, MaterialResolutionState materialState)
+    private static void BuildPrefabEntities(ParsedModelScene modelScene, Guid assetId, MeshBakeSettings meshSettings, AssetBakerContext ctx, int[] meshDependencies, int skeletonDepIndex, int defaultClipDepIndex, List<Guid> dependencies, List<string> componentTypes, List<SerializedEntityRecord> entities, List<PrefabMeshMaterialFixup> meshMaterialFixups, List<int> materialDependencyIndices, MaterialResolutionState materialState)
     {
         var localTransformType = GetComponentTypeIndex(componentTypes, PrefabComponentTypeNames.LOCAL_TRANSFORM);
         var localToWorldType = GetComponentTypeIndex(componentTypes, PrefabComponentTypeNames.LOCAL_TO_WORLD);
@@ -123,9 +204,42 @@ public unsafe partial class MeshBaker : IAssetBaker
         var dirLightType = GetComponentTypeIndex(componentTypes, PrefabComponentTypeNames.DIRECTIONAL_LIGHT);
         var punctualLightType = GetComponentTypeIndex(componentTypes, PrefabComponentTypeNames.PUNCTUAL_LIGHT);
         var cameraType = GetComponentTypeIndex(componentTypes, PrefabComponentTypeNames.CAMERA);
+        var animatorType = skeletonDepIndex >= 0 ? GetComponentTypeIndex(componentTypes, PrefabComponentTypeNames.ANIMATOR) : -1;
+        var skinnedMeshType = skeletonDepIndex >= 0 ? GetComponentTypeIndex(componentTypes, PrefabComponentTypeNames.SKINNED_MESH) : -1;
 
         var scene = modelScene.Scene;
         var rootNode = scene != null ? scene->root_node : null;
+
+        // When a skeleton is present, omit pure bone-only nodes from the prefab hierarchy so characters don't spawn dozens of unused bone entities.
+        HashSet<IntPtr>? keepNodes = null;
+        if (rootNode != null && modelScene.Skeleton != null)
+        {
+            keepNodes = new HashSet<IntPtr> { (IntPtr)rootNode };
+            for (var n = 0u; n < scene->nodes.count; n++)
+            {
+                var node = scene->nodes.data[n];
+                var mIdx = -1;
+                var hasMesh = node->mesh != null && modelScene.MeshPointerToIndex.TryGetValue((IntPtr)node->mesh, out mIdx);
+                var isSkinnedMeshNode = hasMesh && (modelScene.Meshes[mIdx].meshFlags & MeshFlags.Skinned) != 0;
+
+                if (isSkinnedMeshNode)
+                {
+                    keepNodes.Add((IntPtr)node);
+                }
+                else if (hasMesh || node->light != null || node->camera != null)
+                {
+                    var cur = node;
+                    while (cur != null)
+                    {
+                        if (!keepNodes.Add((IntPtr)cur))
+                        {
+                            break;
+                        }
+                        cur = cur->parent;
+                    }
+                }
+            }
+        }
 
         var nodeOrder = new List<IntPtr>();
         var nodeToIndex = new Dictionary<IntPtr, int>();
@@ -146,8 +260,11 @@ public unsafe partial class MeshBaker : IAssetBaker
                     var childPtr = (IntPtr)child;
                     if (!nodeToIndex.ContainsKey(childPtr))
                     {
-                        nodeToIndex[childPtr] = nodeOrder.Count;
-                        nodeOrder.Add(childPtr);
+                        if (keepNodes == null || keepNodes.Contains(childPtr))
+                        {
+                            nodeToIndex[childPtr] = nodeOrder.Count;
+                            nodeOrder.Add(childPtr);
+                        }
                         queue.Enqueue(childPtr);
                     }
                 }
@@ -160,11 +277,24 @@ public unsafe partial class MeshBaker : IAssetBaker
         for (var i = 0; i < nodeOrder.Count; i++)
         {
             var node = (ufbx_node*)nodeOrder[i];
-            var record = new SerializedEntityRecord();
+            var meshIdx = -1;
+            var hasMesh = node->mesh != null && modelScene.MeshPointerToIndex.TryGetValue((IntPtr)node->mesh, out meshIdx);
+            var isSkinnedMesh = hasMesh && (modelScene.Meshes[meshIdx].meshFlags & MeshFlags.Skinned) != 0;
+
+            var record = new SerializedEntityRecord
+            {
+                firstChildIndex = -1,
+                nextSiblingIndex = -1,
+            };
 
             if (node == rootNode)
             {
                 record.parentIndex = -1;
+            }
+            else if (isSkinnedMesh)
+            {
+                // Skinned vertices are transformed by skinMatrix directly into scene-root space, so parent directly to root with identity transform.
+                record.parentIndex = 0;
             }
             else if (node->parent != null && nodeToIndex.TryGetValue((IntPtr)node->parent, out var pIdx))
             {
@@ -175,48 +305,32 @@ public unsafe partial class MeshBaker : IAssetBaker
                 record.parentIndex = 0;
             }
 
-            if (node->children.count > 0 && nodeToIndex.TryGetValue((IntPtr)node->children.data[0], out var fcIdx))
-            {
-                record.firstChildIndex = fcIdx;
-            }
-            else
-            {
-                record.firstChildIndex = -1;
-            }
-
-            record.nextSiblingIndex = -1;
-            if (node->parent != null)
-            {
-                var parent = node->parent;
-                for (var c = 0u; c < parent->children.count; c++)
-                {
-                    if (parent->children.data[c] == node && c + 1 < parent->children.count)
-                    {
-                        if (nodeToIndex.TryGetValue((IntPtr)parent->children.data[c + 1], out var nsIdx))
-                        {
-                            record.nextSiblingIndex = nsIdx;
-                        }
-                        break;
-                    }
-                }
-            }
-
             var t = node->local_transform.translation;
             var r = node->local_transform.rotation;
             var s = node->local_transform.scale;
 
-            var position = (i == 0) ? float3.zero : new float3(t.x, t.y, t.z);
-            var rotation = (i == 0) ? quaternion.identity : new quaternion(r.x, r.y, r.z, r.w);
-            var scale = (i == 0) ? new float3(1.0f) : new float3(s.x, s.y, s.z);
-            var ltwMatrix = ComputeTRS(position, rotation, scale);
+            var useIdentity = (i == 0) || isSkinnedMesh;
+            var position = useIdentity ? float3.zero : new float3(t.x, t.y, t.z);
+            var rotation = useIdentity ? quaternion.identity : new quaternion(r.x, r.y, r.z, r.w);
+            var scale = useIdentity ? new float3(1.0f) : new float3(s.x, s.y, s.z);
+            var ltwMatrix = useIdentity ? float4x4.identity : ComputeTRS(position, rotation, scale);
 
             record.components.Add((localTransformType, WriteLocalTransform(fieldWriter, position, rotation, scale)));
             record.components.Add((localToWorldType, WriteLocalToWorld(fieldWriter, ltwMatrix)));
 
-            if (node->mesh != null && modelScene.MeshPointerToIndex.TryGetValue((IntPtr)node->mesh, out var meshIdx))
+            if (i == 0 && animatorType >= 0)
+            {
+                record.components.Add((animatorType, WriteAnimatorComponent(fieldWriter, skeletonDepIndex, defaultClipDepIndex)));
+            }
+
+            if (hasMesh)
             {
                 referencedMeshes.Add(meshIdx);
                 AddMeshComponents(node->mesh, i, meshIdx, assetId, meshSettings, ctx, meshDependencies, dependencies, materialState, meshInstanceType, record, meshMaterialFixups, materialDependencyIndices, fieldWriter);
+                if (isSkinnedMesh && skinnedMeshType >= 0)
+                {
+                    record.components.Add((skinnedMeshType, WriteSkinnedMeshComponent(fieldWriter, 0)));
+                }
             }
 
             if (node->light != null)
@@ -255,15 +369,64 @@ public unsafe partial class MeshBaker : IAssetBaker
             if (pMesh != null)
             {
                 AddMeshComponents(pMesh, childIndex, m, assetId, meshSettings, ctx, meshDependencies, dependencies, materialState, meshInstanceType, childRecord, meshMaterialFixups, materialDependencyIndices, fieldWriter);
-            }
-
-            if (entities.Count > 0 && entities[0].firstChildIndex < 0)
-            {
-                entities[0].firstChildIndex = childIndex;
+                if ((modelScene.Meshes[m].meshFlags & MeshFlags.Skinned) != 0 && skinnedMeshType >= 0)
+                {
+                    childRecord.components.Add((skinnedMeshType, WriteSkinnedMeshComponent(fieldWriter, 0)));
+                }
             }
 
             entities.Add(childRecord);
         }
+
+        // Rebuild firstChild / nextSibling links from parentIndex for a consistent hierarchy
+        var lastChildByParent = new int[entities.Count];
+        Array.Fill(lastChildByParent, -1);
+        for (var i = 0; i < entities.Count; i++)
+        {
+            entities[i].firstChildIndex = -1;
+            entities[i].nextSiblingIndex = -1;
+        }
+
+        for (var i = 0; i < entities.Count; i++)
+        {
+            var parentIdx = entities[i].parentIndex;
+            if (parentIdx < 0 || parentIdx >= entities.Count)
+            {
+                continue;
+            }
+
+            if (lastChildByParent[parentIdx] < 0)
+            {
+                entities[parentIdx].firstChildIndex = i;
+            }
+            else
+            {
+                entities[lastChildByParent[parentIdx]].nextSiblingIndex = i;
+            }
+            lastChildByParent[parentIdx] = i;
+        }
+    }
+
+    private static byte[] WriteAnimatorComponent(PrefabFieldWriter fieldWriter, int skeletonDepIndex, int clipDepIndex)
+    {
+        fieldWriter.Reset();
+        var speed = 1.0f;
+        var flags = 2u; // AnimatorFlags.Loop
+        fieldWriter.Write((ushort)PrefabAnimatorField.SkeletonDependencyIndex, in skeletonDepIndex);
+        if (clipDepIndex >= 0)
+        {
+            fieldWriter.Write((ushort)PrefabAnimatorField.ClipDependencyIndex, in clipDepIndex);
+        }
+        fieldWriter.Write((ushort)PrefabAnimatorField.Speed, in speed);
+        fieldWriter.Write((ushort)PrefabAnimatorField.Flags, in flags);
+        return fieldWriter.ToArray();
+    }
+
+    private static byte[] WriteSkinnedMeshComponent(PrefabFieldWriter fieldWriter, int animatorEntityIndex)
+    {
+        fieldWriter.Reset();
+        fieldWriter.Write((ushort)PrefabSkinnedMeshField.AnimatorEntityIndex, in animatorEntityIndex);
+        return fieldWriter.ToArray();
     }
 
     private static void AddMeshComponents(ufbx_mesh* pMesh, int entityIndex, int meshIdx, Guid assetId, MeshBakeSettings meshSettings, AssetBakerContext ctx, int[] meshDependencies, List<Guid> dependencies, MaterialResolutionState materialState, int meshInstanceType, SerializedEntityRecord record, List<PrefabMeshMaterialFixup> meshMaterialFixups, List<int> materialDependencyIndices, PrefabFieldWriter fieldWriter)
@@ -541,6 +704,7 @@ public unsafe partial class MeshBaker : IAssetBaker
             boundingSphereCenter = (mesh.boundingBox.Min + mesh.boundingBox.Max) * 0.5f,
             boundingSphereRadius = Misaki.HighPerformance.Mathematics.math.length(mesh.boundingBox.Max - (mesh.boundingBox.Min + mesh.boundingBox.Max) * 0.5f),
             metadataCompression = compression,
+            meshFlags = mesh.meshFlags,
             positionQuantStep = packedPages.positionQuantStep,
         };
 
@@ -619,7 +783,8 @@ public unsafe partial class MeshBaker : IAssetBaker
         var proxyUvBytes = MemoryMarshal.AsBytes(proxyMesh.packedUvs.AsSpan());
         var proxySlotBytes = MemoryMarshal.AsBytes(proxyMesh.materialSlots.AsSpan());
         var proxySlotPaddedLen = (proxySlotBytes.Length + 3) & ~3;
-        var proxyUncompressedBytes = proxyPosBytes.Length + proxyIdxBytes.Length + proxyUvBytes.Length + proxySlotPaddedLen;
+        var proxySkinBytes = proxyMesh.packedSkinWeights.IsCreated ? proxyMesh.packedSkinWeights.AsSpan() : ReadOnlySpan<byte>.Empty;
+        var proxyUncompressedBytes = proxyPosBytes.Length + proxyIdxBytes.Length + proxyUvBytes.Length + proxySlotPaddedLen + proxySkinBytes.Length;
         header.rayTracingProxyUncompressedSize = proxyUncompressedBytes;
 
         if (proxyUvBytes.Length > 0)
@@ -630,6 +795,11 @@ public unsafe partial class MeshBaker : IAssetBaker
         if (proxySlotBytes.Length > 0)
         {
             header.rayTracingProxyFlags |= MeshContentHeader.RT_PROXY_FLAG_HAS_MATERIAL_SLOTS;
+        }
+
+        if (proxySkinBytes.Length > 0)
+        {
+            header.rayTracingProxyFlags |= MeshContentHeader.RT_PROXY_FLAG_HAS_SKIN_WEIGHTS;
         }
 
         if (proxyUncompressedBytes > 0)
@@ -648,6 +818,11 @@ public unsafe partial class MeshBaker : IAssetBaker
             if (proxySlotBytes.Length > 0)
             {
                 proxySlotBytes.CopyTo(combinedProxy.AsSpan(writeOffset));
+                writeOffset += proxySlotPaddedLen;
+            }
+            if (proxySkinBytes.Length > 0)
+            {
+                proxySkinBytes.CopyTo(combinedProxy.AsSpan(writeOffset));
             }
 
             header.rayTracingProxySize = WriteCompressedBytes(stream, combinedProxy, compression, quality, ref scratch, out var proxyMethod);
@@ -676,6 +851,7 @@ public unsafe partial class MeshBaker : IAssetBaker
         public UnsafeList<uint> indices;
         public UnsafeList<uint> packedUvs;
         public UnsafeList<byte> materialSlots;
+        public UnsafeList<byte> packedSkinWeights;
 
         public void Dispose()
         {
@@ -683,6 +859,30 @@ public unsafe partial class MeshBaker : IAssetBaker
             indices.Dispose();
             packedUvs.Dispose();
             materialSlots.Dispose();
+            if (packedSkinWeights.IsCreated)
+            {
+                packedSkinWeights.Dispose();
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WritePackedSkinWeight(byte* dst, in SkinVertexWeights sw, bool use16BitBones)
+    {
+        var packedWeights = (uint)sw.weight0 | ((uint)sw.weight1 << 8) | ((uint)sw.weight2 << 16) | ((uint)sw.weight3 << 24);
+        if (use16BitBones)
+        {
+            var b01 = (uint)sw.bone0 | ((uint)sw.bone1 << 16);
+            var b23 = (uint)sw.bone2 | ((uint)sw.bone3 << 16);
+            Unsafe.WriteUnaligned(dst, b01);
+            Unsafe.WriteUnaligned(dst + 4, b23);
+            Unsafe.WriteUnaligned(dst + 8, packedWeights);
+        }
+        else
+        {
+            var b0123 = (uint)(sw.bone0 & 0xFFu) | ((uint)(sw.bone1 & 0xFFu) << 8) | ((uint)(sw.bone2 & 0xFFu) << 16) | ((uint)(sw.bone3 & 0xFFu) << 24);
+            Unsafe.WriteUnaligned(dst, b0123);
+            Unsafe.WriteUnaligned(dst + 4, packedWeights);
         }
     }
 
@@ -697,18 +897,34 @@ public unsafe partial class MeshBaker : IAssetBaker
     {
         var triCount = mesh.indices.Count / 3;
         var hasMultiMaterial = mesh.materialParts.Count > 1;
+        var isSkinned = (mesh.meshFlags & MeshFlags.Skinned) != 0 && mesh.skinWeights.IsCreated && mesh.skinWeights.Count == mesh.vertices.Count;
+        var use16BitBones = (mesh.meshFlags & MeshFlags.Skin16BitBones) != 0;
+        var skinStride = use16BitBones ? 12 : 8;
+
         var fallbackProxy = new RayTracingProxyMesh
         {
             positions = new UnsafeList<float3>(mesh.vertices.Count, allocationHandle),
             indices = new UnsafeList<uint>(mesh.indices.Count, allocationHandle),
             packedUvs = new UnsafeList<uint>(mesh.vertices.Count, allocationHandle),
-            materialSlots = hasMultiMaterial ? new UnsafeList<byte>(triCount, allocationHandle) : default
+            materialSlots = hasMultiMaterial ? new UnsafeList<byte>(triCount, allocationHandle) : default,
+            packedSkinWeights = isSkinned ? new UnsafeList<byte>(mesh.vertices.Count * skinStride, allocationHandle) : default
         };
+
+        if (isSkinned)
+        {
+            fallbackProxy.packedSkinWeights.UnsafeSetCount(mesh.vertices.Count * skinStride);
+        }
+        var pSkinDst = isSkinned ? (byte*)fallbackProxy.packedSkinWeights.GetUnsafePtr() : null;
+        var pSkinSrc = isSkinned ? (SkinVertexWeights*)mesh.skinWeights.GetUnsafePtr() : null;
 
         for (var i = 0; i < mesh.vertices.Count; i++)
         {
             fallbackProxy.positions.Add(pVertices[i].position);
             fallbackProxy.packedUvs.Add(PackHalf2(pVertices[i].uv));
+            if (isSkinned)
+            {
+                WritePackedSkinWeight(pSkinDst + i * skinStride, in pSkinSrc[i], use16BitBones);
+            }
         }
 
         fallbackProxy.indices.AddRange(mesh.indices.AsSpan());
@@ -832,16 +1048,28 @@ public unsafe partial class MeshBaker : IAssetBaker
             (nuint)mesh.vertices.Count,
             (nuint)sizeof(Vertex));
 
+        var isSkinned = (mesh.meshFlags & MeshFlags.Skinned) != 0 && mesh.skinWeights.IsCreated && mesh.skinWeights.Count == mesh.vertices.Count;
+        var use16BitBones = (mesh.meshFlags & MeshFlags.Skin16BitBones) != 0;
+        var skinStride = use16BitBones ? 12 : 8;
+
         var proxy = new RayTracingProxyMesh
         {
             positions = new UnsafeList<float3>((int)numUniqueVertices, allocationHandle),
             indices = new UnsafeList<uint>((int)totalIndexCount, allocationHandle),
             packedUvs = new UnsafeList<uint>((int)numUniqueVertices, allocationHandle),
-            materialSlots = materialSlots
+            materialSlots = materialSlots,
+            packedSkinWeights = isSkinned ? new UnsafeList<byte>((int)numUniqueVertices * skinStride, allocationHandle) : default
         };
         proxy.positions.UnsafeSetCount((int)numUniqueVertices);
         proxy.indices.UnsafeSetCount((int)totalIndexCount);
         proxy.packedUvs.UnsafeSetCount((int)numUniqueVertices);
+        if (isSkinned)
+        {
+            proxy.packedSkinWeights.UnsafeSetCount((int)numUniqueVertices * skinStride);
+        }
+
+        var pSkinDst = isSkinned ? (byte*)proxy.packedSkinWeights.GetUnsafePtr() : null;
+        var pSkinSrc = isSkinned ? (SkinVertexWeights*)mesh.skinWeights.GetUnsafePtr() : null;
 
         for (var i = 0; i < mesh.vertices.Count; i++)
         {
@@ -850,6 +1078,10 @@ public unsafe partial class MeshBaker : IAssetBaker
             {
                 proxy.positions[(int)newIdx] = pVertices[i].position;
                 proxy.packedUvs[(int)newIdx] = PackHalf2(pVertices[i].uv);
+                if (isSkinned)
+                {
+                    WritePackedSkinWeight(pSkinDst + (int)newIdx * skinStride, in pSkinSrc[i], use16BitBones);
+                }
             }
         }
 

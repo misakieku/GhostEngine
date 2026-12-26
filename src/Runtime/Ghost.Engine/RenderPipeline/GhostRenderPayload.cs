@@ -17,6 +17,10 @@ public sealed unsafe partial class GhostRenderPayload : IRenderPayload
         public MeshInstance meshInstance;
         public float4x4 localToWorld;
         public uint instanceId;
+        public uint skinInstanceIndex;
+        public float3 dynamicBoundsMin;
+        public float3 dynamicBoundsMax;
+        public byte hasDynamicBounds;
 #if GHOST_EDITOR
         public uint pickingEntityId;
 #endif
@@ -97,6 +101,8 @@ public sealed unsafe partial class GhostRenderPayload : IRenderPayload
         _punctualLightsProducer = _pPunctualLights->AsParallelProducer();
         _updateRequestProducer = _pUpdateRequest->AsParallelProducer();
         _removeRequestProducer = _pRemoveRequest->AsParallelProducer();
+
+        InitializeSkinning();
     }
 
     public void AddRenderRequest(scoped in RenderRequest renderRequest)
@@ -167,7 +173,7 @@ public sealed unsafe partial class GhostRenderPayload : IRenderPayload
     /// <param name="ltw">The local to world transformation matrix for the instance.</param>
     /// <param name="meshInstance">The mesh instance data for the new instance.</param>
     /// <returns></returns>
-    public uint AddInstance(float4x4 ltw, scoped in MeshInstance meshInstance, uint pickingEntityId = 0)
+    public uint AddInstance(float4x4 ltw, scoped in MeshInstance meshInstance, uint pickingEntityId = 0, uint skinInstanceIndex = GPUSkinManager.INVALID_SKIN_INSTANCE, bool hasDynamicBounds = false, float3 dynamicBoundsMin = default, float3 dynamicBoundsMax = default)
     {
         var index = _renderPipeline.GPUScene.AddInstance();
 
@@ -176,6 +182,10 @@ public sealed unsafe partial class GhostRenderPayload : IRenderPayload
             instanceId = index,
             localToWorld = ltw,
             meshInstance = meshInstance,
+            skinInstanceIndex = skinInstanceIndex,
+            dynamicBoundsMin = dynamicBoundsMin,
+            dynamicBoundsMax = dynamicBoundsMax,
+            hasDynamicBounds = (byte)(hasDynamicBounds ? 1 : 0),
 #if GHOST_EDITOR
             pickingEntityId = pickingEntityId
 #endif
@@ -193,13 +203,17 @@ public sealed unsafe partial class GhostRenderPayload : IRenderPayload
     /// <param name="ltw">The new local to world transformation matrix for the instance.</param>
     /// <param name="meshInstance">The new mesh instance data for the instance.</param>
     /// <param name="pickingEntityId">Optional 1-based editor picking entity ID.</param>
-    public void UpdateInstance(uint instanceId, float4x4 ltw, scoped in MeshInstance meshInstance, uint pickingEntityId = 0)
+    public void UpdateInstance(uint instanceId, float4x4 ltw, scoped in MeshInstance meshInstance, uint pickingEntityId = 0, uint skinInstanceIndex = GPUSkinManager.INVALID_SKIN_INSTANCE, bool hasDynamicBounds = false, float3 dynamicBoundsMin = default, float3 dynamicBoundsMax = default)
     {
         _updateRequestProducer.Enqueue(new UpdateInstanceRequest
         {
             instanceId = instanceId,
             localToWorld = ltw,
             meshInstance = meshInstance,
+            skinInstanceIndex = skinInstanceIndex,
+            dynamicBoundsMin = dynamicBoundsMin,
+            dynamicBoundsMax = dynamicBoundsMax,
+            hasDynamicBounds = (byte)(hasDynamicBounds ? 1 : 0),
 #if GHOST_EDITOR
             pickingEntityId = pickingEntityId
 #endif
@@ -362,6 +376,7 @@ public sealed unsafe partial class GhostRenderPayload : IRenderPayload
             _renderPipeline.GPUViewManager.ReleaseView(_viewsToRelease[i]);
         }
         _viewsToRelease.Clear();
+        ResetSkinning();
 
 #if GHOST_EDITOR
         ResetPickingRequests();
@@ -395,6 +410,7 @@ public sealed unsafe partial class GhostRenderPayload : IRenderPayload
         MemoryUtility.Free(_pPunctualLights);
         MemoryUtility.Free(_pUpdateRequest);
         MemoryUtility.Free(_pRemoveRequest);
+        DisposeSkinning();
 
 #if GHOST_EDITOR
         DisposePickingRequests();

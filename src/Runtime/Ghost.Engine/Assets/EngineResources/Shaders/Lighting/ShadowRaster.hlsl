@@ -40,6 +40,8 @@ struct SharedShadowMeshletState
     uint vertexCount;
     uint triangleCount;
     uint materialBufferIndex;
+    uint meshFlags;
+    uint currBonePaletteOffset;
     float doubleSided;
 };
 
@@ -110,7 +112,16 @@ void MSMain(
         s_ShadowMeshlet.packedFormat = meshlet.packedFormat;
         s_ShadowMeshlet.vertexCount = vertexCount;
         s_ShadowMeshlet.triangleCount = triangleCount;
+        uint currBonePaletteOffset = INVALID_SKIN_INSTANCE;
+        if (instanceData.skinInstanceIndex != INVALID_SKIN_INSTANCE && (meshData.meshFlags & MESH_FLAG_SKINNED) != 0u && IS_VALID_BUFFER(g_FrameData.skinInstanceBuffer))
+        {
+            StructuredBuffer<SkinInstanceData> skinBuf = GET_BUFFER(g_FrameData.skinInstanceBuffer);
+            currBonePaletteOffset = skinBuf[instanceData.skinInstanceIndex].currBonePaletteOffset;
+        }
+
         s_ShadowMeshlet.materialBufferIndex = materialBufferIndex;
+        s_ShadowMeshlet.meshFlags = meshData.meshFlags;
+        s_ShadowMeshlet.currBonePaletteOffset = currBonePaletteOffset;
         s_ShadowMeshlet.doubleSided = doubleSided;
     }
 
@@ -122,6 +133,7 @@ void MSMain(
     {
         ByteAddressBuffer pageBuffer = GET_BUFFER(s_ShadowMeshlet.pageBufferIndex);
         float3 pos = UnpackMeshletPosition(pageBuffer, s_ShadowMeshlet.pageBase, s_ShadowMeshlet.vertexOffset, s_ShadowMeshlet.packedQuantOrigin0, s_ShadowMeshlet.packedQuantOrigin1, s_ShadowMeshlet.packedFormat, s_ShadowMeshlet.worldBoundsMin, s_ShadowMeshlet.positionQuantStep, groupThreadID);
+        pos = SkinMeshletPosition(pageBuffer, s_ShadowMeshlet.pageBase, s_ShadowMeshlet.packedFormat, s_ShadowMeshlet.meshFlags, s_ShadowMeshlet.currBonePaletteOffset, groupThreadID, pos);
 
         float4 origClipPos = mul(s_ShadowMeshlet.worldViewProj, float4(pos, 1.0f));
 
@@ -140,7 +152,7 @@ void MSMain(
         outVerts[groupThreadID].position = clipPos;
 
 #if SHADOW_PIXEL_STAGE
-        outVerts[groupThreadID].uv = LoadMeshletUVOnly(pageBuffer, s_ShadowMeshlet.pageBase, s_ShadowMeshlet.packedFormat, groupThreadID);
+        outVerts[groupThreadID].uv = LoadMeshletUVOnly(pageBuffer, s_ShadowMeshlet.pageBase, s_ShadowMeshlet.packedFormat, s_ShadowMeshlet.meshFlags, groupThreadID);
         outVerts[groupThreadID].materialBufferIndex = s_ShadowMeshlet.materialBufferIndex;
 #endif
     }

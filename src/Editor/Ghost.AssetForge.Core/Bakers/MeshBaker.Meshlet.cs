@@ -699,6 +699,7 @@ internal static unsafe partial class MeshProcessor
         public AllocationHandle allocationHandle;
         public ClodMesh mesh;
         public ReadOnlyView<Vertex> vertices;
+        public ReadOnlyView<SkinVertexWeights> skinWeights;
     }
 
     private static void AppendClusterMeshlet(in MeshletContext context, in ClodGroup group, in ClodCluster cluster, ref float3 groupMin, ref float3 groupMax)
@@ -782,11 +783,16 @@ internal static unsafe partial class MeshProcessor
         meshletData->meshlets.Add(meshlet);
         meshletData->meshletRefinedGroups.Add(cluster.refined);
 
+        var hasSkinWeights = context.skinWeights.Count > 0;
         for (nuint j = 0; j < cluster.vertexCount; j++)
         {
             var vIndex = cluster.uniqueVertices[j];
             ref readonly var v = ref context.vertices[(int)vIndex];
             meshletData->meshletVertices.Add(PackedVertex.Pack(in v));
+            if (hasSkinWeights)
+            {
+                meshletData->meshletSkinWeights.Add(context.skinWeights[(int)vIndex]);
+            }
         }
 
         for (nuint j = 0; j < triangleCount; j++)
@@ -823,6 +829,11 @@ internal static unsafe partial class MeshProcessor
         if (!meshletData->meshletVertices.IsCreated)
         {
             meshletData->meshletVertices = new UnsafeList<PackedVertex>(128, handle);
+        }
+
+        if (context.skinWeights.Count > 0 && !meshletData->meshletSkinWeights.IsCreated)
+        {
+            meshletData->meshletSkinWeights = new UnsafeList<SkinVertexWeights>(128, handle);
         }
 
         if (!meshletData->meshletTriangles.IsCreated)
@@ -875,7 +886,9 @@ internal static unsafe partial class MeshProcessor
         ReadOnlyView<uint> indices,
         ReadOnlyView<MaterialPartInfo> parts,
         MeshBakeSettings settings,
-        AllocationHandle allocationHandle)
+        AllocationHandle allocationHandle,
+        ReadOnlyView<SkinVertexWeights> skinWeights = default,
+        MeshFlags meshFlags = MeshFlags.None)
     {
         const nuint MAX_VERTICES_PER_MESHLET = 64;
         const nuint MIN_TRIANGLES_PER_MESHLET = 32;
@@ -906,6 +919,7 @@ internal static unsafe partial class MeshProcessor
         };
 
         var meshletData = (MeshletMeshData*)NativeMemory.AllocZeroed((nuint)sizeof(MeshletMeshData));
+        meshletData->meshFlags = meshFlags;
 
         try
         {
@@ -946,6 +960,7 @@ internal static unsafe partial class MeshProcessor
                     allocationHandle = allocationHandle,
                     mesh = clodMesh,
                     vertices = vertices,
+                    skinWeights = skinWeights,
                 };
 
                 Build(in config, in clodMesh, context, MeshletOutputCallback, allocationHandle);

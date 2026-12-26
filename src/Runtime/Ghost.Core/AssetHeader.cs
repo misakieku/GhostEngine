@@ -24,7 +24,9 @@ public enum AssetType
     EntityPrefab,
     ComputeShader,
     WorkGraph,
-    VirtualTexture
+    VirtualTexture,
+    Skeleton,
+    AnimationClip
 }
 
 public enum CompressionMethod

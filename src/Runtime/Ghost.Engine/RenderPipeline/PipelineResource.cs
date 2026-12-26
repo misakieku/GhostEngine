@@ -389,6 +389,9 @@ internal partial class OitPipelineResource : IPipelineResource
 
 internal partial class RayTracingPipelineResource : IPipelineResource
 {
+    [ResolveAsset("EngineResources/Shaders/RayTracing/SkinRayTracingProxy")]
+    public Handle<ComputeShader> skinRayTracingProxyShader;
+
     [ResolveAsset("EngineResources/Shaders/RayTracing/SwBvh/SwBvhBuildHlbvhBlas")]
     public Handle<ComputeShader> swBvhBuildHlbvhBlasShader;
 

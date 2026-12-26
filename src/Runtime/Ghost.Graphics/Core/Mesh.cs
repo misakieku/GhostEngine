@@ -86,6 +86,14 @@ public struct Mesh : IResourceReleasable
     }
 
     /// <summary>
+    /// Gets the baked mesh flags (e.g. Skinned, Skin16BitBones).
+    /// </summary>
+    public MeshFlags MeshFlags
+    {
+        get; internal set;
+    }
+
+    /// <summary>
     /// Gets the handle to the mesh buffer on the GPU, which contains all mesh-related data (vertices, indices, meshlets, etc.).
     /// </summary>
     public Handle<GPUBuffer> MeshBuffer
@@ -177,6 +185,14 @@ public struct Mesh : IResourceReleasable
     /// Gets the offset of the per-triangle uint8 material slot buffer in the GPU buffer (0 if single-material/absent).
     /// </summary>
     public ulong RayTracingProxyMaterialSlotBufferOffset
+    {
+        get; internal set;
+    }
+
+    /// <summary>
+    /// Gets the offset of the packed ray tracing proxy skin weights buffer in the GPU buffer (0 if unskinned/absent).
+    /// </summary>
+    public ulong RayTracingProxySkinWeightsBufferOffset
     {
         get; internal set;
     }

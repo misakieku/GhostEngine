@@ -28,8 +28,8 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
     private static readonly RenderPipelineDebugMode[] s_debugModes = Enum.GetValues<RenderPipelineDebugMode>();
     private static readonly ShadowMode[] s_shadowModes = Enum.GetValues<ShadowMode>();
 
-    // Swap between RenderingTestScene, PhysicsTestScene, or any new ITestScene implementation here.
-    private readonly ITestScene _scene = new RenderingTestScene();
+    // Swap between RenderingTestScene, PhysicsTestScene, AnimationTestScene, or any new ITestScene implementation here.
+    private readonly ITestScene _scene = new AnimationTestScene();
 
     private readonly GhostRenderPipelineSettings _renderPipelineSettings = new GhostRenderPipelineSettings
     {
@@ -39,6 +39,10 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
         InstanceCullingThreshold = 2.0f,
         DirectionalShadowFilteringQuality = ShadowFilteringQuality.High,
         DebugMode = RenderPipelineDebugMode.None,
+        ForceSoftwareRayTracing = true,
+#pragma warning disable Ghsot501 // Type is for evaluation purposes only and is subject to change or removal in future updates. Suppress this diagnostic to proceed.
+        DirectLightingMode = DirectLightingMode.Standard
+#pragma warning restore Ghsot501 // Type is for evaluation purposes only and is subject to change or removal in future updates. Suppress this diagnostic to proceed.
     };
 
     public EngineDesc GetEngineDesc()

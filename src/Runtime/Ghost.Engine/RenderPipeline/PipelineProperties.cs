@@ -29,6 +29,8 @@ public struct FrameBuffer
     public uint vtIndirectionCount;           // highest mapped SRV index + 1
     public uint vtMinMipBuffer;               // bindless index into unified VT minMip ByteAddressBuffer
     public uint vtTouchedBitmaskUav;          // bindless UAV index into 1-bit-per-vtId touched anchor bitmask
+    public uint skinInstanceBuffer;           // bindless index into SkinInstanceData structured buffer
+    public uint bonePaletteBuffer;            // bindless index into global double-buffered float3x4 bone palette
 }
 
 [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.Properties.hlsl")]

@@ -68,6 +68,7 @@ public static unsafe class PagePacker
         var packedPageIndices = new List<PackedPageVertexIndex>();
 
         // Determine how many coarse LOD levels fit into Root Page 0 (128 KB)
+        var hasSkinnedBounds = (meshletData->meshFlags & MeshFlags.HasSkinnedBounds) != 0 && meshletData->meshletSkinnedBounds.IsCreated;
         var rootLod = Math.Max(0, levelCount - 1);
         var rootEstimatedBytes = sizeof(PageHeader);
         for (var l = levelCount - 1; l >= 0; l--)
@@ -77,7 +78,7 @@ public static unsafe class PagePacker
             {
                 if (meshletData->groups[g].lodLevel == (uint)l)
                 {
-                    lodBytes += EstimateGroupBytes(meshletData->groups[g], encodingInfos.AsReadOnly());
+                    lodBytes += EstimateGroupBytes(meshletData->groups[g], encodingInfos.AsReadOnly(), hasSkinnedBounds);
                 }
             }
 
@@ -152,7 +153,7 @@ public static unsafe class PagePacker
                 var gIdx = bulkGroupIndices[i];
                 ref readonly var grp = ref meshletData->groups[gIdx];
 
-                var groupBytes = EstimateGroupBytes(grp, encodingInfos.AsReadOnly());
+                var groupBytes = EstimateGroupBytes(grp, encodingInfos.AsReadOnly(), hasSkinnedBounds);
                 var lodChanged = grp.lodLevel != batchLod;
 
                 // Emit the page when full or when transitioning LOD levels after filling at least a quarter page
@@ -294,6 +295,9 @@ public static unsafe class PagePacker
 
     private static void PrecomputeMeshletEncodingInfos(MeshletMeshData* meshletData, float3 boundsMin, float quantStep, uint maxGrid, Span<MeshletEncodingInfo> infos)
     {
+        var isSkinned = (meshletData->meshFlags & MeshFlags.Skinned) != 0 && meshletData->meshletSkinWeights.IsCreated;
+        var skinBytes = isSkinned ? (((meshletData->meshFlags & MeshFlags.Skin16BitBones) != 0) ? 12 : 8) : 0;
+
         for (var m = 0; m < meshletData->meshlets.Count; m++)
         {
             ref readonly var ml = ref meshletData->meshlets[m];
@@ -334,7 +338,7 @@ public static unsafe class PagePacker
             var bitsZ = PackedVertex.BitWidth(maxZ - minZ);
             var totalPosBits = ml.vertexCount * (bitsX + bitsY + bitsZ);
             var posWords = totalPosBits > 0 ? ((totalPosBits + 31) >> 5) : 0;
-            var attrStride = hasColor ? 12 : 8;
+            var attrStride = (hasColor ? 12 : 8) + skinBytes;
             var triBits = ml.triangleCount * 18;
             var triWords = triBits > 0 ? ((triBits + 31) >> 5) : 0;
 
@@ -418,9 +422,9 @@ public static unsafe class PagePacker
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int EstimateGroupBytes(in MeshletGroup grp, ReadOnlyView<MeshletEncodingInfo> encodingInfos)
+    private static int EstimateGroupBytes(in MeshletGroup grp, ReadOnlyView<MeshletEncodingInfo> encodingInfos, bool hasSkinnedBounds)
     {
-        var bytes = (int)grp.meshletCount * sizeof(Meshlet);
+        var bytes = (int)grp.meshletCount * (sizeof(Meshlet) + (hasSkinnedBounds ? sizeof(SkinnedMeshletBounds) : 0));
         for (var m = 0; m < (int)grp.meshletCount; m++)
         {
             bytes += encodingInfos[(int)grp.meshletStartIndex + m].TotalBytes;
@@ -903,18 +907,22 @@ public static unsafe class PagePacker
         }
 
         // Layout inside page (all sections 4-byte aligned):
-        // [0 .. 32)                        : PageHeader (32 bytes)
-        // [32 .. posOffset)                : Meshlet[pageMeshlets.Count] (96 bytes each)
-        // [posOffset .. attrOffset)        : Quantized position bitstreams
-        // [attrOffset .. triOffset)        : PackedAttribute (+ optional Color32) streams
-        // [triOffset .. totalPayloadBytes) : 18-bit (6+6+6) triangle index bitstreams
+        // [0 .. 32)                           : PageHeader (32 bytes; reserved = skinnedBoundsOffset when HasSkinnedBounds, else attrOffset)
+        // [32 .. posOffset)                   : Meshlet[pageMeshlets.Count] (96 bytes each)
+        // [posOffset .. attrOffset)           : Quantized position bitstreams
+        // [attrOffset .. triOffset)           : PackedAttribute (+ optional Color32 + optional skin weights) streams
+        // [triOffset .. skinnedBoundsOffset)  : 18-bit (6+6+6) triangle index bitstreams
+        // [skinnedBoundsOffset .. totalBytes) : Optional SkinnedMeshletBounds[pageMeshlets.Count] (24 bytes each)
+        var hasSkinnedBounds = (meshletData->meshFlags & MeshFlags.HasSkinnedBounds) != 0 && meshletData->meshletSkinnedBounds.IsCreated;
         var headerSize = (uint)sizeof(PageHeader);
         var meshletOffset = headerSize;
         var meshletBytes = (uint)(pageMeshlets.Count * sizeof(Meshlet));
         var posOffset = meshletOffset + meshletBytes;
         var attrOffset = posOffset + totalPosBytes;
         var triOffset = attrOffset + totalAttrBytes;
-        var totalPayloadBytes = triOffset + totalTriBytes;
+        var skinnedBoundsOffset = triOffset + totalTriBytes;
+        var skinnedBoundsBytes = hasSkinnedBounds ? (uint)(pageMeshlets.Count * sizeof(SkinnedMeshletBounds)) : 0u;
+        var totalPayloadBytes = skinnedBoundsOffset + skinnedBoundsBytes;
 
         // Patch meshlets with final page-relative byte offsets
         for (var m = 0; m < pageMeshlets.Count; m++)
@@ -945,11 +953,20 @@ public static unsafe class PagePacker
             pHeader->vertexOffset = posOffset;
             pHeader->triangleOffset = triOffset;
             pHeader->pageIndex = pageIndex;
-            pHeader->reserved = attrOffset;
+            pHeader->reserved = hasSkinnedBounds ? skinnedBoundsOffset : attrOffset;
 
             if (pageMeshlets.Count > 0)
             {
                 MemoryMarshal.AsBytes(pageMeshlets.AsSpan()).CopyTo(new Span<byte>(pDst + meshletOffset, (int)meshletBytes));
+            }
+
+            if (hasSkinnedBounds && pageMeshlets.Count > 0)
+            {
+                var pSkinnedDst = (SkinnedMeshletBounds*)(pDst + skinnedBoundsOffset);
+                for (var m = 0; m < pageMeshlets.Count; m++)
+                {
+                    pSkinnedDst[m] = meshletData->meshletSkinnedBounds[pageOrigMeshletIndices[m]];
+                }
             }
 
             for (var m = 0; m < pageMeshlets.Count; m++)
@@ -965,7 +982,11 @@ public static unsafe class PagePacker
                 var pTriDst = (uint*)(pDst + dstMl.triangleOffset);
 
                 var totalPosBits = info.bitsX + info.bitsY + info.bitsZ;
-                var attrStride = info.hasVertexColor ? 12 : 8;
+                var isSkinned = (meshletData->meshFlags & MeshFlags.Skinned) != 0 && meshletData->meshletSkinWeights.IsCreated;
+                var use16BitBones = (meshletData->meshFlags & MeshFlags.Skin16BitBones) != 0;
+                var skinBytes = isSkinned ? (use16BitBones ? 12 : 8) : 0;
+                var baseAttrBytes = info.hasVertexColor ? 12 : 8;
+                var attrStride = baseAttrBytes + skinBytes;
 
                 for (var v = 0; v < srcMl.vertexCount; v++)
                 {
@@ -987,6 +1008,24 @@ public static unsafe class PagePacker
                     {
                         *(Color32*)(pAttrDst + v * attrStride + sizeof(PackedAttribute)) = vert.color;
                     }
+
+                    if (isSkinned)
+                    {
+                        ref readonly var skin = ref meshletData->meshletSkinWeights[(int)srcMl.vertexOffset + v];
+                        var pSkin = (uint*)(pAttrDst + v * attrStride + baseAttrBytes);
+                        if (use16BitBones)
+                        {
+                            skin.PackBoneIndices16(out var low01, out var high23);
+                            pSkin[0] = low01;
+                            pSkin[1] = high23;
+                            pSkin[2] = skin.PackWeights();
+                        }
+                        else
+                        {
+                            pSkin[0] = skin.PackBoneIndices8();
+                            pSkin[1] = skin.PackWeights();
+                        }
+                    }
                 }
 
                 for (var t = 0; t < srcMl.triangleCount; t++)
@@ -1000,12 +1039,18 @@ public static unsafe class PagePacker
             }
         }
 
-        var pageBounds = ComputePageBounds(meshletData, groupIndices);
-        var diskBuffer = TryBuildDeduplicatedDiskPage(
-            pageIndex, isRootPage, predominantLod, pageBounds, totalPayloadBytes,
-            meshletData, pageOrigMeshletIndices.AsSpan(), pageMeshlets.AsSpan(), encodingInfos, boundsMin, quantStep, maxGrid,
-            packedPageIndices, out var parentPageCount, out var pageVertexIndex);
-        packedPageIndices.Add(pageVertexIndex);
+        var isPageSkinned = (meshletData->meshFlags & MeshFlags.Skinned) != 0 && meshletData->meshletSkinWeights.IsCreated;
+        byte[]? diskBuffer = null;
+        ushort parentPageCount = 0;
+        if (!isPageSkinned)
+        {
+            var pageBounds = ComputePageBounds(meshletData, groupIndices);
+            diskBuffer = TryBuildDeduplicatedDiskPage(
+                pageIndex, isRootPage, predominantLod, pageBounds, totalPayloadBytes,
+                meshletData, pageOrigMeshletIndices.AsSpan(), pageMeshlets.AsSpan(), encodingInfos, boundsMin, quantStep, maxGrid,
+                packedPageIndices, out parentPageCount, out var pageVertexIndex);
+            packedPageIndices.Add(pageVertexIndex);
+        }
 
         var finalPayload = diskBuffer ?? pageBuffer;
         var flags = diskBuffer != null ? PageFlags.Deduplicated : PageFlags.None;

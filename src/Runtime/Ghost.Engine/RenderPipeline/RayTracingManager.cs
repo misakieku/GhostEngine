@@ -1,5 +1,6 @@
 using Ghost.Core;
 using Ghost.Core.Graphics;
+using Ghost.Engine.ShaderProperties;
 using Ghost.Engine.Utilities;
 using Ghost.Engine.Volumes;
 using Ghost.Graphics;
@@ -18,16 +19,35 @@ namespace Ghost.Engine.RenderPipeline;
 
 public sealed unsafe class RayTracingManager : IDisposable
 {
+    internal const uint MAX_STATIC_BLAS_BUILDS_PER_FRAME = 16u;
+    internal const uint MAX_STATIC_BLAS_TRIANGLES_PER_FRAME = 65536u;
+    internal const uint MAX_SKINNED_INITIAL_BLAS_BUILDS_PER_FRAME = 16u;
+    internal const uint MAX_SKINNED_INITIAL_BLAS_TRIANGLES_PER_FRAME = 32768u;
+
+    private struct SkinnedProxyBufferEntry
+    {
+        public Handle<Mesh> mesh;
+        public Handle<GPUBuffer> vertexBuffer;
+        public uint vertexCount;
+        public byte initialized;
+    }
+
     private readonly IRayTracingBackend _backend;
     private readonly IResourceAllocator _resourceAllocator;
     private readonly IResourceDatabase _resourceDatabase;
     private readonly ResourceManager _resourceManager;
+    private readonly RayTracingPipelineResource _shaders;
 
     private UnsafeList<RTInstanceDesc> _instances;
     private UnsafeList<uint> _activeIndices;
     private UnsafeList<RTInstanceMeta> _instanceMetaCpu;
     private UnsafeList<RTAlphaMaskDesc> _alphaMaskCpu;
     private UnsafeHashMap<int, uint> _paletteAlphaMaskBaseMap;
+    private UnsafeHashMap<uint, SkinnedProxyBufferEntry> _skinnedProxyBuffers;
+    private UnsafeList<SkinnedBlasUpdate> _skinnedUpdatesScratch;
+    private UnsafeList<BarrierDesc> _skinnedPreBarriersScratch;
+    private UnsafeList<BarrierDesc> _skinnedPostBarriersScratch;
+    private UnsafeList<InternalSkinRayTracingProxyShaderProperties> _skinnedPropsScratch;
 
     private Handle<GPUBuffer> _instanceMetaBuffer;
     private uint _instanceMetaCapacity;
@@ -44,18 +64,24 @@ public sealed unsafe class RayTracingManager : IDisposable
     internal ReadOnlyView<RTInstanceDesc> Instances => _instances.AsReadOnly();
     internal ReadOnlyView<uint> ActiveIndices => _activeIndices.AsReadOnly();
 
-    internal RayTracingManager(IRayTracingBackend backend, IResourceAllocator resourceAllocator, IResourceDatabase resourceDatabase, ResourceManager resourceManager)
+    internal RayTracingManager(IRayTracingBackend backend, IResourceAllocator resourceAllocator, IResourceDatabase resourceDatabase, ResourceManager resourceManager, RayTracingPipelineResource shaders)
     {
         _backend = backend;
         _resourceAllocator = resourceAllocator;
         _resourceDatabase = resourceDatabase;
         _resourceManager = resourceManager;
+        _shaders = shaders;
 
         _instances = new UnsafeList<RTInstanceDesc>(1024, AllocationHandle.Persistent);
         _activeIndices = new UnsafeList<uint>(1024, AllocationHandle.Persistent);
         _instanceMetaCpu = new UnsafeList<RTInstanceMeta>(1024, AllocationHandle.Persistent);
         _alphaMaskCpu = new UnsafeList<RTAlphaMaskDesc>(64, AllocationHandle.Persistent);
         _paletteAlphaMaskBaseMap = new UnsafeHashMap<int, uint>(64, AllocationHandle.Persistent);
+        _skinnedProxyBuffers = new UnsafeHashMap<uint, SkinnedProxyBufferEntry>(64, AllocationHandle.Persistent);
+        _skinnedUpdatesScratch = new UnsafeList<SkinnedBlasUpdate>(64, AllocationHandle.Persistent);
+        _skinnedPreBarriersScratch = new UnsafeList<BarrierDesc>(64, AllocationHandle.Persistent);
+        _skinnedPostBarriersScratch = new UnsafeList<BarrierDesc>(64, AllocationHandle.Persistent);
+        _skinnedPropsScratch = new UnsafeList<InternalSkinRayTracingProxyShaderProperties>(64, AllocationHandle.Persistent);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -94,13 +120,17 @@ public sealed unsafe class RayTracingManager : IDisposable
         }
     }
 
-    public void OnInstanceUpdated(uint instanceId, in float4x4 localToWorld, Handle<Mesh> mesh, Identifier<MaterialPalette> materialPalette = default, uint instanceMask = 0xFFu, RTInstanceFlags flags = RTInstanceFlags.None)
+    public void OnInstanceUpdated(uint instanceId, in float4x4 localToWorld, Handle<Mesh> mesh, Identifier<MaterialPalette> materialPalette = default, uint instanceMask = 0xFFu, RTInstanceFlags flags = RTInstanceFlags.None, uint skinInstanceIndex = GPUSkinManager.INVALID_SKIN_INSTANCE, bool hasDynamicBounds = false, AABB dynamicLocalBounds = default)
     {
+        var dynFlag = hasDynamicBounds ? (byte)1 : (byte)0;
         if ((int)instanceId < _instances.Count)
         {
             ref readonly var existing = ref _instances[(int)instanceId];
             var baseFlags = existing.flags & ~RTInstanceFlags.NonOpaque;
-            if (existing.mesh == mesh && existing.materialPalette == materialPalette && existing.instanceMask == instanceMask && baseFlags == flags && MathUtility.MatrixEquals(in existing.localToWorld, in localToWorld))
+            if (existing.mesh == mesh && existing.materialPalette == materialPalette && existing.instanceMask == instanceMask && baseFlags == flags
+                && existing.skinInstanceIndex == skinInstanceIndex && existing.hasDynamicBounds == dynFlag
+                && (!hasDynamicBounds || (math.all(existing.dynamicLocalBounds.Min == dynamicLocalBounds.Min) && math.all(existing.dynamicLocalBounds.Max == dynamicLocalBounds.Max)))
+                && MathUtility.MatrixEquals(in existing.localToWorld, in localToWorld))
             {
                 return;
             }
@@ -122,10 +152,13 @@ public sealed unsafe class RayTracingManager : IDisposable
         _instances[(int)instanceId] = new RTInstanceDesc
         {
             localToWorld = localToWorld,
+            dynamicLocalBounds = dynamicLocalBounds,
             mesh = mesh,
             materialPalette = materialPalette,
             instanceMask = instanceMask,
-            flags = flags
+            skinInstanceIndex = skinInstanceIndex,
+            flags = flags,
+            hasDynamicBounds = dynFlag,
         };
 
         _metadataDirty = true;
@@ -143,6 +176,17 @@ public sealed unsafe class RayTracingManager : IDisposable
             _instances[(int)instanceId] = default;
             _metadataDirty = true;
         }
+
+        if (_skinnedProxyBuffers.TryGetValue(instanceId, out var proxyBuf))
+        {
+            if (proxyBuf.vertexBuffer.IsValid)
+            {
+                _resourceDatabase.ReleaseResource(proxyBuf.vertexBuffer.AsResource());
+            }
+            _skinnedProxyBuffers.Remove(instanceId);
+        }
+
+        _backend.OnInstanceRemoved(instanceId);
     }
 
     public void OnMeshReleased(Handle<Mesh> mesh)
@@ -353,6 +397,142 @@ public sealed unsafe class RayTracingManager : IDisposable
         _backend.BuildPendingBlas(in ctx, cmd);
     }
 
+    /// <summary>
+    /// Dispatches GPU compute skinning for every active skinned RT proxy instance and refits/updates its per-instance BLAS.
+    /// </summary>
+    internal void UpdateSkinnedBlas(scoped in RenderContext ctx, ICommandBuffer cmd, GPUSkinManager skinManager)
+    {
+        if (!_shaders.skinRayTracingProxyShader.IsValid)
+        {
+            return;
+        }
+
+        var skinShaderRef = ctx.ResourceManager.GetComputeShaderReference(_shaders.skinRayTracingProxyShader);
+        if (skinShaderRef.IsFailure || ctx.ShaderLibrary.GetCompiledHash(skinShaderRef.Value.UniqueID, 0).Error.IsFailure)
+        {
+            return;
+        }
+
+        var skinInstSrv = skinManager.SkinInstanceBufferSrvIndex;
+        var bonePaletteSrv = skinManager.BonePaletteBufferSrvIndex;
+        if (skinInstSrv == RHIUtility.INVALID_BINDLESS_INDEX || bonePaletteSrv == RHIUtility.INVALID_BINDLESS_INDEX)
+        {
+            return;
+        }
+
+        _skinnedUpdatesScratch.Clear();
+        _skinnedPreBarriersScratch.Clear();
+        _skinnedPostBarriersScratch.Clear();
+        _skinnedPropsScratch.Clear();
+
+        for (var i = 0; i < _activeIndices.Count; i++)
+        {
+            var instanceId = _activeIndices[i];
+            if ((int)instanceId >= _instances.Count)
+            {
+                continue;
+            }
+
+            ref readonly var inst = ref _instances[(int)instanceId];
+            if (inst.skinInstanceIndex == GPUSkinManager.INVALID_SKIN_INSTANCE || !inst.mesh.IsValid)
+            {
+                continue;
+            }
+
+            var meshRes = _resourceManager.GetMeshReference(inst.mesh);
+            if (meshRes.IsFailure)
+            {
+                continue;
+            }
+
+            ref readonly var mesh = ref meshRes.Value;
+            if (!mesh.MeshBuffer.IsValid || mesh.RayTracingProxyVertexCount <= 0 || mesh.RayTracingProxySkinWeightsBufferOffset == 0ul)
+            {
+                continue;
+            }
+
+            var vCount = (uint)mesh.RayTracingProxyVertexCount;
+            if (!_skinnedProxyBuffers.TryGetValue(instanceId, out var proxyEntry) || proxyEntry.mesh != inst.mesh || proxyEntry.vertexCount != vCount || !proxyEntry.vertexBuffer.IsValid)
+            {
+                if (proxyEntry.vertexBuffer.IsValid)
+                {
+                    _resourceDatabase.ReleaseResource(proxyEntry.vertexBuffer.AsResource());
+                }
+
+                var desc = new BufferDesc
+                {
+                    Size = (ulong)vCount * (ulong)sizeof(float3),
+                    Stride = sizeof(uint),
+                    Usage = BufferUsage.Raw | BufferUsage.ShaderResource | BufferUsage.UnorderedAccess,
+                    HeapType = HeapType.Default
+                };
+                proxyEntry = new SkinnedProxyBufferEntry
+                {
+                    mesh = inst.mesh,
+                    vertexBuffer = _resourceAllocator.CreateBuffer(in desc, $"SkinnedRTProxyVerts_{instanceId}"),
+                    vertexCount = vCount,
+                    initialized = 0,
+                };
+            }
+
+            if (proxyEntry.initialized == 0)
+            {
+                _skinnedPreBarriersScratch.Add(BarrierDesc.Buffer(proxyEntry.vertexBuffer, BarrierSync.None, BarrierSync.ComputeShading, BarrierAccess.NoAccess, BarrierAccess.UnorderedAccess, force: true));
+                proxyEntry.initialized = 1;
+            }
+            else
+            {
+                _skinnedPreBarriersScratch.Add(BarrierDesc.Buffer(proxyEntry.vertexBuffer, BarrierSync.AllShading | BarrierSync.BuildRaytracingAccelerationStructure, BarrierSync.ComputeShading, BarrierAccess.ShaderResource, BarrierAccess.UnorderedAccess, force: true));
+            }
+
+            _skinnedProxyBuffers[instanceId] = proxyEntry;
+
+            _skinnedPropsScratch.Add(new InternalSkinRayTracingProxyShaderProperties
+            {
+                meshBufferSrv = _resourceDatabase.GetBindlessIndex(mesh.MeshBuffer.AsResource(), BindlessAccess.ShaderResource),
+                srcVertexByteOffset = (uint)mesh.RayTracingProxyVertexBufferOffset,
+                srcSkinWeightsByteOffset = (uint)mesh.RayTracingProxySkinWeightsBufferOffset,
+                vertexCount = vCount,
+                skinInstanceIndex = inst.skinInstanceIndex,
+                use16BitBones = (mesh.MeshFlags & MeshFlags.Skin16BitBones) != 0 ? 1u : 0u,
+                skinInstanceBufferSrv = skinInstSrv,
+                bonePaletteSrv = bonePaletteSrv,
+                dstVertexBufferUav = _resourceDatabase.GetBindlessIndex(proxyEntry.vertexBuffer.AsResource(), BindlessAccess.UnorderedAccess),
+                dstVertexByteOffset = 0u,
+            });
+
+            _skinnedPostBarriersScratch.Add(BarrierDesc.Buffer(proxyEntry.vertexBuffer,
+                BarrierSync.ComputeShading,
+                BarrierSync.ComputeShading | BarrierSync.BuildRaytracingAccelerationStructure | BarrierSync.AllShading,
+                BarrierAccess.UnorderedAccess,
+                BarrierAccess.ShaderResource,
+                force: true));
+
+            _skinnedUpdatesScratch.Add(new SkinnedBlasUpdate
+            {
+                instanceId = instanceId,
+                mesh = inst.mesh,
+                skinnedVertexBuffer = proxyEntry.vertexBuffer,
+                vertexCount = vCount,
+            });
+        }
+
+        if (_skinnedUpdatesScratch.Count > 0)
+        {
+            // Batch all pre-skinning transitions, dispatch every proxy back-to-back with zero inter-instance barriers, then batch all post-skinning transitions.
+            cmd.Barrier(_skinnedPreBarriersScratch.AsSpan());
+            for (var i = 0; i < _skinnedPropsScratch.Count; i++)
+            {
+                ref readonly var props = ref _skinnedPropsScratch[i];
+                var groups = (props.vertexCount + 63u) / 64u;
+                ctx.DispatchCompute(cmd, _shaders.skinRayTracingProxyShader, 0, in props, new uint3(groups, 1u, 1u));
+            }
+            cmd.Barrier(_skinnedPostBarriersScratch.AsSpan());
+
+            _backend.UpdateSkinnedBlas(in ctx, cmd, _skinnedUpdatesScratch.AsSpan());
+        }
+    }
+
     public RTSceneResources AddBuildTLASPass(RenderGraph rg, in RTSceneBuildSettings settings, uint activeInstanceCount, uint maxTraceRayCount)
     {
         return _backend.AddBuildTLASPass(rg, in settings, this, activeInstanceCount, maxTraceRayCount);
@@ -383,6 +563,19 @@ public sealed unsafe class RayTracingManager : IDisposable
             return;
         }
 
+        foreach (var kvp in _skinnedProxyBuffers)
+        {
+            if (kvp.Value.vertexBuffer.IsValid)
+            {
+                _resourceDatabase.ReleaseResource(kvp.Value.vertexBuffer.AsResource());
+            }
+        }
+
+        _skinnedProxyBuffers.Dispose();
+        _skinnedUpdatesScratch.Dispose();
+        _skinnedPreBarriersScratch.Dispose();
+        _skinnedPostBarriersScratch.Dispose();
+        _skinnedPropsScratch.Dispose();
         _backend.Dispose();
         _instances.Dispose();
         _activeIndices.Dispose();

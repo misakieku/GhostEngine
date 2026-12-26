@@ -25,8 +25,8 @@ internal partial class GhostRenderPipeline
         public uint renderingLayerMask;
         public uint shadowCastingMode;
         public uint pickingEntityId;
-        public uint pad1;
-        public uint pad2;
+        public uint skinInstanceIndex;
+        public uint instanceFlags;
     }
 
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
@@ -71,21 +71,27 @@ internal partial class GhostRenderPipeline
                     materialPaletteIndex = (uint)addRequest.meshInstance.materialPalette.Value,
                     renderingLayerMask = addRequest.meshInstance.renderingLayerMask,
                     shadowCastingMode = (uint)addRequest.meshInstance.shadowCastingMode,
+                    skinInstanceIndex = addRequest.skinInstanceIndex,
+                    instanceFlags = addRequest.skinInstanceIndex != GPUSkinManager.INVALID_SKIN_INSTANCE ? 1u : 0u,
 #if GHOST_EDITOR
                     pickingEntityId = addRequest.pickingEntityId,
 #endif
                 };
 
+                var isSkinned = addRequest.skinInstanceIndex != GPUSkinManager.INVALID_SKIN_INSTANCE;
+                var localBounds = addRequest.hasDynamicBounds != 0
+                    ? new Misaki.HighPerformance.Mathematics.Geometry.AABB(addRequest.dynamicBoundsMin, addRequest.dynamicBoundsMax)
+                    : mesh.Get().BoundingBox;
                 if (_hardwareFeatures.useRayTracing)
                 {
-                    _rayTracingManager.OnInstanceUpdated(addRequest.instanceId, in addRequest.localToWorld, addRequest.meshInstance.mesh, addRequest.meshInstance.materialPalette);
+                    _rayTracingManager.OnInstanceUpdated(addRequest.instanceId, in addRequest.localToWorld, addRequest.meshInstance.mesh, addRequest.meshInstance.materialPalette,
+                        skinInstanceIndex: addRequest.skinInstanceIndex, hasDynamicBounds: addRequest.hasDynamicBounds != 0, dynamicLocalBounds: localBounds);
                 }
-                var localBounds = mesh.Get().BoundingBox;
                 var localMin = localBounds.Min;
                 var localMax = localBounds.Max;
                 _gpuScene.UpsertInstanceBounds(addRequest.instanceId, in addRequest.localToWorld, in localMin, in localMax, addRequest.meshInstance.renderingLayerMask, (uint)addRequest.meshInstance.shadowCastingMode);
-                _punctualShadowCache.OnInstanceUpdated(addRequest.instanceId, in addRequest.localToWorld, addRequest.meshInstance.mesh, in localBounds, addRequest.meshInstance.shadowCastingMode);
-                OnVsmInstanceUpdated(addRequest.instanceId, in addRequest.localToWorld, addRequest.meshInstance.mesh, in localBounds, addRequest.meshInstance.shadowCastingMode);
+                _punctualShadowCache.OnInstanceUpdated(addRequest.instanceId, in addRequest.localToWorld, addRequest.meshInstance.mesh, in localBounds, addRequest.meshInstance.shadowCastingMode, isSkinned);
+                OnVsmInstanceUpdated(addRequest.instanceId, in addRequest.localToWorld, addRequest.meshInstance.mesh, in localBounds, addRequest.meshInstance.shadowCastingMode, isSkinned);
 
                 i++;
             }

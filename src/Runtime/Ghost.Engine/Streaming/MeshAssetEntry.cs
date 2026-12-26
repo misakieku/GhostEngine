@@ -556,6 +556,7 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
                 lodLevelCount = (uint)_header.lodLevelCount,
                 materialSlotCount = (uint)_header.materialSlotCount,
                 positionQuantStep = _header.positionQuantStep,
+                meshFlags = (uint)_header.meshFlags,
             };
 
             var meshDataBufferDesc = new BufferDesc
@@ -589,6 +590,7 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
                 MeshBuffer = meshBuffer,
                 MeshDataBuffer = meshDataBuffer,
                 BoundingBox = new AABB(_header.boundsMin, _header.boundsMax),
+                MeshFlags = _header.meshFlags,
                 MeshletData = new MeshletMeshData
                 {
                     meshletCount = _header.meshletCount,
@@ -609,6 +611,11 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
                 RayTracingProxyMaterialSlotBufferOffset = (proxyBytes > 0 && (_header.rayTracingProxyFlags & MeshContentHeader.RT_PROXY_FLAG_HAS_MATERIAL_SLOTS) != 0)
                     ? (proxyBaseOffset + (ulong)(_header.rayTracingProxyVertexCount * sizeof(float3)) + (ulong)(_header.rayTracingProxyIndexCount * sizeof(uint))
                         + (((_header.rayTracingProxyFlags & MeshContentHeader.RT_PROXY_FLAG_HAS_UV0) != 0) ? (ulong)(_header.rayTracingProxyVertexCount * sizeof(uint)) : 0ul))
+                    : 0,
+                RayTracingProxySkinWeightsBufferOffset = (proxyBytes > 0 && (_header.rayTracingProxyFlags & MeshContentHeader.RT_PROXY_FLAG_HAS_SKIN_WEIGHTS) != 0)
+                    ? (proxyBaseOffset + (ulong)(_header.rayTracingProxyVertexCount * sizeof(float3)) + (ulong)(_header.rayTracingProxyIndexCount * sizeof(uint))
+                        + (((_header.rayTracingProxyFlags & MeshContentHeader.RT_PROXY_FLAG_HAS_UV0) != 0) ? (ulong)(_header.rayTracingProxyVertexCount * sizeof(uint)) : 0ul)
+                        + (((_header.rayTracingProxyFlags & MeshContentHeader.RT_PROXY_FLAG_HAS_MATERIAL_SLOTS) != 0) ? (ulong)(((_header.rayTracingProxyIndexCount / 3) + 3) & ~3) : 0ul))
                     : 0,
                 RayTracingProxyVertexCount = _header.rayTracingProxyVertexCount,
                 RayTracingProxyIndexCount = _header.rayTracingProxyIndexCount,

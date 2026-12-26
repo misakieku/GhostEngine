@@ -62,17 +62,71 @@ compute "Internal/OccludedMeshletCull"
                 if (surfaceType < MATERIAL_SURFACE_TRANSPARENT)
                 {
                     float4x4 localToRWS = ApplyCameraTranslationToMatrix(instance.localToWorld);
-                    BBoxFrustumResult cullResult = BBoxIntersectFrustum<false>(meshlet.boundingBoxMin, meshlet.boundingBoxMax, localToRWS);
-                    if (cullResult.isVisible)
+                    bool isSkinnedInstance = (instance.skinInstanceIndex != INVALID_SKIN_INSTANCE)
+                        && ((meshData.meshFlags & MESH_FLAG_SKINNED) != 0u)
+                        && IS_VALID_BUFFER(g_FrameData.skinInstanceBuffer)
+                        && IS_VALID_BUFFER(g_FrameData.bonePaletteBuffer);
+
+                    if (isSkinnedInstance)
                     {
-                        if (cullResult.clipValid && g_Properties.hzbMipCount > 0)
+                        StructuredBuffer<SkinInstanceData> skinBuf = GET_BUFFER(g_FrameData.skinInstanceBuffer);
+                        SkinInstanceData skinInst = skinBuf[instance.skinInstanceIndex];
+                        SkinnedMeshletBounds sb;
+                        bool hasPbs = ((meshData.meshFlags & MESH_FLAG_HAS_SKINNED_BOUNDS) != 0u)
+                            && LoadSkinnedMeshletBounds(rec.meshletIndex, meshData, sb);
+
+                        uint cullClass = hasPbs ? ((sb.packedBoneAndFlags >> 16u) & 3u) : SKINNED_CULL_NONE;
+                        bool isRigid = hasPbs && ((sb.packedBoneAndFlags & SKINNED_BOUNDS_FLAG_RIGID_SINGLE_BONE) != 0u);
+                        bool bypassVfc = ((skinInst.flags & FLAG_BYPASS_MESHLET_VFC) != 0u) && !isRigid;
+
+                        if (!hasPbs || cullClass == SKINNED_CULL_NONE || bypassVfc)
                         {
-                            isVisible = TestHZB(cullResult.clipMin, cullResult.clipMax);
-                            // isVisible = true;
+                            isVisible = true;
                         }
                         else
                         {
-                            isVisible = true;
+                            float3 scale3 = float3(length(localToRWS._m00_m10_m20), length(localToRWS._m01_m11_m21), length(localToRWS._m02_m12_m22));
+                            float maxScale = max(scale3.x, max(scale3.y, scale3.z));
+
+                            float3 worldCenter;
+                            float worldRadius;
+                            ComputeSkinnedMeshletWorldSphere(sb, skinInst.currBonePaletteOffset, skinInst.boundsInflation, localToRWS, maxScale, worldCenter, worldRadius);
+
+                            if (SphereIntersectFrustum(worldCenter, worldRadius, g_ViewData.frustum))
+                            {
+                                WorldBox sphereBox;
+                                sphereBox.centerWorld = worldCenter;
+                                sphereBox.dXWorld = float3(worldRadius, 0.0f, 0.0f);
+                                sphereBox.dYWorld = float3(0.0f, worldRadius, 0.0f);
+                                sphereBox.dZWorld = float3(0.0f, 0.0f, worldRadius);
+                                BBoxFrustumResult cullResult = BBoxIntersectFrustumFromWorld<false, true>(sphereBox);
+                                if (cullResult.isVisible)
+                                {
+                                    if (cullResult.clipValid && g_Properties.hzbMipCount > 0)
+                                    {
+                                        isVisible = TestHZB(cullResult.clipMin, cullResult.clipMax);
+                                    }
+                                    else
+                                    {
+                                        isVisible = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else
+                    {
+                        BBoxFrustumResult cullResult = BBoxIntersectFrustum<false>(meshlet.boundingBoxMin, meshlet.boundingBoxMax, localToRWS);
+                        if (cullResult.isVisible)
+                        {
+                            if (cullResult.clipValid && g_Properties.hzbMipCount > 0)
+                            {
+                                isVisible = TestHZB(cullResult.clipMin, cullResult.clipMax);
+                            }
+                            else
+                            {
+                                isVisible = true;
+                            }
                         }
                     }
                 }

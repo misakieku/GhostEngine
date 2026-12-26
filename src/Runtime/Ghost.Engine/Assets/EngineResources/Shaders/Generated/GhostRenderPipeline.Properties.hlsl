@@ -24,6 +24,8 @@ struct FrameBuffer
     uint vtIndirectionCount;
     uint vtMinMipBuffer;
     uint vtTouchedBitmaskUav;
+    uint skinInstanceBuffer;
+    uint bonePaletteBuffer;
 };
 
 struct ViewBuffer

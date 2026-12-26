@@ -28,10 +28,21 @@ public enum RTInstanceFlags : byte
 public struct RTInstanceDesc
 {
     public float4x4 localToWorld;
+    public AABB dynamicLocalBounds;
     public Handle<Mesh> mesh;
     public Identifier<MaterialPalette> materialPalette;
     public uint instanceMask;
+    public uint skinInstanceIndex;
     public RTInstanceFlags flags;
+    public byte hasDynamicBounds;
+}
+
+internal struct SkinnedBlasUpdate
+{
+    public uint instanceId;
+    public Handle<Mesh> mesh;
+    public Handle<GPUBuffer> skinnedVertexBuffer;
+    public uint vertexCount;
 }
 
 public struct RTSceneBuildSettings

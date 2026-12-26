@@ -129,13 +129,13 @@ internal sealed unsafe class PunctualShadowCache : IDisposable
         _evsmAtlasTexture = Handle<GPUTexture>.Invalid;
     }
 
-    public void OnInstanceUpdated(uint instanceId, in float4x4 localToWorld, Handle<Mesh> mesh, in AABB localBounds, ShadowCastingMode shadowCastingMode)
+    public void OnInstanceUpdated(uint instanceId, in float4x4 localToWorld, Handle<Mesh> mesh, in AABB localBounds, ShadowCastingMode shadowCastingMode, bool isSkinned = false)
     {
         var idx = (int)instanceId;
         var castsShadow = shadowCastingMode != ShadowCastingMode.Off;
         var castsShadowByte = (byte)(castsShadow ? 1 : 0);
 
-        if (idx < _instances.Count)
+        if (!isSkinned && idx < _instances.Count)
         {
             ref readonly var existing = ref _instances[idx];
             if (existing.mesh == mesh && existing.castsShadow == castsShadowByte && Utilities.MathUtility.MatrixEquals(in existing.localToWorld, in localToWorld))

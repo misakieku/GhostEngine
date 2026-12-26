@@ -47,6 +47,8 @@ compute "Internal/RasterizeShadowSw"
             float positionQuantStep = 0.0f;
             uint packedCounts = 0u;
             uint flags = 0u;
+            uint meshFlags = 0u;
+            uint currBonePaletteOffset = INVALID_SKIN_INSTANCE;
 
             if (WaveIsFirstLane())
             {
@@ -92,6 +94,12 @@ compute "Internal/RasterizeShadowSw"
                 positionQuantStep = meshData.positionQuantStep;
                 packedCounts = meshlet.packedCounts;
                 flags = (reverseWinding ? 1u : 0u) | (backfaceCull ? 2u : 0u);
+                meshFlags = meshData.meshFlags;
+                if (instanceData.skinInstanceIndex != INVALID_SKIN_INSTANCE && (meshData.meshFlags & MESH_FLAG_SKINNED) != 0u && IS_VALID_BUFFER(g_FrameData.skinInstanceBuffer))
+                {
+                    StructuredBuffer<SkinInstanceData> skinBuf = GET_BUFFER(g_FrameData.skinInstanceBuffer);
+                    currBonePaletteOffset = skinBuf[instanceData.skinInstanceIndex].currBonePaletteOffset;
+                }
             }
 
             wvp0 = WaveReadLaneFirst(wvp0);
@@ -111,6 +119,8 @@ compute "Internal/RasterizeShadowSw"
             positionQuantStep = WaveReadLaneFirst(positionQuantStep);
             packedCounts = WaveReadLaneFirst(packedCounts);
             flags = WaveReadLaneFirst(flags);
+            meshFlags = WaveReadLaneFirst(meshFlags);
+            currBonePaletteOffset = WaveReadLaneFirst(currBonePaletteOffset);
 
             uint vertexCount = packedCounts & 0xFFu;
             uint triangleCount = (packedCounts >> 8) & 0xFFu;
@@ -130,6 +140,7 @@ compute "Internal/RasterizeShadowSw"
             {
                 ByteAddressBuffer pageBuffer = GET_BUFFER(pageBufferIndex);
                 float3 pos = UnpackMeshletPosition(pageBuffer, pageBase, vertexOffset, packedQuantOrigin0, packedQuantOrigin1, packedFormat, worldBoundsMin, positionQuantStep, groupThreadID);
+                pos = SkinMeshletPosition(pageBuffer, pageBase, packedFormat, meshFlags, currBonePaletteOffset, groupThreadID, pos);
 
                 float4 origClipPos = mul(worldViewProj, float4(pos, 1.0f));
 

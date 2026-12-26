@@ -1,4 +1,5 @@
 using Ghost.Core;
+using Ghost.Core.Animation;
 using Ghost.Core.Graphics;
 using Ghost.MeshOptimizer;
 using Ghost.Ufbx;
@@ -16,13 +17,16 @@ internal sealed class ParsedMesh : IDisposable
 {
     public string Name { get; set; } = string.Empty;
     public UnsafeList<Vertex> vertices;
+    public UnsafeList<SkinVertexWeights> skinWeights;
     public UnsafeList<uint> indices;
     public UnsafeArray<MaterialPartInfo> materialParts;
     public AABB boundingBox;
+    public MeshFlags meshFlags;
 
     public void Dispose()
     {
         vertices.Dispose();
+        skinWeights.Dispose();
         indices.Dispose();
         materialParts.Dispose();
     }
@@ -34,12 +38,16 @@ internal sealed unsafe class ParsedModelScene : IDisposable
     public ufbx_scene* Scene => _scenePtr.Get();
     public List<ParsedMesh> Meshes { get; }
     public Dictionary<IntPtr, int> MeshPointerToIndex { get; }
+    public ParsedSkeleton? Skeleton { get; }
+    public List<ParsedAnimationClip> AnimationClips { get; }
 
-    public ParsedModelScene(DisposablePtr<ufbx_scene> scenePtr, List<ParsedMesh> meshes, Dictionary<IntPtr, int> meshPointerToIndex)
+    public ParsedModelScene(DisposablePtr<ufbx_scene> scenePtr, List<ParsedMesh> meshes, Dictionary<IntPtr, int> meshPointerToIndex, ParsedSkeleton? skeleton = null, List<ParsedAnimationClip>? animationClips = null)
     {
         _scenePtr = scenePtr;
         Meshes = meshes;
         MeshPointerToIndex = meshPointerToIndex;
+        Skeleton = skeleton;
+        AnimationClips = animationClips ?? new List<ParsedAnimationClip>();
     }
 
     public void DisposeSceneOnly()
@@ -62,6 +70,7 @@ internal static unsafe partial class MeshProcessor
     private struct GeometryPart : IDisposable
     {
         public UnsafeList<Vertex> vertices;
+        public UnsafeList<SkinVertexWeights> skinWeights;
         public UnsafeList<uint> indices;
         public int materialIndex;
         public bool missingNormals;
@@ -70,8 +79,142 @@ internal static unsafe partial class MeshProcessor
         public void Dispose()
         {
             vertices.Dispose();
+            skinWeights.Dispose();
             indices.Dispose();
         }
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct SkinnedVertexTemp
+    {
+        public Vertex vertex;
+        public SkinVertexWeights skin;
+    }
+
+    private static SkinVertexWeights ExtractVertexSkinWeights(ufbx_skin_deformer* deformer, uint controlPointIndex, int[] clusterToBone)
+    {
+        if (deformer == null || controlPointIndex >= deformer->vertices.count)
+        {
+            return SkinVertexWeights.Default;
+        }
+
+        var sv = deformer->vertices.data[controlPointIndex];
+        if (sv.num_weights == 0)
+        {
+            return SkinVertexWeights.Default;
+        }
+
+        Span<int> topBones = stackalloc int[4];
+        Span<float> topWeights = stackalloc float[4];
+        var count = 0;
+
+        for (var i = 0u; i < sv.num_weights; i++)
+        {
+            var sw = deformer->weights.data[sv.weight_begin + i];
+            if (sw.weight <= 1e-6f || sw.cluster_index >= (uint)clusterToBone.Length)
+            {
+                continue;
+            }
+
+            var boneIdx = clusterToBone[sw.cluster_index];
+            if (boneIdx < 0)
+            {
+                continue;
+            }
+
+            // Merge duplicate bone entries if present
+            var merged = false;
+            for (var k = 0; k < count; k++)
+            {
+                if (topBones[k] == boneIdx)
+                {
+                    topWeights[k] += sw.weight;
+                    merged = true;
+                    break;
+                }
+            }
+            if (merged)
+            {
+                continue;
+            }
+
+            if (count < 4)
+            {
+                topBones[count] = boneIdx;
+                topWeights[count] = sw.weight;
+                count++;
+            }
+            else
+            {
+                var minIdx = 0;
+                for (var k = 1; k < 4; k++)
+                {
+                    if (topWeights[k] < topWeights[minIdx])
+                    {
+                        minIdx = k;
+                    }
+                }
+
+                if (sw.weight > topWeights[minIdx])
+                {
+                    topBones[minIdx] = boneIdx;
+                    topWeights[minIdx] = sw.weight;
+                }
+            }
+        }
+
+        if (count == 0)
+        {
+            return SkinVertexWeights.Default;
+        }
+
+        // Sort top influences by descending weight
+        for (var a = 0; a < count - 1; a++)
+        {
+            for (var b = a + 1; b < count; b++)
+            {
+                if (topWeights[b] > topWeights[a])
+                {
+                    (topWeights[a], topWeights[b]) = (topWeights[b], topWeights[a]);
+                    (topBones[a], topBones[b]) = (topBones[b], topBones[a]);
+                }
+            }
+        }
+
+        var sum = 0.0f;
+        for (var k = 0; k < count; k++)
+        {
+            sum += topWeights[k];
+        }
+
+        if (sum <= 1e-6f)
+        {
+            return SkinVertexWeights.Default;
+        }
+
+        var invSum = 255.0f / sum;
+        Span<int> qWeights = stackalloc int[4];
+        var qSum = 0;
+        for (var k = 0; k < count; k++)
+        {
+            qWeights[k] = Math.Clamp((int)MathF.Round(topWeights[k] * invSum), 0, 255);
+            qSum += qWeights[k];
+        }
+
+        // Keep exact sum == 255 by adjusting the strongest bone weight
+        qWeights[0] = Math.Clamp(qWeights[0] + (255 - qSum), 1, 255);
+
+        return new SkinVertexWeights
+        {
+            bone0 = (ushort)topBones[0],
+            bone1 = (ushort)(count > 1 ? topBones[1] : 0),
+            bone2 = (ushort)(count > 2 ? topBones[2] : 0),
+            bone3 = (ushort)(count > 3 ? topBones[3] : 0),
+            weight0 = (byte)qWeights[0],
+            weight1 = (byte)(count > 1 ? qWeights[1] : 0),
+            weight2 = (byte)(count > 2 ? qWeights[2] : 0),
+            weight3 = (byte)(count > 3 ? qWeights[3] : 0),
+        };
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -224,22 +367,51 @@ internal static unsafe partial class MeshProcessor
         }
     }
 
-    private static ParsedMesh? ParseMeshGeometry(ufbx_mesh* pMesh, MeshBakeSettings settings, AllocationHandle allocationHandle)
+    private static ParsedMesh? ParseMeshGeometry(ufbx_mesh* pMesh, ParsedSkeleton? skeleton, MeshBakeSettings settings, AllocationHandle allocationHandle)
     {
         if (pMesh->num_faces == 0)
         {
             return null;
         }
 
+        ufbx_skin_deformer* skinDeformer = pMesh->skin_deformers.count > 0 && skeleton != null ? pMesh->skin_deformers.data[0] : null;
+        var isSkinned = skinDeformer != null && skinDeformer->clusters.count > 0;
+        int[]? clusterToBone = null;
+        var geomToWorld = AffineMatrix3x4.Identity;
+        var geomLinear3x3 = float3x3.identity;
+        var geomNormalMat = float3x3.identity;
+        var flipWinding = false;
+        if (isSkinned)
+        {
+            clusterToBone = new int[(int)skinDeformer->clusters.count];
+            for (var c = 0u; c < skinDeformer->clusters.count; c++)
+            {
+                var boneNode = skinDeformer->clusters.data[c]->bone_node;
+                clusterToBone[c] = (boneNode != null && skeleton!.NodeToBoneIndex.TryGetValue((IntPtr)boneNode, out var bIdx)) ? bIdx : -1;
+            }
+
+            // Bake each skinned sub-mesh's bind-pose geometry_to_world into vertices so all sub-meshes share unified character bind space.
+            geomToWorld = ToFloat3x4(in skinDeformer->clusters.data[0]->geometry_to_world);
+            geomLinear3x3 = new float3x3(geomToWorld.c0, geomToWorld.c1, geomToWorld.c2);
+            var det = math.determinant(geomLinear3x3);
+            flipWinding = det < 0.0f;
+            geomNormalMat = math.abs(det) > 1e-12f ? math.transpose(math.inverse(geomLinear3x3)) : float3x3.identity;
+        }
+
         var numMaterials = pMesh->materials.count > 0 ? (int)pMesh->materials.count : 1;
 
         using var materialBuckets = new UnsafeArray<UnsafeList<Vertex>>(numMaterials, allocationHandle);
+        using var skinBuckets = isSkinned ? new UnsafeArray<UnsafeList<SkinVertexWeights>>(numMaterials, allocationHandle) : default;
         using var missingNormalsBucket = new UnsafeArray<bool>(numMaterials, allocationHandle, AllocationOption.Clear);
         using var missingTangentsBucket = new UnsafeArray<bool>(numMaterials, allocationHandle, AllocationOption.Clear);
 
         for (var i = 0; i < numMaterials; i++)
         {
             materialBuckets[i] = new UnsafeList<Vertex>(10240, allocationHandle);
+            if (isSkinned)
+            {
+                skinBuckets[i] = new UnsafeList<SkinVertexWeights>(10240, allocationHandle);
+            }
         }
 
         var flipUVs = settings.FlipUVs;
@@ -257,6 +429,13 @@ internal static unsafe partial class MeshProcessor
 
             var numTris = UfbxApi.TriangulateFace(triIndicesArray.AsSpan(0, maxScratchIndices), pMesh, face);
             var totalIndices = numTris * 3;
+            if (flipWinding)
+            {
+                for (var t = 0; t < totalIndices; t += 3)
+                {
+                    (triIndicesArray[t + 1], triIndicesArray[t + 2]) = (triIndicesArray[t + 2], triIndicesArray[t + 1]);
+                }
+            }
 
             for (var k = 0; k < totalIndices; k++)
             {
@@ -274,10 +453,22 @@ internal static unsafe partial class MeshProcessor
                 var uv = uvIdx != uint.MaxValue ? pMesh->vertex_uv.values.data[uvIdx] : default;
                 var color = colIdx != uint.MaxValue ? pMesh->vertex_color.values.data[colIdx] : default;
 
+                var pos3 = new float3(position.x, position.y, position.z);
+                var norm3 = new float3(normal.x, normal.y, normal.z);
+                if (isSkinned)
+                {
+                    pos3 = AffineMatrix3x4.TransformPoint(in geomToWorld, pos3);
+                    if (normIdx != uint.MaxValue)
+                    {
+                        var tn = math.mul(geomNormalMat, norm3);
+                        norm3 = math.lengthsq(tn) > 1e-12f ? math.normalize(tn) : new float3(0.0f, 1.0f, 0.0f);
+                    }
+                }
+
                 var vertex = new Vertex
                 {
-                    position = new float3(position.x, position.y, position.z),
-                    normal = new float3(normal.x, normal.y, normal.z),
+                    position = pos3,
+                    normal = norm3,
                     uv = new float2(uv.x, flipUVs ? 1.0f - uv.y : uv.y),
                     color = new Color128(color.x, color.y, color.z, color.w)
                 };
@@ -290,10 +481,27 @@ internal static unsafe partial class MeshProcessor
                     var t = new float3(mt.x, mt.y, mt.z);
                     var n = vertex.normal;
                     var b = btanIdx != uint.MaxValue ? new float3(mb.x, mb.y, mb.z) : math.cross(n, t);
+                    if (isSkinned)
+                    {
+                        t = math.mul(geomLinear3x3, t);
+                        b = btanIdx != uint.MaxValue ? math.mul(geomLinear3x3, b) : math.cross(n, t);
+                    }
                     vertex.tangent = ComputeTangentVector(t, n, b);
                 }
 
                 materialBuckets[materialIdx].Add(vertex);
+
+                if (isSkinned)
+                {
+                    var ctrlIdx = pMesh->vertex_indices.data[ufbxTopologyIndex];
+                    var skin = ExtractVertexSkinWeights(skinDeformer, ctrlIdx, clusterToBone!);
+                    skinBuckets[materialIdx].Add(skin);
+
+                    if (skin.weight0 > 0) skeleton!.ExpandBoneLocalBounds(skin.bone0, vertex.position);
+                    if (skin.weight1 > 0) skeleton!.ExpandBoneLocalBounds(skin.bone1, vertex.position);
+                    if (skin.weight2 > 0) skeleton!.ExpandBoneLocalBounds(skin.bone2, vertex.position);
+                    if (skin.weight3 > 0) skeleton!.ExpandBoneLocalBounds(skin.bone3, vertex.position);
+                }
 
                 if (normIdx == uint.MaxValue)
                 {
@@ -315,58 +523,96 @@ internal static unsafe partial class MeshProcessor
             if (flatVertices.Count == 0)
             {
                 flatVertices.Dispose();
+                if (isSkinned)
+                {
+                    skinBuckets[m].Dispose();
+                }
                 continue;
             }
 
             var numIndices = (uint)flatVertices.Count;
             using var remap = new UnsafeArray<uint>((int)numIndices, allocationHandle);
 
-            var numUniqueVertices = (uint)MeshOptApi.GenerateVertexRemap(
-                (uint*)remap.GetUnsafePtr(),
-                null,
-                numIndices,
-                flatVertices.GetUnsafePtr(),
-                numIndices,
-                (nuint)sizeof(Vertex));
-
-            var partVertices = new UnsafeList<Vertex>((int)numUniqueVertices, allocationHandle);
-            partVertices.UnsafeSetCount((int)numUniqueVertices);
-
+            UnsafeList<Vertex> partVertices;
+            UnsafeList<SkinVertexWeights> partSkinWeights = default;
             var partIndices = new UnsafeList<uint>((int)numIndices, allocationHandle);
             partIndices.UnsafeSetCount((int)numIndices);
 
-            MeshOptApi.RemapIndexBuffer(
-                (uint*)partIndices.GetUnsafePtr(),
-                null,
-                numIndices,
-                (uint*)remap.GetUnsafePtr());
+            if (!isSkinned)
+            {
+                var numUniqueVertices = (uint)MeshOptApi.GenerateVertexRemap(
+                    (uint*)remap.GetUnsafePtr(),
+                    null,
+                    numIndices,
+                    flatVertices.GetUnsafePtr(),
+                    numIndices,
+                    (nuint)sizeof(Vertex));
 
-            MeshOptApi.RemapVertexBuffer(
-                partVertices.GetUnsafePtr(),
-                flatVertices.GetUnsafePtr(),
-                numIndices,
-                (nuint)sizeof(Vertex),
-                (uint*)remap.GetUnsafePtr());
+                partVertices = new UnsafeList<Vertex>((int)numUniqueVertices, allocationHandle);
+                partVertices.UnsafeSetCount((int)numUniqueVertices);
 
-            MeshOptApi.OptimizeVertexCache(
-                (uint*)partIndices.GetUnsafePtr(),
-                (uint*)partIndices.GetUnsafePtr(),
-                numIndices,
-                numUniqueVertices);
+                MeshOptApi.RemapIndexBuffer((uint*)partIndices.GetUnsafePtr(), null, numIndices, (uint*)remap.GetUnsafePtr());
+                MeshOptApi.RemapVertexBuffer(partVertices.GetUnsafePtr(), flatVertices.GetUnsafePtr(), numIndices, (nuint)sizeof(Vertex), (uint*)remap.GetUnsafePtr());
+                MeshOptApi.OptimizeVertexCache((uint*)partIndices.GetUnsafePtr(), (uint*)partIndices.GetUnsafePtr(), numIndices, numUniqueVertices);
 
-            var finalVertexCount = MeshOptApi.OptimizeVertexFetch(
-                partVertices.GetUnsafePtr(),
-                (uint*)partIndices.GetUnsafePtr(),
-                numIndices,
-                partVertices.GetUnsafePtr(),
-                numUniqueVertices,
-                (nuint)sizeof(Vertex));
+                var finalVertexCount = MeshOptApi.OptimizeVertexFetch(
+                    partVertices.GetUnsafePtr(),
+                    (uint*)partIndices.GetUnsafePtr(),
+                    numIndices,
+                    partVertices.GetUnsafePtr(),
+                    numUniqueVertices,
+                    (nuint)sizeof(Vertex));
 
-            partVertices.UnsafeSetCount((int)finalVertexCount);
+                partVertices.UnsafeSetCount((int)finalVertexCount);
+            }
+            else
+            {
+                ref var flatSkins = ref skinBuckets[m];
+                using var flatCombined = new UnsafeArray<SkinnedVertexTemp>((int)numIndices, allocationHandle);
+                for (var vi = 0; vi < (int)numIndices; vi++)
+                {
+                    flatCombined[vi] = new SkinnedVertexTemp { vertex = flatVertices[vi], skin = flatSkins[vi] };
+                }
+
+                var numUniqueVertices = (uint)MeshOptApi.GenerateVertexRemap(
+                    (uint*)remap.GetUnsafePtr(),
+                    null,
+                    numIndices,
+                    flatCombined.GetUnsafePtr(),
+                    numIndices,
+                    (nuint)sizeof(SkinnedVertexTemp));
+
+                using var uniqueCombined = new UnsafeArray<SkinnedVertexTemp>((int)numUniqueVertices, allocationHandle);
+                MeshOptApi.RemapIndexBuffer((uint*)partIndices.GetUnsafePtr(), null, numIndices, (uint*)remap.GetUnsafePtr());
+                MeshOptApi.RemapVertexBuffer(uniqueCombined.GetUnsafePtr(), flatCombined.GetUnsafePtr(), numIndices, (nuint)sizeof(SkinnedVertexTemp), (uint*)remap.GetUnsafePtr());
+                MeshOptApi.OptimizeVertexCache((uint*)partIndices.GetUnsafePtr(), (uint*)partIndices.GetUnsafePtr(), numIndices, numUniqueVertices);
+
+                var finalVertexCount = (int)MeshOptApi.OptimizeVertexFetch(
+                    uniqueCombined.GetUnsafePtr(),
+                    (uint*)partIndices.GetUnsafePtr(),
+                    numIndices,
+                    uniqueCombined.GetUnsafePtr(),
+                    numUniqueVertices,
+                    (nuint)sizeof(SkinnedVertexTemp));
+
+                partVertices = new UnsafeList<Vertex>(finalVertexCount, allocationHandle);
+                partSkinWeights = new UnsafeList<SkinVertexWeights>(finalVertexCount, allocationHandle);
+                partVertices.UnsafeSetCount(finalVertexCount);
+                partSkinWeights.UnsafeSetCount(finalVertexCount);
+
+                for (var vi = 0; vi < finalVertexCount; vi++)
+                {
+                    partVertices[vi] = uniqueCombined[vi].vertex;
+                    partSkinWeights[vi] = uniqueCombined[vi].skin;
+                }
+
+                flatSkins.Dispose();
+            }
 
             var part = new GeometryPart
             {
                 vertices = partVertices,
+                skinWeights = partSkinWeights,
                 indices = partIndices,
                 materialIndex = m,
                 missingNormals = missingNormalsBucket[m],
@@ -391,6 +637,7 @@ internal static unsafe partial class MeshProcessor
         }
 
         var mergedVertices = new UnsafeList<Vertex>(totalVertexCount, allocationHandle);
+        var mergedSkinWeights = isSkinned ? new UnsafeList<SkinVertexWeights>(totalVertexCount, allocationHandle) : default;
         var mergedIndices = new UnsafeList<uint>(totalIndexCount, allocationHandle);
         var materialParts = new UnsafeArray<MaterialPartInfo>(partResults.Count, allocationHandle);
 
@@ -420,6 +667,10 @@ internal static unsafe partial class MeshProcessor
             };
 
             mergedVertices.AddRange(part.vertices.AsSpan());
+            if (isSkinned)
+            {
+                mergedSkinWeights.AddRange(part.skinWeights.AsSpan());
+            }
 
             for (var j = 0; j < part.indices.Count; j++)
             {
@@ -441,13 +692,25 @@ internal static unsafe partial class MeshProcessor
             max = math.max(max, p);
         }
 
+        var meshFlags = MeshFlags.None;
+        if (isSkinned)
+        {
+            meshFlags |= MeshFlags.Skinned;
+            if (skeleton!.BoneCount > 256)
+            {
+                meshFlags |= MeshFlags.Skin16BitBones;
+            }
+        }
+
         return new ParsedMesh
         {
             Name = pMesh->name.ToString(),
             vertices = mergedVertices,
+            skinWeights = mergedSkinWeights,
             indices = mergedIndices,
             materialParts = materialParts,
-            boundingBox = new AABB(min, max)
+            boundingBox = new AABB(min, max),
+            meshFlags = meshFlags,
         };
     }
 
@@ -501,13 +764,14 @@ internal static unsafe partial class MeshProcessor
             return Result.Failure<ParsedModelScene>(error.description.ToString());
         }
 
+        var skeleton = ExtractSkeleton(scene.Get());
         var results = new List<ParsedMesh>();
         var meshPointerToIndex = new Dictionary<IntPtr, int>();
 
         for (var i = 0u; i < scene.Get()->meshes.count; i++)
         {
             var pMesh = scene.Get()->meshes.data[i];
-            var parsed = ParseMeshGeometry(pMesh, settings, allocationHandle);
+            var parsed = ParseMeshGeometry(pMesh, skeleton, settings, allocationHandle);
             if (parsed != null)
             {
                 meshPointerToIndex[(IntPtr)pMesh] = results.Count;
@@ -515,12 +779,14 @@ internal static unsafe partial class MeshProcessor
             }
         }
 
-        if (results.Count == 0)
+        var animationClips = skeleton != null ? ExtractAnimationClips(scene.Get(), skeleton, settings) : new List<ParsedAnimationClip>();
+
+        if (results.Count == 0 && animationClips.Count == 0)
         {
             scene.Dispose();
-            return Result.Failure<ParsedModelScene>("No valid geometry found in the model file.");
+            return Result.Failure<ParsedModelScene>("No valid geometry or animation found in the model file.");
         }
 
-        return Result.Success(new ParsedModelScene(scene, results, meshPointerToIndex));
+        return Result.Success(new ParsedModelScene(scene, results, meshPointerToIndex, skeleton, animationClips));
     }
 }

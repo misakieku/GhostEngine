@@ -35,6 +35,8 @@ compute "Internal/UpdateGPUScene"
                 instance.pickingEntityId = updateData.pickingEntityId;
                 instance.renderingLayerMask = updateData.renderingLayerMask;
                 instance.shadowCastingMode = updateData.shadowCastingMode;
+                instance.skinInstanceIndex = updateData.skinInstanceIndex;
+                instance.instanceFlags = updateData.instanceFlags;
 
                 gpuSceneBuffer.Store<InstanceData>(updateData.instanceID * sizeof(InstanceData), instance);
             }

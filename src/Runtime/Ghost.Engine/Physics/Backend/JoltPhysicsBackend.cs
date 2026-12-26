@@ -41,7 +41,7 @@ internal struct BodyMeta
 }
 
 /// <summary>
-/// Internal wrapper owning all native Jolt objects and exposing engine-native operations to <see cref="PhysicsWorld"/>.
+/// Internal wrapper owning all native Jolt objects and exposing engine-native operations to <see cref="PhysicsService"/>.
 /// </summary>
 internal sealed unsafe class JoltPhysicsBackend : IDisposable
 {

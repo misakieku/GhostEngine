@@ -76,6 +76,8 @@ struct SharedMeshletState
     uint localMaterialIndex;
     uint materialBufferIndex;
     uint variantIndex;
+    uint meshFlags;
+    uint currBonePaletteOffset;
     float doubleSided;
 };
 
@@ -144,8 +146,17 @@ void MSMain(
         s_Meshlet.triangleCount = triangleCount;
         s_Meshlet.visibleMeshletIndex = (binnedSlot & 0x7FFFFFu) | passBit;
         s_Meshlet.localMaterialIndex = localMaterialIndex;
+        uint currBonePaletteOffset = INVALID_SKIN_INSTANCE;
+        if (instanceData.skinInstanceIndex != INVALID_SKIN_INSTANCE && (meshData.meshFlags & MESH_FLAG_SKINNED) != 0u && IS_VALID_BUFFER(g_FrameData.skinInstanceBuffer))
+        {
+            StructuredBuffer<SkinInstanceData> skinBuf = GET_BUFFER(g_FrameData.skinInstanceBuffer);
+            currBonePaletteOffset = skinBuf[instanceData.skinInstanceIndex].currBonePaletteOffset;
+        }
+
         s_Meshlet.materialBufferIndex = materialBufferIndex;
         s_Meshlet.variantIndex = variantIndex;
+        s_Meshlet.meshFlags = meshData.meshFlags;
+        s_Meshlet.currBonePaletteOffset = currBonePaletteOffset;
         s_Meshlet.doubleSided = doubleSided;
     }
 
@@ -158,7 +169,8 @@ void MSMain(
         ByteAddressBuffer pageBuffer = GET_BUFFER(s_Meshlet.pageBufferIndex);
 
         float3 pos = UnpackMeshletPosition(pageBuffer, s_Meshlet.pageBase, s_Meshlet.vertexOffset, s_Meshlet.packedQuantOrigin0, s_Meshlet.packedQuantOrigin1, s_Meshlet.packedFormat, s_Meshlet.worldBoundsMin, s_Meshlet.positionQuantStep, groupThreadID);
-        float2 uv = LoadMeshletUVOnly(pageBuffer, s_Meshlet.pageBase, s_Meshlet.packedFormat, groupThreadID);
+        pos = SkinMeshletPosition(pageBuffer, s_Meshlet.pageBase, s_Meshlet.packedFormat, s_Meshlet.meshFlags, s_Meshlet.currBonePaletteOffset, groupThreadID, pos);
+        float2 uv = LoadMeshletUVOnly(pageBuffer, s_Meshlet.pageBase, s_Meshlet.packedFormat, s_Meshlet.meshFlags, groupThreadID);
 
         float4 clipPos = mul(s_Meshlet.worldViewProj, float4(pos, 1.0f));
 
