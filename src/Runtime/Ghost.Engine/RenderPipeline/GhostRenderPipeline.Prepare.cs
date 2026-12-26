@@ -181,6 +181,11 @@ internal unsafe partial class GhostRenderPipeline
                 break;
         }
 
+        if (_hardwareFeatures.useRayTracing)
+        {
+            viewKeywords = viewKeywords.Set(_hardwareFeatures.rtBackend == RayTracingBackendMode.Software ? s_kwRtBackendSw.Id : s_kwRtBackendHw.Id);
+        }
+
         return viewKeywords;
     }
 

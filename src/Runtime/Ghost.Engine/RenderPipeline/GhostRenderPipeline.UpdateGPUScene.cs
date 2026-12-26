@@ -76,7 +76,10 @@ internal partial class GhostRenderPipeline
 #endif
                 };
 
-                _rayTracingManager.OnInstanceUpdated(addRequest.instanceId, in addRequest.localToWorld, addRequest.meshInstance.mesh);
+                if (_hardwareFeatures.useRayTracing)
+                {
+                    _rayTracingManager.OnInstanceUpdated(addRequest.instanceId, in addRequest.localToWorld, addRequest.meshInstance.mesh);
+                }
                 var localBounds = mesh.Get().BoundingBox;
                 var localMin = localBounds.Min;
                 var localMax = localBounds.Max;
@@ -102,7 +105,10 @@ internal partial class GhostRenderPipeline
         while (ghostPayload.RemoveRequest.TryDequeue(out var removeRequest))
         {
             _gpuScene.RemoveInstanceFromChunks(removeRequest.instanceId);
-            _rayTracingManager.OnInstanceRemoved(removeRequest.instanceId);
+            if (_hardwareFeatures.useRayTracing)
+            {
+                _rayTracingManager.OnInstanceRemoved(removeRequest.instanceId);
+            }
             _punctualShadowCache.OnInstanceRemoved(removeRequest.instanceId);
             OnVsmInstanceRemoved(removeRequest.instanceId);
         }
@@ -111,7 +117,10 @@ internal partial class GhostRenderPipeline
     private unsafe Handle<GPUBuffer> CreateActiveIndexPatchBuffer(GhostRenderPayload ghostPayload, ResourceManager resourceManager, IResourceDatabase resourceDatabase, out int count)
     {
         var patches = ghostPayload.ActiveIndexPatches;
-        _rayTracingManager.OnActiveIndicesPatched(patches, ghostPayload.InstanceCount);
+        if (_hardwareFeatures.useRayTracing)
+        {
+            _rayTracingManager.OnActiveIndicesPatched(patches, ghostPayload.InstanceCount);
+        }
 
         if (patches.Length == 0)
         {

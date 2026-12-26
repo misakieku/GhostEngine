@@ -65,6 +65,7 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
 
         if (_actualHandle.IsValid)
         {
+            Manager.MeshletStreamingManager.RecordInvalidatedMesh(_actualHandle);
             ResourceManager.ReleaseMesh(_actualHandle);
             _actualHandle = Handle<Mesh>.Invalid;
         }
@@ -680,6 +681,7 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
 
         if (isReplace)
         {
+            Manager.MeshletStreamingManager.RecordInvalidatedMesh(_actualHandle);
             _payload.Dispose();
             _payload = src._payload;
             src._payload = default;

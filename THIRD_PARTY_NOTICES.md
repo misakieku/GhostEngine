@@ -25,6 +25,12 @@ The third-party native libraries, source files, generated bindings, and NuGet pa
 
 **Local modification note (`Ghost.Jolt`):** `src/ThirdParty/Ghost.Jolt/generate.ps1` patches `JobSystemCallback::CreateJobs` in `joltc.cpp` to avoid double-queuing jobs when `inNumDependencies == 0`.
 
+## Ported Shader & Algorithm Sources
+
+| Component | Location | License | Source / Vendor |
+| --- | --- | --- | --- |
+| RadeonRays 4.1 GPU HLBVH & Radix Sort (via Unity `UnifiedRayTracing`) | `src/Runtime/Ghost.Engine/Assets/EngineResources/Shaders/RayTracing/SwBvh/` and `SWRTEngine.hlsl` | MIT (AMD RadeonRays) / zlib (Bullet Continuous Collision Detection, for `build_hlbvh`) | [GPUOpen-LibrariesAndSDKs/RadeonRays_SDK](https://github.com/GPUOpen-LibrariesAndSDKs/RadeonRays_SDK) |
+
 ---
 
 ## NuGet Package Dependencies

@@ -261,6 +261,46 @@ public sealed unsafe partial class MeshletStreamingManager
         _uploadedMeshesThisFrame.Clear();
     }
 
+    internal void RecordInvalidatedMesh(Handle<Mesh> meshHandle)
+    {
+        if (!meshHandle.IsValid)
+        {
+            return;
+        }
+
+        lock (_invalidatedMeshesLock)
+        {
+            for (var i = 0; i < _releasedOrReplacedMeshes.Count; i++)
+            {
+                if (_releasedOrReplacedMeshes[i] == meshHandle)
+                {
+                    return;
+                }
+            }
+
+            _releasedOrReplacedMeshes.Add(meshHandle);
+        }
+    }
+
+    internal void ConsumeInvalidatedMeshes(List<Handle<Mesh>> dst)
+    {
+        lock (_invalidatedMeshesLock)
+        {
+            if (_releasedOrReplacedMeshes.Count == 0)
+            {
+                return;
+            }
+
+            var span = _releasedOrReplacedMeshes.AsSpan();
+            for (var i = 0; i < span.Length; i++)
+            {
+                dst.Add(span[i]);
+            }
+
+            _releasedOrReplacedMeshes.Clear();
+        }
+    }
+
     private bool TryResolvePage(uint globalPageID, out MeshAssetEntry mesh, out uint localPageIndex, out uint generation)
     {
         lock (_registeredMeshes)

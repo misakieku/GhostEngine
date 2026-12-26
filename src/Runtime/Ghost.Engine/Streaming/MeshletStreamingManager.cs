@@ -247,6 +247,8 @@ public sealed unsafe partial class MeshletStreamingManager : IDisposable
     private readonly MeshAssetEntry?[] _decodeTaskMeshes;
     private UnsafeList<InFlightPageUpload> _inFlightBatch;
     private UnsafeList<Handle<Mesh>> _uploadedMeshesThisFrame;
+    private UnsafeList<Handle<Mesh>> _releasedOrReplacedMeshes;
+    private readonly Lock _invalidatedMeshesLock = new();
     private UnsafeList<TranscodePageDesc> _transcodeJobsScratch;
     private UnsafeList<TranscodeParentEntry> _transcodeParentsScratch;
     private UnsafeList<TranscodeWorkItem> _transcodeWorkItemsScratch;
@@ -399,6 +401,7 @@ public sealed unsafe partial class MeshletStreamingManager : IDisposable
         _decodeTaskMeshes = new MeshAssetEntry?[_maxPagesPerFrame];
         _inFlightBatch = new UnsafeList<InFlightPageUpload>(_maxPagesPerFrame, AllocationHandle.Persistent);
         _uploadedMeshesThisFrame = new UnsafeList<Handle<Mesh>>(16, AllocationHandle.Persistent);
+        _releasedOrReplacedMeshes = new UnsafeList<Handle<Mesh>>(16, AllocationHandle.Persistent);
         _transcodeJobsScratch = new UnsafeList<TranscodePageDesc>(_maxPagesPerFrame, AllocationHandle.Persistent);
         _transcodeParentsScratch = new UnsafeList<TranscodeParentEntry>(_maxPagesPerFrame * 8, AllocationHandle.Persistent);
         _transcodeWorkItemsScratch = new UnsafeList<TranscodeWorkItem>(_maxPagesPerFrame * 16, AllocationHandle.Persistent);
@@ -652,6 +655,7 @@ public sealed unsafe partial class MeshletStreamingManager : IDisposable
         _decodeTasks.Dispose();
         _inFlightBatch.Dispose();
         _uploadedMeshesThisFrame.Dispose();
+        _releasedOrReplacedMeshes.Dispose();
         _transcodeJobsScratch.Dispose();
         _transcodeParentsScratch.Dispose();
         _transcodeWorkItemsScratch.Dispose();

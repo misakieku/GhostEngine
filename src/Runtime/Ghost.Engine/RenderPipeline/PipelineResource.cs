@@ -387,6 +387,21 @@ internal partial class OitPipelineResource : IPipelineResource
     public Handle<ComputeShader> resolveShader;
 }
 
+internal partial class RayTracingPipelineResource : IPipelineResource
+{
+    [ResolveAsset("EngineResources/Shaders/RayTracing/SwBvh/SwBvhBuildHlbvhBlas")]
+    public Handle<ComputeShader> swBvhBuildHlbvhBlasShader;
+
+    [ResolveAsset("EngineResources/Shaders/RayTracing/SwBvh/SwBvhBuildHlbvhTlas")]
+    public Handle<ComputeShader> swBvhBuildHlbvhTlasShader;
+
+    [ResolveAsset("EngineResources/Shaders/RayTracing/SwBvh/SwBvhRadixSort")]
+    public Handle<ComputeShader> swBvhRadixSortShader;
+
+    [ResolveAsset("EngineResources/Shaders/RayTracing/SwBvh/SwBvhScan")]
+    public Handle<ComputeShader> swBvhScanShader;
+}
+
 #if GHOST_EDITOR
 internal partial class EditorPickingPipelineResource : IPipelineResource
 {

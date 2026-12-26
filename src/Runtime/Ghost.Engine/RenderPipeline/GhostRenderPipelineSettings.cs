@@ -77,8 +77,18 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
 
     /// <summary>
     /// Enables or disables ray tracing support in the render pipeline. Default is false.
+    /// Automatically selects hardware DXR when supported and falls back to software BVH ray tracing otherwise.
     /// </summary>
     public bool EnableRayTracing
+    {
+        get;
+        init;
+    } = false;
+
+    /// <summary>
+    /// Forces the software BVH ray tracing backend even when hardware DXR is supported. Intended for parity testing and profiling.
+    /// </summary>
+    public bool ForceSoftwareRayTracing
     {
         get;
         init;

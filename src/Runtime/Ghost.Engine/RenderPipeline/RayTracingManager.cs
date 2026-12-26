@@ -1,174 +1,78 @@
 using Ghost.Core;
 using Ghost.Engine.Utilities;
 using Ghost.Engine.Volumes;
+using Ghost.Graphics;
 using Ghost.Graphics.Core;
 using Ghost.Graphics.RenderGraphModule;
 using Ghost.Graphics.RHI;
-using Ghost.Graphics.Services;
-using Misaki.HighPerformance.Jobs;
 using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.LowLevel.Collections;
 using Misaki.HighPerformance.Mathematics;
 using Misaki.HighPerformance.Mathematics.Geometry;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 
 namespace Ghost.Engine.RenderPipeline;
 
-public struct TLASBuildSettings
-{
-    public Frustum frustum;
-    public float3 cameraPosition;
-    public quaternion cameraRotation;
-    public RayTracingCullMode cullMode;
-    public float sphereCullDistance;
-    public float solidAngleThreshold;
-}
-
-public struct BuildTLASPassData
-{
-    public RayTracingManager rayTracingManager;
-    public TLASBuildSettings settings;
-    public uint activeInstanceCount;
-    public Identifier<RGBuffer> instanceDescBuffer;
-    public Identifier<RGBuffer> scratchBuffer;
-    public Identifier<RGBuffer> tlasBuffer;
-}
-
 public sealed unsafe class RayTracingManager : IDisposable
 {
-    [StructLayout(LayoutKind.Sequential)]
-    private struct InstanceRecord
-    {
-        public float4x4 localToWorld;
-        public Handle<Mesh> mesh;
-    }
-
-    private struct InstanceCullingJob : IJobParallelFor
-    {
-        public ReadOnlyView<InstanceRecord> instances;
-        public ReadOnlyView<uint> activeIndices;
-        public ResourceManager resourceManager;
-        public TLASBuildSettings settings;
-        public OBB extendedFrustum;
-        public float maxDistSq;
-        public float solidAngle;
-
-        public uint* pSurvivingCount;
-        public RaytracingInstanceDesc* pMapped;
-
-        public void Execute(int loopIndex, ref readonly JobExecutionContext ctx)
-        {
-            var instanceId = activeIndices[loopIndex];
-            if ((int)instanceId >= instances.Length)
-            {
-                return;
-            }
-
-            ref readonly var inst = ref instances[(int)instanceId];
-            if (!inst.mesh.IsValid)
-            {
-                return;
-            }
-
-            var meshRes = resourceManager.GetMeshReference(inst.mesh);
-            if (meshRes.IsFailure || meshRes.Value.ProxyBlasGpuAddress == 0)
-            {
-                return;
-            }
-
-            ref readonly var mesh = ref meshRes.Value;
-            var center = (mesh.BoundingBox.Min + mesh.BoundingBox.Max) * 0.5f;
-            var localRadius = math.length(mesh.BoundingBox.Max - center);
-            if (localRadius < 0.001f)
-            {
-                localRadius = 1.0f;
-            }
-
-            var scale = inst.localToWorld.GetScale();
-            var maxScale = math.max(scale.x, math.max(scale.y, scale.z));
-            var worldRadius = localRadius * maxScale;
-            var worldRadiusSq = worldRadius * worldRadius;
-
-            var worldCenter = math.mul(inst.localToWorld, new float4(center, 1.0f)).xyz;
-            var rwsCenter = worldCenter - settings.cameraPosition;
-            var distSq = math.lengthsq(rwsCenter);
-
-            switch (settings.cullMode)
-            {
-                case RayTracingCullMode.ExtendedFrustum:
-                    var sphere = new SphereBounds(rwsCenter, worldRadius);
-                    if (!extendedFrustum.Overlaps(sphere))
-                    {
-                        return;
-                    }
-                    break;
-                case RayTracingCullMode.Sphere:
-                    var maxAllowedDist = settings.sphereCullDistance + worldRadius;
-                    if (distSq > maxAllowedDist * maxAllowedDist)
-                    {
-                        return;
-                    }
-                    break;
-                case RayTracingCullMode.SolidAngle:
-                    if (worldRadiusSq < distSq * solidAngle)
-                    {
-                        return;
-                    }
-                    break;
-            }
-
-            var id = Interlocked.Increment(ref *pSurvivingCount) - 1;
-
-            ref var desc = ref pMapped[id];
-            var localToRWS = inst.localToWorld;
-            localToRWS.c3.xyz -= settings.cameraPosition;
-            desc.SetTransform(in localToRWS);
-            desc.InstanceID = instanceId;
-            desc.InstanceMask = 0xFF;
-            desc.HitGroupIndex = 0;
-            desc.Flags = RaytracingInstanceFlags.ForceOpaque;
-            desc.accelerationStructure = meshRes.Value.ProxyBlasGpuAddress;
-        }
-    }
-
-    private readonly IRenderDevice _renderDevice;
-    private readonly IResourceAllocator _resourceAllocator;
-    private readonly IResourceDatabase _resourceDatabase;
-    private readonly ResourceManager _resourceManager;
-    private readonly JobScheduler _jobScheduler;
-
-    private UnsafeList<InstanceRecord> _instances;
+    private readonly IRayTracingBackend _backend;
+    private UnsafeList<RTInstanceDesc> _instances;
     private UnsafeList<uint> _activeIndices;
-    private UnsafeList<Handle<Mesh>> _pendingBlasBuilds;
-
-    private Handle<GPUBuffer> _sharedBlasScratchBuffer;
-    private ulong _sharedBlasScratchCapacity;
-
     private bool _disposed;
 
-    public RayTracingManager(IRenderDevice device, IResourceAllocator resourceAllocator, IResourceDatabase resourceDatabase, ResourceManager resourceManager, JobScheduler jobScheduler)
-    {
-        _renderDevice = device;
-        _resourceAllocator = resourceAllocator;
-        _resourceDatabase = resourceDatabase;
-        _resourceManager = resourceManager;
-        _jobScheduler = jobScheduler;
+    public RayTracingBackendMode BackendType => _backend.BackendType;
+    internal ReadOnlyView<RTInstanceDesc> Instances => _instances.AsReadOnly();
+    internal ReadOnlyView<uint> ActiveIndices => _activeIndices.AsReadOnly();
 
-        _instances = new UnsafeList<InstanceRecord>(1024, AllocationHandle.Persistent);
+    internal RayTracingManager(IRayTracingBackend backend)
+    {
+        _backend = backend;
+        _instances = new UnsafeList<RTInstanceDesc>(1024, AllocationHandle.Persistent);
         _activeIndices = new UnsafeList<uint>(1024, AllocationHandle.Persistent);
-        _pendingBlasBuilds = new UnsafeList<Handle<Mesh>>(64, AllocationHandle.Persistent);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong Align256(ulong size) => (size + 255ul) & ~255ul;
 
-    public void OnInstanceUpdated(uint instanceId, in float4x4 localToWorld, Handle<Mesh> mesh)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool PassesCulling(in AABB localBounds, in float4x4 localToWorld, in RTCullingParams culling)
+    {
+        var center = (localBounds.Min + localBounds.Max) * 0.5f;
+        var localRadius = math.length(localBounds.Max - center);
+        if (localRadius < 0.001f)
+        {
+            localRadius = 1.0f;
+        }
+
+        var maxScale = math.max(math.length(localToWorld.c0.xyz), math.max(math.length(localToWorld.c1.xyz), math.length(localToWorld.c2.xyz)));
+        var worldRadius = localRadius * maxScale;
+        var worldRadiusSq = worldRadius * worldRadius;
+
+        var worldCenter = math.mul(localToWorld, new float4(center, 1.0f)).xyz;
+        var rwsCenter = worldCenter - culling.cameraPosition;
+        var distSq = math.lengthsq(rwsCenter);
+
+        switch (culling.cullMode)
+        {
+            case RayTracingCullMode.ExtendedFrustum:
+                var sphere = new SphereBounds(rwsCenter, worldRadius);
+                return culling.extendedFrustum.Overlaps(sphere);
+            case RayTracingCullMode.Sphere:
+                var maxAllowedDist = culling.sphereCullDistance + worldRadius;
+                return distSq <= maxAllowedDist * maxAllowedDist;
+            case RayTracingCullMode.SolidAngle:
+                return worldRadiusSq >= distSq * culling.solidAngle;
+            default:
+                return true;
+        }
+    }
+
+    public void OnInstanceUpdated(uint instanceId, in float4x4 localToWorld, Handle<Mesh> mesh, uint instanceMask = 0xFFu, RTInstanceFlags flags = RTInstanceFlags.None)
     {
         if ((int)instanceId < _instances.Count)
         {
             ref readonly var existing = ref _instances[(int)instanceId];
-            if (existing.mesh == mesh && Utilities.MathUtility.MatrixEquals(in existing.localToWorld, in localToWorld))
+            if (existing.mesh == mesh && existing.instanceMask == instanceMask && existing.flags == flags && MathUtility.MatrixEquals(in existing.localToWorld, in localToWorld))
             {
                 return;
             }
@@ -187,32 +91,17 @@ public sealed unsafe class RayTracingManager : IDisposable
             _instances.AsSpan().Slice(oldCount, (int)instanceId + 1 - oldCount).Clear();
         }
 
-        _instances[(int)instanceId] = new InstanceRecord
+        _instances[(int)instanceId] = new RTInstanceDesc
         {
             localToWorld = localToWorld,
-            mesh = mesh
+            mesh = mesh,
+            instanceMask = instanceMask,
+            flags = flags
         };
 
         if (mesh.IsValid)
         {
-            var meshRes = _resourceManager.GetMeshReference(mesh);
-            if (meshRes.IsSuccess && meshRes.Value.RayTracingProxyVertexCount > 0 && !meshRes.Value.RayTracingProxyBlas.IsValid)
-            {
-                var alreadyQueued = false;
-                for (var i = 0; i < _pendingBlasBuilds.Count; i++)
-                {
-                    if (_pendingBlasBuilds[i] == mesh)
-                    {
-                        alreadyQueued = true;
-                        break;
-                    }
-                }
-
-                if (!alreadyQueued)
-                {
-                    _pendingBlasBuilds.Add(mesh);
-                }
-            }
+            _backend.NotifyMeshBlasNeeded(mesh);
         }
     }
 
@@ -221,6 +110,24 @@ public sealed unsafe class RayTracingManager : IDisposable
         if ((int)instanceId < _instances.Count)
         {
             _instances[(int)instanceId] = default;
+        }
+    }
+
+    public void OnMeshReleased(Handle<Mesh> mesh)
+    {
+        _backend.NotifyMeshReleased(mesh);
+    }
+
+    public void OnMeshesInvalidated(ReadOnlySpan<Handle<Mesh>> meshes)
+    {
+        for (var i = 0; i < meshes.Length; i++)
+        {
+            var mesh = meshes[i];
+            _backend.NotifyMeshReleased(mesh);
+            if (mesh.IsValid)
+            {
+                _backend.NotifyMeshBlasNeeded(mesh);
+            }
         }
     }
 
@@ -243,199 +150,24 @@ public sealed unsafe class RayTracingManager : IDisposable
         }
     }
 
-    public void BuildPendingBlas(ICommandBuffer cmd)
+    public void BuildPendingBlas(scoped in RenderContext ctx, ICommandBuffer cmd)
     {
-        if (_pendingBlasBuilds.Count == 0)
-        {
-            return;
-        }
-
-        for (var i = 0; i < _pendingBlasBuilds.Count; i++)
-        {
-            var meshHandle = _pendingBlasBuilds[i];
-            var meshRes = _resourceManager.GetMeshReference(meshHandle);
-            if (meshRes.IsFailure)
-            {
-                continue;
-            }
-
-            ref var mesh = ref meshRes.Value;
-            if (mesh.RayTracingProxyVertexCount == 0 || mesh.RayTracingProxyBlas.IsValid)
-            {
-                continue;
-            }
-
-            var meshBufferGpuVA = _resourceDatabase.GetGPUVirtualAddress(mesh.MeshBuffer.AsResource());
-            if (meshBufferGpuVA == 0)
-            {
-                continue;
-            }
-
-            var vertexVA = meshBufferGpuVA + mesh.RayTracingProxyVertexBufferOffset;
-            var indexVA = meshBufferGpuVA + mesh.RayTracingProxyIndexBufferOffset;
-
-            var geomDesc = new RaytracingGeometryDesc
-            {
-                type = RaytracingGeometryType.Triangles,
-                flags = RaytracingGeometryFlags.Opaque,
-                triangles = new RaytracingGeometryTrianglesDesc
-                {
-                    transform3x4 = 0,
-                    indexFormat = IndexType.UInt32,
-                    vertexFormat = TextureFormat.R32G32B32_Float,
-                    indexCount = (uint)mesh.RayTracingProxyIndexCount,
-                    vertexCount = (uint)mesh.RayTracingProxyVertexCount,
-                    indexBuffer = indexVA,
-                    vertexBuffer = vertexVA,
-                    vertexStride = (uint)sizeof(float3)
-                }
-            };
-
-            var inputs = new AccelerationStructureBuildInputs
-            {
-                type = AccelerationStructureType.BottomLevel,
-                flags = AccelerationStructureBuildFlags.PreferFastTrace,
-                numDescs = 1,
-                pGeometries = &geomDesc
-            };
-
-            var prebuildInfo = _renderDevice.GetAccelerationStructurePrebuildInfo(in inputs);
-            var alignedResultSize = Align256(prebuildInfo.resultDataMaxSizeInBytes);
-            var alignedScratchSize = Align256(prebuildInfo.scratchDataSizeInBytes);
-
-            // TODO: Use D3D12MA::VirtualAllocation to manage the BLAS buffer memory more efficiently, instead of allocating a separate buffer for each BLAS.
-
-            var blasDesc = new BufferDesc
-            {
-                Size = alignedResultSize,
-                Stride = 1,
-                Usage = BufferUsage.AccelerationStructure,
-                HeapType = HeapType.Default
-            };
-
-            var blasBuffer = _resourceAllocator.CreateBuffer(in blasDesc, $"BLAS_Mesh_{meshHandle.ID}");
-            var blasGpuVA = _resourceDatabase.GetGPUVirtualAddress(blasBuffer.AsResource());
-
-            EnsureBlasScratchBuffer(alignedScratchSize);
-            var scratchGpuVA = _resourceDatabase.GetGPUVirtualAddress(_sharedBlasScratchBuffer.AsResource());
-
-            cmd.Barrier(
-                BarrierDesc.Buffer(blasBuffer, BarrierSync.None, BarrierSync.BuildRaytracingAccelerationStructure, BarrierAccess.NoAccess, BarrierAccess.RaytracingAccelerationStructureWrite, force: true),
-                BarrierDesc.Buffer(_sharedBlasScratchBuffer, BarrierSync.All, BarrierSync.BuildRaytracingAccelerationStructure, BarrierAccess.Common, BarrierAccess.UnorderedAccess, force: true)
-            );
-
-            var buildDesc = new BuildAccelerationStructureDesc
-            {
-                inputs = inputs,
-                destinationAddress = blasGpuVA,
-                scratchAddress = scratchGpuVA,
-                sourceAddress = 0
-            };
-
-            cmd.BuildRaytracingAccelerationStructure(in buildDesc);
-            cmd.Barrier(BarrierDesc.Buffer(blasBuffer,
-                BarrierSync.BuildRaytracingAccelerationStructure, BarrierSync.BuildRaytracingAccelerationStructure | BarrierSync.AllShading,
-                BarrierAccess.RaytracingAccelerationStructureWrite, BarrierAccess.RaytracingAccelerationStructureRead, force: true));
-
-            mesh.RayTracingProxyBlas = blasBuffer;
-            mesh.ProxyBlasGpuAddress = blasGpuVA;
-        }
-
-        _pendingBlasBuilds.Clear();
+        _backend.BuildPendingBlas(in ctx, cmd);
     }
 
-    public void BuildTLAS(
-        in TLASBuildSettings settings,
-        IComputeRenderContext computeCtx,
-        Identifier<RGBuffer> instanceDescBuffer,
-        Identifier<RGBuffer> scratchBuffer,
-        Identifier<RGBuffer> tlasBuffer,
-        uint activeInstanceCount)
+    public RTSceneResources AddBuildTLASPass(RenderGraph rg, in RTSceneBuildSettings settings, uint activeInstanceCount, uint maxTraceRayCount)
     {
-        var count = Math.Min((int)activeInstanceCount, _activeIndices.Count);
-        if (count == 0)
-        {
-            return;
-        }
-
-        var instanceDescResource = computeCtx.GetActualBuffer(instanceDescBuffer).AsResource();
-        var pMapped = (RaytracingInstanceDesc*)computeCtx.ResourceDatabase.MapResource(instanceDescResource, 0, null);
-        var survivingCount = 0u;
-
-        var maxDistSq = settings.sphereCullDistance * settings.sphereCullDistance;
-        var extendedFrustum = settings.frustum.GetOBB(settings.cameraRotation);
-        extendedFrustum.Extents = new float3(extendedFrustum.Extents.xy, extendedFrustum.Extents.z * 2.0f);
-        extendedFrustum.Center = float3.zero;
-        var solidAngle = math.square(math.tan(settings.solidAngleThreshold / 2.0f));
-
-        var job = new InstanceCullingJob
-        {
-            instances = _instances.AsReadOnly(),
-            activeIndices = _activeIndices.AsReadOnly(),
-            resourceManager = _resourceManager,
-            settings = settings,
-            extendedFrustum = extendedFrustum,
-            maxDistSq = maxDistSq,
-            solidAngle = solidAngle,
-            pSurvivingCount = &survivingCount,
-            pMapped = pMapped
-        };
-
-        var handle = _jobScheduler.ScheduleParallelFor(ref job, count, 128, JobPriority.High);
-        _jobScheduler.Wait(handle);
-
-        computeCtx.ResourceDatabase.UnmapResource(instanceDescResource, 0, null);
-
-        if (survivingCount == 0)
-        {
-            return;
-        }
-
-        var instanceDescsVA = computeCtx.ResourceDatabase.GetGPUVirtualAddress(instanceDescResource);
-        var tlasGpuVA = computeCtx.ResourceDatabase.GetGPUVirtualAddress(computeCtx.GetActualBuffer(tlasBuffer).AsResource());
-        var scratchGpuVA = computeCtx.ResourceDatabase.GetGPUVirtualAddress(computeCtx.GetActualBuffer(scratchBuffer).AsResource());
-
-        var inputs = new AccelerationStructureBuildInputs
-        {
-            type = AccelerationStructureType.TopLevel,
-            flags = AccelerationStructureBuildFlags.PreferFastTrace,
-            numDescs = survivingCount,
-            instanceDescs = instanceDescsVA
-        };
-
-        var buildDesc = new BuildAccelerationStructureDesc
-        {
-            inputs = inputs,
-            destinationAddress = tlasGpuVA,
-            scratchAddress = scratchGpuVA,
-            sourceAddress = 0
-        };
-
-        computeCtx.BuildRaytracingAccelerationStructure(in buildDesc);
+        return _backend.AddBuildTLASPass(rg, in settings, this, activeInstanceCount, maxTraceRayCount);
     }
 
-    private void EnsureBlasScratchBuffer(ulong requiredSize)
+    public void DeclareSceneReads(IRenderGraphBuilder builder, in RTSceneResources scene)
     {
-        if (_sharedBlasScratchBuffer.IsValid && _sharedBlasScratchCapacity >= requiredSize)
-        {
-            return;
-        }
+        _backend.DeclareSceneReads(builder, in scene);
+    }
 
-        if (_sharedBlasScratchBuffer.IsValid)
-        {
-            _resourceDatabase.ReleaseResource(_sharedBlasScratchBuffer.AsResource());
-        }
-
-        _sharedBlasScratchCapacity = Math.Max(requiredSize, Math.Max(_sharedBlasScratchCapacity * 2, 65536ul));
-        var desc = new BufferDesc
-        {
-            Size = _sharedBlasScratchCapacity,
-            Stride = 1,
-            Usage = BufferUsage.UnorderedAccess,
-            HeapType = HeapType.Default
-        };
-
-        _sharedBlasScratchBuffer = _resourceAllocator.CreateBuffer(in desc, "BLAS_ScratchBuffer");
+    public RTSceneParams GetSceneParams(IComputeRenderContext computeCtx, in RTSceneResources scene)
+    {
+        return _backend.GetSceneParams(computeCtx, in scene);
     }
 
     public void Dispose()
@@ -445,15 +177,9 @@ public sealed unsafe class RayTracingManager : IDisposable
             return;
         }
 
+        _backend.Dispose();
         _instances.Dispose();
         _activeIndices.Dispose();
-        _pendingBlasBuilds.Dispose();
-
-        if (_sharedBlasScratchBuffer.IsValid)
-        {
-            _resourceDatabase.ReleaseResource(_sharedBlasScratchBuffer.AsResource());
-        }
-
         _disposed = true;
     }
 }

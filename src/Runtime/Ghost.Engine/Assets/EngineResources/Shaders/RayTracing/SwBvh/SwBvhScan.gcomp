@@ -1,0 +1,169 @@
+/*
+Copyright (c) 2019 Advanced Micro Devices, Inc. All rights reserved.
+Altered for GhostEngine from Unity UnifiedRayTracing's RadeonRays 4.1 port.
+See THIRD_PARTY_NOTICES.md for full license terms.
+*/
+
+compute "Internal/SwBvhScan"
+{
+    properties
+    {
+        uint bufferUav;
+        uint numKeys;
+        uint inputKeysOffset;
+        uint partSumsOffset;
+        uint outputKeysOffset;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/Generated/SwBvhTypes.hlsl";
+    }
+
+    hlsl
+    {
+        groupshared int g_ldsKeys[SW_RADIX_GROUP_SIZE];
+        groupshared int g_ldsLoads[SW_RADIX_KEYS_PER_THREAD][SW_RADIX_GROUP_SIZE];
+
+        int SwBlockReduce(int key, uint lidx)
+        {
+            g_ldsKeys[lidx] = 0;
+            GroupMemoryBarrierWithGroupSync();
+
+            int waveReduced = WaveActiveSum(key);
+            uint laneCount = WaveGetLaneCount();
+            uint widx = lidx / laneCount;
+            uint wlidx = WaveGetLaneIndex();
+
+            if (wlidx == 0u)
+            {
+                g_ldsKeys[widx] = waveReduced;
+            }
+
+            GroupMemoryBarrierWithGroupSync();
+
+            if (widx == 0u)
+            {
+                g_ldsKeys[lidx] = WaveActiveSum(g_ldsKeys[lidx]);
+            }
+
+            GroupMemoryBarrierWithGroupSync();
+            return g_ldsKeys[0];
+        }
+
+        int SwBlockScan(int key, uint lidx)
+        {
+            g_ldsKeys[lidx] = 0;
+            GroupMemoryBarrierWithGroupSync();
+
+            int waveScanned = WavePrefixSum(key);
+            uint laneCount = WaveGetLaneCount();
+            uint widx = lidx / laneCount;
+            uint wlidx = WaveGetLaneIndex();
+
+            if (wlidx == laneCount - 1u)
+            {
+                g_ldsKeys[widx] = waveScanned + key;
+            }
+
+            GroupMemoryBarrierWithGroupSync();
+
+            if (widx == 0u)
+            {
+                g_ldsKeys[lidx] = WavePrefixSum(g_ldsKeys[lidx]);
+            }
+
+            GroupMemoryBarrierWithGroupSync();
+            return waveScanned + g_ldsKeys[widx];
+        }
+
+        [numthreads(SW_RADIX_GROUP_SIZE, 1, 1)]
+        void BlockReducePart(uint lidx : SV_GroupThreadID, uint bidx : SV_GroupID)
+        {
+            RWStructuredBuffer<int> buf = GET_BUFFER(g_Properties.bufferUav);
+            int threadSum = 0;
+            uint rangeBegin = bidx * SW_RADIX_GROUP_SIZE * SW_RADIX_KEYS_PER_THREAD;
+
+            for (uint i = 0u; i < SW_RADIX_KEYS_PER_THREAD; ++i)
+            {
+                uint loadIndex = rangeBegin + i * SW_RADIX_GROUP_SIZE + lidx;
+                if (loadIndex < g_Properties.numKeys)
+                {
+                    threadSum += buf[g_Properties.inputKeysOffset + loadIndex];
+                }
+            }
+
+            threadSum = SwBlockReduce(threadSum, lidx);
+            if (lidx == 0u)
+            {
+                buf[g_Properties.partSumsOffset + bidx] = threadSum;
+            }
+        }
+
+        void BlockScanAddImpl(uint lidx, uint bidx, bool addPartSum)
+        {
+            RWStructuredBuffer<int> buf = GET_BUFFER(g_Properties.bufferUav);
+            uint rangeBegin = bidx * SW_RADIX_GROUP_SIZE * SW_RADIX_KEYS_PER_THREAD;
+
+            for (uint i = 0u; i < SW_RADIX_KEYS_PER_THREAD; ++i)
+            {
+                uint linearIdx = i * SW_RADIX_GROUP_SIZE + lidx;
+                uint loadIndex = rangeBegin + linearIdx;
+                uint col = linearIdx / SW_RADIX_KEYS_PER_THREAD;
+                uint row = linearIdx % SW_RADIX_KEYS_PER_THREAD;
+                g_ldsLoads[row][col] = (loadIndex < g_Properties.numKeys) ? buf[g_Properties.inputKeysOffset + loadIndex] : 0;
+            }
+
+            GroupMemoryBarrierWithGroupSync();
+
+            int threadSum = 0;
+            for (uint j = 0u; j < SW_RADIX_KEYS_PER_THREAD; ++j)
+            {
+                int tmp = g_ldsLoads[j][lidx];
+                g_ldsLoads[j][lidx] = threadSum;
+                threadSum += tmp;
+            }
+
+            threadSum = SwBlockScan(threadSum, lidx);
+            int partSum = addPartSum ? buf[g_Properties.partSumsOffset + bidx] : 0;
+
+            for (uint k = 0u; k < SW_RADIX_KEYS_PER_THREAD; ++k)
+            {
+                g_ldsLoads[k][lidx] += threadSum;
+            }
+
+            GroupMemoryBarrierWithGroupSync();
+
+            for (uint m = 0u; m < SW_RADIX_KEYS_PER_THREAD; ++m)
+            {
+                uint linearIdx = m * SW_RADIX_GROUP_SIZE + lidx;
+                uint storeIndex = rangeBegin + linearIdx;
+                uint col = linearIdx / SW_RADIX_KEYS_PER_THREAD;
+                uint row = linearIdx % SW_RADIX_KEYS_PER_THREAD;
+
+                if (storeIndex < g_Properties.numKeys)
+                {
+                    buf[g_Properties.outputKeysOffset + storeIndex] = g_ldsLoads[row][col] + partSum;
+                }
+            }
+        }
+
+        [numthreads(SW_RADIX_GROUP_SIZE, 1, 1)]
+        void BlockScanAdd(uint lidx : SV_GroupThreadID, uint bidx : SV_GroupID)
+        {
+            BlockScanAddImpl(lidx, bidx, false);
+        }
+
+        [numthreads(SW_RADIX_GROUP_SIZE, 1, 1)]
+        void BlockScanAddPartSum(uint lidx : SV_GroupThreadID, uint bidx : SV_GroupID)
+        {
+            BlockScanAddImpl(lidx, bidx, true);
+        }
+    }
+
+    cs "hlsl_block" : "BlockReducePart";
+    cs "hlsl_block" : "BlockScanAdd";
+    cs "hlsl_block" : "BlockScanAddPartSum";
+}

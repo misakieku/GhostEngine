@@ -1,0 +1,177 @@
+/*
+Copyright (c) 2019 Advanced Micro Devices, Inc. All rights reserved.
+Altered for GhostEngine from Unity UnifiedRayTracing's RadeonRays 4.1 port.
+See THIRD_PARTY_NOTICES.md for full license terms.
+*/
+
+compute "Internal/SwBvhRadixSort"
+{
+    properties
+    {
+        uint bufferUav;
+        uint numKeys;
+        uint numBlocks;
+        uint bitShift;
+        uint inputKeysOffset;
+        uint groupHistogramsOffset;
+        uint outputKeysOffset;
+        uint inputValuesOffset;
+        uint outputValuesOffset;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/Generated/SwBvhTypes.hlsl";
+    }
+
+    hlsl
+    {
+        groupshared uint g_ldsHistograms[SW_RADIX_NUM_BINS];
+        groupshared uint g_ldsScratch[SW_RADIX_GROUP_SIZE];
+        groupshared uint g_ldsKeys[SW_RADIX_GROUP_SIZE];
+        groupshared uint g_ldsValues[SW_RADIX_GROUP_SIZE];
+        groupshared uint g_ldsScannedHistogram[SW_RADIX_NUM_BINS];
+
+        uint SwRadixBlockScan(uint key, uint lidx)
+        {
+            g_ldsKeys[lidx] = 0u;
+            GroupMemoryBarrierWithGroupSync();
+
+            uint waveScanned = WavePrefixSum(key);
+            uint laneCount = WaveGetLaneCount();
+            uint widx = lidx / laneCount;
+            uint wlidx = WaveGetLaneIndex();
+
+            if (wlidx == laneCount - 1u)
+            {
+                g_ldsKeys[widx] = waveScanned + key;
+            }
+
+            GroupMemoryBarrierWithGroupSync();
+
+            if (widx == 0u)
+            {
+                g_ldsKeys[lidx] = WavePrefixSum(g_ldsKeys[lidx]);
+            }
+
+            GroupMemoryBarrierWithGroupSync();
+            return waveScanned + g_ldsKeys[widx];
+        }
+
+        [numthreads(SW_RADIX_GROUP_SIZE, 1, 1)]
+        void BitHistogram(uint gidx : SV_DispatchThreadID, uint lidx : SV_GroupThreadID, uint bidx : SV_GroupID)
+        {
+            RWStructuredBuffer<uint> buf = GET_BUFFER(g_Properties.bufferUav);
+            if (lidx < SW_RADIX_NUM_BINS)
+            {
+                g_ldsHistograms[lidx] = 0u;
+            }
+
+            GroupMemoryBarrierWithGroupSync();
+
+            for (uint i = 0u; i < SW_RADIX_KEYS_PER_THREAD; ++i)
+            {
+                uint keyIndex = gidx * SW_RADIX_KEYS_PER_THREAD + i;
+                if (keyIndex >= g_Properties.numKeys)
+                {
+                    break;
+                }
+
+                uint binIndex = (buf[g_Properties.inputKeysOffset + keyIndex] >> g_Properties.bitShift) & 0xFu;
+                InterlockedAdd(g_ldsHistograms[binIndex], 1u);
+            }
+
+            GroupMemoryBarrierWithGroupSync();
+
+            if (lidx < SW_RADIX_NUM_BINS)
+            {
+                buf[g_Properties.groupHistogramsOffset + g_Properties.numBlocks * lidx + bidx] = g_ldsHistograms[lidx];
+            }
+        }
+
+        [numthreads(SW_RADIX_GROUP_SIZE, 1, 1)]
+        void Scatter(uint gidx : SV_DispatchThreadID, uint lidx : SV_GroupThreadID, uint bidx : SV_GroupID)
+        {
+            RWStructuredBuffer<uint> buf = GET_BUFFER(g_Properties.bufferUav);
+            if (lidx < SW_RADIX_NUM_BINS)
+            {
+                g_ldsScannedHistogram[lidx] = buf[g_Properties.groupHistogramsOffset + g_Properties.numBlocks * lidx + bidx];
+            }
+
+            uint blockStartIndex = bidx * SW_RADIX_GROUP_SIZE * SW_RADIX_KEYS_PER_THREAD;
+            for (uint i = 0u; i < SW_RADIX_KEYS_PER_THREAD; ++i)
+            {
+                if (lidx < SW_RADIX_NUM_BINS)
+                {
+                    g_ldsHistograms[lidx] = 0u;
+                }
+
+                uint keyIndex = blockStartIndex + i * SW_RADIX_GROUP_SIZE + lidx;
+                uint key = (keyIndex < g_Properties.numKeys) ? buf[g_Properties.inputKeysOffset + keyIndex] : 0xFFFFFFFFu;
+                uint value = (keyIndex < g_Properties.numKeys) ? buf[g_Properties.inputValuesOffset + keyIndex] : 0u;
+
+                for (uint shift = 0u; shift < SW_RADIX_NUM_BITS; shift += 2u)
+                {
+                    uint binIdx2 = ((key >> g_Properties.bitShift) >> shift) & 0x3u;
+                    uint localHist = 1u << (binIdx2 * 8u);
+                    uint localHistScanned = SwRadixBlockScan(localHist, lidx);
+
+                    if (lidx == SW_RADIX_GROUP_SIZE - 1u)
+                    {
+                        g_ldsScratch[0] = localHistScanned + localHist;
+                    }
+
+                    GroupMemoryBarrierWithGroupSync();
+                    localHist = g_ldsScratch[0];
+                    localHist = (localHist << 8u) + (localHist << 16u) + (localHist << 24u);
+                    localHistScanned += localHist;
+
+                    uint offset = (localHistScanned >> (binIdx2 * 8u)) & 0xFFu;
+                    g_ldsKeys[offset] = key;
+                    GroupMemoryBarrierWithGroupSync();
+                    key = g_ldsKeys[lidx];
+
+                    GroupMemoryBarrierWithGroupSync();
+                    g_ldsValues[offset] = value;
+                    GroupMemoryBarrierWithGroupSync();
+                    value = g_ldsValues[lidx];
+                    GroupMemoryBarrierWithGroupSync();
+                }
+
+                uint binIndex = (key >> g_Properties.bitShift) & 0xFu;
+                InterlockedAdd(g_ldsHistograms[binIndex], 1u);
+                GroupMemoryBarrierWithGroupSync();
+
+                uint blockScanInput = (lidx < SW_RADIX_NUM_BINS) ? g_ldsHistograms[lidx] : 0u;
+                uint histogramValue = SwRadixBlockScan(blockScanInput, lidx);
+
+                if (lidx < SW_RADIX_NUM_BINS)
+                {
+                    g_ldsScratch[lidx] = histogramValue;
+                }
+
+                uint globalOffset = g_ldsScannedHistogram[binIndex];
+                GroupMemoryBarrierWithGroupSync();
+
+                uint localOffset = lidx - g_ldsScratch[binIndex];
+                if (globalOffset + localOffset < g_Properties.numKeys)
+                {
+                    buf[g_Properties.outputKeysOffset + globalOffset + localOffset] = key;
+                    buf[g_Properties.outputValuesOffset + globalOffset + localOffset] = value;
+                }
+
+                GroupMemoryBarrierWithGroupSync();
+
+                if (lidx < SW_RADIX_NUM_BINS)
+                {
+                    g_ldsScannedHistogram[lidx] += g_ldsHistograms[lidx];
+                }
+            }
+        }
+    }
+
+    cs "hlsl_block" : "BitHistogram";
+    cs "hlsl_block" : "Scatter";
+}

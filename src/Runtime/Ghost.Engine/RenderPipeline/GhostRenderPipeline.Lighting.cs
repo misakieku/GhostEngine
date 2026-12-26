@@ -407,7 +407,6 @@ internal unsafe partial class GhostRenderPipeline
         public uint pcssBlockerSampleCount;
         public uint pcssFilterSampleCount;
         public uint pcssJitterFrameIndex;
-        public Identifier<RGBuffer> tlas;
         public Identifier<RGTexture> screenSpaceDirectionalShadow;
         public Identifier<RGTexture> ssaoTexture;
         public bool aoMultiBounce;
@@ -614,7 +613,7 @@ internal unsafe partial class GhostRenderPipeline
     }
 
     private Identifier<RGTexture> AddDeferredLightingPass(RenderGraph renderGraph, GhostRenderPayload payload, in SkyContext skyContext, Identifier<RGBuffer> persistentViewStateBuffer,
-        HzbContext hzbContext, Identifier<RGTexture> depthTexture, Identifier<RGBuffer> tlasBuffer, Identifier<RGTexture> screenSpaceDirectionalShadow, uint viewId)
+        HzbContext hzbContext, Identifier<RGTexture> depthTexture, Identifier<RGTexture> screenSpaceDirectionalShadow, uint viewId)
     {
         ref readonly var gbufferData = ref renderGraph.Blackboard.Get<GBufferPassData>();
         ref readonly var tile = ref renderGraph.Blackboard.Get<TileClassificationData>();
@@ -682,7 +681,6 @@ internal unsafe partial class GhostRenderPipeline
         builder.UseBuffer(tileLightList, AccessFlags.Read);
         builder.UseBuffer(tileShadingModelMaskBuffer, AccessFlags.Read);
         builder.UseTexture(hzbContext.texture, AccessFlags.Read);
-        builder.UseBuffer(tlasBuffer, AccessFlags.Read);
         builder.UseTexture(shadowAtlas, AccessFlags.Read);
         builder.UseTexture(evsmShadowAtlas, AccessFlags.Read);
         if (screenSpaceDirectionalShadow.IsValid)
@@ -744,7 +742,6 @@ internal unsafe partial class GhostRenderPipeline
             pcssFilterSampleCount = pcssFilterSampleCount,
             pcssJitterFrameIndex = pcssJitterFrameIndex,
             variantRegistry = _assetManager.ShaderVariants,
-            tlas = tlasBuffer,
             screenSpaceDirectionalShadow = screenSpaceDirectionalShadow,
             ssaoTexture = ssaoTexture,
             aoMultiBounce = aoMultiBounce,
@@ -790,7 +787,7 @@ internal unsafe partial class GhostRenderPipeline
             var hzbSrv = computeCtx.GetActualBindlessIndex(passData.hzbContext.texture, BindlessAccess.ShaderResource);
             var risDiffSrv = computeCtx.GetActualBindlessIndex(passData.risResolvedDiffuse, BindlessAccess.ShaderResource);
             var risSpecSrv = computeCtx.GetActualBindlessIndex(passData.risResolvedSpecular, BindlessAccess.ShaderResource);
-            var tlasSrv = computeCtx.GetActualBindlessIndex(passData.tlas, BindlessAccess.ShaderResource);
+            var tlasSrv = RHIUtility.INVALID_BINDLESS_INDEX;
             var ssDirShadowSrv = computeCtx.GetActualBindlessIndex(passData.screenSpaceDirectionalShadow, BindlessAccess.ShaderResource);
             var ltcLutSrv = computeCtx.GetActualBindlessIndex(passData.ltcLutTexture, BindlessAccess.ShaderResource);
             var ssaoSrv = computeCtx.GetActualBindlessIndex(passData.ssaoTexture, BindlessAccess.ShaderResource);
@@ -959,7 +956,8 @@ internal unsafe partial class GhostRenderPipeline
         public Identifier<RGBuffer> indirectArgsBuffer;
         public ICommandSignature commandSignature;
         public Handle<ComputeShader> shader;
-        public Identifier<RGBuffer> tlas;
+        public RTSceneResources rtScene;
+        public RayTracingManager rayTracingManager;
         public uint viewId;
         public uint frameIndex;
         public float rayBias;
@@ -1026,7 +1024,7 @@ internal unsafe partial class GhostRenderPipeline
     }
 
     private void AddRisPasses(RenderGraph rg, RisViewResource risResource, Identifier<RGTexture> depthTexture, HzbContext hzbContext,
-        Identifier<RGBuffer> tlasBuffer, Identifier<RGBuffer> persistentViewStateBuffer, uint2 renderSize, uint frameIndex, uint viewId, in RayTracingSettings rtSettings,
+        in RTSceneResources rtScene, Identifier<RGBuffer> persistentViewStateBuffer, uint2 renderSize, uint frameIndex, uint viewId, in RayTracingSettings rtSettings,
         in ContactShadowSettings contactShadowSettings)
     {
         ref readonly var gbufferData = ref rg.Blackboard.Get<GBufferPassData>();
@@ -1266,7 +1264,7 @@ internal unsafe partial class GhostRenderPipeline
             builder.UseBuffer(unresolvedRaysBuffer, AccessFlags.Read);
             builder.UseBuffer(counterBuffer, AccessFlags.Read);
             builder.UseBuffer(indirectArgsBuffer, AccessFlags.Read);
-            builder.UseBuffer(tlasBuffer, AccessFlags.Read);
+            _rayTracingManager.DeclareSceneReads(builder, in rtScene);
             builder.UseTexture(risShadowMask, AccessFlags.ReadWrite);
 
             builder.SetPassData(new RisRayTracePassData
@@ -1281,7 +1279,8 @@ internal unsafe partial class GhostRenderPipeline
                 indirectArgsBuffer = indirectArgsBuffer,
                 commandSignature = _dispatchCommandSignature,
                 shader = _lightingPipelineResource.risRayTraceShader,
-                tlas = tlasBuffer,
+                rtScene = rtScene,
+                rayTracingManager = _rayTracingManager,
                 viewId = viewId,
                 frameIndex = frameIndex,
                 rayBias = rtSettings.rayBias.GetValueOrDefault(0.001f),
@@ -1299,7 +1298,7 @@ internal unsafe partial class GhostRenderPipeline
                 var raysSrv = computeCtx.GetActualBindlessIndex(passData.unresolvedRaysBuffer, BindlessAccess.ShaderResource);
                 var counterSrv = computeCtx.GetActualBindlessIndex(passData.counterBuffer, BindlessAccess.ShaderResource);
                 var actualIndirectBuf = computeCtx.GetActualBuffer(passData.indirectArgsBuffer);
-                var tlasSrv = computeCtx.GetActualBindlessIndex(passData.tlas, BindlessAccess.ShaderResource);
+                var rtParams = passData.rayTracingManager.GetSceneParams(computeCtx, in passData.rtScene);
 
                 var props = new InternalRisRayTraceShaderProperties
                 {
@@ -1310,7 +1309,13 @@ internal unsafe partial class GhostRenderPipeline
                     risShadowMaskUav = shadowUav,
                     unresolvedRaysBufferSrv = raysSrv,
                     counterBufferSrv = counterSrv,
-                    tlasIndex = tlasSrv,
+                    hwTlasSrv = rtParams.hwTlasSrv,
+                    swTopBvhSrv = rtParams.swTopBvhSrv,
+                    swBottomBvhsSrv = rtParams.swBottomBvhsSrv,
+                    swBottomBvhLeavesSrv = rtParams.swBottomBvhLeavesSrv,
+                    swInstanceInfosSrv = rtParams.swInstanceInfosSrv,
+                    swTraceStackUav = rtParams.swTraceStackUav,
+                    swMaxRayCount = rtParams.swMaxRayCount,
                     viewId = passData.viewId,
                     frameIndex = passData.frameIndex,
                     rayBias = passData.rayBias,

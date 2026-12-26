@@ -1,0 +1,289 @@
+/*
+Copyright (c) 2021 Advanced Micro Devices, Inc. All rights reserved.
+Bullet Continuous Collision Detection and Physics Library
+Copyright (c) 2003-2011 Erwin Coumans http://bulletphysics.org
+
+Altered for GhostEngine from Unity UnifiedRayTracing's RadeonRays 4.1 port.
+See THIRD_PARTY_NOTICES.md for full license terms.
+*/
+
+compute "Internal/SwBvhBuildHlbvhBlas"
+{
+    properties
+    {
+        uint meshBufferSrv;
+        uint vertexByteOffset;
+        uint indexByteOffset;
+        uint triangleCount;
+        uint bvhUav;
+        uint bvhOffset;
+        uint bvhLeavesUav;
+        uint bvhLeavesOffset;
+        uint scratchUav;
+        uint aabbOffset;
+        uint mortonCodesOffset;
+        uint primitiveRefsOffset;
+        uint internalNodeRangeOffset;
+        uint leafParentsOffset;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/RayTracing/SwBvh/SwBvhCommon.hlsl";
+    }
+
+    hlsl
+    {
+        uint3 LoadTriangleIndices(ByteAddressBuffer meshBuf, uint triIdx)
+        {
+            return meshBuf.Load3(g_Properties.indexByteOffset + triIdx * SW_TRIANGLE_INDEX_BYTES);
+        }
+
+        SwAabb LoadTriangleAabb(ByteAddressBuffer meshBuf, uint triIdx)
+        {
+            uint3 idx = LoadTriangleIndices(meshBuf, triIdx);
+            float3 v0 = asfloat(meshBuf.Load3(g_Properties.vertexByteOffset + idx.x * SW_PROXY_VERTEX_STRIDE_BYTES));
+            float3 v1 = asfloat(meshBuf.Load3(g_Properties.vertexByteOffset + idx.y * SW_PROXY_VERTEX_STRIDE_BYTES));
+            float3 v2 = asfloat(meshBuf.Load3(g_Properties.vertexByteOffset + idx.z * SW_PROXY_VERTEX_STRIDE_BYTES));
+
+            SwAabb aabb;
+            aabb.pmin = min(v0, min(v1, v2));
+            aabb.pmax = max(v0, max(v1, v2));
+            return aabb;
+        }
+
+        SwAabb ReadNodeAabbSync(RWStructuredBuffer<SwBvhNode> bvh, RWStructuredBuffer<uint4> leaves, ByteAddressBuffer meshBuf, uint nodeBase, uint nodeIndex)
+        {
+            if (SW_IS_LEAF_NODE(nodeIndex))
+            {
+                uint leafIdx = SW_GET_LEAF_FIRST_PRIM(nodeIndex);
+                uint3 idx;
+                InterlockedAdd(leaves[g_Properties.bvhLeavesOffset + leafIdx].x, 0u, idx.x);
+                InterlockedAdd(leaves[g_Properties.bvhLeavesOffset + leafIdx].y, 0u, idx.y);
+                InterlockedAdd(leaves[g_Properties.bvhLeavesOffset + leafIdx].z, 0u, idx.z);
+                float3 v0 = asfloat(meshBuf.Load3(g_Properties.vertexByteOffset + idx.x * SW_PROXY_VERTEX_STRIDE_BYTES));
+                float3 v1 = asfloat(meshBuf.Load3(g_Properties.vertexByteOffset + idx.y * SW_PROXY_VERTEX_STRIDE_BYTES));
+                float3 v2 = asfloat(meshBuf.Load3(g_Properties.vertexByteOffset + idx.z * SW_PROXY_VERTEX_STRIDE_BYTES));
+                SwAabb leafAabb;
+                leafAabb.pmin = min(v0, min(v1, v2));
+                leafAabb.pmax = max(v0, max(v1, v2));
+                return leafAabb;
+            }
+
+            return SwReadInternalNodeAabbSync(bvh, nodeBase + nodeIndex);
+        }
+
+        uint ChooseParent(RWStructuredBuffer<SwBvhNode> bvh, RWStructuredBuffer<uint> scratch, uint index, uint rangeLeft, uint rangeRight, uint n, bool isLeaf)
+        {
+            uint nodeBase = g_Properties.bvhOffset + 1u;
+            if (rangeRight - rangeLeft == n - 1u)
+            {
+                bvh[nodeBase + index].parent = SW_INVALID_NODE;
+                bvh[g_Properties.bvhOffset].parent = index;
+                return SW_INVALID_NODE;
+            }
+
+            if (rangeLeft == 0u || (rangeRight != n - 1u && SwDeltaCompare(scratch, g_Properties.mortonCodesOffset, rangeRight, rangeRight + 1u) < SwDeltaCompare(scratch, g_Properties.mortonCodesOffset, rangeLeft - 1u, rangeLeft)))
+            {
+                uint parent = rangeRight;
+                if (!isLeaf)
+                {
+                    bvh[nodeBase + index].parent = parent;
+                }
+                else
+                {
+                    scratch[g_Properties.leafParentsOffset + SW_GET_LEAF_FIRST_PRIM(index)] = parent;
+                }
+
+                uint oldVal;
+                InterlockedExchange(bvh[nodeBase + parent].child0, index, oldVal);
+                InterlockedExchange(scratch[g_Properties.internalNodeRangeOffset + 2u * parent], rangeLeft, oldVal);
+                return parent;
+            }
+            else
+            {
+                uint parent = rangeLeft - 1u;
+                if (!isLeaf)
+                {
+                    bvh[nodeBase + index].parent = parent;
+                }
+                else
+                {
+                    scratch[g_Properties.leafParentsOffset + SW_GET_LEAF_FIRST_PRIM(index)] = parent;
+                }
+
+                uint oldVal;
+                InterlockedExchange(bvh[nodeBase + parent].child1, index, oldVal);
+                InterlockedExchange(scratch[g_Properties.internalNodeRangeOffset + 2u * parent + 1u], rangeRight, oldVal);
+                return parent;
+            }
+        }
+
+        [numthreads(1, 1, 1)]
+        void Init(uint gidx : SV_DispatchThreadID)
+        {
+            if (gidx == 0u)
+            {
+                RWStructuredBuffer<uint> scratch = GET_BUFFER(g_Properties.scratchUav);
+                SwInitGlobalAabb(scratch, g_Properties.aabbOffset);
+            }
+        }
+
+        [numthreads(SW_HLBVH_GROUP_SIZE, 1, 1)]
+        void CalculateAabb(uint gidx : SV_DispatchThreadID)
+        {
+            ByteAddressBuffer meshBuf = GET_BUFFER(g_Properties.meshBufferSrv);
+            RWStructuredBuffer<SwBvhNode> bvh = GET_BUFFER(g_Properties.bvhUav);
+            RWStructuredBuffer<uint> scratch = GET_BUFFER(g_Properties.scratchUav);
+
+            SwAabb localAabb = SwCreateEmptyAabb();
+            for (uint i = 0u; i < SW_HLBVH_PRIMS_PER_THREAD; ++i)
+            {
+                uint primIndex = gidx * SW_HLBVH_PRIMS_PER_THREAD + i;
+                if (primIndex + 1u < g_Properties.triangleCount)
+                {
+                    bvh[g_Properties.bvhOffset + 1u + primIndex].update = 0u;
+                }
+
+                if (primIndex < g_Properties.triangleCount)
+                {
+                    SwGrowAabb(LoadTriangleAabb(meshBuf, primIndex), localAabb);
+                }
+            }
+
+            float3 waveMin = WaveActiveMin(localAabb.pmin);
+            float3 waveMax = WaveActiveMax(localAabb.pmax);
+            if (WaveIsFirstLane())
+            {
+                uint3 minU = SwFloat3ToUint3(waveMin);
+                uint3 maxU = SwFloat3ToUint3(waveMax);
+                uint temp;
+                InterlockedMin(scratch[g_Properties.aabbOffset + 0u], minU.x, temp);
+                InterlockedMin(scratch[g_Properties.aabbOffset + 1u], minU.y, temp);
+                InterlockedMin(scratch[g_Properties.aabbOffset + 2u], minU.z, temp);
+                InterlockedMax(scratch[g_Properties.aabbOffset + 3u], maxU.x, temp);
+                InterlockedMax(scratch[g_Properties.aabbOffset + 4u], maxU.y, temp);
+                InterlockedMax(scratch[g_Properties.aabbOffset + 5u], maxU.z, temp);
+            }
+        }
+
+        [numthreads(SW_HLBVH_GROUP_SIZE, 1, 1)]
+        void CalculateMortonCodes(uint gidx : SV_DispatchThreadID)
+        {
+            ByteAddressBuffer meshBuf = GET_BUFFER(g_Properties.meshBufferSrv);
+            RWStructuredBuffer<uint> scratch = GET_BUFFER(g_Properties.scratchUav);
+
+            uint3 pminU = uint3(scratch[g_Properties.aabbOffset + 0u], scratch[g_Properties.aabbOffset + 1u], scratch[g_Properties.aabbOffset + 2u]);
+            uint3 pmaxU = uint3(scratch[g_Properties.aabbOffset + 3u], scratch[g_Properties.aabbOffset + 4u], scratch[g_Properties.aabbOffset + 5u]);
+            float3 meshMin = SwUint3ToFloat3(pminU);
+            float3 meshMax = SwUint3ToFloat3(pmaxU);
+            float3 invExtent = 1.0f / max(meshMax - meshMin, 1e-6f);
+
+            for (uint i = 0u; i < SW_HLBVH_PRIMS_PER_THREAD; ++i)
+            {
+                uint primIndex = gidx * SW_HLBVH_PRIMS_PER_THREAD + i;
+                if (primIndex < g_Properties.triangleCount)
+                {
+                    SwAabb primAabb = LoadTriangleAabb(meshBuf, primIndex);
+                    float3 center = (0.5f * (primAabb.pmin + primAabb.pmax) - meshMin) * invExtent;
+                    scratch[g_Properties.mortonCodesOffset + primIndex] = SwCalculateMortonCode(center);
+                    scratch[g_Properties.primitiveRefsOffset + primIndex] = primIndex;
+                }
+            }
+        }
+
+        [numthreads(SW_HLBVH_GROUP_SIZE, 1, 1)]
+        void BuildTreeBottomUp(uint gidx : SV_DispatchThreadID)
+        {
+            ByteAddressBuffer meshBuf = GET_BUFFER(g_Properties.meshBufferSrv);
+            RWStructuredBuffer<SwBvhNode> bvh = GET_BUFFER(g_Properties.bvhUav);
+            RWStructuredBuffer<uint4> leaves = GET_BUFFER(g_Properties.bvhLeavesUav);
+            RWStructuredBuffer<uint> scratch = GET_BUFFER(g_Properties.scratchUav);
+
+            const uint n = g_Properties.triangleCount;
+            if (gidx == 0u)
+            {
+                uint3 pminU = uint3(scratch[g_Properties.aabbOffset + 0u], scratch[g_Properties.aabbOffset + 1u], scratch[g_Properties.aabbOffset + 2u]);
+                uint3 pmaxU = uint3(scratch[g_Properties.aabbOffset + 3u], scratch[g_Properties.aabbOffset + 4u], scratch[g_Properties.aabbOffset + 5u]);
+                float3 fpmin = SwUint3ToFloat3(pminU);
+                float3 fpmax = SwUint3ToFloat3(pmaxU);
+
+                bvh[g_Properties.bvhOffset].child0 = (n > 0u) ? (n - 1u) : 0u;
+                bvh[g_Properties.bvhOffset].child1 = n;
+                bvh[g_Properties.bvhOffset].update = 0u;
+                bvh[g_Properties.bvhOffset].parent = SW_INVALID_NODE;
+                bvh[g_Properties.bvhOffset].SetLeftAabb(fpmin, fpmax);
+                bvh[g_Properties.bvhOffset].SetRightAabb(0.0f, 0.0f);
+
+                if (n == 1u)
+                {
+                    bvh[g_Properties.bvhOffset].parent = SW_LEAF_NODE_INDEX(0u);
+                    scratch[g_Properties.leafParentsOffset] = SW_INVALID_NODE;
+                    uint3 indices = LoadTriangleIndices(meshBuf, 0u);
+                    leaves[g_Properties.bvhLeavesOffset] = uint4(indices, 0u);
+                    return;
+                }
+            }
+
+            if (n <= 1u)
+            {
+                return;
+            }
+
+            const uint nodeBase = g_Properties.bvhOffset + 1u;
+            for (uint i = 0u; i < SW_HLBVH_PRIMS_PER_THREAD; ++i)
+            {
+                uint leafIndex = gidx * SW_HLBVH_PRIMS_PER_THREAD + i;
+                if (leafIndex >= n)
+                {
+                    return;
+                }
+
+                uint primIndex = scratch[g_Properties.primitiveRefsOffset + leafIndex];
+                uint3 indices = LoadTriangleIndices(meshBuf, primIndex);
+                uint oldVal;
+                InterlockedExchange(leaves[g_Properties.bvhLeavesOffset + leafIndex].x, indices.x, oldVal);
+                InterlockedExchange(leaves[g_Properties.bvhLeavesOffset + leafIndex].y, indices.y, oldVal);
+                InterlockedExchange(leaves[g_Properties.bvhLeavesOffset + leafIndex].z, indices.z, oldVal);
+                InterlockedExchange(leaves[g_Properties.bvhLeavesOffset + leafIndex].w, primIndex, oldVal);
+
+                uint index = ChooseParent(bvh, scratch, SW_LEAF_NODE_INDEX(leafIndex), leafIndex, leafIndex, n, true);
+
+                [allow_uav_condition]
+                while (index != SW_INVALID_NODE)
+                {
+                    DeviceMemoryBarrier();
+                    uint prevUpdate = 0u;
+                    InterlockedExchange(bvh[nodeBase + index].update, 1u, prevUpdate);
+
+                    if (prevUpdate == 1u)
+                    {
+                        uint child0, child1;
+                        InterlockedAdd(bvh[nodeBase + index].child0, 0u, child0);
+                        InterlockedAdd(bvh[nodeBase + index].child1, 0u, child1);
+
+                        SwAabb aabb0 = ReadNodeAabbSync(bvh, leaves, meshBuf, nodeBase, child0);
+                        SwAabb aabb1 = ReadNodeAabbSync(bvh, leaves, meshBuf, nodeBase, child1);
+                        SwWriteNodeAabbsSync(bvh, nodeBase + index, aabb0, aabb1);
+
+                        uint rangeLeft, rangeRight;
+                        InterlockedAdd(scratch[g_Properties.internalNodeRangeOffset + 2u * index], 0u, rangeLeft);
+                        InterlockedAdd(scratch[g_Properties.internalNodeRangeOffset + 2u * index + 1u], 0u, rangeRight);
+                        index = ChooseParent(bvh, scratch, index, rangeLeft, rangeRight, n, false);
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    cs "hlsl_block" : "Init";
+    cs "hlsl_block" : "CalculateAabb";
+    cs "hlsl_block" : "CalculateMortonCodes";
+    cs "hlsl_block" : "BuildTreeBottomUp";
+}

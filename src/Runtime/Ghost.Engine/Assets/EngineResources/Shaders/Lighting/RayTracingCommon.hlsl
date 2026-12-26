@@ -4,9 +4,6 @@
 #include "EngineResources/Shaders/Common.hlsl"
 #include "EngineResources/Shaders/Utilities/SpaceTransforms.hlsl"
 
-// Flags for inline shadow ray traversal: opaque, first hit, skip procedural
-#define SHADOW_RAY_QUERY_FLAGS (RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE)
-
 // Offsets ray origin along surface normal to prevent self-intersection with coarse proxy geometry (UE MegaLights style)
 void ApplyPositionBias(inout float3 rayOrigin, float3 rayDirection, float3 worldNormal, float maxNormalBias)
 {
@@ -14,36 +11,6 @@ void ApplyPositionBias(inout float3 rayOrigin, float3 rayDirection, float3 world
     const float maxBias = max(minBias, maxNormalBias);
     const float normalBias = lerp(maxBias, minBias, saturate(dot(worldNormal, rayDirection)));
     rayOrigin += worldNormal * normalBias;
-}
-
-// Traces an inline ray query against the scene TLAS (in camera-relative world space).
-// Uses fast hardware traversal with early out on any committed hit.
-// Returns 0.0f if occluded, 1.0f if unoccluded.
-float TraceRayQueryShadow(uint tlasIndex, float3 rayOriginRWS, float3 rayDirRWS, float maxDistance, float tMin)
-{
-    if (!IS_VALID_BUFFER(tlasIndex) || maxDistance <= tMin)
-    {
-        return 1.0f;
-    }
-
-    RayDesc ray;
-    ray.Origin = rayOriginRWS;
-    ray.Direction = rayDirRWS;
-    ray.TMin = tMin;
-    ray.TMax = maxDistance;
-
-    RaytracingAccelerationStructure sceneTLAS = ResourceDescriptorHeap[tlasIndex];
-
-    RayQuery<SHADOW_RAY_QUERY_FLAGS> q;
-    q.TraceRayInline(sceneTLAS, SHADOW_RAY_QUERY_FLAGS, 0xFFu, ray);
-    q.Proceed();
-
-    if (q.CommittedStatus() != COMMITTED_NOTHING)
-    {
-        return 0.0f;
-    }
-
-    return 1.0f;
 }
 
 // Area-preserving concentric mapping from [0, 1)^2 to the unit disk (Shirley & Chiu 1997).
@@ -123,6 +90,7 @@ void ComputeDirectionalSoftShadowRay(float3 surfacePosRWS, float3 directionWS, f
     {
         outRayDirRWS = L;
     }
+
     outRayDist = maxShadowDist;
 }
 

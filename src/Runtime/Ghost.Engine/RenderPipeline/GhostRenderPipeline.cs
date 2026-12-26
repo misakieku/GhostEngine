@@ -29,6 +29,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
     private struct HardwareFeatureSettings
     {
         public bool useRayTracing;
+        public RayTracingBackendMode rtBackend;
     }
 
     private struct FrameBufferDesc
@@ -85,6 +86,8 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
     private static readonly PipelineKeyword s_kwShadowRayTraced = PipelineKeywordRegistry.GetOrRegister("_SHADOW_RAYTRACED");
     private static readonly PipelineKeyword s_kwShadowVirtualShadowMap = PipelineKeywordRegistry.GetOrRegister("_SHADOW_VIRTUALSHADOWMAP");
     private static readonly PipelineKeyword s_kwColoredShadow = PipelineKeywordRegistry.GetOrRegister("COLORED_SHADOW");
+    private static readonly PipelineKeyword s_kwRtBackendHw = PipelineKeywordRegistry.GetOrRegister("_RT_BACKEND_HW");
+    private static readonly PipelineKeyword s_kwRtBackendSw = PipelineKeywordRegistry.GetOrRegister("_RT_BACKEND_SW");
 
     private readonly RenderEngine _renderEngine;
     private readonly AssetManager _assetManager;
@@ -98,6 +101,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
     private readonly PostProcessPipelineResource _postProcessPipelineResource;
     private readonly OitPipelineResource _oitPipelineResource;
     private readonly VsmPipelineResource _vsmPipelineResource;
+    private readonly RayTracingPipelineResource _rayTracingPipelineResource;
 
     private readonly GPUScene _gpuScene;
     private readonly GPUViewManager _gpuViewManager;
@@ -130,10 +134,16 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         _postProcessPipelineResource = new PostProcessPipelineResource(assetManager);
         _oitPipelineResource = new OitPipelineResource(assetManager);
         _vsmPipelineResource = new VsmPipelineResource(assetManager);
+        _rayTracingPipelineResource = new RayTracingPipelineResource(assetManager);
 
         _gpuScene = new GPUScene(renderEngine.GraphicsEngine.ResourceAllocator, renderEngine.GraphicsEngine.ResourceDatabase, settings.MaxVisibleMeshletsOnScreen / 64);
         _gpuViewManager = new GPUViewManager(renderEngine.GraphicsEngine.ResourceAllocator, renderEngine.GraphicsEngine.ResourceDatabase, renderEngine.GraphicsEngine.PipelineLibrary, renderEngine.ResourceManager, renderEngine.ShaderLibrary);
-        _rayTracingManager = new RayTracingManager(renderEngine.GraphicsEngine.Device, renderEngine.GraphicsEngine.ResourceAllocator, renderEngine.GraphicsEngine.ResourceDatabase, renderEngine.ResourceManager, jobScheduler);
+
+        IRayTracingBackend rtBackend = _hardwareFeatures.rtBackend == RayTracingBackendMode.Hardware
+            ? new HardwareRayTracingBackend(renderEngine.GraphicsEngine.Device, renderEngine.GraphicsEngine.ResourceAllocator, renderEngine.GraphicsEngine.ResourceDatabase, renderEngine.ResourceManager, jobScheduler)
+            : new SoftwareRayTracingBackend(renderEngine.GraphicsEngine.ResourceAllocator, renderEngine.GraphicsEngine.ResourceDatabase, renderEngine.ResourceManager, jobScheduler, _rayTracingPipelineResource);
+        _rayTracingManager = new RayTracingManager(rtBackend);
+
         _punctualShadowCache = new PunctualShadowCache(renderEngine.GraphicsEngine.ResourceAllocator, renderEngine.GraphicsEngine.ResourceDatabase, settings.ShadowAtlasResolution);
 
         _gpuSceneResource.Resolve();
@@ -143,6 +153,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         _postProcessPipelineResource.Resolve();
         _oitPipelineResource.Resolve();
         _vsmPipelineResource.Resolve();
+        _rayTracingPipelineResource.Resolve();
 
         InitializeCulling(renderEngine, assetManager);
         InitializeVisibility(renderEngine, assetManager);
@@ -189,10 +200,26 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             throw new PlatformNotSupportedException("Work graphs are not supported on this device. GhostRenderPipeline requires work graphs support.");
         }
 
-        if (!supported.HasFlag(FeatureSupport.RayTracing) && _settings.EnableRayTracing)
+        if (_settings.EnableRayTracing)
         {
-            Logger.Warning("Ray tracing is not supported on this device but is enabled in the render pipeline settings. Ray tracing features will be disabled.");
-            settings.useRayTracing = false;
+            if (_settings.ForceSoftwareRayTracing)
+            {
+                Logger.Info("Ray tracing backend forced to Software (SW HLBVH).");
+                settings.rtBackend = RayTracingBackendMode.Software;
+            }
+            else if (supported.HasFlag(FeatureSupport.RayTracing))
+            {
+                settings.rtBackend = RayTracingBackendMode.Hardware;
+            }
+            else
+            {
+                Logger.Warning("Hardware ray tracing is not supported on this device. Falling back to Software (SW HLBVH) ray tracing.");
+                settings.rtBackend = RayTracingBackendMode.Software;
+            }
+        }
+        else
+        {
+            settings.rtBackend = RayTracingBackendMode.Hardware;
         }
 
         return settings;
@@ -238,86 +265,16 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
 
         if (_hardwareFeatures.useRayTracing)
         {
-            // Build any newly added mesh proxy BLASes
-            _rayTracingManager.BuildPendingBlas(commandBuffer);
-        }
-    }
-
-    private Identifier<RGBuffer> AddBuildTLASPass(RenderGraph rg, in RenderRequest request, in Frustum frustum, GhostRenderPayload ghostPayload)
-    {
-        var activeInstanceCount = ghostPayload.InstanceCount;
-        if (activeInstanceCount == 0)
-        {
-            return Identifier<RGBuffer>.Invalid;
-        }
-
-        var inputs = new AccelerationStructureBuildInputs
-        {
-            type = AccelerationStructureType.TopLevel,
-            flags = AccelerationStructureBuildFlags.PreferFastTrace,
-            numDescs = activeInstanceCount,
-            instanceDescs = 0
-        };
-        var prebuildInfo = _renderEngine.GraphicsEngine.Device.GetAccelerationStructurePrebuildInfo(in inputs);
-        var alignedResultSize = RayTracingManager.Align256(prebuildInfo.resultDataMaxSizeInBytes);
-        var alignedScratchSize = RayTracingManager.Align256(prebuildInfo.scratchDataSizeInBytes);
-
-        using var builder = rg.AddComputeRenderPass<BuildTLASPassData>("Build TLAS");
-        builder.EnableAsyncCompute(AsyncComputeMode.Force);
-
-        var instanceDescBuffer = builder.CreateBuffer(new BufferDesc
-        {
-            Size = activeInstanceCount * (ulong)sizeof(RaytracingInstanceDesc),
-            Stride = (uint)sizeof(RaytracingInstanceDesc),
-            Usage = BufferUsage.ShaderResource,
-            HeapType = HeapType.Upload
-        }, "TLAS_InstanceDescBuffer");
-
-        var scratchBuffer = builder.CreateBuffer(new BufferDesc
-        {
-            Size = alignedScratchSize,
-            Stride = 1,
-            Usage = BufferUsage.AccelerationStructure | BufferUsage.UnorderedAccess,
-            HeapType = HeapType.Default
-        }, "TLAS_ScratchBuffer");
-
-        var tlasBuffer = builder.CreateBuffer(new BufferDesc
-        {
-            Size = alignedResultSize,
-            Stride = 1,
-            Usage = BufferUsage.AccelerationStructure | BufferUsage.ShaderResource,
-            HeapType = HeapType.Default
-        }, "Scene_TLAS");
-
-        builder.UseBuffer(instanceDescBuffer, AccessFlags.Read);
-        builder.UseBuffer(scratchBuffer, AccessFlags.Write);
-        builder.UseBuffer(tlasBuffer, AccessFlags.Write);
-
-        ref readonly var rtSettings = ref ghostPayload.GetViewVolumeData<RayTracingSettings>(request.viewId);
-        builder.SetPassData(new BuildTLASPassData
-        {
-            rayTracingManager = _rayTracingManager,
-            settings = new TLASBuildSettings
+            _streamedMeshesScratch.Clear();
+            _assetManager.MeshletStreamingManager.ConsumeInvalidatedMeshes(_streamedMeshesScratch);
+            if (_streamedMeshesScratch.Count > 0)
             {
-                frustum = frustum,
-                cameraPosition = request.view.localToWorld.c3.xyz,
-                cameraRotation = request.view.localToWorld.GetRotation(),
-                cullMode = rtSettings.cullMode.GetValueOrDefault(),
-                sphereCullDistance = rtSettings.sphereCullDistance.GetValueOrDefault(),
-                solidAngleThreshold = rtSettings.solidAngleThreshold.GetValueOrDefault()
-            },
-            activeInstanceCount = activeInstanceCount,
-            instanceDescBuffer = instanceDescBuffer,
-            scratchBuffer = scratchBuffer,
-            tlasBuffer = tlasBuffer
-        });
+                _rayTracingManager.OnMeshesInvalidated(CollectionsMarshal.AsSpan(_streamedMeshesScratch));
+            }
 
-        builder.SetRenderFunc<BuildTLASPassData>(static (ref readonly data, computeCtx) =>
-        {
-            data.rayTracingManager.BuildTLAS(in data.settings, computeCtx, data.instanceDescBuffer, data.scratchBuffer, data.tlasBuffer, data.activeInstanceCount);
-        });
-
-        return tlasBuffer;
+            // Build any newly added or invalidated mesh proxy BLASes
+            _rayTracingManager.BuildPendingBlas(in ctx, commandBuffer);
+        }
     }
 
     private Identifier<RGTexture> AddCullingAndVbufferPasses(RenderGraph rg, uint instanceCount, HzbContext hzbContext, uint sceneBuffer, Identifier<RGBuffer> streamingRequests, Identifier<RGBuffer> streamingRequestsBitmask, Identifier<RGBuffer> residencyTouchBitmask)
@@ -479,10 +436,21 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
 
             // Render Graph Passes
 
-            var tlasBuffer = Identifier<RGBuffer>.Invalid;
+            RTSceneResources rtScene = new RTSceneResources { activeBackend = _hardwareFeatures.rtBackend };
             if (IsRTEnabled(shadowSettings))
             {
-                tlasBuffer = AddBuildTLASPass(renderGraph, in request, in frustum, ghostPayload);
+                ref readonly var rtBuildVolume = ref ghostPayload.GetViewVolumeData<RayTracingSettings>(request.viewId);
+                var buildSettings = new RTSceneBuildSettings
+                {
+                    frustum = frustum,
+                    cameraPosition = request.view.localToWorld.c3.xyz,
+                    cameraRotation = request.view.localToWorld.GetRotation(),
+                    cullMode = rtBuildVolume.cullMode.GetValueOrDefault(),
+                    sphereCullDistance = rtBuildVolume.sphereCullDistance.GetValueOrDefault(),
+                    solidAngleThreshold = rtBuildVolume.solidAngleThreshold.GetValueOrDefault()
+                };
+                var maxTraceRayCount = viewPort.Size.x * viewPort.Size.y;
+                rtScene = _rayTracingManager.AddBuildTLASPass(renderGraph, in buildSettings, ghostPayload.InstanceCount, maxTraceRayCount);
             }
 
             // Geometry & Visibility passes
@@ -527,7 +495,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
                 var risHistory = viewContext.GetOrCreateResource<RisViewResource, RisViewResource.Desc>(in desc);
                 ref readonly var rtSettings = ref ghostPayload.GetViewVolumeData<RayTracingSettings>(request.viewId);
                 ref readonly var contactShadowSettings = ref ghostPayload.GetViewVolumeData<ContactShadowSettings>(request.viewId);
-                AddRisPasses(renderGraph, risHistory, depthTexture, hzbContext, tlasBuffer, persistentViewStateBuffer, viewPort.Size,
+                AddRisPasses(renderGraph, risHistory, depthTexture, hzbContext, in rtScene, persistentViewStateBuffer, viewPort.Size,
                     (uint)frameNumber, request.viewId, in rtSettings, in contactShadowSettings);
             }
             else // FPTL
@@ -555,7 +523,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             var skyContext = PrepareSky(renderGraph, viewContext, in request, ghostPayload, persistentViewStateBuffer);
             AddVolumetricFogPasses(renderGraph, viewContext, in request, ghostPayload, persistentViewStateBuffer, hzbContext, (uint)frameNumber, viewPort.Size);
             var litColor = AddDeferredLightingPass(renderGraph, ghostPayload, in skyContext, persistentViewStateBuffer, hzbContext, depthTexture,
-                tlasBuffer, screenSpaceDirectionalShadow, request.viewId);
+                screenSpaceDirectionalShadow, request.viewId);
 
             AddSkyPass(renderGraph, in skyContext, litColor, depthTexture, request.viewId);
             var fogTransmittance = AddVolumetricFogCompositePass(renderGraph, in skyContext, persistentViewStateBuffer, request.viewId, litColor, depthTexture);
@@ -672,6 +640,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         _postProcessPipelineResource.Dispose();
         _oitPipelineResource.Dispose();
         _vsmPipelineResource.Dispose();
+        _rayTracingPipelineResource.Dispose();
 
         _gpuScene.Dispose();
         _gpuViewManager.Dispose();

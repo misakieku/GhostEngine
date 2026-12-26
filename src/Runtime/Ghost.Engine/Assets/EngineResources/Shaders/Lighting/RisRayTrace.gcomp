@@ -9,12 +9,23 @@ compute "Internal/RisRayTrace"
         uint risShadowMaskUav;
         uint unresolvedRaysBufferSrv;
         uint counterBufferSrv;
-        uint tlasIndex;
+        uint hwTlasSrv;
+        uint swTopBvhSrv;
+        uint swBottomBvhsSrv;
+        uint swBottomBvhLeavesSrv;
+        uint swInstanceInfosSrv;
+        uint swTraceStackUav;
+        uint swMaxRayCount;
         uint viewId;
         uint frameIndex;
         float rayBias;
         float distanceRayBias;
         float directionalShadowRayLength;
+    }
+
+    keywords
+    {
+        RayTracingBackend: _RT_BACKEND_HW, _RT_BACKEND_SW;
     }
 
     includes
@@ -32,8 +43,10 @@ compute "Internal/RisRayTrace"
 
     hlsl
     {
-        [numthreads(64, 1, 1)]
-        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        #define SW_RT_GROUP_SIZE 64u
+        #include "EngineResources/Shaders/RayTracing/UnifiedRayTracing.hlsl"
+        [numthreads(SW_RT_GROUP_SIZE, 1, 1)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
         {
             uint rayIndex = dispatchThreadId.x;
             RWByteAddressBuffer counter = GET_BUFFER(g_Properties.counterBufferSrv);
@@ -42,6 +55,10 @@ compute "Internal/RisRayTrace"
             {
                 return;
             }
+
+            RTSceneParams rtScene = RT_SCENE_PARAMS_FROM_PROPS(g_Properties);
+
+            RTEngine rtEngine = RTEngine::Create(rtScene, rayIndex, groupIndex);
 
             RWByteAddressBuffer unresolvedRays = GET_BUFFER(g_Properties.unresolvedRaysBufferSrv);
             uint packedCoord = unresolvedRays.Load(rayIndex * 4u);
@@ -80,7 +97,13 @@ compute "Internal/RisRayTrace"
                     float3 rayOriginRWS = positionRWS + rayDirRWS * traversedDist;
                     ApplyPositionBias(rayOriginRWS, rayDirRWS, normalWS, normalBias);
                     float remainingDist = max(rayDist - traversedDist, 0.01f);
-                    shadow = TraceRayQueryShadow(g_Properties.tlasIndex, rayOriginRWS, rayDirRWS, remainingDist, 0.01f);
+
+                    RayDesc ray;
+                    ray.Origin = rayOriginRWS;
+                    ray.Direction = rayDirRWS;
+                    ray.TMin = 0.01f;
+                    ray.TMax = remainingDist;
+                    shadow = TraceRayShadow(rtEngine, ray, 0xFFu);
                     shadow = lerp(1.0f, shadow, dirLight.shadowDimmer);
                 }
             }
@@ -95,7 +118,13 @@ compute "Internal/RisRayTrace"
                 float3 rayOriginRWS = positionRWS + rayDirRWS * traversedDist;
                 ApplyPositionBias(rayOriginRWS, rayDirRWS, normalWS, normalBias);
                 float remainingDist = max(rayDist - traversedDist, 0.01f);
-                shadow = TraceRayQueryShadow(g_Properties.tlasIndex, rayOriginRWS, rayDirRWS, max(remainingDist - 0.02f, 0.01f), 0.01f);
+
+                RayDesc ray;
+                ray.Origin = rayOriginRWS;
+                ray.Direction = rayDirRWS;
+                ray.TMin = 0.01f;
+                ray.TMax = max(remainingDist - 0.02f, 0.01f);
+                shadow = TraceRayShadow(rtEngine, ray, 0xFFu);
                 shadow = lerp(1.0f, shadow, light.shadowDimmer);
             }
 

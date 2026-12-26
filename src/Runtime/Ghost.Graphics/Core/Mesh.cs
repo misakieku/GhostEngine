@@ -182,22 +182,6 @@ public struct Mesh : IResourceReleasable
     }
 
     /// <summary>
-    /// Gets the handle to the ray tracing proxy bottom-level acceleration structure (BLAS) buffer on the GPU.
-    /// </summary>
-    public Handle<GPUBuffer> RayTracingProxyBlas
-    {
-        get; internal set;
-    }
-
-    /// <summary>
-    /// Gets the 64-bit GPU virtual address of the ray tracing proxy BLAS.
-    /// </summary>
-    public ulong ProxyBlasGpuAddress
-    {
-        get; internal set;
-    }
-
-    /// <summary>
     /// Gets the handle to the mesh data buffer on the GPU.
     /// </summary>
     public Handle<GPUBuffer> MeshDataBuffer
@@ -239,11 +223,6 @@ public struct Mesh : IResourceReleasable
 
         database.ReleaseResource(MeshBuffer.AsResource());
         database.ReleaseResource(MeshDataBuffer.AsResource());
-
-        if (RayTracingProxyBlas.IsValid)
-        {
-            database.ReleaseResource(RayTracingProxyBlas.AsResource());
-        }
     }
 }
 
