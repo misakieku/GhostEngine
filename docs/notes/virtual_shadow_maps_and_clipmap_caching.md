@@ -115,6 +115,22 @@ Instead, `SampleVsmDirectionalPCSS` in [`VsmCommon.hlsl`](file:///f:/csharp/Ghos
 - Caps blocker/filter search radius at `48` virtual texels (`< 64 = VSM_PAGE_SIZE / 2`), guaranteeing **100%** of taps stay inside **one `2 × 2` page quadrant** (`VsmQuadPageCache`).
 - Uses a clipmap-scaled reversed-Z bias (`max(8/2^24, 1.5 * worldTexelSize * ndcDepthScale) + slopeBias * clampedSlope`) instead of a large constant `1/65536` offset (~6 cm at `farPlane = 4000m`).
 
+### 4.3 CLOD LOD-Mismatch Self-Shadowing Defenses & Far-Clipmap Dynamic Cutoff
+
+When main-camera CLOD selects a finer meshlet than the VSM shadow view (especially on curved or skinned characters), the coarser shadow-map triangles can protrude in front of the main-camera surface and create blotchy self-shadowing patches. Four mechanisms address this cleanly:
+
+1. **Finer Shadow CLOD Selection (`VsmLodErrorScale`, default `0.5f`):** Multiplies `VSMProjectionData.lodErrorThreshold` in `ComputeVsmClipmapViewsAndScroll` so VSM selects finer CLOD clusters than the main camera, cutting geometric surface divergence at the source.
+2. **Camera-Pixel-Scaled Receiver Normal Bias (`VsmNormalBiasScale`, default `1.5f`):** `VsmComputeReceiverNormalBias` in [`VsmCommon.hlsl`](file:///f:/csharp/GhostEngine/src/Runtime/Ghost.Engine/Assets/EngineResources/Shaders/Lighting/VsmCommon.hlsl) offsets receivers along `normalWS` by `max(texelNormalBias, normalBiasScale * mainCamWorldPixel)` (derived from `g_ViewData.projectionMatrix[1][1]` and `screenSize.y`), tracking main-camera CLOD error across clipmap transitions without large constant offsets.
+3. **UE5-Style Screen-Space Smart Shadow Bias Ray (`TraceVsmScreenRayOffset` / `VsmScreenRayLength`, default `0.015f`):**
+   - Implemented in [`ScreenSpaceTracing.hlsl`](file:///f:/csharp/GhostEngine/src/Runtime/Ghost.Engine/Assets/EngineResources/Shaders/Lighting/ScreenSpaceTracing.hlsl) and called from [`ScreenSpaceDirectionalShadow.gcomp`](file:///f:/csharp/GhostEngine/src/Runtime/Ghost.Engine/Assets/EngineResources/Shaders/Lighting/ScreenSpaceDirectionalShadow.gcomp) before `SampleVsmDirectionalPCSS`.
+   - Traces 8 IGN-dithered steps along `L` over `zView * VsmScreenRayLength` starting from the **already normal-biased** receiver surface (`positionRWS + normalWS * rayNormalBias`).
+   - **Never shadows pixels directly:** it only returns a safe world-space `rayStartOffset` along `L` to advance `receiverDepth` clear of ambiguous receiver geometry.
+   - **No thickness threshold:** the instant `sampleUVz.z < sampleDepth` (Reversed-Z: behind *any* scene geometry, even thin foreground rims like armor pauldrons), it stops and backs up by `1.5 * step`.
+   - **Non-stacking bias:** `SampleVsmDirectionalPCSS` applies `max(rayStartOffset * ndcDepthScale, baseBias + slopeBias)` (matching UE5's `SMRTClipmapRayInitialize`) without shifting clipmap level selection, preventing double-biasing and shadow gaps.
+4. **Far-Clipmap Dynamic & Skinning Cutoff (`VsmMaxDynamicClipmapLevel`, default `5u`):**
+   - Matching UE5's distant-clipmap WPO/animation disable, `VSMProjectionData.cornerOffset.z` is set to `1` for clipmap levels `> VsmMaxDynamicClipmapLevel`.
+   - In those coarse distant clipmaps: `VsmInvalidateInstances.gcomp` skips per-frame dynamic invalidations (except full static+dynamic layer transitions), `GhostRenderPipeline.Vsm.cs` caps `VsmDynamic` cull/raster dispatch to `min(clipmapCount, VsmMaxDynamicClipmapLevel + 1)`, and `VsmCullGraph.ggraph`, `VsmRaster.hlsl`, and `VsmRasterizeSw.gcomp` treat dynamic/skinned casters as static bind-pose geometry with zero GPU skinning.
+
 ---
 
 ## 5. Debug Visualization & S2H Overlay
@@ -160,6 +176,7 @@ Key lessons from the intermediate `vsm2.csv` regression (`88,610` samples):
 - **Duplicate `_vsmDynamicInstanceIds` entries:** Tracked via `inDynamicList` on `VsmInstanceBoundsRecord` (preserved across `OnVsmInstanceRemoved`).
 - **`dynamicBitmaskSrv` OOB past 131,072 sparse instances:** Guarded with `dynamicBitmaskWordCount` in `VsmCullGraph.ggraph`.
 - **Avoid magic offsets:** Prefer `LoadData<T>` (relying on DXC dead-field elimination, or splitting large structs into sub-structs indexed by `sizeof(A)`) and derived macros over raw byte/mip literals.
+- **Never reuse `TraceScreenContactShadow` for VSM `RayStartOffset`:** Returning `0.0f` directly on contact-ray hits caused hash-dithered black self-shadowing speckle on grazing curved surfaces, while its thickness threshold + `1.5 cm` floor + stacked bias jumped over thin foreground occluders (e.g., shoulder pauldrons) and created bright shadow gaps. Replaced with the dedicated UE5-style `TraceVsmScreenRayOffset` (no direct shadowing, no thickness check, `1.5 * step` backoff, non-stacking `max` bias).
 
 ---
 
@@ -178,4 +195,4 @@ Key lessons from the intermediate `vsm2.csv` regression (`88,610` samples):
 - Optional **per-light `ShadowTechnique`** (`CachedAtlas` vs `VirtualShadowMap`) on `PunctualLight` if a scene ever hits `PunctualShadowCache` resolution or VRAM limits.
 - Optional **colored transparent shadows in `VolumetricFogLightInjection.gcomp`** under VSM (reusing Option A transmittance cascades).
 - Optional **SMRT** directional mode if/when GhostEngine adds a temporal shadow denoiser.
-- WPO disable distance hook and mass-invalidation page-budget throttling once WPO materials land.
+- WPO disable distance hook (can reuse `VSMProjectionData.cornerOffset.z` from `VsmMaxDynamicClipmapLevel`) and mass-invalidation page-budget throttling once WPO materials land.

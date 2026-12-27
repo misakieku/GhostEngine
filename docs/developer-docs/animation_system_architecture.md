@@ -2,7 +2,7 @@
 
 This document describes GhostEngine's skeletal animation framework for developers and AI agents. It covers the layered architecture, ECS components, `AnimationService` lifecycle and command-buffer concurrency model, system execution order, code-first controllers (`IAnimController`) & post-processors (`IAnimPostProcessor`), blending/inertialization/IK/retargeting APIs, `Ghost.Studio` authoring tools, and common pitfalls.
 
-For deep dives into binary asset baking (`.gskel`/`.ganim`/`.gblend`/deduplicated 128 KB pages), animation-free UE5-style Bone-Union AABB meshlet culling, on-demand GPU skinning, and in-place RT BVH refitting, see [Skeletal Animation: Baking, On-Demand Skinning & Bone-Union AABB Culling](../notes/skeletal_animation_skinning_and_pbs_meshlet_culling.md).
+For deep dives into binary asset baking (`.gskel`/`.ganim`/`.gblend`/deduplicated 128 KB pages), animation-free UE5-style Bone-Union AABB meshlet culling, on-demand GPU skinning, and in-place RT BVH refitting, see [Skeletal Animation: Baking, On-Demand Skinning & Bone-Union AABB Culling](../notes/skeletal_animation_skinning_and_bone_union_culling.md).
 
 ---
 

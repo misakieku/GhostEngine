@@ -185,3 +185,41 @@ buffer.UnsafeSetCount(requiredCount);
 MemoryUtility.MemCpy((byte*)buffer.GetUnsafePtr() + alignedOffset, pValue, (nuint)sizeof(T));
 ```
 Or encapsulate into a dedicated [`UnmanagedTypeMap`](file:///f:/csharp/GhostEngine/src/Runtime/Ghost.Engine/Volumes/UnmanagedTypeMap.cs).
+
+---
+
+## 3. .NET / C# Zero-GC Pitfalls
+
+### 3.1 `Span<T>.Sort()` (and Struct `IComparer<T>` on .NET 8–10) Can Allocate `System.Comparison<T>` Per Call
+
+#### The Mistake
+Calling parameterless `span.Sort()` on a per-frame hot path assuming `Span<T>` sorting is always allocation-free:
+
+```csharp
+// BAD on hot paths (can allocate System.Comparison<T> every call when span.Length > 1):
+_scratchSortChunks.AsSpan().Sort();
+```
+
+#### The Reality
+`MemoryExtensions.Sort<T>(this Span<T> span)` forwards to `Sort<T, IComparer<T>?>(span, null)`:
+1. Because `TComparer` is the interface `IComparer<T>?`, `typeof(TComparer).IsValueType` is `false`, so it calls `ArraySortHelper<T>.Default.Sort(span, null)`.
+2. Whenever the base `ArraySortHelper<T>.Sort` executes (for example under NativeAOT or when `GenericArraySortHelper<T>` is not selected), it runs:
+   ```csharp
+   comparer ??= Comparer<T>.Default;
+   IntrospectiveSort(keys, comparer.Compare);
+   ```
+   `comparer.Compare` is an **instance method-group conversion**. C# never caches instance-bound delegates, so it allocates a new `System.Comparison<T>` on the managed heap **every single call** where `span.Length > 1`.
+3. Furthermore, in .NET 8–10, passing a `struct` implementing `IComparer<T>` to `Span<T>.Sort(comparer)` boxed the struct into `IComparer<T>` (only fixed in .NET 11 via `ArraySortHelperForTComparer<T, TComparer>`).
+
+#### The Consequence
+Steady-state per-frame GC pressure (`System.Comparison<T>` allocations in `FlushDirtyChunks`, tile mapping flushes, etc.) that triggers Gen0 collections even when all backing storage uses unmanaged `UnsafeList<T>` buffers.
+
+#### The Correct Pattern
+Pass a **`static` lambda** so Roslyn caches the `Comparison<T>` delegate once in a compiler-generated static field and invokes the `Sort(Span<T>, Comparison<T>)` overload with **zero per-frame allocations** across all .NET versions:
+
+```csharp
+// GOOD: 0 GC per frame across CoreCLR, NativeAOT, and .NET 8–11
+_scratchSortChunks.AsSpan().Sort(static (a, b) => a.CompareTo(b));
+```
+
+(On .NET 11+ where inlining `Compare` matters for very large spans, a `readonly struct` `IComparer<T>` also avoids allocations via `ArraySortHelperForTComparer<T, TComparer>`.)

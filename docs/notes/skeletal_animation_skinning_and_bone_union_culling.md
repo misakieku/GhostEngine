@@ -203,9 +203,9 @@ In [`Barycentrics.hlsl`](file:///f:/csharp/GhostEngine/src/Runtime/Ghost.Engine/
 
 ---
 
-## 6. Dynamic Shadow Invalidation (VSM & Punctual Shadow Cache)
+## 6. Dynamic Shadow Invalidation & Far-Clipmap Cutoff (VSM & Punctual Shadow Cache)
 
-- **VSM (`GhostRenderPipeline.Vsm.cs`)**: Marks skinned instances dynamic (`instanceFlags |= 1u`) and enqueues both previous-frame and current-frame world-space AABBs so `VsmInvalidateInstances` invalidates only overlapped physical shadow pages.
+- **VSM (`GhostRenderPipeline.Vsm.cs`)**: Marks skinned instances dynamic (`instanceFlags |= 1u`) and enqueues both previous-frame and current-frame world-space AABBs so `VsmInvalidateInstances` invalidates only overlapped physical shadow pages. For coarse distant clipmap levels above `VsmMaxDynamicClipmapLevel` (default `5`, flagged in `VSMProjectionData.cornerOffset.z`), VSM skips per-frame dynamic invalidations and `VsmDynamic` passes, treating skinned casters as static bind-pose meshes with zero GPU skinning in `VsmCullGraph.ggraph`, `VsmRaster.hlsl`, and `VsmRasterizeSw.gcomp` (matching UE5's distant-clipmap animation disable). See [Virtual Shadow Maps & Directional Clipmap Caching](virtual_shadow_maps_and_clipmap_caching.md) for details.
 - **Punctual Shadow Cache (`PunctualShadowCache.cs`)**: Tests dirty animated bounds against cached spot/point light frusta so only affected lights re-render.
 
 ---
