@@ -25,7 +25,7 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
         public AnimationNotifyCollector? notifyCollector;
         public AnimationAssetStore animationAssets;
         public GhostRenderPayload? payload;
-        public UnsafeHashMap<Entity, float3>* lookAtTargetPositions;
+        public UnsafeHashMap<Entity, float3> lookAtTargetPositions;
         public float3 cameraPosition;
         public float3 cameraForward;
         public float3 worldGravity;
@@ -508,7 +508,7 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
             }
 
             var targetWorld = lookAt.worldTarget;
-            if (lookAt.targetEntity.IsValid && lookAtTargetPositions != null && lookAtTargetPositions->TryGetValue(lookAt.targetEntity, out var resolvedPos))
+            if (lookAt.targetEntity.IsValid && lookAtTargetPositions.IsCreated && lookAtTargetPositions.TryGetValue(lookAt.targetEntity, out var resolvedPos))
             {
                 targetWorld = resolvedPos;
             }
@@ -581,6 +581,7 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
     private Identifier<EntityQuery> _evalQueryID;
     private Identifier<EntityQuery> _lookAtQueryID;
     private Identifier<EntityQuery> _cameraQueryID;
+    // TODO: Replace with ComponentLookup<LocalToWorld> / ComponentLookup<LocalTransform> once ECS auto-parallel RW tracking lands (see docs/specs/ecs_auto_parallel_scheduler_spec.md).
     private UnsafeHashMap<Entity, float3> _lookAtTargetPositions;
 
     protected override void OnInitialize(scoped in SystemAPI systemAPI)
@@ -731,7 +732,7 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
             notifyCollector = _animationService?.GetOrCreateNotifyCollector(systemAPI.World),
             animationAssets = _animationAssets,
             payload = payload,
-            lookAtTargetPositions = (UnsafeHashMap<Entity, float3>*)Unsafe.AsPointer(ref _lookAtTargetPositions),
+            lookAtTargetPositions = _lookAtTargetPositions,
             cameraPosition = camPos,
             cameraForward = camFwd,
             worldGravity = worldGravity,
