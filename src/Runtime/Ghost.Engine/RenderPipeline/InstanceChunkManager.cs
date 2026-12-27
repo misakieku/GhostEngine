@@ -351,7 +351,7 @@ internal unsafe class InstanceChunkManager : IDisposable
             return false;
         }
 
-        _scratchSortChunks.AsSpan().Sort();
+        _scratchSortChunks.AsSpan().Sort(static (a, b) => a.CompareTo(b));
 
         var uniqueCount = 1;
         for (var i = 1; i < _scratchSortChunks.Count; i++)

@@ -392,7 +392,7 @@ public sealed unsafe partial class VirtualTextureStreamingManager
             return;
         }
 
-        _pendingMappings.AsSpan().Sort();
+        _pendingMappings.AsSpan().Sort(static (a, b) => a.CompareTo(b));
         var textures = _textures.AsSpan();
         var mappings = _pendingMappings.AsSpan();
         var idx = 0;
