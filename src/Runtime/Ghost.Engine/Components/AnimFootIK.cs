@@ -34,7 +34,7 @@ public struct AnimFootIK : IComponentData
     public uint layerMask;
     public byte alignFootRotation;
 
-    public static AnimFootIK Create(string leftFootBoneName, string rightFootBoneName, float footHeightOffset = 0.0f, float maxPelvisDrop = 0.45f, float maxStepUp = 0.45f, float3? kneePoleLocalDir = null, float smoothSpeed = 14.0f, uint layerMask = 0u, bool alignFootRotation = true, float weight = 1.0f)
+    public static AnimFootIK Create(string leftFootBoneName, string rightFootBoneName, float footHeightOffset = 0.0f, float maxPelvisDrop = 0.45f, float maxStepUp = 0.45f, float3? kneePoleLocalDir = null, float smoothSpeed = 14.0f, uint layerMask = 0u, bool alignFootRotation = true, float weight = 1.0f, float rayUpOffset = 0.65f, float rayDownDistance = 0.75f)
     {
         return new AnimFootIK
         {
@@ -48,8 +48,8 @@ public struct AnimFootIK : IComponentData
             rightFootBone = -1,
             kneePoleLocalDir = kneePoleLocalDir ?? new float3(0.0f, 0.0f, -1.0f),
             footHeightOffset = footHeightOffset,
-            rayUpOffset = 0.65f,
-            rayDownDistance = 0.75f,
+            rayUpOffset = rayUpOffset,
+            rayDownDistance = rayDownDistance,
             maxPelvisDrop = maxPelvisDrop,
             maxStepUp = maxStepUp,
             smoothSpeed = smoothSpeed,

@@ -285,8 +285,7 @@ internal static unsafe partial class MeshProcessor
                 inverseBindMatrices[i] = InvertOrIdentity(in nodeToWorld);
             }
 
-            var lower = name.ToLowerInvariant();
-            if (pelvisBoneIndex < 0 && (lower.Contains("hips") || lower.Contains("pelvis")))
+            if (pelvisBoneIndex < 0 && RetargetProfile.IsPelvisBoneName(name))
             {
                 pelvisBoneIndex = i;
                 pelvisRestHeight = MathF.Max(MathF.Abs(node->node_to_world.m13), 1e-4f);
@@ -385,13 +384,14 @@ internal static unsafe partial class MeshProcessor
                     scales[f] = new float3(xform.scale.x, xform.scale.y, xform.scale.z);
                 }
 
-                var tConst = IsConstantVec3(translations, 1e-5f);
-                var rConst = IsConstantQuat(rotations, 1e-5f);
-                var sConst = IsConstantVec3(scales, 1e-5f);
+                var comp = AnimationCompressionSettings.Default;
+                var tConst = AnimationCompressionSettings.IsConstantVec3(translations, comp.translationTolerance);
+                var rConst = AnimationCompressionSettings.IsConstantQuat(rotations, comp.rotationTolerance);
+                var sConst = AnimationCompressionSettings.IsConstantVec3(scales, comp.scaleTolerance);
 
-                var tMatchesRef = tConst && Vec3Close(translations[0], skeleton.RefTranslations[b], 1e-5f);
-                var rMatchesRef = rConst && QuatClose(rotations[0], skeleton.RefRotations[b], 1e-5f);
-                var sMatchesRef = sConst && Vec3Close(scales[0], skeleton.RefScales[b], 1e-5f);
+                var tMatchesRef = tConst && AnimationCompressionSettings.Vec3Close(translations[0], skeleton.RefTranslations[b], comp.translationTolerance);
+                var rMatchesRef = rConst && AnimationCompressionSettings.QuatClose(rotations[0], skeleton.RefRotations[b], comp.rotationTolerance);
+                var sMatchesRef = sConst && AnimationCompressionSettings.Vec3Close(scales[0], skeleton.RefScales[b], comp.scaleTolerance);
 
                 if (tMatchesRef && rMatchesRef && sMatchesRef)
                 {
@@ -492,43 +492,7 @@ internal static unsafe partial class MeshProcessor
         return clips;
     }
 
-    private static bool Vec3Close(float3 a, float3 b, float eps)
-    {
-        return math.lengthsq(a - b) <= eps * eps;
-    }
-
-    private static bool QuatClose(quaternion a, quaternion b, float eps)
-    {
-        return MathF.Abs(math.dot(a.value, b.value)) >= 1.0f - eps;
-    }
-
-    private static bool IsConstantVec3(ReadOnlySpan<float3> samples, float eps)
-    {
-        var first = samples[0];
-        for (var i = 1; i < samples.Length; i++)
-        {
-            if (!Vec3Close(first, samples[i], eps))
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static bool IsConstantQuat(ReadOnlySpan<quaternion> samples, float eps)
-    {
-        var first = samples[0];
-        for (var i = 1; i < samples.Length; i++)
-        {
-            if (!QuatClose(first, samples[i], eps))
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static void AlignStream(Stream stream, int alignment)
+    internal static void AlignStream(Stream stream, int alignment)
     {
         var rem = (int)(stream.Position % alignment);
         if (rem != 0)
@@ -566,11 +530,11 @@ public unsafe partial class MeshBaker
 
         header.parentIndicesOffset = dst.Position - assetStart;
         dst.Write(MemoryMarshal.AsBytes(skeleton.ParentIndices.AsSpan()));
-        AlignStreamWrite(dst, 8);
+        MeshProcessor.AlignStream(dst, 8);
 
         header.nameHashesOffset = dst.Position - assetStart;
         dst.Write(MemoryMarshal.AsBytes(skeleton.NameHashes.AsSpan()));
-        AlignStreamWrite(dst, 4);
+        MeshProcessor.AlignStream(dst, 4);
 
         header.refTranslationsOffset = dst.Position - assetStart;
         dst.Write(MemoryMarshal.AsBytes(skeleton.RefTranslations.AsSpan()));
@@ -586,7 +550,7 @@ public unsafe partial class MeshBaker
 
         header.retargetModesOffset = dst.Position - assetStart;
         dst.Write(MemoryMarshal.AsBytes(skeleton.RetargetModes.AsSpan()));
-        AlignStreamWrite(dst, 4);
+        MeshProcessor.AlignStream(dst, 4);
 
         header.boneLocalBoundsOffset = dst.Position - assetStart;
         dst.Write(MemoryMarshal.AsBytes(skeleton.BoneLocalBounds.AsSpan()));
@@ -640,7 +604,7 @@ public unsafe partial class MeshBaker
             dst.Write(MemoryMarshal.AsBytes(clip.TrackHeaders.AsSpan()));
         }
 
-        AlignStreamWrite(dst, 4);
+        MeshProcessor.AlignStream(dst, 4);
         header.constantDataOffset = dst.Position - assetStart;
         header.constantDataSize = clip.ConstantData.Length;
         if (clip.ConstantData.Length > 0)
@@ -648,7 +612,7 @@ public unsafe partial class MeshBaker
             dst.Write(clip.ConstantData);
         }
 
-        AlignStreamWrite(dst, 4);
+        MeshProcessor.AlignStream(dst, 4);
         header.frameDataOffset = dst.Position - assetStart;
         header.frameDataSize = clip.FrameData.Length;
         if (clip.FrameData.Length > 0)
@@ -656,7 +620,7 @@ public unsafe partial class MeshBaker
             dst.Write(clip.FrameData);
         }
 
-        AlignStreamWrite(dst, 4);
+        MeshProcessor.AlignStream(dst, 4);
         header.notifiesOffset = dst.Position - assetStart;
         if (clip.Notifies.Length > 0)
         {
@@ -668,17 +632,6 @@ public unsafe partial class MeshBaker
         dst.Write(header);
         dst.Position = endPos;
         dst.Flush();
-    }
-
-    private static void AlignStreamWrite(Stream stream, int alignment)
-    {
-        var rem = (int)(stream.Position % alignment);
-        if (rem != 0)
-        {
-            Span<byte> zeros = stackalloc byte[16];
-            zeros.Clear();
-            stream.Write(zeros[..(alignment - rem)]);
-        }
     }
 
     internal static SkeletonSocketDef[] BuildMergedSockets(ParsedSkeleton skeleton, List<SocketAuthoringEntry>? authoredSockets)

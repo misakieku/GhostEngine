@@ -240,8 +240,26 @@ compute "Internal/VsmCullGraph"
             float worldRadius = node.bounds.w * maxScale;
 
             VSMProjectionData proj = LoadData<VSMProjectionData>(g_Properties.projBufferSrv, rec.clipmapIndex);
-            bool isSkinned = (instance.skinInstanceIndex != INVALID_SKIN_INSTANCE);
-            if (!isSkinned && !SphereIntersectFrustum(worldCenter, worldRadius, proj.planes))
+            bool isSkinned = (instance.skinInstanceIndex != INVALID_SKIN_INSTANCE)
+                && ((mesh.meshFlags & MESH_FLAG_SKINNED) != 0u)
+                && IS_VALID_BUFFER(g_FrameData.skinInstanceBuffer)
+                && IS_VALID_BUFFER(g_FrameData.bonePaletteBuffer);
+            if (isSkinned)
+            {
+                StructuredBuffer<SkinInstanceData> skinBuf = GET_BUFFER(g_FrameData.skinInstanceBuffer);
+                SkinInstanceData skinInst = skinBuf[instance.skinInstanceIndex];
+                uint4 nodeBones = LoadSkinnedHierarchyNodeBones(rec.nodeIndex, mesh);
+                float3 nodeMin = node.bounds.xyz - node.bounds.w;
+                float3 nodeMax = node.bounds.xyz + node.bounds.w;
+                WorldBox nodeBox = ComputeSkinnedWorldBox(nodeMin, nodeMax, nodeBones, skinInst.currBonePaletteOffset, skinInst.boundsInflation, skinInst.dynamicBoundsMin, skinInst.dynamicBoundsMax, localToRWS);
+                float3 nodeWorldMin, nodeWorldMax;
+                WorldBoxToAABB(nodeBox, nodeWorldMin, nodeWorldMax);
+                if (!AABBIntersectFrustum(nodeWorldMin, nodeWorldMax, proj.planes) || !VsmOverlapsUncached(nodeWorldMin, nodeWorldMax, proj))
+                {
+                    return;
+                }
+            }
+            else if (!SphereIntersectFrustum(worldCenter, worldRadius, proj.planes))
             {
                 return;
             }
@@ -334,9 +352,10 @@ compute "Internal/VsmCullGraph"
             float maxScale = 1.0f;
             uint materialPaletteIndex = 0u;
             uint meshFlags = 0u;
-            uint skinFlags = 0u;
             uint currBonePaletteOffset = INVALID_SKIN_INSTANCE;
             float boundsInflation = 0.0f;
+            float3 dynamicBoundsMin = 0.0f;
+            float3 dynamicBoundsMax = 0.0f;
 
             if (WaveIsFirstLane())
             {
@@ -353,9 +372,10 @@ compute "Internal/VsmCullGraph"
                     meshFlags = meshData.meshFlags;
                     StructuredBuffer<SkinInstanceData> skinBuf = GET_BUFFER(g_FrameData.skinInstanceBuffer);
                     SkinInstanceData skinInst = skinBuf[instanceData.skinInstanceIndex];
-                    skinFlags = skinInst.flags;
                     currBonePaletteOffset = skinInst.currBonePaletteOffset;
                     boundsInflation = skinInst.boundsInflation;
+                    dynamicBoundsMin = skinInst.dynamicBoundsMin;
+                    dynamicBoundsMax = skinInst.dynamicBoundsMax;
                 }
 
                 float3 scale3 = float3(length(mat._m00_m10_m20), length(mat._m01_m11_m21), length(mat._m02_m12_m22));
@@ -370,16 +390,18 @@ compute "Internal/VsmCullGraph"
             maxScale = WaveReadLaneFirst(maxScale);
             materialPaletteIndex = WaveReadLaneFirst(materialPaletteIndex);
             meshFlags = WaveReadLaneFirst(meshFlags);
-            skinFlags = WaveReadLaneFirst(skinFlags);
             currBonePaletteOffset = WaveReadLaneFirst(currBonePaletteOffset);
             boundsInflation = WaveReadLaneFirst(boundsInflation);
+            dynamicBoundsMin = WaveReadLaneFirst(dynamicBoundsMin);
+            dynamicBoundsMax = WaveReadLaneFirst(dynamicBoundsMax);
 
-            bool isSkinnedGroup = (currBonePaletteOffset != INVALID_SKIN_INSTANCE) && ((meshFlags & MESH_FLAG_SKINNED) != 0u);
-            SkinnedMeshletBounds skinnedBounds = (SkinnedMeshletBounds)0;
-            bool hasSkinnedBounds = false;
-            if (isSkinnedGroup && ((meshFlags & MESH_FLAG_HAS_SKINNED_BOUNDS) != 0u) && IS_VALID_BUFFER(g_FrameData.bonePaletteBuffer))
+            bool isSkinnedGroup = (currBonePaletteOffset != INVALID_SKIN_INSTANCE)
+                && ((meshFlags & MESH_FLAG_SKINNED) != 0u)
+                && IS_VALID_BUFFER(g_FrameData.bonePaletteBuffer);
+            uint4 skinnedBones = uint4(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
+            if (isSkinnedGroup && ((meshFlags & MESH_FLAG_HAS_SKINNED_BONES) != 0u))
             {
-                hasSkinnedBounds = LoadSkinnedMeshletBoundsFromPage(groupRec.pagePhysicalSlot, safeLocalMeshletIndex, groupRec.rawBuffer, groupRec.rootPageOffset, skinnedBounds);
+                skinnedBones = LoadSkinnedMeshletBonesFromPage(groupRec.pagePhysicalSlot, safeLocalMeshletIndex, groupRec.rawBuffer, groupRec.rootPageOffset);
             }
 
             bool isVisible = false;
@@ -416,34 +438,18 @@ compute "Internal/VsmCullGraph"
 
                 if (!isParentDetailSufficient && isClusterDetailSufficient)
                 {
-                    bool passesBounds = false;
+                    float3 worldBoxMin, worldBoxMax;
                     if (isSkinnedGroup)
                     {
-                        uint skinnedCullClass = hasSkinnedBounds ? ((skinnedBounds.packedBoneAndFlags >> 16u) & 3u) : SKINNED_CULL_NONE;
-                        bool skinnedIsRigid = hasSkinnedBounds && ((skinnedBounds.packedBoneAndFlags & SKINNED_BOUNDS_FLAG_RIGID_SINGLE_BONE) != 0u);
-                        bool bypassVfc = !hasSkinnedBounds || (skinnedCullClass == SKINNED_CULL_NONE) || (((skinFlags & FLAG_BYPASS_MESHLET_VFC) != 0u) && !skinnedIsRigid);
-                        if (bypassVfc)
-                        {
-                            passesBounds = true;
-                        }
-                        else
-                        {
-                            float3 skinnedWorldCenter;
-                            float skinnedWorldRadius;
-                            ComputeSkinnedMeshletWorldSphere(skinnedBounds, currBonePaletteOffset, boundsInflation, localToRWS, maxScale, skinnedWorldCenter, skinnedWorldRadius);
-                            float3 worldBoxMin = skinnedWorldCenter - skinnedWorldRadius;
-                            float3 worldBoxMax = skinnedWorldCenter + skinnedWorldRadius;
-                            passesBounds = AABBIntersectFrustum(worldBoxMin, worldBoxMax, proj.planes) &&
-                                VsmOverlapsUncached(worldBoxMin, worldBoxMax, proj);
-                        }
+                        WorldBox worldBox = ComputeSkinnedWorldBox(meshlet.boundingBoxMin, meshlet.boundingBoxMax, skinnedBones, currBonePaletteOffset, boundsInflation, dynamicBoundsMin, dynamicBoundsMax, localToRWS);
+                        WorldBoxToAABB(worldBox, worldBoxMin, worldBoxMax);
                     }
                     else
                     {
-                        float3 worldBoxMin, worldBoxMax;
                         TransformAABB(meshlet.boundingBoxMin, meshlet.boundingBoxMax, localToRWS, worldBoxMin, worldBoxMax);
-                        passesBounds = AABBIntersectFrustum(worldBoxMin, worldBoxMax, proj.planes) &&
-                            VsmOverlapsUncached(worldBoxMin, worldBoxMax, proj);
                     }
+                    bool passesBounds = AABBIntersectFrustum(worldBoxMin, worldBoxMax, proj.planes) &&
+                        VsmOverlapsUncached(worldBoxMin, worldBoxMax, proj);
                     if (passesBounds)
                     {
                         uint localMaterialIndex = (meshlet.packedCounts >> 16) & 0xFFu;

@@ -83,9 +83,9 @@ InterpolatedAttributes EvaluateBarycentricsAndDerivatives(uint2 pixelCoord, floa
         v1.position = mul(currM1, float4(v1.position, 1.0f));
         v2.position = mul(currM2, float4(v2.position, 1.0f));
 
-        v0.normal = normalize(mul((float3x3)currM0, v0.normal));
-        v1.normal = normalize(mul((float3x3)currM1, v1.normal));
-        v2.normal = normalize(mul((float3x3)currM2, v2.normal));
+        v0.normal = TransformSkinnedNormal(currM0, v0.normal);
+        v1.normal = TransformSkinnedNormal(currM1, v1.normal);
+        v2.normal = TransformSkinnedNormal(currM2, v2.normal);
     }
 
     float4x4 localToRWS = ApplyCameraTranslationToMatrix(instanceData.localToWorld);

@@ -277,7 +277,7 @@ struct InstanceData
     uint _pad;
 };
 
-#define FLAG_BYPASS_MESHLET_VFC 1u
+
 struct SkinInstanceData
 {
     uint currBonePaletteOffset;

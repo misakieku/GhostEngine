@@ -13,16 +13,14 @@ namespace Ghost.AssetForge.Core.Bakers;
 /// </summary>
 internal static unsafe class AnimationRetargeter
 {
-    private const float TRANSLATION_CONST_EPS_SQ = 1e-8f;
-    private const float ROTATION_CONST_DOT_EPS = 0.9999995f;
-
     /// <summary>
     /// Retargets <paramref name="sourceClip"/> authored on <paramref name="sourceSkeleton"/> onto <paramref name="targetSkeleton"/>
     /// according to <paramref name="profile"/> (or auto-matched humanoid mappings if <paramref name="profile"/> is null).
     /// </summary>
-    public static ParsedAnimationClip RetargetClip(ParsedSkeleton sourceSkeleton, ParsedAnimationClip sourceClip, ParsedSkeleton targetSkeleton, RetargetProfile? profile = null)
+    public static ParsedAnimationClip RetargetClip(ParsedSkeleton sourceSkeleton, ParsedAnimationClip sourceClip, ParsedSkeleton targetSkeleton, RetargetProfile? profile = null, AnimationCompressionSettings? compression = null)
     {
         var activeProfile = profile ?? RetargetProfile.AutoMatchHumanoid(sourceSkeleton.BoneNames, targetSkeleton.BoneNames);
+        var comp = compression ?? AnimationCompressionSettings.Default;
 
         var srcCount = sourceSkeleton.BoneCount;
         var tgtCount = targetSkeleton.BoneCount;
@@ -75,9 +73,10 @@ internal static unsafe class AnimationRetargeter
             ? (targetSkeleton.PelvisRestHeight / sourceSkeleton.PelvisRestHeight)
             : 1.0f;
 
-        // Evaluate all frames and collect per-target-bone local T/R samples.
+        // Evaluate all frames and collect per-target-bone local T/R/S samples.
         var outLocalT = new float3[tgtCount * frameCount];
         var outLocalR = new quaternion[tgtCount * frameCount];
+        var outLocalS = new float3[tgtCount * frameCount];
 
         var srcSampleT = new float3[srcCount];
         var srcSampleR = new quaternion[srcCount];
@@ -115,6 +114,7 @@ internal static unsafe class AnimationRetargeter
 
                 quaternion localRot;
                 float3 localTrans = targetSkeleton.RefTranslations[t];
+                float3 localScale = targetSkeleton.RefScales[t];
 
                 if (sIdx >= 0)
                 {
@@ -134,6 +134,14 @@ internal static unsafe class AnimationRetargeter
                             ? targetSkeleton.RefTranslations[t] + math.mul(math.conjugate(parentModelRot), worldDelta)
                             : targetSkeleton.RefTranslations[t] + worldDelta;
                     }
+
+                    // Preserve relative scale ratio from source bind scale onto target bind scale.
+                    var srcRefS = sourceSkeleton.RefScales[sIdx];
+                    var ratio = new float3(
+                        MathF.Abs(srcRefS.x) > 1e-5f ? (srcSampleS[sIdx].x / srcRefS.x) : 1.0f,
+                        MathF.Abs(srcRefS.y) > 1e-5f ? (srcSampleS[sIdx].y / srcRefS.y) : 1.0f,
+                        MathF.Abs(srcRefS.z) > 1e-5f ? (srcSampleS[sIdx].z / srcRefS.z) : 1.0f);
+                    localScale = targetSkeleton.RefScales[t] * ratio;
                 }
                 else
                 {
@@ -143,6 +151,7 @@ internal static unsafe class AnimationRetargeter
 
                 outLocalT[t * frameCount + f] = localTrans;
                 outLocalR[t * frameCount + f] = localRot;
+                outLocalS[t * frameCount + f] = localScale;
             }
         }
 
@@ -159,35 +168,31 @@ internal static unsafe class AnimationRetargeter
             }
 
             var baseIdx = t * frameCount;
-            var t0 = outLocalT[baseIdx];
-            var r0 = outLocalR[baseIdx];
-            var tConst = true;
-            var rConst = true;
+            var tSpan = outLocalT.AsSpan(baseIdx, frameCount);
+            var rSpan = outLocalR.AsSpan(baseIdx, frameCount);
+            var sSpan = outLocalS.AsSpan(baseIdx, frameCount);
 
-            for (var f = 1; f < frameCount; f++)
-            {
-                if (tConst && math.lengthsq(outLocalT[baseIdx + f] - t0) > TRANSLATION_CONST_EPS_SQ)
-                {
-                    tConst = false;
-                }
-                if (rConst && MathF.Abs(math.dot(outLocalR[baseIdx + f].value, r0.value)) < ROTATION_CONST_DOT_EPS)
-                {
-                    rConst = false;
-                }
-            }
+            var t0 = tSpan[0];
+            var r0 = rSpan[0];
+            var s0 = sSpan[0];
+            var tConst = AnimationCompressionSettings.IsConstantVec3(tSpan, comp.translationTolerance);
+            var rConst = AnimationCompressionSettings.IsConstantQuat(rSpan, comp.rotationTolerance);
+            var sConst = AnimationCompressionSettings.IsConstantVec3(sSpan, comp.scaleTolerance);
 
             var trackFlags = AnimationTrackFlags.None;
             uint transOffset = 0u;
             uint rotOffset = 0u;
+            uint scaleOffset = 0u;
 
             var writeTrans = tgtTransMode[t] != TranslationRetargetMode.Skeleton;
             if (writeTrans)
             {
                 if (tConst)
                 {
-                    if (math.lengthsq(t0 - targetSkeleton.RefTranslations[t]) > TRANSLATION_CONST_EPS_SQ)
+                    if (!AnimationCompressionSettings.Vec3Close(t0, targetSkeleton.RefTranslations[t], comp.translationTolerance))
                     {
                         trackFlags |= AnimationTrackFlags.TranslationConstant;
+                        MeshProcessor.AlignStream(constantStream, 4);
                         transOffset = (uint)constantStream.Position;
                         constantStream.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref t0, 1)));
                     }
@@ -195,20 +200,18 @@ internal static unsafe class AnimationRetargeter
                 else
                 {
                     trackFlags |= AnimationTrackFlags.TranslationSampled;
+                    MeshProcessor.AlignStream(frameStream, 4);
                     transOffset = (uint)frameStream.Position;
-                    for (var f = 0; f < frameCount; f++)
-                    {
-                        var v = outLocalT[baseIdx + f];
-                        frameStream.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref v, 1)));
-                    }
+                    frameStream.Write(MemoryMarshal.AsBytes(tSpan));
                 }
             }
 
             if (rConst)
             {
-                if (MathF.Abs(math.dot(r0.value, targetSkeleton.RefRotations[t].value)) < ROTATION_CONST_DOT_EPS)
+                if (!AnimationCompressionSettings.QuatClose(r0, targetSkeleton.RefRotations[t], comp.rotationTolerance))
                 {
                     trackFlags |= AnimationTrackFlags.RotationConstant;
+                    MeshProcessor.AlignStream(constantStream, 2);
                     rotOffset = (uint)constantStream.Position;
                     var packed = PackedQuaternion48.Pack(r0);
                     constantStream.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref packed, 1)));
@@ -217,12 +220,31 @@ internal static unsafe class AnimationRetargeter
             else
             {
                 trackFlags |= AnimationTrackFlags.RotationSampled;
+                MeshProcessor.AlignStream(frameStream, 2);
                 rotOffset = (uint)frameStream.Position;
                 for (var f = 0; f < frameCount; f++)
                 {
-                    var packed = PackedQuaternion48.Pack(outLocalR[baseIdx + f]);
+                    var packed = PackedQuaternion48.Pack(rSpan[f]);
                     frameStream.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref packed, 1)));
                 }
+            }
+
+            if (sConst)
+            {
+                if (!AnimationCompressionSettings.Vec3Close(s0, targetSkeleton.RefScales[t], comp.scaleTolerance))
+                {
+                    trackFlags |= AnimationTrackFlags.ScaleConstant;
+                    MeshProcessor.AlignStream(constantStream, 4);
+                    scaleOffset = (uint)constantStream.Position;
+                    constantStream.Write(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref s0, 1)));
+                }
+            }
+            else
+            {
+                trackFlags |= AnimationTrackFlags.ScaleSampled;
+                MeshProcessor.AlignStream(frameStream, 4);
+                scaleOffset = (uint)frameStream.Position;
+                frameStream.Write(MemoryMarshal.AsBytes(sSpan));
             }
 
             if (trackFlags != AnimationTrackFlags.None)
@@ -234,7 +256,7 @@ internal static unsafe class AnimationRetargeter
                     flags = trackFlags,
                     translationOffset = transOffset,
                     rotationOffset = rotOffset,
-                    scaleOffset = 0u,
+                    scaleOffset = scaleOffset,
                 });
             }
         }
@@ -263,57 +285,31 @@ internal static unsafe class AnimationRetargeter
         Array.Copy(skel.RefScales, outS, n);
 
         var clampedFrame = Math.Clamp(frameIdx, 0, Math.Max(0, clip.FrameCount - 1));
-        fixed (byte* pConst = clip.ConstantData)
-        fixed (byte* pFrame = clip.FrameData)
+        for (var i = 0; i < clip.TrackHeaders.Length; i++)
         {
-            for (var i = 0; i < clip.TrackHeaders.Length; i++)
+            ref readonly var tr = ref clip.TrackHeaders[i];
+            var boneIdx = tr.targetBoneIndex;
+            if ((uint)boneIdx >= (uint)n || skel.NameHashes[boneIdx] != tr.boneNameHash)
             {
-                ref readonly var tr = ref clip.TrackHeaders[i];
-                var boneIdx = tr.targetBoneIndex;
-                if ((uint)boneIdx >= (uint)n || skel.NameHashes[boneIdx] != tr.boneNameHash)
+                boneIdx = -1;
+                for (var b = 0; b < n; b++)
                 {
-                    boneIdx = -1;
-                    for (var b = 0; b < n; b++)
+                    if (skel.NameHashes[b] == tr.boneNameHash)
                     {
-                        if (skel.NameHashes[b] == tr.boneNameHash)
-                        {
-                            boneIdx = b;
-                            break;
-                        }
-                    }
-                    if (boneIdx < 0)
-                    {
-                        continue;
+                        boneIdx = b;
+                        break;
                     }
                 }
-
-                if ((tr.flags & AnimationTrackFlags.TranslationConstant) != 0 && pConst != null)
+                if (boneIdx < 0)
                 {
-                    outT[boneIdx] = Unsafe.ReadUnaligned<float3>(pConst + tr.translationOffset);
-                }
-                else if ((tr.flags & AnimationTrackFlags.TranslationSampled) != 0 && pFrame != null)
-                {
-                    outT[boneIdx] = Unsafe.ReadUnaligned<float3>(pFrame + tr.translationOffset + clampedFrame * sizeof(float3));
-                }
-
-                if ((tr.flags & AnimationTrackFlags.RotationConstant) != 0 && pConst != null)
-                {
-                    outR[boneIdx] = Unsafe.ReadUnaligned<PackedQuaternion48>(pConst + tr.rotationOffset).Unpack();
-                }
-                else if ((tr.flags & AnimationTrackFlags.RotationSampled) != 0 && pFrame != null)
-                {
-                    outR[boneIdx] = Unsafe.ReadUnaligned<PackedQuaternion48>(pFrame + tr.rotationOffset + clampedFrame * sizeof(PackedQuaternion48)).Unpack();
-                }
-
-                if ((tr.flags & AnimationTrackFlags.ScaleConstant) != 0 && pConst != null)
-                {
-                    outS[boneIdx] = Unsafe.ReadUnaligned<float3>(pConst + tr.scaleOffset);
-                }
-                else if ((tr.flags & AnimationTrackFlags.ScaleSampled) != 0 && pFrame != null)
-                {
-                    outS[boneIdx] = Unsafe.ReadUnaligned<float3>(pFrame + tr.scaleOffset + clampedFrame * sizeof(float3));
+                    continue;
                 }
             }
+
+            AnimationTrackCodec.SampleTrack(
+                in tr, clip.ConstantData, clip.FrameData, clampedFrame, clampedFrame, 0.0f,
+                TranslationRetargetMode.Animation, 1.0f,
+                ref outT[boneIdx], ref outR[boneIdx], ref outS[boneIdx]);
         }
     }
 

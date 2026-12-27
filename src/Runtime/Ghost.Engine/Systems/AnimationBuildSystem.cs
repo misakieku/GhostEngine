@@ -73,6 +73,12 @@ internal sealed class AnimationBuildSystem : SystemBase
                 }
 
                 var boneCount = skelRef.Value.boneCount;
+                if (boneCount <= 0 || boneCount > ushort.MaxValue)
+                {
+                    Logger.Error($"Skeleton bone count {boneCount} on entity {entity.ID} is out of valid range [1, {ushort.MaxValue}].");
+                    continue;
+                }
+
                 var skinInstanceIndex = GPUSkinManager.INVALID_SKIN_INSTANCE;
                 var boneBaseOffset = 0u;
                 if (payload != null && !payload.AllocateSkinInstance(boneCount, out skinInstanceIndex, out boneBaseOffset))

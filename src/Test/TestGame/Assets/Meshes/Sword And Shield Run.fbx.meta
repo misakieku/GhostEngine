@@ -30,7 +30,6 @@
     "MaterialSlotRemap": {},
     "ExternalSkeletonGuid": "00000000-0000-0000-0000-000000000000",
     "BakeAnimations": true,
-    "AnimationSampleRate": 30,
-    "TightenSkinnedBounds": false
+    "AnimationSampleRate": 30
   }
 }

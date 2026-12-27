@@ -1,4 +1,5 @@
 using Ghost.Core;
+using Ghost.Core.Animation;
 using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.LowLevel.Collections;
 using Misaki.HighPerformance.Mathematics;
@@ -37,16 +38,6 @@ public struct BlendSpaceSample2D
         this.clip = clip;
         this.rateScale = rateScale > 1e-4f ? rateScale : 1.0f;
     }
-}
-
-/// <summary>
-/// Pre-triangulated triangle referencing three sample indices inside a <see cref="BlendSpace2D"/>.
-/// </summary>
-public struct BlendSpaceTriangle
-{
-    public int i0;
-    public int i1;
-    public int i2;
 }
 
 /// <summary>
@@ -280,6 +271,7 @@ public struct BlendSpace2D : IDisposable
         var alloc = allocationHandle.IsValid ? allocationHandle : AllocationHandle.Persistent;
         var count = sourceSamples.Length;
         var sampleArr = new UnsafeArray<BlendSpaceSample2D>(count, alloc);
+        var pts = new float2[count];
         for (var i = 0; i < count; i++)
         {
             var s = sourceSamples[i];
@@ -288,9 +280,10 @@ public struct BlendSpace2D : IDisposable
                 s.rateScale = 1.0f;
             }
             sampleArr[i] = s;
+            pts[i] = s.position;
         }
 
-        var tris = BuildDelaunayTriangles(sourceSamples);
+        var tris = BlendSpaceMath.BuildDelaunayTriangles(pts);
         UnsafeArray<BlendSpaceTriangle> triArr = default;
         if (tris.Count > 0)
         {
@@ -325,44 +318,16 @@ public struct BlendSpace2D : IDisposable
             return;
         }
 
-        if (sampleCount == 2 || triangleCount == 0)
+        using var scope = sampleCount > 64 ? AllocationManager.CreateStackScope() : default;
+        using var heapPts = sampleCount > 64 ? new UnsafeArray<float2>(sampleCount, scope.AllocationHandle) : default;
+        var pts = sampleCount <= 64 ? stackalloc float2[sampleCount] : heapPts.AsSpan();
+        for (var i = 0; i < sampleCount; i++)
         {
-            ProjectOntoClosestSegmentOrPoint(param, out i0, out i1, out var w0, out var w1);
-            i2 = i0;
-            weights = new float3(w0, w1, 0.0f);
-            return;
+            pts[i] = samples[i].position;
         }
 
-        for (var t = 0; t < triangleCount; t++)
-        {
-            var tri = triangles[t];
-            var a = samples[tri.i0].position;
-            var b = samples[tri.i1].position;
-            var c = samples[tri.i2].position;
-            if (TryComputeBarycentric(param, a, b, c, out var w))
-            {
-                i0 = tri.i0;
-                i1 = tri.i1;
-                i2 = tri.i2;
-                weights = w;
-                return;
-            }
-        }
-
-        // Outside convex hull: project onto the closest edge across all triangles.
-        var bestDistSq = float.MaxValue;
-        i0 = 0;
-        i1 = 0;
-        i2 = 0;
-        weights = new float3(1.0f, 0.0f, 0.0f);
-
-        for (var t = 0; t < triangleCount; t++)
-        {
-            var tri = triangles[t];
-            TestEdge(param, tri.i0, tri.i1, ref bestDistSq, ref i0, ref i1, ref weights);
-            TestEdge(param, tri.i1, tri.i2, ref bestDistSq, ref i0, ref i1, ref weights);
-            TestEdge(param, tri.i2, tri.i0, ref bestDistSq, ref i0, ref i1, ref weights);
-        }
+        var triSpan = triangleCount > 0 && triangles.IsCreated ? (ReadOnlySpan<BlendSpaceTriangle>)triangles.AsSpan().Slice(0, triangleCount) : ReadOnlySpan<BlendSpaceTriangle>.Empty;
+        BlendSpaceMath.EvaluateWeights2D(pts, triSpan, param, out i0, out i1, out i2, out weights, out _);
     }
 
     /// <summary>
@@ -494,216 +459,6 @@ public struct BlendSpace2D : IDisposable
             prevDominantTime = prevPhase * clipRawDurations[dominantIdx],
             currDominantTime = normalizedPhase * clipRawDurations[dominantIdx],
         };
-    }
-
-    private readonly void TestEdge(float2 p, int aIdx, int bIdx, ref float bestDistSq, ref int outI0, ref int outI1, ref float3 outWeights)
-    {
-        var a = samples[aIdx].position;
-        var b = samples[bIdx].position;
-        var ab = b - a;
-        var abLenSq = math.lengthsq(ab);
-        var t = abLenSq > 1e-10f ? Math.Clamp(math.dot(p - a, ab) / abLenSq, 0.0f, 1.0f) : 0.0f;
-        var proj = a + ab * t;
-        var dSq = math.lengthsq(p - proj);
-        if (dSq < bestDistSq)
-        {
-            bestDistSq = dSq;
-            outI0 = aIdx;
-            outI1 = bIdx;
-            outWeights = new float3(1.0f - t, t, 0.0f);
-        }
-    }
-
-    private readonly void ProjectOntoClosestSegmentOrPoint(float2 p, out int i0, out int i1, out float w0, out float w1)
-    {
-        var bestDistSq = float.MaxValue;
-        i0 = 0;
-        i1 = 0;
-        w0 = 1.0f;
-        w1 = 0.0f;
-
-        for (var a = 0; a < sampleCount; a++)
-        {
-            for (var b = a + 1; b < sampleCount; b++)
-            {
-                var pa = samples[a].position;
-                var pb = samples[b].position;
-                var ab = pb - pa;
-                var abLenSq = math.lengthsq(ab);
-                var t = abLenSq > 1e-10f ? Math.Clamp(math.dot(p - pa, ab) / abLenSq, 0.0f, 1.0f) : 0.0f;
-                var proj = pa + ab * t;
-                var dSq = math.lengthsq(p - proj);
-                if (dSq < bestDistSq)
-                {
-                    bestDistSq = dSq;
-                    i0 = a;
-                    i1 = b;
-                    w0 = 1.0f - t;
-                    w1 = t;
-                }
-            }
-        }
-    }
-
-    private static bool TryComputeBarycentric(float2 p, float2 a, float2 b, float2 c, out float3 weights)
-    {
-        var v0 = b - a;
-        var v1 = c - a;
-        var v2 = p - a;
-        var denom = v0.x * v1.y - v1.x * v0.y;
-        if (MathF.Abs(denom) < 1e-8f)
-        {
-            weights = default;
-            return false;
-        }
-
-        var invDenom = 1.0f / denom;
-        var v = (v2.x * v1.y - v1.x * v2.y) * invDenom;
-        var w = (v0.x * v2.y - v2.x * v0.y) * invDenom;
-        var u = 1.0f - v - w;
-
-        const float EPS = -1e-4f;
-        if (u >= EPS && v >= EPS && w >= EPS)
-        {
-            u = MathF.Max(0.0f, u);
-            v = MathF.Max(0.0f, v);
-            w = MathF.Max(0.0f, w);
-            var sum = u + v + w;
-            weights = sum > 1e-6f ? new float3(u / sum, v / sum, w / sum) : new float3(1.0f, 0.0f, 0.0f);
-            return true;
-        }
-
-        weights = default;
-        return false;
-    }
-
-    private static List<BlendSpaceTriangle> BuildDelaunayTriangles(ReadOnlySpan<BlendSpaceSample2D> pts)
-    {
-        var result = new List<BlendSpaceTriangle>();
-        var n = pts.Length;
-        if (n < 3)
-        {
-            return result;
-        }
-
-        var minP = pts[0].position;
-        var maxP = pts[0].position;
-        for (var i = 1; i < n; i++)
-        {
-            minP = math.min(minP, pts[i].position);
-            maxP = math.max(maxP, pts[i].position);
-        }
-
-        var d = maxP - minP;
-        var deltaMax = MathF.Max(MathF.Max(d.x, d.y), 1.0f);
-        var mid = (minP + maxP) * 0.5f;
-
-        // Append 3 super-triangle vertices after the real sample vertices.
-        var vertices = new float2[n + 3];
-        for (var i = 0; i < n; i++)
-        {
-            vertices[i] = pts[i].position;
-        }
-        vertices[n] = new float2(mid.x - 20.0f * deltaMax, mid.y - deltaMax);
-        vertices[n + 1] = new float2(mid.x, mid.y + 20.0f * deltaMax);
-        vertices[n + 2] = new float2(mid.x + 20.0f * deltaMax, mid.y - deltaMax);
-
-        var active = new List<BlendSpaceTriangle>(n * 2)
-        {
-            new() { i0 = n, i1 = n + 1, i2 = n + 2 }
-        };
-
-        var bad = new List<BlendSpaceTriangle>();
-        var edges = new List<(int a, int b)>();
-
-        for (var i = 0; i < n; i++)
-        {
-            var p = vertices[i];
-            bad.Clear();
-            edges.Clear();
-
-            for (var t = active.Count - 1; t >= 0; t--)
-            {
-                var tri = active[t];
-                if (IsPointInCircumcircle(p, vertices[tri.i0], vertices[tri.i1], vertices[tri.i2]))
-                {
-                    bad.Add(tri);
-                    active.RemoveAt(t);
-                }
-            }
-
-            for (var b = 0; b < bad.Count; b++)
-            {
-                var tri = bad[b];
-                AddUniqueBoundaryEdge(edges, tri.i0, tri.i1);
-                AddUniqueBoundaryEdge(edges, tri.i1, tri.i2);
-                AddUniqueBoundaryEdge(edges, tri.i2, tri.i0);
-            }
-
-            for (var e = 0; e < edges.Count; e++)
-            {
-                var edge = edges[e];
-                active.Add(new BlendSpaceTriangle { i0 = edge.a, i1 = edge.b, i2 = i });
-            }
-        }
-
-        for (var t = 0; t < active.Count; t++)
-        {
-            var tri = active[t];
-            if (tri.i0 >= n || tri.i1 >= n || tri.i2 >= n)
-            {
-                continue;
-            }
-
-            var a = vertices[tri.i0];
-            var b = vertices[tri.i1];
-            var c = vertices[tri.i2];
-            var area2 = MathF.Abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
-            if (area2 > 1e-6f)
-            {
-                result.Add(tri);
-            }
-        }
-
-        return result;
-    }
-
-    private static void AddUniqueBoundaryEdge(List<(int a, int b)> edges, int u, int v)
-    {
-        for (var i = 0; i < edges.Count; i++)
-        {
-            var e = edges[i];
-            if ((e.a == u && e.b == v) || (e.a == v && e.b == u))
-            {
-                edges.RemoveAt(i);
-                return;
-            }
-        }
-        edges.Add((u, v));
-    }
-
-    private static bool IsPointInCircumcircle(float2 p, float2 a, float2 b, float2 c)
-    {
-        // Orient triangle counter-clockwise so positive determinant means inside circumcircle.
-        var orient = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-        if (orient < 0.0f)
-        {
-            (b, c) = (c, b);
-        }
-
-        double ax = a.x - p.x;
-        double ay = a.y - p.y;
-        double bx = b.x - p.x;
-        double by = b.y - p.y;
-        double cx = c.x - p.x;
-        double cy = c.y - p.y;
-
-        double det =
-            (ax * ax + ay * ay) * (bx * cy - cx * by) -
-            (bx * bx + by * by) * (ax * cy - cx * ay) +
-            (cx * cx + cy * cy) * (ax * by - bx * ay);
-
-        return det > 1e-9;
     }
 
     public void Dispose()

@@ -2,6 +2,7 @@
 #define GHOST_MESH_HLSL
 
 #include "EngineResources/Shaders/Common.hlsl"
+#include "EngineResources/Shaders/SkinningCommon.hlsl"
 
 #define MESHLET_PAGE_SIZE 131072u
 #define MESHLET_PAGE_HEADER_SIZE 32u
@@ -10,14 +11,6 @@
 #define MESHLET_PAGE_INDEX_MASK 0xFFFFu
 #define MESHLET_INVALID_CHILD_PAGE_INDEX 0xFFFFu
 #define ROOT_PAGE_IN_MESH_BUFFER 0xFFFFFFFEu
-#define MESH_FLAG_SKINNED (1u << 0u)
-#define MESH_FLAG_SKIN_16BIT_BONES (1u << 1u)
-#define MESH_FLAG_HAS_SKINNED_BOUNDS (1u << 2u)
-#define INVALID_SKIN_INSTANCE 0xFFFFFFFFu
-
-#define SKINNED_CULL_NONE 0u
-#define SKINNED_CULL_VFC 1u
-#define SKINNED_BOUNDS_FLAG_RIGID_SINGLE_BONE (1u << 18u)
 
 uint UnpackMeshletPageIndex(uint packedPageIndices)
 {
@@ -39,7 +32,7 @@ struct MeshData
     BYTE_ADDRESS_BUFFER rawBuffer;
     uint meshletBufferOffset;
     uint meshletVerticesBufferOffset;
-    uint meshletTrianglesBufferOffset;
+    uint hierarchyNodeBonesBufferOffset;
     uint meshletGroupBufferOffset;
     uint meshletHierarchyBufferOffset;
     uint meshletCount;
@@ -88,13 +81,6 @@ struct MeshletHierarchyNode
     int    groupIndex;
     uint   childOffset;
     uint   childCount;
-};
-
-struct SkinnedMeshletBounds
-{
-    float3 pbsCenter;
-    float pbsExtendedRadius;
-    uint packedBoneAndFlags;
 };
 
 // Page Addressing Helper
@@ -213,46 +199,21 @@ void LoadMeshletSkinWeights(ByteAddressBuffer pageBuffer, uint pageBase, uint pa
     uint attrStride = GetMeshletAttributeStride(packedFormat, meshFlags);
     uint skinAddr = GetMeshletAttributeBase(pageBase, packedFormat) + localVertexIndex * attrStride + baseAttrBytes;
 
-    uint packedWeights;
     if ((meshFlags & MESH_FLAG_SKIN_16BIT_BONES) != 0u)
     {
-        uint3 raw = pageBuffer.Load3(skinAddr);
-        boneIndices = uint4(raw.x & 0xFFFFu, raw.x >> 16u, raw.y & 0xFFFFu, raw.y >> 16u);
-        packedWeights = raw.z;
+        UnpackSkinWeights16(pageBuffer.Load3(skinAddr), boneIndices, boneWeights);
     }
     else
     {
-        uint2 raw = pageBuffer.Load2(skinAddr);
-        boneIndices = uint4(raw.x & 0xFFu, (raw.x >> 8u) & 0xFFu, (raw.x >> 16u) & 0xFFu, raw.x >> 24u);
-        packedWeights = raw.y;
+        UnpackSkinWeights8(pageBuffer.Load2(skinAddr), boneIndices, boneWeights);
     }
-
-    boneWeights = float4(
-        float(packedWeights & 0xFFu),
-        float((packedWeights >> 8u) & 0xFFu),
-        float((packedWeights >> 16u) & 0xFFu),
-        float(packedWeights >> 24u)
-    ) * (1.0f / 255.0f);
 }
 
 #ifdef GHOST_PROPERTIES_HLSL
 float3x4 ComputeBlendedSkinMatrix(uint bonePaletteOffset, uint4 boneIndices, float4 boneWeights)
 {
     StructuredBuffer<float3x4> bonePalette = GET_BUFFER(g_FrameData.bonePaletteBuffer);
-    float3x4 m = bonePalette[bonePaletteOffset + boneIndices.x] * boneWeights.x;
-    if (boneWeights.y > 0.0f)
-    {
-        m += bonePalette[bonePaletteOffset + boneIndices.y] * boneWeights.y;
-    }
-    if (boneWeights.z > 0.0f)
-    {
-        m += bonePalette[bonePaletteOffset + boneIndices.z] * boneWeights.z;
-    }
-    if (boneWeights.w > 0.0f)
-    {
-        m += bonePalette[bonePaletteOffset + boneIndices.w] * boneWeights.w;
-    }
-    return m;
+    return ComputeBlendedSkinMatrixFromBuffer(bonePalette, bonePaletteOffset, boneIndices, boneWeights);
 }
 
 float3 SkinMeshletPosition(ByteAddressBuffer pageBuffer, uint pageBase, uint packedFormat, uint meshFlags, uint bonePaletteOffset, uint localVertexIndex, float3 pos)
@@ -269,63 +230,43 @@ float3 SkinMeshletPosition(ByteAddressBuffer pageBuffer, uint pageBase, uint pac
     return mul(skinMat, float4(pos, 1.0f));
 }
 
-bool LoadSkinnedMeshletBoundsFromPage(uint pagePhysicalSlot, uint localMeshletIndex, BYTE_ADDRESS_BUFFER rawBufferIndex, uint rootPageOffset, out SkinnedMeshletBounds outBounds)
+uint4 LoadSkinnedMeshletBonesFromPage(uint pagePhysicalSlot, uint localMeshletIndex, BYTE_ADDRESS_BUFFER rawBufferIndex, uint rootPageOffset)
 {
-    outBounds = (SkinnedMeshletBounds)0;
     bool inPool = (pagePhysicalSlot < ROOT_PAGE_IN_MESH_BUFFER) && IS_VALID_BUFFER(g_FrameData.pagePoolBuffer);
     ByteAddressBuffer pageBuffer = GET_BUFFER(inPool ? g_FrameData.pagePoolBuffer : rawBufferIndex);
     uint pageBase = inPool ? (pagePhysicalSlot * MESHLET_PAGE_SIZE) : rootPageOffset;
-    uint skinnedBoundsOffset = pageBuffer.Load(pageBase + 28u); // PageHeader.reserved
-    if (skinnedBoundsOffset == 0u)
+    uint skinnedBonesOffset = pageBuffer.Load(pageBase + PAGE_HEADER_SKINNED_BONES_OFFSET_BYTE);
+    if (skinnedBonesOffset == 0u)
     {
-        return false;
+        return uint4(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
     }
-    outBounds = pageBuffer.Load<SkinnedMeshletBounds>(pageBase + skinnedBoundsOffset + localMeshletIndex * sizeof(SkinnedMeshletBounds));
-    return true;
+    return pageBuffer.Load4(pageBase + skinnedBonesOffset + localMeshletIndex * 16u);
 }
 
-bool LoadSkinnedMeshletBounds(uint packedMeshletID, MeshData meshData, out SkinnedMeshletBounds outBounds)
+uint4 LoadSkinnedMeshletBones(uint packedMeshletID, MeshData meshData)
 {
-    outBounds = (SkinnedMeshletBounds)0;
     uint pageIndex = packedMeshletID >> MESHLET_PAGE_SHIFT;
     uint localMeshletIndex = packedMeshletID & MESHLET_LOCAL_MASK;
     BYTE_ADDRESS_BUFFER pageBufferIndex;
     uint pageBase;
     GetMeshletPageBufferAndBase(meshData, pageIndex, pageBufferIndex, pageBase);
     ByteAddressBuffer pageBuffer = GET_BUFFER(pageBufferIndex);
-    uint skinnedBoundsOffset = pageBuffer.Load(pageBase + 28u);
-    if (skinnedBoundsOffset == 0u)
+    uint skinnedBonesOffset = pageBuffer.Load(pageBase + PAGE_HEADER_SKINNED_BONES_OFFSET_BYTE);
+    if (skinnedBonesOffset == 0u)
     {
-        return false;
+        return uint4(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
     }
-    outBounds = pageBuffer.Load<SkinnedMeshletBounds>(pageBase + skinnedBoundsOffset + localMeshletIndex * sizeof(SkinnedMeshletBounds));
-    return true;
+    return pageBuffer.Load4(pageBase + skinnedBonesOffset + localMeshletIndex * 16u);
 }
 
-void ComputeSkinnedMeshletWorldSphere(
-    SkinnedMeshletBounds sb,
-    uint bonePaletteOffset,
-    float boundsInflation,
-    float4x4 localToRWS,
-    float maxScale,
-    out float3 worldCenter,
-    out float worldRadius)
+uint4 LoadSkinnedHierarchyNodeBones(uint nodeID, MeshData meshData)
 {
-    uint principalBone = sb.packedBoneAndFlags & 0xFFFFu;
-    bool isRigid = (sb.packedBoneAndFlags & SKINNED_BOUNDS_FLAG_RIGID_SINGLE_BONE) != 0u;
-    StructuredBuffer<float3x4> bonePalette = GET_BUFFER(g_FrameData.bonePaletteBuffer);
-    float3x4 boneMat = bonePalette[bonePaletteOffset + principalBone];
-
-    float3 animatedCenter = mul(boneMat, float4(sb.pbsCenter, 1.0f));
-    worldCenter = mul(localToRWS, float4(animatedCenter, 1.0f)).xyz;
-
-    float3 c0 = float3(boneMat[0][0], boneMat[1][0], boneMat[2][0]);
-    float3 c1 = float3(boneMat[0][1], boneMat[1][1], boneMat[2][1]);
-    float3 c2 = float3(boneMat[0][2], boneMat[1][2], boneMat[2][2]);
-    float boneMaxScale = max(length(c0), max(length(c1), length(c2)));
-
-    float inflation = isRigid ? 0.0f : boundsInflation;
-    worldRadius = (sb.pbsExtendedRadius + inflation) * boneMaxScale * maxScale;
+    if (meshData.hierarchyNodeBonesBufferOffset == 0u)
+    {
+        return uint4(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
+    }
+    ByteAddressBuffer rawBuffer = GET_BUFFER(meshData.rawBuffer);
+    return rawBuffer.Load4(meshData.hierarchyNodeBonesBufferOffset + nodeID * 16u);
 }
 #endif
 

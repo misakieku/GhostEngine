@@ -264,131 +264,32 @@ public unsafe class AnimationPipelineTests
     }
 
     [TestMethod]
-    public void SkinnedMeshletBounds_Packing_RoundTripsBoneAndFlags()
+    public void SkinnedMeshletBones_Packing_HandlesSingleMultiAndOverflow()
     {
-        Assert.AreEqual(20, sizeof(SkinnedMeshletBounds));
+        Assert.AreEqual(16, sizeof(SkinnedMeshletBones));
 
-        var sb = new SkinnedMeshletBounds
-        {
-            pbsCenter = new float3(1.25f, -0.5f, 2.0f),
-            pbsExtendedRadius = 0.85f,
-            packedBoneAndFlags = SkinnedMeshletBounds.PackBoneAndFlags(47, SkinnedMeshletCullClass.Vfc, isRigidSingleBone: true),
-        };
+        var rigid = SkinnedMeshletBones.FromSpan(new ushort[] { 47 });
+        Assert.IsTrue(rigid.IsRigidSingleBone);
+        Assert.IsFalse(rigid.IsOverflow);
+        Assert.AreEqual((ushort)47, rigid.bone0);
+        Assert.AreEqual(SkinnedMeshletBones.INVALID_BONE, rigid.bone1);
 
-        Assert.AreEqual((ushort)47, sb.PrincipalBoneIndex);
-        Assert.AreEqual(SkinnedMeshletCullClass.Vfc, sb.CullClass);
-        Assert.IsTrue(sb.IsRigidSingleBone);
+        var multi = SkinnedMeshletBones.FromSpan(new ushort[] { 2, 5, 9 });
+        Assert.IsFalse(multi.IsRigidSingleBone);
+        Assert.IsFalse(multi.IsOverflow);
+        Assert.AreEqual((ushort)2, multi.bone0);
+        Assert.AreEqual((ushort)5, multi.bone1);
+        Assert.AreEqual((ushort)9, multi.bone2);
+        Assert.AreEqual(SkinnedMeshletBones.INVALID_BONE, multi.bone3);
+
+        var overflow = SkinnedMeshletBones.FromSpan(new ushort[] { 0, 1, 2, 3, 4, 5, 6, 7, 8 });
+        Assert.IsTrue(overflow.IsOverflow);
+        Assert.IsFalse(overflow.IsRigidSingleBone);
     }
 
     [TestMethod]
-    public void RodriguesRotationBounds_ConservativelyEnclosesFullArcAcrossAllAxes()
+    public void BuildSkinnedBoneInfluences_IsAnimationFreeConservativeAndPacksIntoPage()
     {
-        var cases = new (float3 v, float3 axis, float theta)[]
-        {
-            (new float3(1.0f, 0.0f, 0.0f), new float3(0.0f, 0.0f, 1.0f), MathF.PI),
-            (new float3(0.7f, -1.2f, 0.5f), math.normalize(new float3(1.0f, 2.0f, -1.0f)), math.radians(145.0f)),
-            (new float3(-0.3f, 0.9f, 1.4f), math.normalize(new float3(-0.5f, 0.2f, 0.8f)), math.radians(-120.0f)),
-        };
-
-        foreach (var (v, axis, theta) in cases)
-        {
-            MeshProcessor.ComputeRodriguesRotationBoundsForTesting(v, axis, theta, out var bMin, out var bMax);
-
-            var sampledMin = new float3(float.MaxValue);
-            var sampledMax = new float3(float.MinValue);
-            const int SAMPLES = 1000;
-            for (var s = 0; s <= SAMPLES; s++)
-            {
-                var a = theta * ((float)s / SAMPLES);
-                var q = quaternion.AxisAngle(axis, a);
-                var p = math.mul(new float3x3(q), v);
-                sampledMin = math.min(sampledMin, p);
-                sampledMax = math.max(sampledMax, p);
-
-                Assert.IsTrue(p.x >= bMin.x - 1e-5f && p.x <= bMax.x + 1e-5f, $"X={p.x} outside [{bMin.x}, {bMax.x}]");
-                Assert.IsTrue(p.y >= bMin.y - 1e-5f && p.y <= bMax.y + 1e-5f, $"Y={p.y} outside [{bMin.y}, {bMax.y}]");
-                Assert.IsTrue(p.z >= bMin.z - 1e-5f && p.z <= bMax.z + 1e-5f, $"Z={p.z} outside [{bMin.z}, {bMax.z}]");
-            }
-
-            // Bounds should also be tight (matching true extrema within 1e-4)
-            Assert.IsLessThan(1e-3f, math.length(bMin - sampledMin), $"Min not tight: {bMin} vs {sampledMin}");
-            Assert.IsLessThan(1e-3f, math.length(bMax - sampledMax), $"Max not tight: {bMax} vs {sampledMax}");
-        }
-    }
-
-    [TestMethod]
-    public void BuildSkinnedMeshletBounds_MultiBoneAndRigid_AreConservativeAndPackIntoPage()
-    {
-        var boneNodes = new Ghost.Ufbx.ufbx_node*[2];
-        var parents = new short[] { -1, 0 };
-        var names = new[] { "Root", "Child" };
-        var hashes = new[] { AnimationNameHash.Hash("Root"), AnimationNameHash.Hash("Child") };
-        var refT = new[] { float3.zero, new float3(0.0f, 1.0f, 0.0f) };
-        var refR = new[] { quaternion.identity, quaternion.identity };
-        var refS = new[] { float3.one, float3.one };
-
-        var m0Bind = AffineMatrix3x4.FromTRS(refT[0], refR[0], refS[0]);
-        var m1Bind = AffineMatrix3x4.Multiply(in m0Bind, AffineMatrix3x4.FromTRS(refT[1], refR[1], refS[1]));
-        var inv0 = AffineMatrix3x4.FromFloat4x4(math.inverse(AffineMatrix3x4.ToFloat4x4(in m0Bind)));
-        var inv1 = AffineMatrix3x4.FromFloat4x4(math.inverse(AffineMatrix3x4.ToFloat4x4(in m1Bind)));
-        var invBinds = new[] { inv0, inv1 };
-        var retargetModes = new[] { TranslationRetargetMode.Animation, TranslationRetargetMode.Skeleton };
-        var localBounds = new[]
-        {
-            new BoneLocalBounds { min = new float3(-1.0f), max = new float3(1.0f), hasVertices = 1u },
-            new BoneLocalBounds { min = new float3(-1.0f), max = new float3(1.0f), hasVertices = 1u },
-        };
-
-        var parsedSkel = new ParsedSkeleton(
-            boneNodes, parents, names, hashes, refT, refR, refS, invBinds, retargetModes, localBounds,
-            Array.Empty<SkeletonSocketDef>(), new Dictionary<IntPtr, int>(), pelvisBoneIndex: 0, pelvisRestHeight: 1.0f);
-
-        // Clip: Root rotates 0 -> 40 deg around Y, Child bends 0 -> 60 deg around Z over 3 frames.
-        using var frameStream = new MemoryStream();
-        var rootQuats = new[]
-        {
-            PackedQuaternion48.Pack(quaternion.identity),
-            PackedQuaternion48.Pack(quaternion.AxisAngle(new float3(0, 1, 0), math.radians(20.0f))),
-            PackedQuaternion48.Pack(quaternion.AxisAngle(new float3(0, 1, 0), math.radians(40.0f))),
-        };
-        var childQuats = new[]
-        {
-            PackedQuaternion48.Pack(quaternion.identity),
-            PackedQuaternion48.Pack(quaternion.AxisAngle(new float3(0, 0, 1), math.radians(30.0f))),
-            PackedQuaternion48.Pack(quaternion.AxisAngle(new float3(0, 0, 1), math.radians(60.0f))),
-        };
-        var rootOffset = 0u;
-        frameStream.Write(MemoryMarshal.AsBytes(rootQuats.AsSpan()));
-        var childOffset = (uint)frameStream.Position;
-        frameStream.Write(MemoryMarshal.AsBytes(childQuats.AsSpan()));
-
-        var parsedClip = new ParsedAnimationClip
-        {
-            Name = "Bend",
-            Duration = 1.0f,
-            SampleRate = 2.0f,
-            FrameCount = 3,
-            Flags = AnimationClipFlags.Looping,
-            RootBoneIndex = 0,
-            PelvisRestHeight = 1.0f,
-            TrackHeaders = new[]
-            {
-                new AnimationTrackHeader { boneNameHash = hashes[0], targetBoneIndex = 0, flags = AnimationTrackFlags.RotationSampled, rotationOffset = rootOffset },
-                new AnimationTrackHeader { boneNameHash = hashes[1], targetBoneIndex = 1, flags = AnimationTrackFlags.RotationSampled, rotationOffset = childOffset },
-            },
-            ConstantData = Array.Empty<byte>(),
-            FrameData = frameStream.ToArray(),
-        };
-
-        using var skelStream = new MemoryStream();
-        MeshBaker.WriteSkeletonContent(skelStream, parsedSkel);
-        using var skel = Skeleton.LoadFromBytes(skelStream.ToArray(), AllocationHandle.Persistent).GetValueOrThrow();
-
-        using var clipStream = new MemoryStream();
-        MeshBaker.WriteAnimationClipContent(clipStream, parsedClip, Guid.NewGuid());
-        using var clip = AnimationClip.LoadFromBytes(clipStream.ToArray(), AllocationHandle.Persistent).GetValueOrThrow();
-
-        // Build a skinned quad spanning the joint (blended between bone 0 and bone 1).
         var vertices = new UnsafeList<Vertex>(4, AllocationHandle.Persistent);
         var skinWeights = new UnsafeList<SkinVertexWeights>(4, AllocationHandle.Persistent);
         var indices = new UnsafeList<uint>(6, AllocationHandle.Persistent);
@@ -414,31 +315,51 @@ public unsafe class AnimationPipelineTests
             using var meshletDataPtr = MeshProcessor.BuildMeshlets(vertices.AsReadOnly(), indices.AsReadOnly(), parts.AsReadOnly(), settings, AllocationHandle.Persistent, skinWeights.AsReadOnly(), MeshFlags.Skinned);
             var pData = meshletDataPtr.Get();
             MeshProcessor.BuildClusterLodHierarchy(pData, AllocationHandle.Persistent);
-            MeshProcessor.BuildSkinnedMeshletBounds(pData, parsedSkel, new[] { parsedClip }, settings, AllocationHandle.Persistent);
+            MeshProcessor.BuildSkinnedBoneInfluences(pData, boneCount: 2, AllocationHandle.Persistent);
 
-            Assert.AreNotEqual(MeshFlags.None, pData->meshFlags & MeshFlags.HasSkinnedBounds);
-            Assert.IsTrue(pData->meshletSkinnedBounds.IsCreated);
-            Assert.AreEqual(pData->meshlets.Count, pData->meshletSkinnedBounds.Count);
+            Assert.AreNotEqual(MeshFlags.None, pData->meshFlags & MeshFlags.HasSkinnedBoneInfluences);
+            Assert.IsTrue(pData->meshletSkinnedBones.IsCreated);
+            Assert.AreEqual(pData->meshlets.Count, pData->meshletSkinnedBones.Count);
+            Assert.IsTrue(pData->hierarchyNodeBones.IsCreated);
+            Assert.AreEqual(pData->hierarchyNodes.Count, pData->hierarchyNodeBones.Count);
 
-            var sb = pData->meshletSkinnedBounds[0];
-            Assert.AreNotEqual(SkinnedMeshletCullClass.None, sb.CullClass);
+            var sb = pData->meshletSkinnedBones[0];
+            Assert.IsFalse(sb.IsOverflow);
             Assert.IsFalse(sb.IsRigidSingleBone);
+            Assert.AreEqual((ushort)0, sb.bone0);
+            Assert.AreEqual((ushort)1, sb.bone1);
+            Assert.AreEqual(SkinnedMeshletBones.INVALID_BONE, sb.bone2);
 
-            // Verify 100% conservatism across 50 sub-frame animation samples (including mid-interval Nlerp).
-            Span<float3> lt = stackalloc float3[2];
-            Span<quaternion> lr = stackalloc quaternion[2];
-            Span<float3> ls = stackalloc float3[2];
-            Span<float3x4> mm = stackalloc float3x4[2];
+            var rootBones = pData->hierarchyNodeBones[0];
+            Assert.AreEqual((ushort)0, rootBones.bone0);
+            Assert.AreEqual((ushort)1, rootBones.bone1);
+
+            // Verify 100% mathematical conservativeness of Bone-Union AABB across arbitrary/extreme poses (including detached ragdoll & non-uniform scale).
+            var bindBox = pData->meshlets[0].boundingBox;
+            var boxCenter = (bindBox.Min + bindBox.Max) * 0.5f;
+            var boxExtent = (bindBox.Max - bindBox.Min) * 0.5f;
+            var rng = new Random(1337);
             Span<float3x4> sm = stackalloc float3x4[2];
-
-            for (var s = 0; s <= 50; s++)
+            for (var trial = 0; trial < 50; trial++)
             {
-                var t = clip.duration * ((float)s / 50.0f);
-                clip.SamplePose(in skel, t, lt, lr, ls);
-                AnimationClip.EvaluateSkinMatrices(in skel, lt, lr, ls, mm, sm, out _, out _);
+                for (var b = 0; b < 2; b++)
+                {
+                    var trans = new float3((float)(rng.NextDouble() * 10 - 5), (float)(rng.NextDouble() * 10 - 5), (float)(rng.NextDouble() * 10 - 5));
+                    var rot = quaternion.EulerXYZ((float)(rng.NextDouble() * 6.28), (float)(rng.NextDouble() * 6.28), (float)(rng.NextDouble() * 6.28));
+                    var scl = new float3((float)(0.2 + rng.NextDouble() * 2.5), (float)(0.2 + rng.NextDouble() * 2.5), (float)(0.2 + rng.NextDouble() * 2.5));
+                    sm[b] = AffineMatrix3x4.FromTRS(trans, rot, scl);
+                }
 
-                var pMat = sm[sb.PrincipalBoneIndex];
-                var sphereCenter = AffineMatrix3x4.TransformPoint(in pMat, sb.pbsCenter);
+                var uMin = new float3(float.MaxValue);
+                var uMax = new float3(float.MinValue);
+                for (var b = 0; b < 2; b++)
+                {
+                    var bm = sm[b];
+                    var c = AffineMatrix3x4.TransformPoint(in bm, boxCenter);
+                    var d = math.abs(bm.c0) * boxExtent.x + math.abs(bm.c1) * boxExtent.y + math.abs(bm.c2) * boxExtent.z;
+                    uMin = math.min(uMin, c - d);
+                    uMax = math.max(uMax, c + d);
+                }
 
                 for (var v = 0; v < 4; v++)
                 {
@@ -446,22 +367,23 @@ public unsafe class AnimationPipelineTests
                     var w = skinWeights[v];
                     var sp = AffineMatrix3x4.TransformPoint(in sm[w.bone0], vp) * (w.weight0 / 255.0f)
                            + AffineMatrix3x4.TransformPoint(in sm[w.bone1], vp) * (w.weight1 / 255.0f);
-                    var dist = math.length(sp - sphereCenter);
-                    Assert.IsLessThanOrEqualTo(sb.pbsExtendedRadius + 1e-4f, dist, $"Sample t={t:F2} v={v}: dist {dist} exceeded pbsExtendedRadius {sb.pbsExtendedRadius}.");
+                    Assert.IsTrue(sp.x >= uMin.x - 1e-4f && sp.x <= uMax.x + 1e-4f, $"Trial {trial} v={v}: X out of Bone-Union AABB");
+                    Assert.IsTrue(sp.y >= uMin.y - 1e-4f && sp.y <= uMax.y + 1e-4f, $"Trial {trial} v={v}: Y out of Bone-Union AABB");
+                    Assert.IsTrue(sp.z >= uMin.z - 1e-4f && sp.z <= uMax.z + 1e-4f, $"Trial {trial} v={v}: Z out of Bone-Union AABB");
                 }
             }
 
-            // Verify PagePacker writes SkinnedMeshletBounds into the page and sets PageHeader.reserved.
+            // Verify PagePacker writes SkinnedMeshletBones into the page and sets PageHeader.skinnedBonesOffset.
             using var packed = PagePacker.PackPages(pData, new AABB(new float3(-1, 0, -1), new float3(1, 2, 1)), 21, AllocationHandle.Persistent);
             var pageBytes = packed.pageBuffers[0];
             fixed (byte* pPage = pageBytes)
             {
                 var pHeader = (PageHeader*)pPage;
-                Assert.IsGreaterThan(pHeader->triangleOffset, pHeader->reserved);
-                var packedSb = *(SkinnedMeshletBounds*)(pPage + pHeader->reserved);
-                Assert.AreEqual(sb.pbsCenter, packedSb.pbsCenter);
-                Assert.AreEqual(sb.pbsExtendedRadius, packedSb.pbsExtendedRadius);
-                Assert.AreEqual(sb.packedBoneAndFlags, packedSb.packedBoneAndFlags);
+                Assert.IsGreaterThan(pHeader->triangleOffset, pHeader->skinnedBonesOffset);
+                var packedSb = *(SkinnedMeshletBones*)(pPage + pHeader->skinnedBonesOffset);
+                Assert.AreEqual(sb.bone0, packedSb.bone0);
+                Assert.AreEqual(sb.bone1, packedSb.bone1);
+                Assert.AreEqual(sb.bone2, packedSb.bone2);
             }
         }
         finally

@@ -25,8 +25,10 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
         public AnimationNotifyCollector? notifyCollector;
         public AnimationAssetStore animationAssets;
         public GhostRenderPayload? payload;
+        public UnsafeHashMap<Entity, float3>* lookAtTargetPositions;
         public float3 cameraPosition;
         public float3 cameraForward;
+        public float3 worldGravity;
         public int frameIndex;
         public byte hasCamera;
         public float deltaTime;
@@ -80,7 +82,6 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
                     slot = animationService.GetSlotPointer(new Handle<AnimatorRuntimeSlot>(animRef.runtimeSlotId, animRef.runtimeSlotGeneration));
                     if (slot != null)
                     {
-                        slot->EnsureBoneCapacity(boneCount);
                         slot->hasRootMotion = 0;
                         slot->rootDeltaPosition = float3.zero;
                         slot->rootDeltaRotation = quaternion.identity;
@@ -90,73 +91,16 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
                 var isPaused = (animator.flags & AnimatorFlags.Paused) != 0;
                 var effectiveDt = !isPaused && deltaTime > 0.0f ? deltaTime : 0.0f;
 
-                var needsWorldMatrix = hasSignificance || hasFootIK || hasLookAt || (slot != null && slot->springBones.IsCreated && slot->springBones.Count > 0);
-                var entityWorld = float4x4.identity;
-                if (needsWorldMatrix)
-                {
-                    var isRoot = !hasHierarchy || !hierarchies.GetElementUnsafe(i).parent.IsValid;
-                    if (isRoot && hasLocalTransform)
-                    {
-                        entityWorld = localTransforms.GetElementUnsafe(i).ToMatrix();
-                    }
-                    else if (hasLocalToWorld)
-                    {
-                        entityWorld = localToWorlds.GetElementUnsafe(i).matrix;
-                    }
-                    else if (hasLocalTransform)
-                    {
-                        entityWorld = localTransforms.GetElementUnsafe(i).ToMatrix();
-                    }
-                }
+                var hasSpringBones = slot != null && slot->springBones.IsCreated && slot->springBones.Count > 0;
+                var needsWorldMatrix = hasSignificance || hasFootIK || hasLookAt || hasSpringBones;
+                var entityWorld = needsWorldMatrix
+                    ? ComputeEntityWorldMatrix(i, hasHierarchy, hierarchies, hasLocalTransform, localTransforms, hasLocalToWorld, localToWorlds)
+                    : float4x4.identity;
 
-                // Evaluate Significance / URO tick throttling (never skip frame 0 initialization).
                 var skipSecondary = false;
-                if (hasSignificance && hasCamera != 0 && animRef.initialized != 0)
+                if (hasSignificance && !EvaluateSignificance(entity, ref animRef, ref significances.GetElementUnsafe(i), in entityWorld, slot, effectiveDt, out skipSecondary))
                 {
-                    ref var sig = ref significances.GetElementUnsafe(i);
-                    var toEntity = entityWorld.c3.xyz - cameraPosition;
-                    var dist = math.length(toEntity);
-                    var isBehindCamera = dist > sig.fullRateDistance && math.dot(toEntity, cameraForward) < -0.25f * dist;
-
-                    byte stride;
-                    if (dist >= sig.maxDistance)
-                    {
-                        stride = sig.pauseBeyondMaxDistance != 0 ? (byte)0 : (byte)8;
-                    }
-                    else if (isBehindCamera || dist >= sig.quarterRateDistance)
-                    {
-                        stride = 4;
-                    }
-                    else if (dist >= sig.halfRateDistance)
-                    {
-                        stride = 2;
-                    }
-                    else
-                    {
-                        stride = 1;
-                    }
-
-                    sig.currentTickStride = stride;
-                    skipSecondary = sig.skipSecondaryWhenThrottled != 0 && stride != 1;
-                    sig.skipSecondaryPasses = skipSecondary ? (byte)1 : (byte)0;
-
-                    if (stride == 0)
-                    {
-                        continue;
-                    }
-
-                    if (stride > 1)
-                    {
-                        var phase = (int)(((uint)entity.ID + (uint)frameIndex) % stride);
-                        if (phase != 0)
-                        {
-                            if (slot != null)
-                            {
-                                slot->accumulatedSkippedDt += effectiveDt;
-                            }
-                            continue;
-                        }
-                    }
+                    continue;
                 }
 
                 if (slot != null && slot->accumulatedSkippedDt > 0.0f)
@@ -175,93 +119,120 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
 
                 var basePose = new PoseView(localT.AsSpan(), localR.AsSpan(), localS.AsSpan());
 
-                // Evaluate base pose via code-first IAnimController or direct Animator.clip playback.
-                var controller = (animationService != null && slot != null && slot->controller.IsValid)
-                    ? animationService.ResolveController(slot->controller)
-                    : null;
+                EvaluateBasePose(entity, ref animator, ref skeleton, slot, basePose, effectiveDt, threadIndex);
 
-                if (controller != null && animationService != null && notifyCollector != null && slot != null)
-                {
-                    var skeletonPtr = (Skeleton*)Unsafe.AsPointer(ref skeleton);
-                    var evalCtx = new AnimEvalContext(animationService, animationAssets, notifyCollector, entity, effectiveDt * animator.speed, skeletonPtr, slot, basePose, threadIndex);
-                    controller.Evaluate(ref evalCtx);
-                }
-                else
-                {
-                    EvaluateDirectClip(entity, ref animator, in skeleton, slot, basePose, effectiveDt, threadIndex);
-                }
-
-                // Composite active montage-style action slots (FullBody -> UpperBody -> LowerBody -> Additive).
                 if (animationService != null && slot != null)
                 {
                     CompositeActionSlots(entity, in skeleton, slot, basePose, effectiveDt, threadIndex);
                 }
 
-                // Apply C2-continuous inertialization smoothing over any requested pose cut.
                 if (slot != null && slot->inertialization.IsCreated)
                 {
                     slot->inertialization.ApplyAndUpdate(basePose, effectiveDt);
                 }
 
-                // Procedural & IK post-processing stage (Foot IK -> LookAt -> Spring Bones), skipped automatically by URO at distance.
-                if (!skipSecondary)
+                if (!skipSecondary && slot != null && ((hasFootIK && physicsService != null) || hasLookAt || hasSpringBones))
                 {
-                    if (hasFootIK && physicsService != null && slot != null)
-                    {
-                        ref var footIk = ref footIKs.GetElementUnsafe(i);
-                        AnimationIK.EvaluateFootIK(world, physicsService, entity, in skeleton, in entityWorld, ref footIk, ref slot->ikState, basePose, effectiveDt);
-                    }
-
-                    if (hasLookAt && slot != null)
-                    {
-                        ref var lookAt = ref lookAts.GetElementUnsafe(i);
-                        EvaluateLookAtComponent(in skeleton, in entityWorld, ref lookAt, ref slot->ikState, basePose, effectiveDt);
-                    }
-
-                    if (slot != null && slot->springBones.IsCreated && slot->springBones.Count > 0)
-                    {
-                        for (var s = 0; s < slot->springBones.Count; s++)
-                        {
-                            AnimationIK.StepSpringBone(in skeleton, in entityWorld, basePose, ref slot->springBones[s], effectiveDt);
-                        }
-                    }
+                    EvaluateProceduralStage(
+                        entity, in skeleton, in entityWorld,
+                        hasFootIK, hasFootIK ? (AnimFootIK*)Unsafe.AsPointer(ref footIKs.GetElementUnsafe(i)) : null,
+                        hasLookAt, hasLookAt ? (AnimLookAt*)Unsafe.AsPointer(ref lookAts.GetElementUnsafe(i)) : null,
+                        hasSpringBones, slot, basePose, modelMats.AsSpan(), scratchAlloc, effectiveDt);
                 }
 
-                AnimationClip.EvaluateSkinMatrices(in skeleton, localT.AsSpan(), localR.AsSpan(), localS.AsSpan(), modelMats.AsSpan(), skinMats.AsSpan(), out var boundsMin, out var boundsMax);
+                SubmitGpuSkinData(in skeleton, ref animRef, slot, localT.AsSpan(), localR.AsSpan(), localS.AsSpan(), modelMats.AsSpan(), skinMats.AsSpan(), boneCount);
+            }
+        }
 
-                if (slot != null && slot->modelMatrices.IsCreated && slot->boneCount >= boneCount)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float4x4 ComputeEntityWorldMatrix(int index, bool hasHierarchy, ReadOnlySpan<Hierarchy> hierarchies, bool hasLocalTransform, ReadOnlySpan<LocalTransform> localTransforms, bool hasLocalToWorld, ReadOnlySpan<LocalToWorld> localToWorlds)
+        {
+            var isRoot = !hasHierarchy || !hierarchies.GetElementUnsafe(index).parent.IsValid;
+            if (isRoot && hasLocalTransform)
+            {
+                return localTransforms.GetElementUnsafe(index).ToMatrix();
+            }
+            if (hasLocalToWorld)
+            {
+                return localToWorlds.GetElementUnsafe(index).matrix;
+            }
+            if (hasLocalTransform)
+            {
+                return localTransforms.GetElementUnsafe(index).ToMatrix();
+            }
+            return float4x4.identity;
+        }
+
+        private readonly bool EvaluateSignificance(Entity entity, ref AnimatorRef animRef, ref AnimSignificance sig, in float4x4 entityWorld, AnimatorRuntimeSlot* slot, float effectiveDt, out bool skipSecondary)
+        {
+            skipSecondary = false;
+            if (hasCamera == 0 || animRef.initialized == 0)
+            {
+                return true;
+            }
+
+            var toEntity = entityWorld.c3.xyz - cameraPosition;
+            var dist = math.length(toEntity);
+            var isBehindCamera = dist > sig.fullRateDistance && math.dot(toEntity, cameraForward) < -0.25f * dist;
+
+            byte stride;
+            if (dist >= sig.maxDistance)
+            {
+                stride = sig.pauseBeyondMaxDistance != 0 ? (byte)0 : (byte)8;
+            }
+            else if (isBehindCamera || dist >= sig.quarterRateDistance)
+            {
+                stride = 4;
+            }
+            else if (dist >= sig.halfRateDistance)
+            {
+                stride = 2;
+            }
+            else
+            {
+                stride = 1;
+            }
+
+            sig.currentTickStride = stride;
+            skipSecondary = sig.skipSecondaryWhenThrottled != 0 && stride != 1;
+            sig.skipSecondaryPasses = skipSecondary ? (byte)1 : (byte)0;
+
+            if (stride == 0)
+            {
+                return false;
+            }
+
+            if (stride > 1)
+            {
+                var phase = (int)(((uint)entity.ID + (uint)frameIndex) % stride);
+                if (phase != 0)
                 {
-                    modelMats.AsSpan().CopyTo(slot->modelMatrices.AsSpan().Slice(0, boneCount));
-                    slot->hasModelMatrices = 1;
-                }
-
-                var isFirstFrame = animRef.initialized == 0;
-                var prevParity = animRef.activeBufferParity;
-                var currParity = isFirstFrame ? (byte)0 : (byte)(prevParity ^ 1);
-
-                animRef.activeBufferParity = currParity;
-                animRef.initialized = 1;
-                animRef.dynamicBoundsMin = boundsMin;
-                animRef.dynamicBoundsMax = boundsMax;
-
-                if (payload != null && animRef.skinInstanceIndex != GPUSkinManager.INVALID_SKIN_INSTANCE)
-                {
-                    var currOffset = animRef.boneBaseOffset + (uint)(currParity * boneCount);
-                    var prevOffset = isFirstFrame ? currOffset : (animRef.boneBaseOffset + (uint)(prevParity * boneCount));
-                    var otherOffset = animRef.boneBaseOffset + (uint)((currParity ^ 1) * boneCount);
-
-                    var skinData = new SkinInstanceData
+                    if (slot != null)
                     {
-                        currBonePaletteOffset = currOffset,
-                        prevBonePaletteOffset = prevOffset,
-                        dynamicBoundsMin = boundsMin,
-                        boundsInflation = 0.0f,
-                        dynamicBoundsMax = boundsMax,
-                        flags = 0u,
-                    };
-
-                    payload.EnqueueSkinUpdate(animRef.skinInstanceIndex, in skinData, currOffset, skinMats.AsSpan(), duplicateToSecondBuffer: isFirstFrame, secondBoneOffset: otherOffset);
+                        slot->accumulatedSkippedDt += effectiveDt;
+                    }
+                    return false;
                 }
+            }
+
+            return true;
+        }
+
+        private readonly void EvaluateBasePose(Entity entity, ref Animator animator, ref Skeleton skeleton, AnimatorRuntimeSlot* slot, PoseView basePose, float effectiveDt, int threadIndex)
+        {
+            var controller = (animationService != null && slot != null && slot->controller.IsValid)
+                ? animationService.ResolveController(slot->controller)
+                : null;
+
+            if (controller != null && animationService != null && notifyCollector != null && slot != null)
+            {
+                var skeletonPtr = (Skeleton*)Unsafe.AsPointer(ref skeleton);
+                var evalCtx = new AnimEvalContext(animationService, animationAssets, notifyCollector, entity, effectiveDt * animator.speed, skeletonPtr, slot, basePose, threadIndex);
+                controller.Evaluate(ref evalCtx);
+            }
+            else
+            {
+                EvaluateDirectClip(entity, ref animator, in skeleton, slot, basePose, effectiveDt, threadIndex);
             }
         }
 
@@ -281,6 +252,7 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
                 {
                     ref readonly var clip = ref clipRef.Value;
                     var looping = (animator.flags & AnimatorFlags.Loop) != 0;
+                    var isReverse = animator.speed < 0.0f;
                     if (clip.duration > 1e-6f)
                     {
                         if (looping)
@@ -299,14 +271,14 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
 
                     if (slot != null && (slot->lastClip != animator.clip || slot->hasLastClipTime == 0))
                     {
-                        prevTime = 0.0f;
+                        prevTime = isReverse ? clip.duration : 0.0f;
                     }
 
                     clip.SamplePose(in skeleton, animator.time, basePose.Translations, basePose.Rotations, basePose.Scales);
 
                     if (notifyCollector != null)
                     {
-                        clip.EmitNotifiesInRange(entity, prevTime, animator.time, looping, threadIndex, notifyCollector);
+                        clip.EmitNotifiesInRange(entity, prevTime, animator.time, looping, threadIndex, notifyCollector, reverse: isReverse);
                     }
 
                     if (slot != null && (animator.flags & AnimatorFlags.ApplyRootMotion) != 0)
@@ -370,7 +342,7 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
                 var looping = (actionSlot.flags & AnimActionFlags.Loop) != 0;
                 if (notifyCollector != null)
                 {
-                    clip.EmitNotifiesInRange(entity, prevTime, currTime, looping, threadIndex, notifyCollector);
+                    clip.EmitNotifiesInRange(entity, prevTime, currTime, looping, threadIndex, notifyCollector, reverse: actionSlot.speed < 0.0f);
                 }
 
                 var weight = actionSlot.currentWeight;
@@ -418,7 +390,52 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
                 }
             }
         }
-        private readonly void EvaluateLookAtComponent(in Skeleton skeleton, in float4x4 entityWorld, ref AnimLookAt lookAt, ref ProceduralIKRuntimeState state, PoseView basePose, float effectiveDt)
+
+        private readonly void EvaluateProceduralStage(
+            Entity entity,
+            in Skeleton skeleton,
+            in float4x4 entityWorld,
+            bool hasFootIK,
+            AnimFootIK* pFootIk,
+            bool hasLookAt,
+            AnimLookAt* pLookAt,
+            bool hasSpringBones,
+            AnimatorRuntimeSlot* slot,
+            PoseView basePose,
+            Span<float3x4> modelMats,
+            AllocationHandle scratchAlloc,
+            float effectiveDt)
+        {
+            var invEntityWorld = math.inverse(entityWorld);
+            if (float.IsNaN(invEntityWorld.c0.x))
+            {
+                return;
+            }
+
+            // Compute model-space pose once and incrementally refresh only touched subtrees across Foot IK, LookAt, and Spring Bones.
+            using var modelRots = new UnsafeArray<quaternion>(basePose.BoneCount, scratchAlloc);
+            AnimationIK.ComputeModelPose(in skeleton, basePose.AsReadOnly(), modelMats, modelRots.AsSpan());
+
+            if (hasFootIK && pFootIk != null && physicsService != null)
+            {
+                AnimationIK.EvaluateFootIK(world, physicsService, entity, in skeleton, in entityWorld, in invEntityWorld, ref *pFootIk, ref slot->ikState, basePose, modelMats, modelRots.AsSpan(), effectiveDt);
+            }
+
+            if (hasLookAt && pLookAt != null)
+            {
+                EvaluateLookAtComponent(in skeleton, in invEntityWorld, ref *pLookAt, ref slot->ikState, basePose, modelMats, modelRots.AsSpan(), effectiveDt);
+            }
+
+            if (hasSpringBones)
+            {
+                for (var s = 0; s < slot->springBones.Count; s++)
+                {
+                    AnimationIK.StepSpringBoneCached(in skeleton, in entityWorld, in invEntityWorld, basePose, modelMats, modelRots.AsSpan(), ref slot->springBones[s], effectiveDt, worldGravity);
+                }
+            }
+        }
+
+        private readonly void EvaluateLookAtComponent(in Skeleton skeleton, in float4x4 invEntityWorld, ref AnimLookAt lookAt, ref ProceduralIKRuntimeState state, PoseView basePose, Span<float3x4> modelMats, Span<quaternion> modelRots, float effectiveDt)
         {
             if (lookAt.weight <= 1e-4f)
             {
@@ -441,33 +458,18 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
             }
 
             var targetWorld = lookAt.worldTarget;
-            if (lookAt.targetEntity.IsValid)
+            if (lookAt.targetEntity.IsValid && lookAtTargetPositions != null && lookAtTargetPositions->TryGetValue(lookAt.targetEntity, out var resolvedPos))
             {
-                var em = world.EntityManager;
-                if (em.Exists(lookAt.targetEntity))
-                {
-                    if (em.HasComponent<LocalToWorld>(lookAt.targetEntity))
-                    {
-                        targetWorld = em.GetComponent<LocalToWorld>(lookAt.targetEntity).matrix.c3.xyz;
-                    }
-                    else if (em.HasComponent<LocalTransform>(lookAt.targetEntity))
-                    {
-                        targetWorld = em.GetComponent<LocalTransform>(lookAt.targetEntity).position;
-                    }
-                }
+                targetWorld = resolvedPos;
             }
             targetWorld += lookAt.targetOffset;
 
-            var invEntityWorld = math.inverse(entityWorld);
-            if (float.IsNaN(invEntityWorld.c0.x))
-            {
-                return;
-            }
-
             var targetModel = math.mul(invEntityWorld, new float4(targetWorld, 1.0f)).xyz;
-            AnimationIK.SolveLookAt(
+            AnimationIK.SolveLookAtCached(
                 in skeleton,
                 basePose,
+                modelMats,
+                modelRots,
                 bones[..count],
                 weights[..count],
                 targetModel,
@@ -478,7 +480,47 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
                 ref state.smoothedLookDirModel,
                 ref state.lookAtInitialized,
                 lookAt.smoothSpeed,
-                effectiveDt);
+                effectiveDt,
+                lookAt.fadeOutYawRad);
+        }
+
+        private readonly void SubmitGpuSkinData(in Skeleton skeleton, ref AnimatorRef animRef, AnimatorRuntimeSlot* slot, ReadOnlySpan<float3> localT, ReadOnlySpan<quaternion> localR, ReadOnlySpan<float3> localS, Span<float3x4> modelMats, Span<float3x4> skinMats, int boneCount)
+        {
+            AnimationClip.EvaluateSkinMatrices(in skeleton, localT, localR, localS, modelMats, skinMats, out var boundsMin, out var boundsMax);
+
+            if (slot != null && slot->modelMatrices.IsCreated && slot->boneCount >= boneCount)
+            {
+                modelMats.CopyTo(slot->modelMatrices.AsSpan().Slice(0, boneCount));
+                slot->hasModelMatrices = 1;
+            }
+
+            var isFirstFrame = animRef.initialized == 0;
+            var prevParity = animRef.activeBufferParity;
+            var currParity = isFirstFrame ? (byte)0 : (byte)(prevParity ^ 1);
+
+            animRef.activeBufferParity = currParity;
+            animRef.initialized = 1;
+            animRef.dynamicBoundsMin = boundsMin;
+            animRef.dynamicBoundsMax = boundsMax;
+
+            if (payload != null && animRef.skinInstanceIndex != GPUSkinManager.INVALID_SKIN_INSTANCE)
+            {
+                var currOffset = animRef.boneBaseOffset + (uint)(currParity * boneCount);
+                var prevOffset = isFirstFrame ? currOffset : (animRef.boneBaseOffset + (uint)(prevParity * boneCount));
+                var otherOffset = animRef.boneBaseOffset + (uint)((currParity ^ 1) * boneCount);
+
+                var skinData = new SkinInstanceData
+                {
+                    currBonePaletteOffset = currOffset,
+                    prevBonePaletteOffset = prevOffset,
+                    dynamicBoundsMin = boundsMin,
+                    boundsInflation = 0.0f,
+                    dynamicBoundsMax = boundsMax,
+                    flags = 0u,
+                };
+
+                payload.EnqueueSkinUpdate(animRef.skinInstanceIndex, in skinData, currOffset, skinMats, duplicateToSecondBuffer: isFirstFrame, secondBoneOffset: otherOffset);
+            }
         }
     }
 
@@ -487,7 +529,9 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
     private PhysicsService? _physicsService;
     private AnimationAssetStore? _animationAssets;
     private Identifier<EntityQuery> _evalQueryID;
+    private Identifier<EntityQuery> _lookAtQueryID;
     private Identifier<EntityQuery> _cameraQueryID;
+    private UnsafeHashMap<Entity, float3> _lookAtTargetPositions;
 
     protected override void OnInitialize(scoped in SystemAPI systemAPI)
     {
@@ -515,11 +559,25 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
             .WithAll<Animator, AnimatorRef>()
             .Build(systemAPI.World);
 
+        _lookAtQueryID = QueryBuilder.New()
+            .WithAll<Animator, AnimatorRef, AnimLookAt>()
+            .Build(systemAPI.World);
+
         _cameraQueryID = QueryBuilder.New()
             .WithAll<Camera, LocalToWorld>()
             .Build(systemAPI.World);
 
+        _lookAtTargetPositions = new UnsafeHashMap<Entity, float3>(16, AllocationHandle.Persistent);
+
         RequireQueryForUpdate(_evalQueryID);
+    }
+
+    protected override void OnCleanup(scoped in SystemAPI systemAPI)
+    {
+        if (_lookAtTargetPositions.IsCreated)
+        {
+            _lookAtTargetPositions.Dispose();
+        }
     }
 
     protected override void OnUpdate(scoped in SystemUpdateAPI systemAPI)
@@ -529,25 +587,91 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
             return;
         }
 
+        // Select the primary active camera for URO distance/frustum throttling (prefer swapchain camera, then highest priority).
         var camPos = float3.zero;
         var camFwd = new float3(0.0f, 0.0f, 1.0f);
         byte hasCamera = 0;
+        var bestIsSwapChain = false;
+        var bestPriority = int.MinValue;
         ref var camQuery = ref systemAPI.World.ComponentManager.GetEntityQueryReference(_cameraQueryID);
         foreach (var chunk in camQuery.GetChunkIterator())
         {
-            if (chunk.EntityCount > 0)
+            var cameras = chunk.GetComponentData<Camera>();
+            var ltws = chunk.GetComponentData<LocalToWorld>();
+            for (var i = 0; i < chunk.EntityCount; i++)
             {
-                ref readonly var ltw = ref chunk.GetComponentData<LocalToWorld>().GetElementUnsafe(0);
-                camPos = ltw.matrix.c3.xyz;
-                var fwd = ltw.matrix.c2.xyz;
-                camFwd = math.lengthsq(fwd) > 1e-6f ? math.normalize(fwd) : new float3(0.0f, 0.0f, 1.0f);
-                hasCamera = 1;
-                break;
+                ref readonly var cam = ref cameras.GetElementUnsafe(i);
+                var isSwapChain = cam.swapChainIndex >= 0;
+                if (hasCamera == 0 || (isSwapChain && !bestIsSwapChain) || (isSwapChain == bestIsSwapChain && cam.priority > bestPriority))
+                {
+                    ref readonly var ltw = ref ltws.GetElementUnsafe(i);
+                    camPos = ltw.matrix.c3.xyz;
+                    var fwd = ltw.matrix.c2.xyz;
+                    camFwd = math.lengthsq(fwd) > 1e-6f ? math.normalize(fwd) : new float3(0.0f, 0.0f, 1.0f);
+                    bestIsSwapChain = isSwapChain;
+                    bestPriority = cam.priority;
+                    hasCamera = 1;
+                }
             }
         }
 
-        var payload = _renderEngine != null ? (GhostRenderPayload)_renderEngine.GetCurrentFramePayload(systemAPI.Time.FrameIndex) : null;
+        // Pre-resolve AnimLookAt.targetEntity world positions on the main thread so worker jobs never touch EntityManager.
+        _lookAtTargetPositions.Clear();
+        var em = systemAPI.World.EntityManager;
+        ref var lookAtQuery = ref systemAPI.World.ComponentManager.GetEntityQueryReference(_lookAtQueryID);
+        foreach (var chunk in lookAtQuery.GetChunkIterator())
+        {
+            var lookAts = chunk.GetComponentData<AnimLookAt>();
+            for (var i = 0; i < chunk.EntityCount; i++)
+            {
+                var target = lookAts.GetElementUnsafe(i).targetEntity;
+                if (!target.IsValid || _lookAtTargetPositions.ContainsKey(target) || !em.Exists(target))
+                {
+                    continue;
+                }
+
+                if (em.HasComponent<LocalToWorld>(target))
+                {
+                    _lookAtTargetPositions[target] = em.GetComponent<LocalToWorld>(target).matrix.c3.xyz;
+                }
+                else if (em.HasComponent<LocalTransform>(target))
+                {
+                    _lookAtTargetPositions[target] = em.GetComponent<LocalTransform>(target).position;
+                }
+            }
+        }
+
+        // Flush deferred service commands and ensure runtime slot bone capacities on the main thread before parallel evaluation.
+        _animationService?.FlushPendingCommands();
         ref var query = ref systemAPI.World.ComponentManager.GetEntityQueryReference(_evalQueryID);
+        if (_animationService != null)
+        {
+            foreach (var chunk in query.GetChunkIterator())
+            {
+                var animators = chunk.GetComponentData<Animator>();
+                var animRefs = chunk.GetComponentData<AnimatorRef>();
+                for (var i = 0; i < chunk.EntityCount; i++)
+                {
+                    ref readonly var animRef = ref animRefs.GetElementUnsafe(i);
+                    if (animRef.runtimeSlotGeneration == 0)
+                    {
+                        continue;
+                    }
+
+                    var slot = _animationService.GetSlotPointer(new Handle<AnimatorRuntimeSlot>(animRef.runtimeSlotId, animRef.runtimeSlotGeneration));
+                    if (slot != null && slot->boneCount != animRef.boneCount)
+                    {
+                        slot->EnsureBoneCapacity(animRef.boneCount);
+                    }
+                }
+            }
+        }
+
+        var worldGravity = (_physicsService != null && _physicsService.HasWorld(systemAPI.World))
+            ? _physicsService.GetGravity(systemAPI.World)
+            : new float3(0.0f, -9.81f, 0.0f);
+
+        var payload = _renderEngine != null ? (GhostRenderPayload)_renderEngine.GetCurrentFramePayload(systemAPI.Time.FrameIndex) : null;
 
         var job = new EvaluateChunkJob
         {
@@ -557,17 +681,27 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
             notifyCollector = _animationService?.GetOrCreateNotifyCollector(systemAPI.World),
             animationAssets = _animationAssets,
             payload = payload,
+            lookAtTargetPositions = (UnsafeHashMap<Entity, float3>*)Unsafe.AsPointer(ref _lookAtTargetPositions),
             cameraPosition = camPos,
             cameraForward = camFwd,
+            worldGravity = worldGravity,
             frameIndex = systemAPI.Time.FrameIndex,
             hasCamera = hasCamera,
             deltaTime = systemAPI.Time.DeltaTime,
         };
 
-        var jobHandle = query.ScheduleChunkParallel(job, 1, parentJob: systemAPI.SelfJobHandle);
-        if (!systemAPI.SelfJobHandle.IsValid && jobHandle.IsValid)
+        _animationService?.BeginEvaluation();
+        try
         {
-            systemAPI.World.JobScheduler.Wait(jobHandle);
+            var jobHandle = query.ScheduleChunkParallel(job, 1, parentJob: systemAPI.SelfJobHandle);
+            if (!systemAPI.SelfJobHandle.IsValid && jobHandle.IsValid)
+            {
+                systemAPI.World.JobScheduler.Wait(jobHandle);
+            }
+        }
+        finally
+        {
+            _animationService?.EndEvaluation();
         }
     }
 }

@@ -18,12 +18,13 @@ compute "Internal/SkinRayTracingProxy"
     {
         "EngineResources/Shaders/Properties.hlsl";
         "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/SkinningCommon.hlsl";
         "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl";
     }
 
     hlsl
     {
-        [numthreads(64, 1, 1)]
+        [numthreads(SKIN_RT_PROXY_GROUP_SIZE, 1, 1)]
         void CSMain(uint gidx : SV_DispatchThreadID)
         {
             if (gidx >= g_Properties.vertexCount)
@@ -40,47 +41,18 @@ compute "Internal/SkinRayTracingProxy"
             uint bonePaletteOffset = skinInstances[g_Properties.skinInstanceIndex].currBonePaletteOffset;
 
             uint4 boneIndices;
-            uint packedWeights;
+            float4 boneWeights;
             if (g_Properties.use16BitBones != 0u)
             {
-                uint3 raw = meshBuf.Load3(g_Properties.srcSkinWeightsByteOffset + gidx * 12u);
-                boneIndices = uint4(raw.x & 0xFFFFu, raw.x >> 16u, raw.y & 0xFFFFu, raw.y >> 16u);
-                packedWeights = raw.z;
+                UnpackSkinWeights16(meshBuf.Load3(g_Properties.srcSkinWeightsByteOffset + gidx * 12u), boneIndices, boneWeights);
             }
             else
             {
-                uint2 raw = meshBuf.Load2(g_Properties.srcSkinWeightsByteOffset + gidx * 8u);
-                boneIndices = uint4(raw.x & 0xFFu, (raw.x >> 8u) & 0xFFu, (raw.x >> 16u) & 0xFFu, raw.x >> 24u);
-                packedWeights = raw.y;
+                UnpackSkinWeights8(meshBuf.Load2(g_Properties.srcSkinWeightsByteOffset + gidx * 8u), boneIndices, boneWeights);
             }
 
-            float4 w = float4(
-                float(packedWeights & 0xFFu),
-                float((packedWeights >> 8u) & 0xFFu),
-                float((packedWeights >> 16u) & 0xFFu),
-                float(packedWeights >> 24u)
-            ) * (1.0f / 255.0f);
-
-            float weightSum = w.x + w.y + w.z + w.w;
-            float3 skinnedPos = bindPos;
-            if (weightSum > 1e-5f)
-            {
-                w /= weightSum;
-                float3x4 skinMat = bonePalette[bonePaletteOffset + boneIndices.x] * w.x;
-                if (w.y > 0.0f)
-                {
-                    skinMat += bonePalette[bonePaletteOffset + boneIndices.y] * w.y;
-                }
-                if (w.z > 0.0f)
-                {
-                    skinMat += bonePalette[bonePaletteOffset + boneIndices.z] * w.z;
-                }
-                if (w.w > 0.0f)
-                {
-                    skinMat += bonePalette[bonePaletteOffset + boneIndices.w] * w.w;
-                }
-                skinnedPos = mul(skinMat, float4(bindPos, 1.0f));
-            }
+            float3x4 skinMat = ComputeBlendedSkinMatrixFromBuffer(bonePalette, bonePaletteOffset, boneIndices, boneWeights);
+            float3 skinnedPos = mul(skinMat, float4(bindPos, 1.0f));
 
             dstBuf.Store3(g_Properties.dstVertexByteOffset + gidx * 12u, asuint(skinnedPos));
         }

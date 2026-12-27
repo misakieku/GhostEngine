@@ -59,6 +59,7 @@ compute "Internal/ShadowCullGraph"
             uint pagePhysicalSlot;
             uint shadowViewIndex;
             uint globalPageTableOffset;
+            uint hierarchyNodeIndex;
         };
 
         struct InstanceChunkRecord
@@ -343,8 +344,28 @@ compute "Internal/ShadowCullGraph"
             float worldRadius = node.bounds.w * maxScale;
 
             GPUShadowCullingData shadowCull = LoadDataAtOffset<GPUShadowCullingData>(g_Properties.shadowViewsBuffer, sizeof(GPUShadowViewData) * rec.shadowViewIndex); // Cull data at offset 0
-            bool isSkinned = (instance.skinInstanceIndex != INVALID_SKIN_INSTANCE);
-            if (!isSkinned && !SphereIntersectFrustum(worldCenter, worldRadius, shadowCull.planes))
+            bool isSkinned = (instance.skinInstanceIndex != INVALID_SKIN_INSTANCE)
+                && ((mesh.meshFlags & MESH_FLAG_SKINNED) != 0u)
+                && IS_VALID_BUFFER(g_FrameData.skinInstanceBuffer)
+                && IS_VALID_BUFFER(g_FrameData.bonePaletteBuffer);
+            if (isSkinned)
+            {
+                StructuredBuffer<SkinInstanceData> skinBuf = GET_BUFFER(g_FrameData.skinInstanceBuffer);
+                SkinInstanceData skinInst = skinBuf[instance.skinInstanceIndex];
+                uint4 nodeBones = LoadSkinnedHierarchyNodeBones(rec.nodeIndex, mesh);
+                float3 nodeMin = node.bounds.xyz - node.bounds.w;
+                float3 nodeMax = node.bounds.xyz + node.bounds.w;
+                WorldBox nodeBox = ComputeSkinnedWorldBox(nodeMin, nodeMax, nodeBones, skinInst.currBonePaletteOffset, skinInst.boundsInflation, skinInst.dynamicBoundsMin, skinInst.dynamicBoundsMax, localToRWS);
+                float3 nodeWorldMin, nodeWorldMax;
+                WorldBoxToAABB(nodeBox, nodeWorldMin, nodeWorldMax);
+                if (!AABBIntersectFrustum(nodeWorldMin, nodeWorldMax, shadowCull.planes))
+                {
+                    return;
+                }
+                worldCenter = nodeBox.centerWorld;
+                worldRadius = WorldBoxRadius(nodeBox);
+            }
+            else if (!SphereIntersectFrustum(worldCenter, worldRadius, shadowCull.planes))
             {
                 return;
             }
@@ -459,6 +480,7 @@ compute "Internal/ShadowCullGraph"
                 outGroup.Get().pagePhysicalSlot = physicalSlot;
                 outGroup.Get().shadowViewIndex = rec.shadowViewIndex;
                 outGroup.Get().globalPageTableOffset = mesh.globalPageTableOffset;
+                outGroup.Get().hierarchyNodeIndex = rec.nodeIndex;
                 outGroup.OutputComplete();
             }
         }
@@ -497,9 +519,11 @@ compute "Internal/ShadowCullGraph"
             float maxScale = 1.0f;
             uint materialPaletteIndex = 0;
             uint meshFlags = 0u;
-            uint skinFlags = 0u;
             uint currBonePaletteOffset = INVALID_SKIN_INSTANCE;
             float boundsInflation = 0.0f;
+            float3 dynamicBoundsMin = 0.0f;
+            float3 dynamicBoundsMax = 0.0f;
+            uint4 groupBones = uint4(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
 
             if (WaveIsFirstLane())
             {
@@ -516,9 +540,11 @@ compute "Internal/ShadowCullGraph"
                     meshFlags = meshData.meshFlags;
                     StructuredBuffer<SkinInstanceData> skinBuf = GET_BUFFER(g_FrameData.skinInstanceBuffer);
                     SkinInstanceData skinInst = skinBuf[instanceData.skinInstanceIndex];
-                    skinFlags = skinInst.flags;
                     currBonePaletteOffset = skinInst.currBonePaletteOffset;
                     boundsInflation = skinInst.boundsInflation;
+                    dynamicBoundsMin = skinInst.dynamicBoundsMin;
+                    dynamicBoundsMax = skinInst.dynamicBoundsMax;
+                    groupBones = LoadSkinnedHierarchyNodeBones(groupRec.hierarchyNodeIndex, meshData);
                 }
 
                 float3 scale3 = float3(
@@ -536,16 +562,19 @@ compute "Internal/ShadowCullGraph"
             maxScale = WaveReadLaneFirst(maxScale);
             materialPaletteIndex = WaveReadLaneFirst(materialPaletteIndex);
             meshFlags = WaveReadLaneFirst(meshFlags);
-            skinFlags = WaveReadLaneFirst(skinFlags);
             currBonePaletteOffset = WaveReadLaneFirst(currBonePaletteOffset);
             boundsInflation = WaveReadLaneFirst(boundsInflation);
+            dynamicBoundsMin = WaveReadLaneFirst(dynamicBoundsMin);
+            dynamicBoundsMax = WaveReadLaneFirst(dynamicBoundsMax);
+            groupBones = WaveReadLaneFirst(groupBones);
 
-            bool isSkinnedGroup = (currBonePaletteOffset != INVALID_SKIN_INSTANCE) && ((meshFlags & MESH_FLAG_SKINNED) != 0u);
-            SkinnedMeshletBounds skinnedBounds = (SkinnedMeshletBounds)0;
-            bool hasSkinnedBounds = false;
-            if (isSkinnedGroup && ((meshFlags & MESH_FLAG_HAS_SKINNED_BOUNDS) != 0u) && IS_VALID_BUFFER(g_FrameData.bonePaletteBuffer))
+            bool isSkinnedGroup = (currBonePaletteOffset != INVALID_SKIN_INSTANCE)
+                && ((meshFlags & MESH_FLAG_SKINNED) != 0u)
+                && IS_VALID_BUFFER(g_FrameData.bonePaletteBuffer);
+            uint4 skinnedBones = uint4(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
+            if (isSkinnedGroup && ((meshFlags & MESH_FLAG_HAS_SKINNED_BONES) != 0u))
             {
-                hasSkinnedBounds = LoadSkinnedMeshletBoundsFromPage(groupRec.pagePhysicalSlot, safeLocalMeshletIndex, groupRec.rawBuffer, groupRec.rootPageOffset, skinnedBounds);
+                skinnedBones = LoadSkinnedMeshletBonesFromPage(groupRec.pagePhysicalSlot, safeLocalMeshletIndex, groupRec.rawBuffer, groupRec.rootPageOffset);
             }
 
             bool isVisible = false;
@@ -555,18 +584,25 @@ compute "Internal/ShadowCullGraph"
 
             if (isValid)
             {
-                float3 meshletWorldCenter = mul(localToRWS, float4(meshlet.boundingSphere.xyz, 1.0f)).xyz;
-                float meshletWorldRadius = meshlet.boundingSphere.w * maxScale;
+                WorldBox worldBox;
+                if (isSkinnedGroup)
+                {
+                    worldBox = ComputeSkinnedWorldBox(meshlet.boundingBoxMin, meshlet.boundingBoxMax, skinnedBones, currBonePaletteOffset, boundsInflation, dynamicBoundsMin, dynamicBoundsMax, localToRWS);
+                }
+                else
+                {
+                    worldBox = ComputeWorldBox(meshlet.boundingBoxMin, meshlet.boundingBoxMax, localToRWS);
+                }
+                float3 meshletWorldCenter = isSkinnedGroup ? worldBox.centerWorld : mul(localToRWS, float4(meshlet.boundingSphere.xyz, 1.0f)).xyz;
+                float meshletWorldRadius = isSkinnedGroup ? WorldBoxRadius(worldBox) : (meshlet.boundingSphere.w * maxScale);
 
 #if defined(SHADOWCULL_DIRECTIONAL)
-                // Dual-Error Cut Condition 1: Parent Error check (Lower bound)
                 bool isParentDetailSufficient = (meshlet.parentError < 3.4e38f) && EvaluateOrthoLODDetailSufficient(
                     meshlet.parentError * maxScale,
                     shadowCull.lightPosRWSAndProj11.w,
                     shadowCull.size.z,
                     shadowCull.lodErrorThreshold);
 
-                // Dual-Error Cut Condition 2: Cluster Error test (Upper bound)
                 bool isClusterDetailSufficient = true;
                 if (!isParentDetailSufficient && meshlet.clusterError > 0.0f)
                 {
@@ -588,10 +624,22 @@ compute "Internal/ShadowCullGraph"
                     }
                 }
 #else
-                float3 meshletParentWorldCenter = mul(localToRWS, float4(meshlet.parentBoundingSphere.xyz, 1.0f)).xyz;
-                float meshletParentWorldRadius = meshlet.parentBoundingSphere.w * maxScale;
+                float3 meshletParentWorldCenter;
+                float meshletParentWorldRadius;
+                if (isSkinnedGroup)
+                {
+                    float3 parentMin = meshlet.parentBoundingSphere.xyz - meshlet.parentBoundingSphere.w;
+                    float3 parentMax = meshlet.parentBoundingSphere.xyz + meshlet.parentBoundingSphere.w;
+                    WorldBox parentBox = ComputeSkinnedWorldBox(parentMin, parentMax, groupBones, currBonePaletteOffset, boundsInflation, dynamicBoundsMin, dynamicBoundsMax, localToRWS);
+                    meshletParentWorldCenter = parentBox.centerWorld;
+                    meshletParentWorldRadius = WorldBoxRadius(parentBox);
+                }
+                else
+                {
+                    meshletParentWorldCenter = mul(localToRWS, float4(meshlet.parentBoundingSphere.xyz, 1.0f)).xyz;
+                    meshletParentWorldRadius = meshlet.parentBoundingSphere.w * maxScale;
+                }
 
-                // Dual-Error Cut Condition 1: Parent Error check (Lower bound)
                 bool isParentDetailSufficient = (meshlet.parentError < 3.4e38f) && EvaluateLODDetailSufficient(
                     meshlet.parentError * maxScale,
                     meshletParentWorldCenter,
@@ -601,7 +649,6 @@ compute "Internal/ShadowCullGraph"
                     shadowCull.size.z,
                     shadowCull.lodErrorThreshold);
 
-                // Dual-Error Cut Condition 2: Cluster Error test (Upper bound)
                 bool isClusterDetailSufficient = true;
                 if (!isParentDetailSufficient && meshlet.clusterError > 0.0f)
                 {
@@ -633,48 +680,16 @@ compute "Internal/ShadowCullGraph"
                 }
                 else
                 {
-                    if (isSkinnedGroup)
-                    {
-                        uint skinnedCullClass = hasSkinnedBounds ? ((skinnedBounds.packedBoneAndFlags >> 16u) & 3u) : SKINNED_CULL_NONE;
-                        bool skinnedIsRigid = hasSkinnedBounds && ((skinnedBounds.packedBoneAndFlags & SKINNED_BOUNDS_FLAG_RIGID_SINGLE_BONE) != 0u);
-                        bool bypassVfc = !hasSkinnedBounds || (skinnedCullClass == SKINNED_CULL_NONE) || (((skinFlags & FLAG_BYPASS_MESHLET_VFC) != 0u) && !skinnedIsRigid);
-
-                        if (bypassVfc)
-                        {
-                            isVisible = true;
-                        }
-                        else
-                        {
-                            float3 skinnedWorldCenter;
-                            float skinnedWorldRadius;
-                            ComputeSkinnedMeshletWorldSphere(skinnedBounds, currBonePaletteOffset, boundsInflation, localToRWS, maxScale, skinnedWorldCenter, skinnedWorldRadius);
-                            meshletWorldCenter = skinnedWorldCenter;
-                            meshletWorldRadius = skinnedWorldRadius;
-
-                            isVisible = SphereIntersectFrustum(skinnedWorldCenter, skinnedWorldRadius, shadowCull.planes);
-#if defined(SHADOWCULL_DIRECTIONAL)
-                            if (isVisible)
-                            {
-                                float3 worldBoxMin = skinnedWorldCenter - skinnedWorldRadius;
-                                float3 worldBoxMax = skinnedWorldCenter + skinnedWorldRadius;
-                                isVisible = !IsAABBOccludedByHZB(worldBoxMin, worldBoxMax, groupRec.shadowViewIndex, g_Properties.occluderHzbSrv, g_Properties.shadowViewsBuffer);
-                            }
-#endif
-                        }
-                    }
-                    else
-                    {
-                        float3 worldBoxMin, worldBoxMax;
-                        TransformAABB(meshlet.boundingBoxMin, meshlet.boundingBoxMax, localToRWS, worldBoxMin, worldBoxMax);
-                        isVisible = AABBIntersectFrustum(worldBoxMin, worldBoxMax, shadowCull.planes);
+                    float3 worldBoxMin, worldBoxMax;
+                    WorldBoxToAABB(worldBox, worldBoxMin, worldBoxMax);
+                    isVisible = AABBIntersectFrustum(worldBoxMin, worldBoxMax, shadowCull.planes);
 
 #if defined(SHADOWCULL_DIRECTIONAL)
-                        if (isVisible)
-                        {
-                            isVisible = !IsAABBOccludedByHZB(worldBoxMin, worldBoxMax, groupRec.shadowViewIndex, g_Properties.occluderHzbSrv, g_Properties.shadowViewsBuffer);
-                        }
-#endif
+                    if (isVisible)
+                    {
+                        isVisible = !IsAABBOccludedByHZB(worldBoxMin, worldBoxMax, groupRec.shadowViewIndex, g_Properties.occluderHzbSrv, g_Properties.shadowViewsBuffer);
                     }
+#endif
 
                     if (isVisible)
                     {

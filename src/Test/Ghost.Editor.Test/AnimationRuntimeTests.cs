@@ -7,6 +7,7 @@ using Ghost.Engine.Systems;
 using Ghost.Entities;
 using Misaki.HighPerformance.Jobs;
 using Misaki.HighPerformance.LowLevel.Buffer;
+using Misaki.HighPerformance.LowLevel.Collections;
 using Misaki.HighPerformance.Mathematics;
 using System.Runtime.InteropServices;
 
@@ -886,5 +887,171 @@ public unsafe class AnimationRuntimeTests
             Assert.IsGreaterThan(10, inspected.Bones.Count);
             Assert.IsGreaterThan(0, inspected.Clips.Count);
         }
+    }
+
+    [TestMethod]
+    public void RetargetProfile_TokenDelimitedClassification_DoesNotRejectBendOrTendon()
+    {
+        Assert.AreEqual(HumanoidBoneSlot.LeftUpperArm, RetargetProfile.ClassifyHumanoidBone("LeftUpperArmBend"));
+        Assert.AreEqual(HumanoidBoneSlot.RightFoot, RetargetProfile.ClassifyHumanoidBone("RightFootTendon"));
+        Assert.AreEqual(HumanoidBoneSlot.Head, RetargetProfile.ClassifyHumanoidBone("HeadSpike"));
+        Assert.AreEqual(HumanoidBoneSlot.None, RetargetProfile.ClassifyHumanoidBone("FootIK"));
+        Assert.AreEqual(HumanoidBoneSlot.None, RetargetProfile.ClassifyHumanoidBone("IK_Foot_L"));
+        Assert.AreEqual(HumanoidBoneSlot.None, RetargetProfile.ClassifyHumanoidBone("Head_End"));
+        Assert.AreEqual(HumanoidBoneSlot.None, RetargetProfile.ClassifyHumanoidBone("HeadEnd"));
+        Assert.AreEqual(HumanoidBoneSlot.None, RetargetProfile.ClassifyHumanoidBone("LeftArm_Twist"));
+        Assert.IsTrue(RetargetProfile.IsPelvisBoneName("mixamorig:Hips"));
+        Assert.IsTrue(RetargetProfile.IsPelvisBoneName("pelvis_01"));
+    }
+
+    [TestMethod]
+    public void BlendSpaceMath_CoCircular3x3Grid_TriangulatesCleanlyWithoutCrossedDiagonals()
+    {
+        var pts = new float2[]
+        {
+            new(-1, -1), new(0, -1), new(1, -1),
+            new(-1,  0), new(0,  0), new(1,  0),
+            new(-1,  1), new(0,  1), new(1,  1),
+        };
+        var tris = BlendSpaceMath.BuildDelaunayTriangles(pts);
+        Assert.HasCount(8, tris, "A 3x3 regular grid must produce exactly 8 non-overlapping Delaunay triangles.");
+
+        // Every interior query must find an enclosing triangle with normalized weights summing to 1.
+        BlendSpaceMath.EvaluateWeights2D(pts, System.Runtime.InteropServices.CollectionsMarshal.AsSpan(tris), new float2(0.35f, -0.4f), out _, out _, out _, out var w, out var triIdx);
+        Assert.IsGreaterThanOrEqualTo(0, triIdx);
+        Assert.AreEqual(1.0f, w.x + w.y + w.z, 1e-4f);
+    }
+
+    [TestMethod]
+    public void ReversePlayback_EmitsNotifiesAcrossRangeAndWrap()
+    {
+        using var collector = new AnimationNotifyCollector(1, 32);
+        var notifies = new UnsafeArray<AnimationNotifyDef>(2, AllocationHandle.Persistent);
+        notifies[0] = new AnimationNotifyDef { time = 0.25f, duration = 0.0f, eventId = AnimationNameHash.Hash("StepA"), payload = 1u };
+        notifies[1] = new AnimationNotifyDef { time = 0.75f, duration = 0.0f, eventId = AnimationNameHash.Hash("StepB"), payload = 2u };
+
+        var clip = new AnimationClip
+        {
+            duration = 1.0f,
+            frameCount = 30,
+            notifies = notifies,
+            notifyCount = 2,
+        };
+        try
+        {
+            // Reverse playback from 0.9 -> 0.5 crosses StepB (0.75).
+            clip.EmitNotifiesInRange(new Entity(1, 1), 0.9f, 0.5f, looping: true, threadIndex: 0, collector, reverse: true);
+            collector.MergeAndSwap();
+            Assert.AreEqual(1, collector.Events.Length);
+            Assert.AreEqual(AnimationNameHash.Hash("StepB"), collector.Events[0].nameHash);
+
+            // Reverse loop wrap from 0.3 -> 0.7 crosses StepA (0.25) and StepB (0.75).
+            clip.EmitNotifiesInRange(new Entity(1, 1), 0.3f, 0.7f, looping: true, threadIndex: 0, collector, reverse: true);
+            collector.MergeAndSwap();
+            Assert.AreEqual(2, collector.Events.Length);
+        }
+        finally
+        {
+            clip.Dispose();
+        }
+    }
+
+    [TestMethod]
+    public void AnimationService_RegisterBoneMaskMovesOwnership_And_CommandBufferDefersDuringEval()
+    {
+        var desc = new JobSchedulerDesc { ThreadCount = 2, DependencyChainCapacity = 128, ThreadPriority = ThreadPriority.Normal };
+        using var scheduler = new JobScheduler(in desc);
+        using var assets = new AnimationAssetStore();
+        using var service = new AnimationService(assets, AnimationConfig.Default, workerCount: 2);
+        using var world = World.Create(scheduler, 64);
+        using var skel = BuildSimpleChainSkeleton(3);
+        var entity = world.EntityManager.CreateEntity();
+
+        var mask = BoneMask.FromBranch(in skel, "Bone1");
+        var maskHandle = service.RegisterBoneMask(ref mask);
+        Assert.IsTrue(maskHandle.IsValid);
+        Assert.IsFalse(mask.IsCreated, "RegisterBoneMask must clear caller's struct to prevent double-dispose.");
+
+        var speedParam = new AnimParam<float>("Speed");
+        service.BeginEvaluation();
+        service.SetParam(world, entity, speedParam, 3.5f);
+        Assert.AreEqual(0.0f, service.GetParam(world, entity, speedParam, 0.0f), 1e-5f, "Mutation during evaluation must be deferred until EndEvaluation.");
+        service.EndEvaluation();
+        Assert.AreEqual(3.5f, service.GetParam(world, entity, speedParam, 0.0f), 1e-5f, "Deferred command must be flushed upon EndEvaluation.");
+
+        // Oversized unmanaged parameter must throw.
+        var bigParam = new AnimParam<float4x4>("TooBig");
+        var threw = false;
+        try
+        {
+            service.SetParam(world, entity, bigParam, float4x4.identity);
+        }
+        catch (ArgumentException)
+        {
+            threw = true;
+        }
+        Assert.IsTrue(threw, "PackParam must reject unmanaged types larger than float4.");
+
+        service.CleanupWorld(world);
+    }
+
+    [TestMethod]
+    public void AnimLookAt_WeightsNormalized_And_SmoothFadeOutWithoutSnap()
+    {
+        var lookAt3 = AnimLookAt.Create("Head", "Neck", "Spine");
+        Assert.IsLessThanOrEqualTo(1.001f, lookAt3.bone0Weight + lookAt3.bone1Weight + lookAt3.bone2Weight);
+        var lookAt2 = AnimLookAt.Create("Head", "Neck");
+        Assert.IsLessThanOrEqualTo(1.001f, lookAt2.bone0Weight + lookAt2.bone1Weight);
+
+        using var skel = BuildSimpleChainSkeleton(3);
+        Span<float3> t = stackalloc float3[3];
+        Span<quaternion> r = stackalloc quaternion[3];
+        Span<float3> s = stackalloc float3[3];
+        var pose = new PoseView(t, r, s);
+        AnimationPoseMath.CopyRefPose(in skel, pose);
+
+        // Target at 110 deg yaw (inside fade band [75, 135]) must smoothly attenuate, not snap to 0 or full clamp.
+        var yawRad = math.radians(110.0f);
+        var targetModel = new float3(MathF.Sin(yawRad) * 5.0f, 2.0f, -MathF.Cos(yawRad) * 5.0f);
+        float3 smoothed = default;
+        byte init = 0;
+        AnimationIK.SolveLookAt(in skel, pose, new[] { 2 }, new[] { 1.0f }, targetModel, new float3(0, 0, -1), math.radians(75.0f), math.radians(45.0f), 1.0f, ref smoothed, ref init, smoothSpeed: 0.0f, deltaTime: 0.0f, fadeOutYawRad: math.radians(135.0f));
+        var angleFromForward = MathF.Acos(Math.Clamp(math.dot(smoothed, new float3(0, 0, -1)), -1.0f, 1.0f));
+        Assert.IsGreaterThan(math.radians(10.0f), angleFromForward);
+        Assert.IsLessThan(math.radians(70.0f), angleFromForward);
+    }
+
+    private static Skeleton BuildSimpleChainSkeleton(int count)
+    {
+        var names = new string[count];
+        var parents = new short[count];
+        var hashes = new ulong[count];
+        var refT = new float3[count];
+        var refR = new quaternion[count];
+        var refS = new float3[count];
+        var invBinds = new float3x4[count];
+        var retargetModes = new TranslationRetargetMode[count];
+        var localBounds = new BoneLocalBounds[count];
+        var model = new float3x4[count];
+
+        for (var i = 0; i < count; i++)
+        {
+            names[i] = $"Bone{i}";
+            parents[i] = (short)(i - 1);
+            hashes[i] = AnimationNameHash.Hash(names[i]);
+            refT[i] = i == 0 ? float3.zero : new float3(0.0f, 1.0f, 0.0f);
+            refR[i] = quaternion.identity;
+            refS[i] = float3.one;
+            var local = AffineMatrix3x4.FromTRS(refT[i], refR[i], refS[i]);
+            model[i] = i == 0 ? local : AffineMatrix3x4.Multiply(in model[i - 1], in local);
+            invBinds[i] = AffineMatrix3x4.FromFloat4x4(math.inverse(AffineMatrix3x4.ToFloat4x4(in model[i])));
+            retargetModes[i] = TranslationRetargetMode.Animation;
+            localBounds[i] = new BoneLocalBounds { min = new float3(-0.1f), max = new float3(0.1f), hasVertices = 1u };
+        }
+
+        var parsed = new ParsedSkeleton(new Ghost.Ufbx.ufbx_node*[count], parents, names, hashes, refT, refR, refS, invBinds, retargetModes, localBounds, Array.Empty<SkeletonSocketDef>(), new Dictionary<IntPtr, int>(), 0, 1.0f);
+        using var ms = new MemoryStream();
+        MeshBaker.WriteSkeletonContent(ms, parsed);
+        return Skeleton.LoadFromBytes(ms.ToArray(), AllocationHandle.Persistent).GetValueOrThrow();
     }
 }

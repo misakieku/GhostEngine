@@ -164,6 +164,36 @@ WorldBox ComputeWorldBox(float3 bboxMin, float3 bboxMax, float4x4 worldMatrix)
     return box;
 }
 
+void WorldBoxToAABB(WorldBox box, out float3 worldMin, out float3 worldMax)
+{
+    float3 extents = abs(box.dXWorld) + abs(box.dYWorld) + abs(box.dZWorld);
+    worldMin = box.centerWorld - extents;
+    worldMax = box.centerWorld + extents;
+}
+
+float WorldBoxRadius(WorldBox box)
+{
+    return sqrt(dot(box.dXWorld, box.dXWorld) + dot(box.dYWorld, box.dYWorld) + dot(box.dZWorld, box.dZWorld));
+}
+
+#if defined(GHOST_SKINNING_COMMON_HLSL) && defined(GHOST_PROPERTIES_HLSL)
+WorldBox ComputeSkinnedWorldBox(
+    float3 localMin,
+    float3 localMax,
+    uint4 packedBones,
+    uint bonePaletteOffset,
+    float boundsInflation,
+    float3 fallbackMin,
+    float3 fallbackMax,
+    float4x4 localToRWS)
+{
+    StructuredBuffer<float3x4> bonePalette = GET_BUFFER(g_FrameData.bonePaletteBuffer);
+    WorldBox box;
+    ComputeSkinnedBoundsAxes(bonePalette, localMin, localMax, packedBones, bonePaletteOffset, boundsInflation, fallbackMin, fallbackMax, localToRWS, box.centerWorld, box.dXWorld, box.dYWorld, box.dZWorld);
+    return box;
+}
+#endif
+
 template<bool usePreVP, bool computeClipBounds>
 BBoxFrustumResult BBoxIntersectFrustumFromWorld(WorldBox box)
 {

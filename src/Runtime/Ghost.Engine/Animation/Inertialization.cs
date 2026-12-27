@@ -2,6 +2,7 @@ using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.LowLevel.Collections;
 using Misaki.HighPerformance.Mathematics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Ghost.Engine.Animation;
 
@@ -9,24 +10,11 @@ namespace Ghost.Engine.Animation;
 /// Unmanaged per-animator inertialization state (Bollo 2018 / UE5 quintic Hermite decay).
 /// Smoothly blends away pose discontinuities across arbitrary clip or controller transitions
 /// without ever evaluating two source animations simultaneously.
+/// All per-bone history arrays are packed into a single contiguous unmanaged slab for cache locality.
 /// </summary>
-public struct InertializationBuffer : IDisposable
+public unsafe struct InertializationBuffer : IDisposable
 {
-    public UnsafeArray<float3> prevT;
-    public UnsafeArray<quaternion> prevR;
-    public UnsafeArray<float3> prevS;
-
-    public UnsafeArray<float3> velT;
-    public UnsafeArray<float3> velAng;
-    public UnsafeArray<float3> velS;
-
-    public UnsafeArray<float3> offsetT;
-    public UnsafeArray<float3> offsetAng;
-    public UnsafeArray<float3> offsetS;
-
-    public UnsafeArray<float3> offsetVelT;
-    public UnsafeArray<float3> offsetVelAng;
-    public UnsafeArray<float3> offsetVelS;
+    private UnsafeArray<byte> _slab;
 
     public int boneCount;
     public float remainingDuration;
@@ -37,8 +25,19 @@ public struct InertializationBuffer : IDisposable
     private const float MAX_LINEAR_VEL = 50.0f;
     private const float MAX_ANGULAR_VEL = 30.0f;
 
-    public readonly bool IsCreated => prevT.IsCreated && boneCount > 0;
+    public readonly bool IsCreated => _slab.IsCreated && boneCount > 0;
     public readonly bool IsActive => remainingDuration > 1e-5f;
+
+    // Contiguous slab layout: [prevR (quat*N), prevT, prevS, velT, velAng, velS, offsetT, offsetAng, offsetS, offsetVelT, offsetVelAng, offsetVelS (11 * float3*N)].
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private readonly Span<quaternion> GetPrevR() => new((quaternion*)_slab.GetUnsafePtr(), boneCount);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private readonly Span<float3> GetFloat3Slice(int slotIndex)
+    {
+        var basePtr = (byte*)_slab.GetUnsafePtr() + boneCount * sizeof(quaternion) + slotIndex * boneCount * sizeof(float3);
+        return new Span<float3>((float3*)basePtr, boneCount);
+    }
 
     public void Allocate(int count, AllocationHandle allocationHandle = default)
     {
@@ -54,21 +53,8 @@ public struct InertializationBuffer : IDisposable
         }
 
         var alloc = allocationHandle.IsValid ? allocationHandle : AllocationHandle.Persistent;
-        prevT = new UnsafeArray<float3>(count, alloc, AllocationOption.Clear);
-        prevR = new UnsafeArray<quaternion>(count, alloc, AllocationOption.Clear);
-        prevS = new UnsafeArray<float3>(count, alloc, AllocationOption.Clear);
-
-        velT = new UnsafeArray<float3>(count, alloc, AllocationOption.Clear);
-        velAng = new UnsafeArray<float3>(count, alloc, AllocationOption.Clear);
-        velS = new UnsafeArray<float3>(count, alloc, AllocationOption.Clear);
-
-        offsetT = new UnsafeArray<float3>(count, alloc, AllocationOption.Clear);
-        offsetAng = new UnsafeArray<float3>(count, alloc, AllocationOption.Clear);
-        offsetS = new UnsafeArray<float3>(count, alloc, AllocationOption.Clear);
-
-        offsetVelT = new UnsafeArray<float3>(count, alloc, AllocationOption.Clear);
-        offsetVelAng = new UnsafeArray<float3>(count, alloc, AllocationOption.Clear);
-        offsetVelS = new UnsafeArray<float3>(count, alloc, AllocationOption.Clear);
+        var totalBytes = count * (sizeof(quaternion) + 11 * sizeof(float3));
+        _slab = new UnsafeArray<byte>(totalBytes, alloc, AllocationOption.Clear);
 
         boneCount = count;
         remainingDuration = 0.0f;
@@ -116,6 +102,19 @@ public struct InertializationBuffer : IDisposable
         {
             return;
         }
+
+        var prevR = GetPrevR();
+        var prevT = GetFloat3Slice(0);
+        var prevS = GetFloat3Slice(1);
+        var velT = GetFloat3Slice(2);
+        var velAng = GetFloat3Slice(3);
+        var velS = GetFloat3Slice(4);
+        var offsetT = GetFloat3Slice(5);
+        var offsetAng = GetFloat3Slice(6);
+        var offsetS = GetFloat3Slice(7);
+        var offsetVelT = GetFloat3Slice(8);
+        var offsetVelAng = GetFloat3Slice(9);
+        var offsetVelS = GetFloat3Slice(10);
 
         if (hasPrevPose == 0)
         {
@@ -287,18 +286,10 @@ public struct InertializationBuffer : IDisposable
 
     public void Dispose()
     {
-        if (prevT.IsCreated) prevT.Dispose();
-        if (prevR.IsCreated) prevR.Dispose();
-        if (prevS.IsCreated) prevS.Dispose();
-        if (velT.IsCreated) velT.Dispose();
-        if (velAng.IsCreated) velAng.Dispose();
-        if (velS.IsCreated) velS.Dispose();
-        if (offsetT.IsCreated) offsetT.Dispose();
-        if (offsetAng.IsCreated) offsetAng.Dispose();
-        if (offsetS.IsCreated) offsetS.Dispose();
-        if (offsetVelT.IsCreated) offsetVelT.Dispose();
-        if (offsetVelAng.IsCreated) offsetVelAng.Dispose();
-        if (offsetVelS.IsCreated) offsetVelS.Dispose();
+        if (_slab.IsCreated)
+        {
+            _slab.Dispose();
+        }
         boneCount = 0;
         remainingDuration = 0.0f;
         totalDuration = 0.0f;

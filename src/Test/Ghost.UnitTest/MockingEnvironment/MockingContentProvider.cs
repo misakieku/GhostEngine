@@ -228,7 +228,7 @@ internal class MockingContentProvider : IContentProvider
             vertexOffset = posByteOffset,
             triangleOffset = triByteOffset,
             pageIndex = 0,
-            reserved = attrByteOffset,
+            skinnedBonesOffset = 0u,
         };
         var pagePayloadSize = triByteOffset + (uint)(meshletTriangles.Length * sizeof(uint));
         var pageDirectory = new[]
@@ -249,7 +249,6 @@ internal class MockingContentProvider : IContentProvider
         stream.Write(header);
         header.hierarchyOffset = stream.Position; stream.Write(hierarchy); header.hierarchySize = sizeof(MeshletHierarchyNode); header.hierarchyUncompressedSize = header.hierarchySize;
         header.groupOffset = stream.Position; stream.Write(groups); header.groupSize = sizeof(MeshletGroup); header.groupUncompressedSize = header.groupSize;
-        header.meshletOffset = stream.Position; stream.Write(meshlets); header.meshletSize = sizeof(Meshlet); header.meshletUncompressedSize = header.meshletSize;
         var pageDirPos = stream.Position;
         header.pageDirectoryOffset = stream.Position; stream.Write(pageDirectory); header.pageDirectorySize = sizeof(PageDirectoryEntry);
         header.rootPageOffset = stream.Position;

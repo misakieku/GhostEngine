@@ -243,14 +243,14 @@ internal sealed unsafe class SoftwareRayTracingBackend : IRayTracingBackend
         }
     }
 
-    public void UpdateSkinnedBlas(scoped in RenderContext ctx, ICommandBuffer cmd, ReadOnlySpan<SkinnedBlasUpdate> updates)
+    public void UpdateSkinnedBlas(scoped in RenderContext ctx, ICommandBuffer cmd, ReadOnlySpan<SkinnedBlasUpdate> updates, in RayTracingBudgetSettings budget)
     {
         if (updates.IsEmpty || !_poolsInitialized || !AreShadersReady(in ctx))
         {
             return;
         }
 
-        // First pass: build HLBVH once for newly added or mesh-swapped skinned instances (time-sliced per frame to prevent spikes on large spawns / RT toggles).
+        // First pass: build HLBVH for newly added, mesh-swapped, or periodic SAH-rebuilt skinned instances (time-sliced per frame).
         _refitIndicesScratch.Clear();
         var anyBuilt = false;
         var builtCount = 0u;
@@ -258,13 +258,15 @@ internal sealed unsafe class SoftwareRayTracingBackend : IRayTracingBackend
         for (var i = 0; i < updates.Length; i++)
         {
             ref readonly var upd = ref updates[i];
-            if (_skinnedBlasMap.TryGetValue(upd.instanceId, out var existing) && existing.mesh == upd.mesh && existing.nodes.IsValid)
+            var hasValidExisting = _skinnedBlasMap.TryGetValue(upd.instanceId, out var existing) && existing.mesh == upd.mesh && existing.nodes.IsValid;
+            var overBudget = builtCount > 0u && (builtCount >= budget.maxSkinnedInitialBlasBuildsPerFrame || builtTriangles >= budget.maxSkinnedInitialBlasTrianglesPerFrame);
+            if (hasValidExisting && (upd.forceRebuild == 0 || overBudget))
             {
                 _refitIndicesScratch.Add(i);
                 continue;
             }
 
-            if (builtCount > 0u && (builtCount >= RayTracingManager.MAX_SKINNED_INITIAL_BLAS_BUILDS_PER_FRAME || builtTriangles >= RayTracingManager.MAX_SKINNED_INITIAL_BLAS_TRIANGLES_PER_FRAME))
+            if (overBudget)
             {
                 continue;
             }
@@ -380,7 +382,7 @@ internal sealed unsafe class SoftwareRayTracingBackend : IRayTracingBackend
         }
     }
 
-    public void BuildPendingBlas(scoped in RenderContext ctx, ICommandBuffer cmd)
+    public void BuildPendingBlas(scoped in RenderContext ctx, ICommandBuffer cmd, in RayTracingBudgetSettings budget)
     {
         if (!_poolsInitialized)
         {
@@ -402,7 +404,7 @@ internal sealed unsafe class SoftwareRayTracingBackend : IRayTracingBackend
         var builtTriangles = 0u;
         while (_pendingBlasBuilds.Count > 0)
         {
-            if (builtCount > 0u && (builtCount >= RayTracingManager.MAX_STATIC_BLAS_BUILDS_PER_FRAME || builtTriangles >= RayTracingManager.MAX_STATIC_BLAS_TRIANGLES_PER_FRAME))
+            if (builtCount > 0u && (builtCount >= budget.maxStaticBlasBuildsPerFrame || builtTriangles >= budget.maxStaticBlasTrianglesPerFrame))
             {
                 break;
             }

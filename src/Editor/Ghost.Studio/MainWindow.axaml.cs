@@ -184,7 +184,7 @@ public partial class MainWindow : ArcWindow
                 return;
             }
 
-            if (path.EndsWith(RetargetProfileEditorControl.EXTENSION, StringComparison.OrdinalIgnoreCase))
+            if (path.EndsWith(Ghost.Core.Animation.RetargetProfile.EXTENSION, StringComparison.OrdinalIgnoreCase))
             {
                 var fullPath = Path.GetFullPath(path);
                 var docId = $"AssetDoc:{fullPath.ToLowerInvariant()}";

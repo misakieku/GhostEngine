@@ -116,6 +116,16 @@ public static class AnimationIK
         using var modelMats = new UnsafeArray<float3x4>(n, scratchScope.AllocationHandle);
         using var modelRots = new UnsafeArray<quaternion>(n, scratchScope.AllocationHandle);
         ComputeModelPose(in skeleton, pose.AsReadOnly(), modelMats.AsSpan(), modelRots.AsSpan());
+        return SolveTwoBoneIKCached(in skeleton, pose, modelMats.AsSpan(), modelRots.AsSpan(), rootBone, midBone, tipBone, targetModelPos, poleModelDir, weight, maxStretchRatio);
+    }
+
+    internal static bool SolveTwoBoneIKCached(in Skeleton skeleton, PoseView pose, Span<float3x4> modelMats, Span<quaternion> modelRots, int rootBone, int midBone, int tipBone, float3 targetModelPos, float3 poleModelDir, float weight = 1.0f, float maxStretchRatio = 0.999f)
+    {
+        var n = Math.Min(skeleton.boneCount, pose.BoneCount);
+        if (weight <= 1e-5f || (uint)rootBone >= (uint)n || (uint)midBone >= (uint)n || (uint)tipBone >= (uint)n)
+        {
+            return false;
+        }
 
         var a = modelMats[rootBone].c3;
         var b = modelMats[midBone].c3;
@@ -189,6 +199,7 @@ public static class AnimationIK
         var desiredMidModelRot = math.normalize(math.mul(deltaMidModel, midModelRotAfterRoot));
         var desiredMidLocalRot = math.normalize(math.mul(math.conjugate(midParentModelRot), desiredMidModelRot));
         pose.Rotations[midBone] = AnimationPoseMath.NlerpShortest(pose.Rotations[midBone], desiredMidLocalRot, Math.Clamp(weight, 0.0f, 1.0f));
+        AnimationPoseMath.RecomputeSubtreeModelPose(in skeleton, pose.AsReadOnly(), rootBone, modelMats, modelRots);
 
         return true;
     }
@@ -198,16 +209,7 @@ public static class AnimationIK
     /// raycasts beneath both feet, smoothly lowers the pelvis so the lower foot stays reachable,
     /// solves two-bone IK for both legs, and optionally aligns foot pitch/roll to ground normals.
     /// </summary>
-    internal static void EvaluateFootIK(
-        World world,
-        PhysicsService physicsService,
-        Entity entity,
-        in Skeleton skeleton,
-        in float4x4 entityWorldMatrix,
-        ref AnimFootIK ik,
-        ref ProceduralIKRuntimeState state,
-        PoseView pose,
-        float deltaTime)
+    internal static void EvaluateFootIK(World world, PhysicsService physicsService, Entity entity, in Skeleton skeleton, in float4x4 entityWorldMatrix, in float4x4 invEntityWorld, ref AnimFootIK ik, ref ProceduralIKRuntimeState state, PoseView pose, Span<float3x4> modelMats, Span<quaternion> modelRots, float deltaTime)
     {
         if (ik.weight <= 1e-4f || !physicsService.HasWorld(world))
         {
@@ -232,17 +234,6 @@ public static class AnimationIK
         {
             return;
         }
-
-        var invEntityWorld = math.inverse(entityWorldMatrix);
-        if (float.IsNaN(invEntityWorld.c0.x))
-        {
-            return;
-        }
-
-        using var scratchScope = AllocationManager.CreateStackScope();
-        using var modelMats = new UnsafeArray<float3x4>(n, scratchScope.AllocationHandle);
-        using var modelRots = new UnsafeArray<quaternion>(n, scratchScope.AllocationHandle);
-        ComputeModelPose(in skeleton, pose.AsReadOnly(), modelMats.AsSpan(), modelRots.AsSpan());
 
         var rayUp = MathF.Max(0.1f, ik.rayUpOffset);
         var rayLen = rayUp + MathF.Max(0.1f, ik.rayDownDistance);
@@ -318,12 +309,24 @@ public static class AnimationIK
 
         var w = Math.Clamp(ik.weight, 0.0f, 1.0f);
 
-        // Apply pelvis drop in model space.
+        // Apply pelvis drop converted into pelvis-parent local space so rotated FBX root nodes behave correctly.
         var pelvisIdx = skeleton.pelvisBoneIndex;
         if ((uint)pelvisIdx < (uint)n && MathF.Abs(state.pelvisOffsetY) > 1e-5f)
         {
-            pose.Translations[pelvisIdx] += new float3(0.0f, state.pelvisOffsetY * w, 0.0f);
-            ComputeModelPose(in skeleton, pose.AsReadOnly(), modelMats.AsSpan(), modelRots.AsSpan());
+            var deltaModel = new float3(0.0f, state.pelvisOffsetY * w, 0.0f);
+            var pelvisParent = skeleton.parentIndices[pelvisIdx];
+            var deltaLocal = deltaModel;
+            if (pelvisParent >= 0 && pelvisParent < n)
+            {
+                var invParent = math.inverse(AffineMatrix3x4.ToFloat4x4(in modelMats[pelvisParent]));
+                if (!float.IsNaN(invParent.c0.x))
+                {
+                    deltaLocal = math.mul(invParent, new float4(deltaModel, 0.0f)).xyz;
+                }
+            }
+
+            pose.Translations[pelvisIdx] += deltaLocal;
+            AnimationPoseMath.RecomputeSubtreeModelPose(in skeleton, pose.AsReadOnly(), pelvisIdx, modelMats, modelRots);
         }
 
         var poleDir = math.lengthsq(ik.kneePoleLocalDir) > 1e-4f ? math.normalize(ik.kneePoleLocalDir) : new float3(0.0f, 0.0f, -1.0f);
@@ -332,10 +335,10 @@ public static class AnimationIK
         {
             var curFootModel = modelMats[ik.leftFootBone].c3;
             var targetModel = curFootModel + new float3(0.0f, (state.leftFootOffsetY - state.pelvisOffsetY) + ik.footHeightOffset, 0.0f);
-            SolveTwoBoneIK(in skeleton, pose, ik.leftThighBone, ik.leftKneeBone, ik.leftFootBone, targetModel, poleDir, w);
+            SolveTwoBoneIKCached(in skeleton, pose, modelMats, modelRots, ik.leftThighBone, ik.leftKneeBone, ik.leftFootBone, targetModel, poleDir, w);
             if (ik.alignFootRotation != 0)
             {
-                AlignFootToGroundNormal(in skeleton, in invEntityWorld, pose, ik.leftFootBone, state.leftFootNormal, w);
+                AlignFootToGroundNormal(in skeleton, in invEntityWorld, pose, modelMats, modelRots, ik.leftFootBone, state.leftFootNormal, w);
             }
         }
 
@@ -343,15 +346,15 @@ public static class AnimationIK
         {
             var curFootModel = modelMats[ik.rightFootBone].c3;
             var targetModel = curFootModel + new float3(0.0f, (state.rightFootOffsetY - state.pelvisOffsetY) + ik.footHeightOffset, 0.0f);
-            SolveTwoBoneIK(in skeleton, pose, ik.rightThighBone, ik.rightKneeBone, ik.rightFootBone, targetModel, poleDir, w);
+            SolveTwoBoneIKCached(in skeleton, pose, modelMats, modelRots, ik.rightThighBone, ik.rightKneeBone, ik.rightFootBone, targetModel, poleDir, w);
             if (ik.alignFootRotation != 0)
             {
-                AlignFootToGroundNormal(in skeleton, in invEntityWorld, pose, ik.rightFootBone, state.rightFootNormal, w);
+                AlignFootToGroundNormal(in skeleton, in invEntityWorld, pose, modelMats, modelRots, ik.rightFootBone, state.rightFootNormal, w);
             }
         }
     }
 
-    private static void AlignFootToGroundNormal(in Skeleton skeleton, in float4x4 invEntityWorld, PoseView pose, int footBone, float3 worldGroundNormal, float weight)
+    private static void AlignFootToGroundNormal(in Skeleton skeleton, in float4x4 invEntityWorld, PoseView pose, Span<float3x4> modelMats, Span<quaternion> modelRots, int footBone, float3 worldGroundNormal, float weight)
     {
         var modelNormal = math.mul(invEntityWorld, new float4(worldGroundNormal, 0.0f)).xyz;
         if (math.lengthsq(modelNormal) < 1e-6f)
@@ -362,16 +365,12 @@ public static class AnimationIK
 
         var tiltModel = FromToRotation(new float3(0.0f, 1.0f, 0.0f), modelNormal);
         var n = Math.Min(skeleton.boneCount, pose.BoneCount);
-        using var scratchScope = AllocationManager.CreateStackScope();
-        using var modelMats = new UnsafeArray<float3x4>(n, scratchScope.AllocationHandle);
-        using var modelRots = new UnsafeArray<quaternion>(n, scratchScope.AllocationHandle);
-        ComputeModelPose(in skeleton, pose.AsReadOnly(), modelMats.AsSpan(), modelRots.AsSpan());
-
         var parent = skeleton.parentIndices[footBone];
         var parentModelRot = (parent >= 0 && parent < n) ? modelRots[parent] : quaternion.identity;
         var desiredModelRot = math.normalize(math.mul(tiltModel, modelRots[footBone]));
         var desiredLocalRot = math.normalize(math.mul(math.conjugate(parentModelRot), desiredModelRot));
         pose.Rotations[footBone] = AnimationPoseMath.NlerpShortest(pose.Rotations[footBone], desiredLocalRot, weight);
+        AnimationPoseMath.RecomputeSubtreeModelPose(in skeleton, pose.AsReadOnly(), footBone, modelMats, modelRots);
     }
 
     private static void ResolveLegChain(in Skeleton skeleton, ulong footHash, out short thigh, out short knee, out short foot)
@@ -404,20 +403,22 @@ public static class AnimationIK
     /// Multi-bone LookAt / AimOffset solver: smoothly distributes clamped yaw and pitch rotations across
     /// a bone chain (e.g., Spine2 -> Neck -> Head) toward <paramref name="targetModelPos"/>.
     /// </summary>
-    public static void SolveLookAt(
-        in Skeleton skeleton,
-        PoseView pose,
-        ReadOnlySpan<int> chainBones,
-        ReadOnlySpan<float> chainWeights,
-        float3 targetModelPos,
-        float3 modelForwardAxis,
-        float maxYawRad,
-        float maxPitchRad,
-        float weight,
-        ref float3 smoothedDirModel,
-        ref byte initialized,
-        float smoothSpeed = 0.0f,
-        float deltaTime = 0.0f)
+    public static void SolveLookAt(in Skeleton skeleton, PoseView pose, ReadOnlySpan<int> chainBones, ReadOnlySpan<float> chainWeights, float3 targetModelPos, float3 modelForwardAxis, float maxYawRad, float maxPitchRad, float weight, ref float3 smoothedDirModel, ref byte initialized, float smoothSpeed = 0.0f, float deltaTime = 0.0f, float fadeOutYawRad = 0.0f)
+    {
+        var n = Math.Min(skeleton.boneCount, pose.BoneCount);
+        if (weight <= 1e-5f || chainBones.IsEmpty || chainBones.Length != chainWeights.Length)
+        {
+            return;
+        }
+
+        using var scratchScope = AllocationManager.CreateStackScope();
+        using var modelMats = new UnsafeArray<float3x4>(n, scratchScope.AllocationHandle);
+        using var modelRots = new UnsafeArray<quaternion>(n, scratchScope.AllocationHandle);
+        ComputeModelPose(in skeleton, pose.AsReadOnly(), modelMats.AsSpan(), modelRots.AsSpan());
+        SolveLookAtCached(in skeleton, pose, modelMats.AsSpan(), modelRots.AsSpan(), chainBones, chainWeights, targetModelPos, modelForwardAxis, maxYawRad, maxPitchRad, weight, ref smoothedDirModel, ref initialized, smoothSpeed, deltaTime, fadeOutYawRad);
+    }
+
+    internal static void SolveLookAtCached(in Skeleton skeleton, PoseView pose, Span<float3x4> modelMats, Span<quaternion> modelRots, ReadOnlySpan<int> chainBones, ReadOnlySpan<float> chainWeights, float3 targetModelPos, float3 modelForwardAxis, float maxYawRad, float maxPitchRad, float weight, ref float3 smoothedDirModel, ref byte initialized, float smoothSpeed = 0.0f, float deltaTime = 0.0f, float fadeOutYawRad = 0.0f)
     {
         var n = Math.Min(skeleton.boneCount, pose.BoneCount);
         if (weight <= 1e-5f || chainBones.IsEmpty || chainBones.Length != chainWeights.Length)
@@ -430,11 +431,6 @@ public static class AnimationIK
         {
             return;
         }
-
-        using var scratchScope = AllocationManager.CreateStackScope();
-        using var modelMats = new UnsafeArray<float3x4>(n, scratchScope.AllocationHandle);
-        using var modelRots = new UnsafeArray<quaternion>(n, scratchScope.AllocationHandle);
-        ComputeModelPose(in skeleton, pose.AsReadOnly(), modelMats.AsSpan(), modelRots.AsSpan());
 
         var fwd = math.lengthsq(modelForwardAxis) > 1e-5f ? math.normalize(modelForwardAxis) : new float3(0, 0, -1);
         var up = new float3(0, 1, 0);
@@ -449,26 +445,26 @@ public static class AnimationIK
 
         var desiredDir = math.normalize(toTarget);
 
-        // Compute yaw & pitch in character basis; smoothly fade back to neutral if target is far behind.
+        // Compute yaw & pitch in character basis; smoothly fade back to neutral across [maxYawRad .. fadeEndYaw].
         var fComp = math.dot(desiredDir, fwd);
         var rComp = math.dot(desiredDir, right);
         var uComp = math.dot(desiredDir, up);
 
-        var yaw = MathF.Atan2(rComp, fComp);
+        var rawYaw = MathF.Atan2(rComp, fComp);
         var horizLen = MathF.Sqrt(fComp * fComp + rComp * rComp);
-        var pitch = MathF.Atan2(uComp, horizLen);
+        var rawPitch = MathF.Atan2(uComp, horizLen);
 
-        // If target is behind the character beyond 135 deg, blend gaze back toward neutral forward.
-        if (MathF.Abs(yaw) > math.radians(135.0f))
+        var absYaw = MathF.Abs(rawYaw);
+        var fadeEnd = fadeOutYawRad > maxYawRad + 1e-3f ? fadeOutYawRad : MathF.Max(maxYawRad + math.radians(30.0f), math.radians(135.0f));
+        var behindFade = 1.0f;
+        if (absYaw > maxYawRad)
         {
-            yaw = 0.0f;
-            pitch = 0.0f;
+            var t = Math.Clamp((absYaw - maxYawRad) / MathF.Max(1e-4f, fadeEnd - maxYawRad), 0.0f, 1.0f);
+            behindFade = 1.0f - (t * t * (3.0f - 2.0f * t));
         }
-        else
-        {
-            yaw = Math.Clamp(yaw, -maxYawRad, maxYawRad);
-            pitch = Math.Clamp(pitch, -maxPitchRad, maxPitchRad);
-        }
+
+        var yaw = Math.Clamp(rawYaw, -maxYawRad, maxYawRad) * behindFade;
+        var pitch = Math.Clamp(rawPitch, -maxPitchRad, maxPitchRad) * behindFade;
 
         var cosP = MathF.Cos(pitch);
         var clampedDir = math.normalize(fwd * (MathF.Cos(yaw) * cosP) + right * (MathF.Sin(yaw) * cosP) + up * MathF.Sin(pitch));
@@ -487,7 +483,7 @@ public static class AnimationIK
 
         var totalDeltaModel = FromToRotation(fwd, smoothedDirModel);
 
-        // Apply weighted fractions along the chain from root-most to head so child rotations accumulate cleanly.
+        // Apply weighted fractions along the chain from root-most to head, updating only each bone's subtree.
         for (var i = 0; i < chainBones.Length; i++)
         {
             var b = chainBones[i];
@@ -497,7 +493,6 @@ public static class AnimationIK
                 continue;
             }
 
-            ComputeModelPose(in skeleton, pose.AsReadOnly(), modelMats.AsSpan(), modelRots.AsSpan());
             var parent = skeleton.parentIndices[b];
             var parentModelRot = (parent >= 0 && parent < n) ? modelRots[parent] : quaternion.identity;
 
@@ -505,6 +500,7 @@ public static class AnimationIK
             var desiredModelRot = math.normalize(math.mul(fracDelta, modelRots[b]));
             var desiredLocalRot = math.normalize(math.mul(math.conjugate(parentModelRot), desiredModelRot));
             pose.Rotations[b] = desiredLocalRot;
+            AnimationPoseMath.RecomputeSubtreeModelPose(in skeleton, pose.AsReadOnly(), b, modelMats, modelRots);
         }
     }
 
@@ -512,10 +508,16 @@ public static class AnimationIK
     /// Steps a single spring/jiggle bone in world space (Verlet velocity + stiffness pull toward rest pose + gravity + angular cone clamp)
     /// and writes the resulting local rotation back onto <paramref name="pose"/>.
     /// </summary>
-    public static void StepSpringBone(in Skeleton skeleton, in float4x4 entityWorldMatrix, PoseView pose, ref SpringBoneState spring, float deltaTime)
+    public static void StepSpringBone(in Skeleton skeleton, in float4x4 entityWorldMatrix, PoseView pose, ref SpringBoneState spring, float deltaTime, float3? worldGravity = null, float maxSubstepDt = 0.05f)
     {
         var n = Math.Min(skeleton.boneCount, pose.BoneCount);
         if (spring.weight <= 1e-5f || (uint)spring.boneIndex >= (uint)n)
+        {
+            return;
+        }
+
+        var invEntityWorld = math.inverse(entityWorldMatrix);
+        if (float.IsNaN(invEntityWorld.c0.x))
         {
             return;
         }
@@ -524,6 +526,16 @@ public static class AnimationIK
         using var modelMats = new UnsafeArray<float3x4>(n, scratchScope.AllocationHandle);
         using var modelRots = new UnsafeArray<quaternion>(n, scratchScope.AllocationHandle);
         ComputeModelPose(in skeleton, pose.AsReadOnly(), modelMats.AsSpan(), modelRots.AsSpan());
+        StepSpringBoneCached(in skeleton, in entityWorldMatrix, in invEntityWorld, pose, modelMats.AsSpan(), modelRots.AsSpan(), ref spring, deltaTime, worldGravity ?? new float3(0.0f, -9.81f, 0.0f), maxSubstepDt);
+    }
+
+    internal static void StepSpringBoneCached(in Skeleton skeleton, in float4x4 entityWorldMatrix, in float4x4 invEntityWorld, PoseView pose, Span<float3x4> modelMats, Span<quaternion> modelRots, ref SpringBoneState spring, float deltaTime, float3 worldGravity, float maxSubstepDt = 0.05f)
+    {
+        var n = Math.Min(skeleton.boneCount, pose.BoneCount);
+        if (spring.weight <= 1e-5f || (uint)spring.boneIndex >= (uint)n)
+        {
+            return;
+        }
 
         var boneModelMat = modelMats[spring.boneIndex];
         var boneWorldMat = math.mul(entityWorldMatrix, AffineMatrix3x4.ToFloat4x4(in boneModelMat));
@@ -547,12 +559,12 @@ public static class AnimationIK
             return;
         }
 
-        var dt = Math.Min(deltaTime, 0.05f);
+        var dt = Math.Min(deltaTime, MathF.Max(1e-4f, maxSubstepDt));
         var dampingFactor = MathF.Exp(-MathF.Max(0.0f, spring.damping) * dt);
         var vel = (spring.currentTipWorld - spring.prevTipWorld) * dampingFactor;
 
         var stiffnessForce = (restTipWorld - spring.currentTipWorld) * (spring.stiffness * dt * dt);
-        var gravityForce = new float3(0.0f, -9.81f * spring.gravityScale * dt * dt, 0.0f);
+        var gravityForce = worldGravity * (spring.gravityScale * dt * dt);
 
         spring.prevTipWorld = spring.currentTipWorld;
         var nextTip = spring.currentTipWorld + vel + stiffnessForce + gravityForce;
@@ -579,13 +591,6 @@ public static class AnimationIK
 
         spring.currentTipWorld = boneWorldPos + nextDir * worldLen;
 
-        // Convert world-space tip delta back into model space, then bone local space.
-        var invEntityWorld = math.inverse(entityWorldMatrix);
-        if (float.IsNaN(invEntityWorld.c0.x))
-        {
-            return;
-        }
-
         var restDirModel = math.normalize(math.mul(invEntityWorld, new float4(restDirWorld, 0.0f)).xyz);
         var nextDirModel = math.normalize(math.mul(invEntityWorld, new float4(nextDir, 0.0f)).xyz);
         var deltaModel = FromToRotation(restDirModel, nextDirModel);
@@ -595,5 +600,6 @@ public static class AnimationIK
         var desiredModelRot = math.normalize(math.mul(deltaModel, modelRots[spring.boneIndex]));
         var desiredLocalRot = math.normalize(math.mul(math.conjugate(parentModelRot), desiredModelRot));
         pose.Rotations[spring.boneIndex] = AnimationPoseMath.NlerpShortest(pose.Rotations[spring.boneIndex], desiredLocalRot, Math.Clamp(spring.weight, 0.0f, 1.0f));
+        AnimationPoseMath.RecomputeSubtreeModelPose(in skeleton, pose.AsReadOnly(), spring.boneIndex, modelMats, modelRots);
     }
 }

@@ -130,12 +130,17 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
 
             if (!ValidateRange(header.hierarchyOffset, header.hierarchySize, contentSize) ||
                 !ValidateRange(header.groupOffset, header.groupSize, contentSize) ||
-                !ValidateRange(header.meshletOffset, header.meshletSize, contentSize) ||
                 !ValidateRange(header.pageDirectoryOffset, header.pageDirectorySize, contentSize) ||
                 !ValidateRange(header.rootPageOffset, header.rootPageSize, contentSize))
             {
                 payload.Dispose();
                 return Result.Failure("Mesh content contains an invalid data range.");
+            }
+
+            if (header.hierarchyBonesSize > 0 && !ValidateRange(header.hierarchyBonesOffset, header.hierarchyBonesSize, contentSize))
+            {
+                payload.Dispose();
+                return Result.Failure("Mesh content contains an invalid hierarchy bones range.");
             }
 
             if (header.bulkPagesSize > 0 && !ValidateRange(header.bulkPagesOffset, header.bulkPagesSize, contentSize))
@@ -157,7 +162,7 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
             }
 
             if (header.hierarchyUncompressedSize < 0 || header.groupUncompressedSize < 0 ||
-                header.meshletUncompressedSize < 0 || header.rayTracingProxyUncompressedSize < 0)
+                header.hierarchyBonesUncompressedSize < 0 || header.rayTracingProxyUncompressedSize < 0)
             {
                 payload.Dispose();
                 return Result.Failure("Mesh content contains invalid uncompressed section sizes.");
@@ -464,7 +469,9 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
     {
         var hierarchyBytes = (uint)_header.hierarchyUncompressedSize;
         var groupBytes = (uint)_header.groupUncompressedSize;
-        var metaBytes = hierarchyBytes + groupBytes;
+        var hierarchyBonesBytes = (uint)_header.hierarchyBonesUncompressedSize;
+        var hierarchyBonesOffset = hierarchyBytes + groupBytes;
+        var metaBytes = hierarchyBonesOffset + hierarchyBonesBytes;
         var alignedMetaBytes = (metaBytes + 15u) & ~15u;
 
         var pageBufferBase = alignedMetaBytes;
@@ -498,6 +505,15 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
             if (res.IsFailure)
             {
                 return res;
+            }
+
+            if (hierarchyBonesBytes > 0)
+            {
+                res = DecompressSection(_header.hierarchyBonesOffset, _header.hierarchyBonesSize, hierarchyBonesBytes, (mask & MeshContentHeader.METADATA_MASK_HIERARCHY_BONES) != 0, new Span<byte>(pStaging + hierarchyBonesOffset, (int)hierarchyBonesBytes));
+                if (res.IsFailure)
+                {
+                    return res;
+                }
             }
 
             if (rootPageBytes > 0)
@@ -550,7 +566,7 @@ internal unsafe class MeshAssetEntry : AssetEntry, ILoadableAssetEntry, IUploada
                 meshletGroupBufferOffset = hierarchyBytes,
                 meshletBufferOffset = pageBufferBase,
                 meshletVerticesBufferOffset = pageBufferBase,
-                meshletTrianglesBufferOffset = pageBufferBase,
+                hierarchyNodeBonesBufferOffset = hierarchyBonesBytes > 0 ? hierarchyBonesOffset : 0u,
                 meshletCount = (uint)_header.meshletCount,
                 meshletGroupCount = (uint)_header.meshletGroupCount,
                 lodLevelCount = (uint)_header.lodLevelCount,

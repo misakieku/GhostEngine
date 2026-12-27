@@ -13,6 +13,19 @@ namespace Ghost.Engine.Animation;
 /// </summary>
 public unsafe struct Skeleton : IDisposable
 {
+    public struct HashIndexEntry : IComparable<HashIndexEntry>
+    {
+        public ulong hash;
+        public int index;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public readonly int CompareTo(HashIndexEntry other)
+        {
+            var c = hash.CompareTo(other.hash);
+            return c != 0 ? c : index.CompareTo(other.index);
+        }
+    }
+
     public UnsafeArray<short> parentIndices;
     public UnsafeArray<ulong> nameHashes;
     public UnsafeArray<float3> refTranslations;
@@ -22,6 +35,8 @@ public unsafe struct Skeleton : IDisposable
     public UnsafeArray<TranslationRetargetMode> retargetModes;
     public UnsafeArray<BoneLocalBounds> boneLocalBounds;
     public UnsafeArray<SkeletonSocketDef> sockets;
+    public UnsafeArray<HashIndexEntry> sortedBoneHashes;
+    public UnsafeArray<HashIndexEntry> sortedSocketHashes;
 
     public int boneCount;
     public int socketCount;
@@ -31,8 +46,38 @@ public unsafe struct Skeleton : IDisposable
     public readonly bool IsCreated => parentIndices.IsCreated && boneCount > 0;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int BinarySearchHash(ReadOnlySpan<HashIndexEntry> table, ulong targetHash)
+    {
+        var lo = 0;
+        var hi = table.Length - 1;
+        while (lo <= hi)
+        {
+            var mid = (int)((uint)(lo + hi) >> 1);
+            var midHash = table[mid].hash;
+            if (midHash == targetHash)
+            {
+                return table[mid].index;
+            }
+            if (midHash < targetHash)
+            {
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid - 1;
+            }
+        }
+        return -1;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public readonly int FindBoneIndex(ulong nameHash)
     {
+        if (sortedBoneHashes.IsCreated && sortedBoneHashes.Length == boneCount)
+        {
+            return BinarySearchHash(sortedBoneHashes.AsSpan(), nameHash);
+        }
+
         for (var i = 0; i < boneCount; i++)
         {
             if (nameHashes[i] == nameHash)
@@ -51,6 +96,11 @@ public unsafe struct Skeleton : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public readonly int FindSocketIndex(ulong nameHash)
     {
+        if (sortedSocketHashes.IsCreated && sortedSocketHashes.Length == socketCount)
+        {
+            return BinarySearchHash(sortedSocketHashes.AsSpan(), nameHash);
+        }
+
         for (var i = 0; i < socketCount; i++)
         {
             if (sockets[i].nameHash == nameHash)
@@ -116,6 +166,8 @@ public unsafe struct Skeleton : IDisposable
             retargetModes = new UnsafeArray<TranslationRetargetMode>(n, allocationHandle),
             boneLocalBounds = new UnsafeArray<BoneLocalBounds>(n, allocationHandle),
             sockets = sCount > 0 ? new UnsafeArray<SkeletonSocketDef>(sCount, allocationHandle) : default,
+            sortedBoneHashes = new UnsafeArray<HashIndexEntry>(n, allocationHandle),
+            sortedSocketHashes = sCount > 0 ? new UnsafeArray<HashIndexEntry>(sCount, allocationHandle) : default,
             boneCount = n,
             socketCount = sCount,
             pelvisBoneIndex = header.pelvisBoneIndex,
@@ -131,9 +183,20 @@ public unsafe struct Skeleton : IDisposable
         data.Slice((int)header.retargetModesOffset, n).CopyTo(MemoryMarshal.AsBytes(skel.retargetModes.AsSpan()));
         data.Slice((int)header.boneLocalBoundsOffset, n * sizeof(BoneLocalBounds)).CopyTo(MemoryMarshal.AsBytes(skel.boneLocalBounds.AsSpan()));
 
+        for (var i = 0; i < n; i++)
+        {
+            skel.sortedBoneHashes[i] = new HashIndexEntry { hash = skel.nameHashes[i], index = i };
+        }
+        skel.sortedBoneHashes.AsSpan().Sort();
+
         if (sCount > 0)
         {
             data.Slice((int)header.socketsOffset, sCount * sizeof(SkeletonSocketDef)).CopyTo(MemoryMarshal.AsBytes(skel.sockets.AsSpan()));
+            for (var i = 0; i < sCount; i++)
+            {
+                skel.sortedSocketHashes[i] = new HashIndexEntry { hash = skel.sockets[i].nameHash, index = i };
+            }
+            skel.sortedSocketHashes.AsSpan().Sort();
         }
 
         return Result.Success(skel);
@@ -150,6 +213,8 @@ public unsafe struct Skeleton : IDisposable
         retargetModes.Dispose();
         boneLocalBounds.Dispose();
         sockets.Dispose();
+        sortedBoneHashes.Dispose();
+        sortedSocketHashes.Dispose();
         boneCount = 0;
         socketCount = 0;
     }

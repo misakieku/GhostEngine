@@ -826,7 +826,7 @@ public sealed partial class ProjectBrowserPanelControl : UserControl
     {
         try
         {
-            var path = AllocateUniqueAssetPath(targetDirectory, "NewRetargetProfile", Documents.RetargetProfileEditorControl.EXTENSION);
+            var path = AllocateUniqueAssetPath(targetDirectory, "NewRetargetProfile", Ghost.Core.Animation.RetargetProfile.EXTENSION);
             var profile = new Ghost.Core.Animation.RetargetProfile { Name = Path.GetFileNameWithoutExtension(path) };
             File.WriteAllText(path, profile.ToJson());
             _workspace?.AssetCatalog?.MarkDirty();

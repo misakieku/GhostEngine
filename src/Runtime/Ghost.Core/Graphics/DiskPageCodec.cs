@@ -373,7 +373,7 @@ public static unsafe class DiskPageCodec
             pHeader->vertexOffset = mlCount > 0 ? pDstMeshlets[0].vertexOffset : (uint)(sizeof(PageHeader) + meshletTableBytes);
             pHeader->triangleOffset = mlCount > 0 ? pDstMeshlets[0].triangleOffset : (uint)(sizeof(PageHeader) + meshletTableBytes);
             pHeader->pageIndex = mlCount > 0 ? pDstMeshlets[0].pageIndex : 0u;
-            pHeader->reserved = mlCount > 0 ? (((pDstMeshlets[0].packedFormat >> 16) & 0x7FFFu) << 2) : (uint)(sizeof(PageHeader) + meshletTableBytes);
+            pHeader->skinnedBonesOffset = 0u;
 
             bytesWritten = (int)header->memoryPageSize;
             return true;

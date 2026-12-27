@@ -426,7 +426,7 @@ compute "Internal/MeshletPageTranscode"
 
                 uint headerMeshletAndVert = (header.packedCounts & 0xFFFFu) | ((header.totalVertexRefCount & 0xFFFFu) << 16u);
                 pagePool.Store4(job.dstPoolByteOffset, uint4(PAGE_MAGIC, headerMeshletAndVert, totalTris, MESHLET_PAGE_HEADER_SIZE));
-                pagePool.Store4(job.dstPoolByteOffset + 16u, uint4(firstMl.vertexOffset, firstMl.triangleOffset, job.pageIndex, GetMeshletAttributeBase(0u, firstMl.packedFormat)));
+                pagePool.Store4(job.dstPoolByteOffset + 16u, uint4(firstMl.vertexOffset, firstMl.triangleOffset, job.pageIndex, 0u));
             }
         }
     }

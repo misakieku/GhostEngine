@@ -47,6 +47,8 @@ public sealed class RetargetBoneMapping
 /// </summary>
 public sealed class RetargetProfile
 {
+    public const string EXTENSION = ".gretarget";
+
     public string Name { get; set; } = "DefaultRetarget";
     public bool ScalePelvisTranslation { get; set; } = true;
     public List<RetargetBoneMapping> BoneMappings { get; set; } = new();
@@ -140,6 +142,17 @@ public sealed class RetargetProfile
         return profile;
     }
 
+    public static bool IsPelvisBoneName(string rawName)
+    {
+        if (string.IsNullOrWhiteSpace(rawName))
+        {
+            return false;
+        }
+
+        var name = StripBoneNamespace(rawName);
+        return HasWordToken(name, "hips") || HasWordToken(name, "pelvis") || HasWordToken(name, "hip");
+    }
+
     public static HumanoidBoneSlot ClassifyHumanoidBone(string rawName)
     {
         if (string.IsNullOrWhiteSpace(rawName))
@@ -147,24 +160,19 @@ public sealed class RetargetProfile
             return HumanoidBoneSlot.None;
         }
 
-        // Strip common namespace prefixes like "mixamorig:", "Bip01_", "J_Bip_", "DEF-".
-        var name = rawName;
-        var colon = name.LastIndexOf(':');
-        if (colon >= 0 && colon + 1 < name.Length)
-        {
-            name = name[(colon + 1)..];
-        }
+        var name = StripBoneNamespace(rawName);
 
-        var lower = name.ToLowerInvariant();
-        if (lower.Contains("twist") || lower.Contains("ik") || lower.Contains("end") || lower.Contains("leaf"))
+        // Token-delimited exclusion so real words like "Bend", "Tendon", or "Spike" are never falsely rejected.
+        if (HasWordToken(name, "twist") || HasWordToken(name, "ik") || HasWordToken(name, "end") || HasWordToken(name, "leaf"))
         {
             return HumanoidBoneSlot.None;
         }
 
+        var lower = name.ToLowerInvariant();
         var isLeft = HasSideToken(lower, isLeft: true);
         var isRight = !isLeft && HasSideToken(lower, isLeft: false);
 
-        if (lower.Contains("hips") || lower.Contains("pelvis")) return HumanoidBoneSlot.Hips;
+        if (HasWordToken(name, "hips") || HasWordToken(name, "pelvis")) return HumanoidBoneSlot.Hips;
         if (lower.Contains("spine2") || lower.Contains("spine_03") || lower.Contains("upperchest") || lower == "chest") return HumanoidBoneSlot.Spine2;
         if (lower.Contains("spine1") || lower.Contains("spine_02") || lower.Contains("chest")) return HumanoidBoneSlot.Spine1;
         if (lower.Contains("spine")) return HumanoidBoneSlot.Spine;
@@ -196,6 +204,59 @@ public sealed class RetargetProfile
 
         return HumanoidBoneSlot.None;
     }
+
+    private static string StripBoneNamespace(string rawName)
+    {
+        var colon = rawName.LastIndexOf(':');
+        return (colon >= 0 && colon + 1 < rawName.Length) ? rawName[(colon + 1)..] : rawName;
+    }
+
+    /// <summary>
+    /// Matches <paramref name="token"/> as a standalone word split by separators (<c>_ - . : space</c>) or camelCase/digit boundaries.
+    /// </summary>
+    internal static bool HasWordToken(string name, string token)
+    {
+        var i = 0;
+        var len = name.Length;
+        while (i < len)
+        {
+            while (i < len && IsSeparator(name[i]))
+            {
+                i++;
+            }
+            if (i >= len)
+            {
+                break;
+            }
+
+            var start = i;
+            i++;
+            while (i < len && !IsSeparator(name[i]))
+            {
+                var prev = name[i - 1];
+                var curr = name[i];
+                var nextIsLower = (i + 1 < len) && char.IsLower(name[i + 1]);
+                // Split on camelCase transitions (e.g. "FootIK" -> "Foot"+"IK", "IKFoot" -> "IK"+"Foot", "Spine2" -> "Spine"+"2").
+                var lowerToUpper = char.IsLower(prev) && char.IsUpper(curr);
+                var acronymEnd = char.IsUpper(prev) && char.IsUpper(curr) && nextIsLower;
+                var letterDigitBoundary = char.IsLetter(prev) != char.IsLetter(curr);
+                if (lowerToUpper || acronymEnd || letterDigitBoundary)
+                {
+                    break;
+                }
+                i++;
+            }
+
+            var slice = name.AsSpan(start, i - start);
+            if (slice.Equals(token.AsSpan(), StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool IsSeparator(char c) => c == '_' || c == '-' || c == '.' || c == ':' || char.IsWhiteSpace(c);
 
     private static bool HasSideToken(string lower, bool isLeft)
     {

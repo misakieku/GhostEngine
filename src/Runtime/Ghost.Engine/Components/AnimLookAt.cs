@@ -29,19 +29,12 @@ public struct AnimLookAt : IComponentData
     private ushort _pad;
 
     public float maxYawRad;
+    public float fadeOutYawRad;
     public float maxPitchRad;
     public float smoothSpeed;
     public float weight;
 
-    public static AnimLookAt Create(
-        string headBoneName,
-        string? neckBoneName = null,
-        string? spineBoneName = null,
-        float3? modelForwardAxis = null,
-        float maxYawDeg = 75.0f,
-        float maxPitchDeg = 45.0f,
-        float smoothSpeed = 10.0f,
-        float weight = 1.0f)
+    public static AnimLookAt Create(string headBoneName, string? neckBoneName = null, string? spineBoneName = null, float3? modelForwardAxis = null, float maxYawDeg = 75.0f, float maxPitchDeg = 45.0f, float smoothSpeed = 10.0f, float weight = 1.0f, float fadeOutYawDeg = 135.0f)
     {
         var hasSpine = !string.IsNullOrEmpty(spineBoneName);
         var hasNeck = !string.IsNullOrEmpty(neckBoneName);
@@ -54,22 +47,24 @@ public struct AnimLookAt : IComponentData
             h0 = AnimationNameHash.Hash(spineBoneName!);
             h1 = AnimationNameHash.Hash(neckBoneName!);
             h2 = AnimationNameHash.Hash(headBoneName);
-            w0 = 0.25f;
-            w1 = 0.35f;
-            w2 = 0.65f;
+            w0 = 0.20f;
+            w1 = 0.30f;
+            w2 = 0.50f;
         }
         else if (hasNeck)
         {
             h0 = AnimationNameHash.Hash(neckBoneName!);
             h1 = AnimationNameHash.Hash(headBoneName);
-            w0 = 0.40f;
-            w1 = 0.75f;
+            w0 = 0.35f;
+            w1 = 0.65f;
         }
         else
         {
             h0 = AnimationNameHash.Hash(headBoneName);
             w0 = 1.0f;
         }
+
+        var clampedFadeYaw = MathF.Max(fadeOutYawDeg, maxYawDeg + 15.0f);
 
         return new AnimLookAt
         {
@@ -87,6 +82,7 @@ public struct AnimLookAt : IComponentData
             bone1Index = -1,
             bone2Index = -1,
             maxYawRad = math.radians(maxYawDeg),
+            fadeOutYawRad = math.radians(clampedFadeYaw),
             maxPitchRad = math.radians(maxPitchDeg),
             smoothSpeed = smoothSpeed,
             weight = weight,

@@ -19,8 +19,6 @@ namespace Ghost.Studio.Documents;
 /// </summary>
 public sealed class RetargetProfileEditorControl : UserControl, IAssetDocumentTab
 {
-    public const string EXTENSION = ".gretarget";
-
     private readonly string _assetPath;
     private readonly StudioWorkspaceContext _workspace;
     private readonly TextBlock _headerTitle;

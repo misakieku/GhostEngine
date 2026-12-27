@@ -65,7 +65,7 @@ public unsafe partial class MeshBaker : IAssetBaker
             MeshProcessor.BuildClusterLodHierarchy(pMeshletData, AllocationHandle.Persistent);
             if ((mesh.meshFlags & MeshFlags.Skinned) != 0 && modelScene.Skeleton != null)
             {
-                MeshProcessor.BuildSkinnedMeshletBounds(pMeshletData, modelScene.Skeleton, modelScene.AnimationClips, meshSettings, AllocationHandle.Persistent);
+                MeshProcessor.BuildSkinnedBoneInfluences(pMeshletData, modelScene.Skeleton.BoneCount, AllocationHandle.Persistent);
                 mesh.meshFlags = pMeshletData->meshFlags;
             }
 
@@ -731,10 +731,24 @@ public unsafe partial class MeshBaker : IAssetBaker
             header.metadataCompressionMask |= MeshContentHeader.METADATA_MASK_GROUP;
         }
 
-        // Meshlet descriptors now live directly inside each 128 KB page (and embedded inside DPAG payloads).
-        header.meshletOffset = 0;
-        header.meshletUncompressedSize = 0;
-        header.meshletSize = 0;
+        // Optional per-hierarchy-node bone influences for skinned limb-level BVH culling
+        if (meshletData->hierarchyNodeBones.IsCreated && meshletData->hierarchyNodeBones.Count > 0)
+        {
+            var hierarchyBonesBytes = MemoryMarshal.AsBytes(meshletData->hierarchyNodeBones.AsSpan());
+            header.hierarchyBonesOffset = stream.Position - assetStartOffset;
+            header.hierarchyBonesUncompressedSize = hierarchyBonesBytes.Length;
+            header.hierarchyBonesSize = WriteCompressedBytes(stream, hierarchyBonesBytes, compression, quality, ref scratch, out var hierarchyBonesMethod);
+            if (hierarchyBonesMethod == PageCompressionMethod.Zstd)
+            {
+                header.metadataCompressionMask |= MeshContentHeader.METADATA_MASK_HIERARCHY_BONES;
+            }
+        }
+        else
+        {
+            header.hierarchyBonesOffset = 0;
+            header.hierarchyBonesUncompressedSize = 0;
+            header.hierarchyBonesSize = 0;
+        }
 
         // Page Directory Table placeholder
         var pageDirStartPos = stream.Position;
@@ -899,7 +913,7 @@ public unsafe partial class MeshBaker : IAssetBaker
         var hasMultiMaterial = mesh.materialParts.Count > 1;
         var isSkinned = (mesh.meshFlags & MeshFlags.Skinned) != 0 && mesh.skinWeights.IsCreated && mesh.skinWeights.Count == mesh.vertices.Count;
         var use16BitBones = (mesh.meshFlags & MeshFlags.Skin16BitBones) != 0;
-        var skinStride = use16BitBones ? 12 : 8;
+        var skinStride = use16BitBones ? SkinVertexWeights.PACKED_16BIT_BYTES : SkinVertexWeights.PACKED_8BIT_BYTES;
 
         var fallbackProxy = new RayTracingProxyMesh
         {
@@ -1050,7 +1064,7 @@ public unsafe partial class MeshBaker : IAssetBaker
 
         var isSkinned = (mesh.meshFlags & MeshFlags.Skinned) != 0 && mesh.skinWeights.IsCreated && mesh.skinWeights.Count == mesh.vertices.Count;
         var use16BitBones = (mesh.meshFlags & MeshFlags.Skin16BitBones) != 0;
-        var skinStride = use16BitBones ? 12 : 8;
+        var skinStride = use16BitBones ? SkinVertexWeights.PACKED_16BIT_BYTES : SkinVertexWeights.PACKED_8BIT_BYTES;
 
         var proxy = new RayTracingProxyMesh
         {

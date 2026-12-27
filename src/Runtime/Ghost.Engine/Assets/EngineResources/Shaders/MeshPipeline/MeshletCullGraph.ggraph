@@ -56,6 +56,7 @@ compute "Internal/MeshletCullGraph"
             uint pageIndex;
             uint pagePhysicalSlot;
             uint globalPageTableOffset;
+            uint hierarchyNodeIndex;
         };
 
         struct InstanceChunkRecord
@@ -316,8 +317,26 @@ compute "Internal/MeshletCullGraph"
             float3 worldCenter = mul(localToRWS, float4(node.bounds.xyz, 1.0f)).xyz;
             float worldRadius = node.bounds.w * maxScale;
 
-            bool isSkinned = (instance.skinInstanceIndex != INVALID_SKIN_INSTANCE);
-            if (!isSkinned && !SphereIntersectFrustum(worldCenter, worldRadius, g_ViewData.frustum))
+            bool isSkinned = (instance.skinInstanceIndex != INVALID_SKIN_INSTANCE)
+                && ((mesh.meshFlags & MESH_FLAG_SKINNED) != 0u)
+                && IS_VALID_BUFFER(g_FrameData.skinInstanceBuffer)
+                && IS_VALID_BUFFER(g_FrameData.bonePaletteBuffer);
+            if (isSkinned)
+            {
+                StructuredBuffer<SkinInstanceData> skinBuf = GET_BUFFER(g_FrameData.skinInstanceBuffer);
+                SkinInstanceData skinInst = skinBuf[instance.skinInstanceIndex];
+                uint4 nodeBones = LoadSkinnedHierarchyNodeBones(rec.nodeIndex, mesh);
+                float3 nodeMin = node.bounds.xyz - node.bounds.w;
+                float3 nodeMax = node.bounds.xyz + node.bounds.w;
+                WorldBox nodeBox = ComputeSkinnedWorldBox(nodeMin, nodeMax, nodeBones, skinInst.currBonePaletteOffset, skinInst.boundsInflation, skinInst.dynamicBoundsMin, skinInst.dynamicBoundsMax, localToRWS);
+                if (!BBoxIntersectFrustumFromWorld<false, false>(nodeBox).isVisible)
+                {
+                    return;
+                }
+                worldCenter = nodeBox.centerWorld;
+                worldRadius = WorldBoxRadius(nodeBox);
+            }
+            else if (!SphereIntersectFrustum(worldCenter, worldRadius, g_ViewData.frustum))
             {
                 return;
             }
@@ -425,6 +444,7 @@ compute "Internal/MeshletCullGraph"
                 outGroup.Get().pageIndex = group.pageIndex;
                 outGroup.Get().pagePhysicalSlot = physicalSlot;
                 outGroup.Get().globalPageTableOffset = mesh.globalPageTableOffset;
+                outGroup.Get().hierarchyNodeIndex = rec.nodeIndex;
                 outGroup.OutputComplete();
             }
         }
@@ -475,10 +495,12 @@ compute "Internal/MeshletCullGraph"
             float maxScale = 1.0f;
             uint materialPaletteIndex = 0;
             uint meshFlags = 0u;
-            uint skinFlags = 0u;
             uint currBonePaletteOffset = INVALID_SKIN_INSTANCE;
             uint prevBonePaletteOffset = INVALID_SKIN_INSTANCE;
             float boundsInflation = 0.0f;
+            float3 dynamicBoundsMin = 0.0f;
+            float3 dynamicBoundsMax = 0.0f;
+            uint4 groupBones = uint4(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
 
             if (WaveIsFirstLane())
             {
@@ -495,10 +517,12 @@ compute "Internal/MeshletCullGraph"
                     meshFlags = meshData.meshFlags;
                     StructuredBuffer<SkinInstanceData> skinBuf = GET_BUFFER(g_FrameData.skinInstanceBuffer);
                     SkinInstanceData skinInst = skinBuf[instanceData.skinInstanceIndex];
-                    skinFlags = skinInst.flags;
                     currBonePaletteOffset = skinInst.currBonePaletteOffset;
                     prevBonePaletteOffset = skinInst.prevBonePaletteOffset;
                     boundsInflation = skinInst.boundsInflation;
+                    dynamicBoundsMin = skinInst.dynamicBoundsMin;
+                    dynamicBoundsMax = skinInst.dynamicBoundsMax;
+                    groupBones = LoadSkinnedHierarchyNodeBones(groupRec.hierarchyNodeIndex, meshData);
                 }
 
                 float3 scale3 = float3(
@@ -516,17 +540,20 @@ compute "Internal/MeshletCullGraph"
             maxScale = WaveReadLaneFirst(maxScale);
             materialPaletteIndex = WaveReadLaneFirst(materialPaletteIndex);
             meshFlags = WaveReadLaneFirst(meshFlags);
-            skinFlags = WaveReadLaneFirst(skinFlags);
             currBonePaletteOffset = WaveReadLaneFirst(currBonePaletteOffset);
             prevBonePaletteOffset = WaveReadLaneFirst(prevBonePaletteOffset);
             boundsInflation = WaveReadLaneFirst(boundsInflation);
+            dynamicBoundsMin = WaveReadLaneFirst(dynamicBoundsMin);
+            dynamicBoundsMax = WaveReadLaneFirst(dynamicBoundsMax);
+            groupBones = WaveReadLaneFirst(groupBones);
 
-            bool isSkinnedGroup = (currBonePaletteOffset != INVALID_SKIN_INSTANCE) && ((meshFlags & MESH_FLAG_SKINNED) != 0u);
-            SkinnedMeshletBounds skinnedBounds = (SkinnedMeshletBounds)0;
-            bool hasSkinnedBounds = false;
-            if (isSkinnedGroup && ((meshFlags & MESH_FLAG_HAS_SKINNED_BOUNDS) != 0u) && IS_VALID_BUFFER(g_FrameData.bonePaletteBuffer))
+            bool isSkinnedGroup = (currBonePaletteOffset != INVALID_SKIN_INSTANCE)
+                && ((meshFlags & MESH_FLAG_SKINNED) != 0u)
+                && IS_VALID_BUFFER(g_FrameData.bonePaletteBuffer);
+            uint4 skinnedBones = uint4(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
+            if (isSkinnedGroup && ((meshFlags & MESH_FLAG_HAS_SKINNED_BONES) != 0u))
             {
-                hasSkinnedBounds = LoadSkinnedMeshletBoundsFromPage(groupRec.pagePhysicalSlot, safeLocalMeshletIndex, groupRec.rawBuffer, groupRec.rootPageOffset, skinnedBounds);
+                skinnedBones = LoadSkinnedMeshletBonesFromPage(groupRec.pagePhysicalSlot, safeLocalMeshletIndex, groupRec.rawBuffer, groupRec.rootPageOffset);
             }
 
             bool isVisible = false;
@@ -536,17 +563,37 @@ compute "Internal/MeshletCullGraph"
             uint variantIndex = 0;
             uint cullBin = 0;
 
-
             if (isValid)
             {
-                float3 meshletWorldCenter = mul(localToRWS, float4(meshlet.boundingSphere.xyz, 1.0f)).xyz;
-                float meshletWorldRadius = meshlet.boundingSphere.w * maxScale;
+                WorldBox worldBox;
+                float3 meshletWorldCenter;
+                float meshletWorldRadius;
+                float3 meshletParentWorldCenter;
+                float meshletParentWorldRadius;
 
-                float3 meshletParentWorldCenter = mul(localToRWS, float4(meshlet.parentBoundingSphere.xyz, 1.0f)).xyz;
-                float meshletParentWorldRadius = meshlet.parentBoundingSphere.w * maxScale;
+                if (isSkinnedGroup)
+                {
+                    worldBox = ComputeSkinnedWorldBox(meshlet.boundingBoxMin, meshlet.boundingBoxMax, skinnedBones, currBonePaletteOffset, boundsInflation, dynamicBoundsMin, dynamicBoundsMax, localToRWS);
+                    meshletWorldCenter = worldBox.centerWorld;
+                    meshletWorldRadius = WorldBoxRadius(worldBox);
+
+                    // Use group-uniform hierarchy node bones for parentBoundingSphere so sibling meshlets in a DAG group make identical LOD cut decisions.
+                    float3 parentMin = meshlet.parentBoundingSphere.xyz - meshlet.parentBoundingSphere.w;
+                    float3 parentMax = meshlet.parentBoundingSphere.xyz + meshlet.parentBoundingSphere.w;
+                    WorldBox parentBox = ComputeSkinnedWorldBox(parentMin, parentMax, groupBones, currBonePaletteOffset, boundsInflation, dynamicBoundsMin, dynamicBoundsMax, localToRWS);
+                    meshletParentWorldCenter = parentBox.centerWorld;
+                    meshletParentWorldRadius = WorldBoxRadius(parentBox);
+                }
+                else
+                {
+                    worldBox = ComputeWorldBox(meshlet.boundingBoxMin, meshlet.boundingBoxMax, localToRWS);
+                    meshletWorldCenter = mul(localToRWS, float4(meshlet.boundingSphere.xyz, 1.0f)).xyz;
+                    meshletWorldRadius = meshlet.boundingSphere.w * maxScale;
+                    meshletParentWorldCenter = mul(localToRWS, float4(meshlet.parentBoundingSphere.xyz, 1.0f)).xyz;
+                    meshletParentWorldRadius = meshlet.parentBoundingSphere.w * maxScale;
+                }
 
                 // Dual-Error Cut Condition 1: Parent Error check (Lower bound)
-                // If parent (coarser LOD) is already accurate enough, this fine meshlet must NOT render!
                 bool isParentDetailSufficient = (meshlet.parentError < 3.4e38f) && EvaluateLODDetailSufficient(
                     meshlet.parentError * maxScale,
                     meshletParentWorldCenter,
@@ -557,8 +604,6 @@ compute "Internal/MeshletCullGraph"
                     g_Properties.lodErrorThreshold);
 
                 // Dual-Error Cut Condition 2: Cluster Error test (Upper bound)
-                // Each cluster points to its exact refined child group's page (single page lookup).
-                // It can only refine into that child group when that page is resident in GPUPageTable.
                 bool isClusterDetailSufficient = true;
                 if (!isParentDetailSufficient && meshlet.clusterError > 0.0f)
                 {
@@ -589,21 +634,6 @@ compute "Internal/MeshletCullGraph"
                 }
                 else
                 {
-                    float3 skinnedWorldCenter = meshletWorldCenter;
-                    float skinnedWorldRadius = meshletWorldRadius;
-                    uint skinnedCullClass = SKINNED_CULL_NONE;
-                    bool skinnedIsRigid = false;
-
-                    if (hasSkinnedBounds)
-                    {
-                        skinnedCullClass = (skinnedBounds.packedBoneAndFlags >> 16u) & 3u;
-                        skinnedIsRigid = (skinnedBounds.packedBoneAndFlags & SKINNED_BOUNDS_FLAG_RIGID_SINGLE_BONE) != 0u;
-                        if (skinnedCullClass != SKINNED_CULL_NONE)
-                        {
-                            ComputeSkinnedMeshletWorldSphere(skinnedBounds, currBonePaletteOffset, boundsInflation, localToRWS, maxScale, skinnedWorldCenter, skinnedWorldRadius);
-                        }
-                    }
-
                     uint localMaterialIndex = (meshlet.packedCounts >> 16) & 0xFFu;
                     uint packedMaterial = LoadMaterialBindlessIndex(g_FrameData.paletteOffsetBuffer, g_FrameData.materialIndexBuffer, materialPaletteIndex, localMaterialIndex);
                     variantIndex = UnpackMaterialVariantIndex(packedMaterial);
@@ -626,12 +656,10 @@ compute "Internal/MeshletCullGraph"
                         }
                         else if (surfaceType == MATERIAL_SURFACE_OPAQUE)
                         {
-                            float3 routeCenter = (hasSkinnedBounds && skinnedCullClass != SKINNED_CULL_NONE) ? skinnedWorldCenter : meshletWorldCenter;
-                            float routeRadius = (hasSkinnedBounds && skinnedCullClass != SKINNED_CULL_NONE) ? skinnedWorldRadius : meshletWorldRadius;
-                            float dist = max(length(routeCenter), 0.001f);
+                            float dist = max(length(meshletWorldCenter), 0.001f);
                             bool isSoftware = IsSoftwareMeshlet(
-                                routeCenter,
-                                routeRadius,
+                                meshletWorldCenter,
+                                meshletWorldRadius,
                                 meshlet.maxEdgeLength * maxScale,
                                 g_ViewData.cameraDirection,
                                 g_ViewData.nearClip,
@@ -657,89 +685,36 @@ compute "Internal/MeshletCullGraph"
 
                     if (isValid)
                     {
-                        if (isSkinnedGroup)
+                        BBoxFrustumResult cullResult = BBoxIntersectFrustumFromWorld<false, false>(worldBox);
+                        inFrustum = cullResult.isVisible;
+                        if (WaveActiveAnyTrue(inFrustum))
                         {
-                            bool bypassVfc = !hasSkinnedBounds || (skinnedCullClass == SKINNED_CULL_NONE) || (((skinFlags & FLAG_BYPASS_MESHLET_VFC) != 0u) && !skinnedIsRigid);
-                            if (bypassVfc)
+                            if (inFrustum && g_Properties.hzbMipCount > 0)
                             {
-                                inFrustum = true;
-                                isVisible = true;
-                            }
-                            else
-                            {
-                                inFrustum = SphereIntersectFrustum(skinnedWorldCenter, skinnedWorldRadius, g_ViewData.frustum);
-
-                                if (WaveActiveAnyTrue(inFrustum))
+                                if (g_Properties.cullPassIndex == 0 && !isTransparentCull)
                                 {
-                                    if (inFrustum && g_Properties.hzbMipCount > 0)
+                                    WorldBox prevWorldBox = worldBox;
+                                    if (isSkinnedGroup)
                                     {
-                                        if (g_Properties.cullPassIndex == 0 && !isTransparentCull)
-                                        {
-                                            float3 prevCenter;
-                                            float prevRadius;
-                                            ComputeSkinnedMeshletWorldSphere(skinnedBounds, prevBonePaletteOffset, boundsInflation, localToRWS, maxScale, prevCenter, prevRadius);
-
-                                            WorldBox prevSphereBox;
-                                            prevSphereBox.centerWorld = prevCenter;
-                                            prevSphereBox.dXWorld = float3(prevRadius, 0.0f, 0.0f);
-                                            prevSphereBox.dYWorld = float3(0.0f, prevRadius, 0.0f);
-                                            prevSphereBox.dZWorld = float3(0.0f, 0.0f, prevRadius);
-
-                                            BBoxFrustumResult prevCullResult = BBoxIntersectFrustumFromWorld<true, true>(prevSphereBox);
-                                            if (prevCullResult.isVisible && prevCullResult.clipValid)
-                                            {
-                                                isOccluded = !TestHZB(prevCullResult.clipMin, prevCullResult.clipMax);
-                                            }
-                                        }
-                                        else
-                                        {
-                                            WorldBox currSphereBox;
-                                            currSphereBox.centerWorld = skinnedWorldCenter;
-                                            currSphereBox.dXWorld = float3(skinnedWorldRadius, 0.0f, 0.0f);
-                                            currSphereBox.dYWorld = float3(0.0f, skinnedWorldRadius, 0.0f);
-                                            currSphereBox.dZWorld = float3(0.0f, 0.0f, skinnedWorldRadius);
-
-                                            BBoxFrustumResult clipResult = BBoxIntersectFrustumFromWorld<false, true>(currSphereBox);
-                                            if (clipResult.clipValid)
-                                            {
-                                                isOccluded = !TestHZB(clipResult.clipMin, clipResult.clipMax);
-                                            }
-                                        }
+                                        prevWorldBox = ComputeSkinnedWorldBox(meshlet.boundingBoxMin, meshlet.boundingBoxMax, skinnedBones, prevBonePaletteOffset, boundsInflation, dynamicBoundsMin, dynamicBoundsMax, localToRWS);
                                     }
-
-                                    isVisible = inFrustum && !isOccluded;
-                                }
-                            }
-                        }
-                        else
-                        {
-                            WorldBox worldBox = ComputeWorldBox(meshlet.boundingBoxMin, meshlet.boundingBoxMax, localToRWS);
-                            BBoxFrustumResult cullResult = BBoxIntersectFrustumFromWorld<false, false>(worldBox);
-                            inFrustum = cullResult.isVisible;
-                            if (WaveActiveAnyTrue(inFrustum))
-                            {
-                                if (inFrustum && g_Properties.hzbMipCount > 0)
-                                {
-                                    if (g_Properties.cullPassIndex == 0 && !isTransparentCull)
+                                    BBoxFrustumResult prevCullResult = BBoxIntersectFrustumFromWorld<true, true>(prevWorldBox);
+                                    if (prevCullResult.isVisible && prevCullResult.clipValid)
                                     {
-                                        BBoxFrustumResult prevCullResult = BBoxIntersectFrustumFromWorld<true, true>(worldBox);
-                                        if (prevCullResult.isVisible && prevCullResult.clipValid)
-                                        {
-                                            isOccluded = !TestHZB(prevCullResult.clipMin, prevCullResult.clipMax);
-                                        }
-                                    }
-                                    else
-                                    {
-                                        BBoxFrustumResult clipResult = BBoxIntersectFrustumFromWorld<false, true>(worldBox);
-                                        if (clipResult.clipValid)
-                                        {
-                                            isOccluded = !TestHZB(clipResult.clipMin, clipResult.clipMax);
-                                        }
+                                        isOccluded = !TestHZB(prevCullResult.clipMin, prevCullResult.clipMax);
                                     }
                                 }
-
-                                isVisible = inFrustum && !isOccluded;
+                                else
+                                {
+                                    BBoxFrustumResult clipResult = BBoxIntersectFrustumFromWorld<false, true>(worldBox);
+                                    if (clipResult.clipValid)
+                                    {
+                                        isOccluded = !TestHZB(clipResult.clipMin, clipResult.clipMax);
+                                    }
+                                }
                             }
+
+                            isVisible = inFrustum && !isOccluded;
                         }
                     }
                 }

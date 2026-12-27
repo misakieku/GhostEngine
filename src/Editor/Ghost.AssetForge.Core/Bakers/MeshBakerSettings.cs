@@ -23,9 +23,9 @@ public sealed class SocketAuthoringEntry
 {
     public string Name { get; set; } = "Socket";
     public string BoneName { get; set; } = string.Empty;
-    public float[] LocalPosition { get; set; } = [0.0f, 0.0f, 0.0f];
-    public float[] LocalRotationEulerDeg { get; set; } = [0.0f, 0.0f, 0.0f];
-    public float[] LocalScale { get; set; } = [1.0f, 1.0f, 1.0f];
+    public float[] LocalPosition { get; set; } = new float[] { 0.0f, 0.0f, 0.0f };
+    public float[] LocalRotationEulerDeg { get; set; } = new float[] { 0.0f, 0.0f, 0.0f };
+    public float[] LocalScale { get; set; } = new float[] { 1.0f, 1.0f, 1.0f };
 }
 
 public sealed class ClipNotifyAuthoringEntry
@@ -96,8 +96,6 @@ public class MeshBakeSettings : IBakeSettings
     public bool BakeAnimations { get; set; } = true;
 
     public float AnimationSampleRate { get; set; } = 30.0f;
-
-    public bool TightenSkinnedBounds { get; set; } = false;
 
     public List<SocketAuthoringEntry> Sockets { get; set; } = new();
 

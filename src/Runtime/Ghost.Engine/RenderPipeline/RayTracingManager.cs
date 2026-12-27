@@ -17,8 +17,28 @@ using System.Runtime.CompilerServices;
 
 namespace Ghost.Engine.RenderPipeline;
 
+public struct RayTracingBudgetSettings
+{
+    public uint maxStaticBlasBuildsPerFrame;
+    public uint maxStaticBlasTrianglesPerFrame;
+    public uint maxSkinnedInitialBlasBuildsPerFrame;
+    public uint maxSkinnedInitialBlasTrianglesPerFrame;
+    public uint maxSkinnedRefitsBeforeRebuild;
+
+    public static RayTracingBudgetSettings Default => new()
+    {
+        maxStaticBlasBuildsPerFrame = 16u,
+        maxStaticBlasTrianglesPerFrame = 65536u,
+        maxSkinnedInitialBlasBuildsPerFrame = 16u,
+        maxSkinnedInitialBlasTrianglesPerFrame = 32768u,
+        maxSkinnedRefitsBeforeRebuild = 64u,
+    };
+}
+
 public sealed unsafe class RayTracingManager : IDisposable
 {
+    public RayTracingBudgetSettings BudgetSettings { get; set; } = RayTracingBudgetSettings.Default;
+
     internal const uint MAX_STATIC_BLAS_BUILDS_PER_FRAME = 16u;
     internal const uint MAX_STATIC_BLAS_TRIANGLES_PER_FRAME = 65536u;
     internal const uint MAX_SKINNED_INITIAL_BLAS_BUILDS_PER_FRAME = 16u;
@@ -29,6 +49,8 @@ public sealed unsafe class RayTracingManager : IDisposable
         public Handle<Mesh> mesh;
         public Handle<GPUBuffer> vertexBuffer;
         public uint vertexCount;
+        public ulong lastSkinnedVersion;
+        public uint refitCount;
         public byte initialized;
     }
 
@@ -134,6 +156,13 @@ public sealed unsafe class RayTracingManager : IDisposable
             {
                 return;
             }
+
+            if (existing.skinInstanceIndex != GPUSkinManager.INVALID_SKIN_INSTANCE
+                && (skinInstanceIndex == GPUSkinManager.INVALID_SKIN_INSTANCE || existing.mesh != mesh))
+            {
+                ReleaseSkinnedProxyBuffer(instanceId);
+                _backend.OnInstanceRemoved(instanceId);
+            }
         }
 
         if ((int)instanceId >= _instances.Capacity)
@@ -177,6 +206,13 @@ public sealed unsafe class RayTracingManager : IDisposable
             _metadataDirty = true;
         }
 
+        ReleaseSkinnedProxyBuffer(instanceId);
+
+        _backend.OnInstanceRemoved(instanceId);
+    }
+
+    private void ReleaseSkinnedProxyBuffer(uint instanceId)
+    {
         if (_skinnedProxyBuffers.TryGetValue(instanceId, out var proxyBuf))
         {
             if (proxyBuf.vertexBuffer.IsValid)
@@ -185,8 +221,6 @@ public sealed unsafe class RayTracingManager : IDisposable
             }
             _skinnedProxyBuffers.Remove(instanceId);
         }
-
-        _backend.OnInstanceRemoved(instanceId);
     }
 
     public void OnMeshReleased(Handle<Mesh> mesh)
@@ -394,7 +428,8 @@ public sealed unsafe class RayTracingManager : IDisposable
 
     public void BuildPendingBlas(scoped in RenderContext ctx, ICommandBuffer cmd)
     {
-        _backend.BuildPendingBlas(in ctx, cmd);
+        var budget = BudgetSettings;
+        _backend.BuildPendingBlas(in ctx, cmd, in budget);
     }
 
     /// <summary>
@@ -452,7 +487,19 @@ public sealed unsafe class RayTracingManager : IDisposable
             }
 
             var vCount = (uint)mesh.RayTracingProxyVertexCount;
-            if (!_skinnedProxyBuffers.TryGetValue(instanceId, out var proxyEntry) || proxyEntry.mesh != inst.mesh || proxyEntry.vertexCount != vCount || !proxyEntry.vertexBuffer.IsValid)
+            var skinVersion = skinManager.GetSkinUploadVersion(inst.skinInstanceIndex);
+            var hasExistingProxy = _skinnedProxyBuffers.TryGetValue(instanceId, out var proxyEntry)
+                && proxyEntry.mesh == inst.mesh
+                && proxyEntry.vertexCount == vCount
+                && proxyEntry.vertexBuffer.IsValid;
+
+            // Skip GPU skinning & BLAS refit for paused or URO-throttled instances whose bone palette did not change this frame.
+            if (hasExistingProxy && proxyEntry.initialized != 0 && skinVersion != 0ul && proxyEntry.lastSkinnedVersion == skinVersion)
+            {
+                continue;
+            }
+
+            if (!hasExistingProxy)
             {
                 if (proxyEntry.vertexBuffer.IsValid)
                 {
@@ -471,20 +518,35 @@ public sealed unsafe class RayTracingManager : IDisposable
                     mesh = inst.mesh,
                     vertexBuffer = _resourceAllocator.CreateBuffer(in desc, $"SkinnedRTProxyVerts_{instanceId}"),
                     vertexCount = vCount,
+                    lastSkinnedVersion = 0ul,
+                    refitCount = 0u,
                     initialized = 0,
                 };
             }
 
+            var forceRebuild = false;
             if (proxyEntry.initialized == 0)
             {
                 _skinnedPreBarriersScratch.Add(BarrierDesc.Buffer(proxyEntry.vertexBuffer, BarrierSync.None, BarrierSync.ComputeShading, BarrierAccess.NoAccess, BarrierAccess.UnorderedAccess, force: true));
                 proxyEntry.initialized = 1;
+                proxyEntry.refitCount = 0u;
             }
             else
             {
                 _skinnedPreBarriersScratch.Add(BarrierDesc.Buffer(proxyEntry.vertexBuffer, BarrierSync.AllShading | BarrierSync.BuildRaytracingAccelerationStructure, BarrierSync.ComputeShading, BarrierAccess.ShaderResource, BarrierAccess.UnorderedAccess, force: true));
+                var maxRefits = BudgetSettings.maxSkinnedRefitsBeforeRebuild;
+                if (maxRefits > 0u && proxyEntry.refitCount >= maxRefits)
+                {
+                    forceRebuild = true;
+                    proxyEntry.refitCount = 0u;
+                }
+                else
+                {
+                    proxyEntry.refitCount++;
+                }
             }
 
+            proxyEntry.lastSkinnedVersion = skinVersion;
             _skinnedProxyBuffers[instanceId] = proxyEntry;
 
             _skinnedPropsScratch.Add(new InternalSkinRayTracingProxyShaderProperties
@@ -514,6 +576,7 @@ public sealed unsafe class RayTracingManager : IDisposable
                 mesh = inst.mesh,
                 skinnedVertexBuffer = proxyEntry.vertexBuffer,
                 vertexCount = vCount,
+                forceRebuild = forceRebuild ? (byte)1 : (byte)0,
             });
         }
 
@@ -524,12 +587,13 @@ public sealed unsafe class RayTracingManager : IDisposable
             for (var i = 0; i < _skinnedPropsScratch.Count; i++)
             {
                 ref readonly var props = ref _skinnedPropsScratch[i];
-                var groups = (props.vertexCount + 63u) / 64u;
+                var groups = (props.vertexCount + SkinningConstants.SKIN_RT_PROXY_GROUP_SIZE - 1u) / SkinningConstants.SKIN_RT_PROXY_GROUP_SIZE;
                 ctx.DispatchCompute(cmd, _shaders.skinRayTracingProxyShader, 0, in props, new uint3(groups, 1u, 1u));
             }
             cmd.Barrier(_skinnedPostBarriersScratch.AsSpan());
 
-            _backend.UpdateSkinnedBlas(in ctx, cmd, _skinnedUpdatesScratch.AsSpan());
+            var budget = BudgetSettings;
+            _backend.UpdateSkinnedBlas(in ctx, cmd, _skinnedUpdatesScratch.AsSpan(), in budget);
         }
     }
 

@@ -20,16 +20,17 @@ public static class MeshletPageConstants
 public struct PageHeader
 {
     public const uint MAGIC = 0x50414745; // 'PAGE'
+    public const uint SKINNED_BONES_OFFSET_BYTE = 28u;
 
     public uint magic;                  // 4 bytes
     public ushort meshletCount;         // 2 bytes
     public ushort vertexCount;          // 2 bytes
     public uint triangleCount;          // 4 bytes
     public uint meshletOffset;          // 4 bytes (byte offset from page start to Meshlet[])
-    public uint vertexOffset;           // 4 bytes (byte offset from page start to PackedVertex[])
+    public uint vertexOffset;           // 4 bytes (byte offset from page start to quantized positions)
     public uint triangleOffset;         // 4 bytes (byte offset from page start to uint[] micro-triangles)
     public uint pageIndex;              // 4 bytes (logical page index within the asset)
-    public uint reserved;               // 4 bytes (alignment padding)
+    public uint skinnedBonesOffset;     // 4 bytes (byte offset to SkinnedMeshletBones[], or 0 when static)
 }
 
 /// <summary>

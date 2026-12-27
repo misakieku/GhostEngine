@@ -3,7 +3,10 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
 using Ghost.AssetForge.Core.Models;
+using Ghost.Core.Animation;
+using Misaki.HighPerformance.Mathematics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 
 namespace Ghost.Studio.Controls;
 
@@ -40,6 +43,9 @@ public sealed class BlendSpaceCanvas : Control
     private float _previewY;
     private int _draggingSampleIndex = -1;
     private bool _draggingPreview;
+    private float2[] _cachedPoints = Array.Empty<float2>();
+    private List<BlendSpaceTriangle> _cachedTriangles = new();
+    private bool _triangulationDirty = true;
 
     public float PreviewX => _previewX;
     public float PreviewY => _previewY;
@@ -61,8 +67,40 @@ public sealed class BlendSpaceCanvas : Control
         _selectedSampleIndex = selectedSampleIndex;
         _previewX = Math.Clamp(_previewX, doc.MinX, MathF.Max(doc.MinX + 1e-4f, doc.MaxX));
         _previewY = Math.Clamp(_previewY, doc.MinY, MathF.Max(doc.MinY + 1e-4f, doc.MaxY));
+        _triangulationDirty = true;
         NotifyWeights();
         InvalidateVisual();
+    }
+
+    private void EnsureTriangulation()
+    {
+        var count = _doc.Samples.Count;
+        if (!_triangulationDirty && _cachedPoints.Length == count)
+        {
+            var unchanged = true;
+            for (var i = 0; i < count; i++)
+            {
+                if (_cachedPoints[i].x != _doc.Samples[i].X || _cachedPoints[i].y != _doc.Samples[i].Y)
+                {
+                    unchanged = false;
+                    break;
+                }
+            }
+            if (unchanged)
+            {
+                return;
+            }
+        }
+
+        _cachedPoints = new float2[count];
+        for (var i = 0; i < count; i++)
+        {
+            _cachedPoints[i] = new float2(_doc.Samples[i].X, _doc.Samples[i].Y);
+        }
+        _cachedTriangles = _doc.Dimension == BlendSpaceDimension.TwoD && count >= 3
+            ? BlendSpaceMath.BuildDelaunayTriangles(_cachedPoints)
+            : new List<BlendSpaceTriangle>();
+        _triangulationDirty = false;
     }
 
     private Rect GetPlotRect()
@@ -143,15 +181,16 @@ public sealed class BlendSpaceCanvas : Control
         }
         else if (_doc.Samples.Count >= 3)
         {
-            var tris = ComputeDelaunayTriangles(_doc.Samples);
-            var activeTri = FindEnclosingTriangle(_doc.Samples, tris, _previewX, _previewY, out _, out _, out _);
+            EnsureTriangulation();
+            var triSpan = CollectionsMarshal.AsSpan(_cachedTriangles);
+            var activeTri = BlendSpaceMath.FindEnclosingTriangle(_cachedPoints, triSpan, new float2(_previewX, _previewY), out _);
 
-            for (var t = 0; t < tris.Count; t++)
+            for (var t = 0; t < _cachedTriangles.Count; t++)
             {
-                var (i0, i1, i2) = tris[t];
-                var p0 = ParamToPixel(_doc.Samples[i0].X, _doc.Samples[i0].Y, plot);
-                var p1 = ParamToPixel(_doc.Samples[i1].X, _doc.Samples[i1].Y, plot);
-                var p2 = ParamToPixel(_doc.Samples[i2].X, _doc.Samples[i2].Y, plot);
+                var tri = _cachedTriangles[t];
+                var p0 = ParamToPixel(_doc.Samples[tri.i0].X, _doc.Samples[tri.i0].Y, plot);
+                var p1 = ParamToPixel(_doc.Samples[tri.i1].X, _doc.Samples[tri.i1].Y, plot);
+                var p2 = ParamToPixel(_doc.Samples[tri.i2].X, _doc.Samples[tri.i2].Y, plot);
 
                 var geo = new StreamGeometry();
                 using (var gc = geo.Open())
@@ -242,6 +281,7 @@ public sealed class BlendSpaceCanvas : Control
             {
                 _doc.Samples[_draggingSampleIndex].Y = ny;
             }
+            _triangulationDirty = true;
             SampleMoved?.Invoke(_draggingSampleIndex, nx, ny);
             NotifyWeights();
             InvalidateVisual();
@@ -319,99 +359,16 @@ public sealed class BlendSpaceCanvas : Control
             return;
         }
 
-        var tris = ComputeDelaunayTriangles(_doc.Samples);
-        var triIdx = FindEnclosingTriangle(_doc.Samples, tris, _previewX, _previewY, out var b0, out var b1, out var b2);
+        EnsureTriangulation();
+        var triSpan = CollectionsMarshal.AsSpan(_cachedTriangles);
+        BlendSpaceMath.EvaluateWeights2D(_cachedPoints, triSpan, new float2(_previewX, _previewY), out var i0, out var i1, out var i2, out var w, out var triIdx);
         if (triIdx >= 0)
         {
-            var (i0, i1, i2) = tris[triIdx];
-            PreviewWeightsUpdated($"Preview ({_previewX:F2}, {_previewY:F2}):  {Label(i0)}={b0 * 100f:F0}%  |  {Label(i1)}={b1 * 100f:F0}%  |  {Label(i2)}={b2 * 100f:F0}%");
+            PreviewWeightsUpdated($"Preview ({_previewX:F2}, {_previewY:F2}):  {Label(i0)}={w.x * 100f:F0}%  |  {Label(i1)}={w.y * 100f:F0}%  |  {Label(i2)}={w.z * 100f:F0}%");
         }
         else
         {
-            PreviewWeightsUpdated($"Preview ({_previewX:F2}, {_previewY:F2}): outside convex hull (clamped to nearest edge at runtime).");
+            PreviewWeightsUpdated($"Preview ({_previewX:F2}, {_previewY:F2}):  [edge] {Label(i0)}={w.x * 100f:F0}%  |  {Label(i1)}={w.y * 100f:F0}%");
         }
-    }
-
-    private static List<(int i0, int i1, int i2)> ComputeDelaunayTriangles(List<BlendSpaceSampleEntry> samples)
-    {
-        var n = samples.Count;
-        var tris = new List<(int, int, int)>();
-        for (var i = 0; i < n; i++)
-        {
-            for (var j = i + 1; j < n; j++)
-            {
-                for (var k = j + 1; k < n; k++)
-                {
-                    var ax = samples[i].X; var ay = samples[i].Y;
-                    var bx = samples[j].X; var by = samples[j].Y;
-                    var cx = samples[k].X; var cy = samples[k].Y;
-
-                    var d = 2.0f * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
-                    if (MathF.Abs(d) < 1e-6f)
-                    {
-                        continue;
-                    }
-
-                    var a2 = ax * ax + ay * ay;
-                    var b2 = bx * bx + by * by;
-                    var c2 = cx * cx + cy * cy;
-                    var ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d;
-                    var uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d;
-                    var rSq = (ax - ux) * (ax - ux) + (ay - uy) * (ay - uy);
-
-                    var empty = true;
-                    for (var m = 0; m < n; m++)
-                    {
-                        if (m == i || m == j || m == k)
-                        {
-                            continue;
-                        }
-                        var dx = samples[m].X - ux;
-                        var dy = samples[m].Y - uy;
-                        if (dx * dx + dy * dy < rSq - 1e-5f)
-                        {
-                            empty = false;
-                            break;
-                        }
-                    }
-
-                    if (empty)
-                    {
-                        tris.Add((i, j, k));
-                    }
-                }
-            }
-        }
-        return tris;
-    }
-
-    private static int FindEnclosingTriangle(List<BlendSpaceSampleEntry> samples, List<(int i0, int i1, int i2)> tris, float px, float py, out float w0, out float w1, out float w2)
-    {
-        w0 = w1 = w2 = 0.0f;
-        for (var t = 0; t < tris.Count; t++)
-        {
-            var (i0, i1, i2) = tris[t];
-            var x0 = samples[i0].X; var y0 = samples[i0].Y;
-            var x1 = samples[i1].X; var y1 = samples[i1].Y;
-            var x2 = samples[i2].X; var y2 = samples[i2].Y;
-
-            var denom = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2);
-            if (MathF.Abs(denom) < 1e-6f)
-            {
-                continue;
-            }
-
-            var a = ((y1 - y2) * (px - x2) + (x2 - x1) * (py - y2)) / denom;
-            var b = ((y2 - y0) * (px - x2) + (x0 - x2) * (py - y2)) / denom;
-            var c = 1.0f - a - b;
-            if (a >= -1e-4f && b >= -1e-4f && c >= -1e-4f)
-            {
-                w0 = Math.Clamp(a, 0.0f, 1.0f);
-                w1 = Math.Clamp(b, 0.0f, 1.0f);
-                w2 = Math.Clamp(c, 0.0f, 1.0f);
-                return t;
-            }
-        }
-        return -1;
     }
 }

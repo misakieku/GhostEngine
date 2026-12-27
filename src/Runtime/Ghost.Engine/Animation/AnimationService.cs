@@ -114,17 +114,26 @@ internal unsafe struct AnimatorRuntimeSlot : IDisposable
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static float4 PackParam<T>(T value) where T : unmanaged
+    internal static float4 PackParam<T>(T value) where T : unmanaged
     {
+#if GHOST_SAFETY_CHECKS
+        Logger.DebugAssert(sizeof(T) <= sizeof(float4), $"AnimParam<{typeof(T).Name}> exceeds maximum unmanaged size of {sizeof(float4)} bytes.");
+#endif
+        if (sizeof(T) > sizeof(float4))
+        {
+            throw new ArgumentException($"AnimParam<{typeof(T).Name}> size ({sizeof(T)} bytes) exceeds maximum supported parameter size ({sizeof(float4)} bytes).");
+        }
         var packed = float4.zero;
-        var size = Math.Min(sizeof(T), sizeof(float4));
-        Unsafe.CopyBlockUnaligned(&packed, &value, (uint)size);
+        Unsafe.CopyBlockUnaligned(&packed, &value, (uint)sizeof(T));
         return packed;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static T UnpackParam<T>(float4 packed) where T : unmanaged
     {
+#if GHOST_SAFETY_CHECKS
+        Logger.DebugAssert(sizeof(T) <= sizeof(float4), $"AnimParam<{typeof(T).Name}> exceeds maximum unmanaged size of {sizeof(float4)} bytes.");
+#endif
         T value = default;
         var size = Math.Min(sizeof(T), sizeof(float4));
         Unsafe.CopyBlockUnaligned(&value, &packed, (uint)size);
@@ -158,6 +167,39 @@ internal unsafe struct AnimatorRuntimeSlot : IDisposable
 /// </summary>
 public sealed unsafe class AnimationService : IDisposable
 {
+    private enum PendingCommandKind : byte
+    {
+        SetParam,
+        PlayAction,
+        StopAction,
+        RequestInertialization,
+        SetController,
+        ClearSpringBones,
+        ReleaseBoneMask,
+        ReleaseBlendSpace1D,
+        ReleaseBlendSpace2D,
+        UnregisterController,
+    }
+
+    private struct PendingAnimCommand
+    {
+        public PendingCommandKind kind;
+        public AnimSlotLayer layer;
+        public AnimActionFlags actionFlags;
+        public int worldId;
+        public Entity entity;
+        public ulong paramId;
+        public float4 paramValue;
+        public int handleId;
+        public int handleGen;
+        public int auxHandleId;
+        public int auxHandleGen;
+        public float float0;
+        public float float1;
+        public float float2;
+        public int int0;
+    }
+
     private struct ControllerEntry
     {
         public IAnimController? instance;
@@ -178,10 +220,13 @@ public sealed unsafe class AnimationService : IDisposable
     private UnsafeSlotMap<BlendSpace2D> _blendSpaces2D;
     private readonly List<ControllerEntry> _controllers = new(16);
     private readonly Stack<int> _freeControllerIds = new();
+    private UnsafeList<PendingAnimCommand> _pendingCommands;
 
     private readonly Lock _slotLock = new();
     private readonly Lock _resourceLock = new();
     private readonly Lock _notifyLock = new();
+    private readonly Lock _commandLock = new();
+    private int _isEvaluating;
     private bool _disposed;
 
     public AnimationConfig Config => _config;
@@ -199,6 +244,116 @@ public sealed unsafe class AnimationService : IDisposable
         _boneMasks = new UnsafeSlotMap<BoneMask>(16, AllocationHandle.Persistent);
         _blendSpaces1D = new UnsafeSlotMap<BlendSpace1D>(16, AllocationHandle.Persistent);
         _blendSpaces2D = new UnsafeSlotMap<BlendSpace2D>(16, AllocationHandle.Persistent);
+        _pendingCommands = new UnsafeList<PendingAnimCommand>(32, AllocationHandle.Persistent);
+    }
+
+    private bool IsEvaluatingNow
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => Volatile.Read(ref _isEvaluating) != 0;
+    }
+
+    internal void BeginEvaluation()
+    {
+        FlushPendingCommands();
+        Interlocked.Increment(ref _isEvaluating);
+    }
+
+    internal void EndEvaluation()
+    {
+        if (Interlocked.Decrement(ref _isEvaluating) == 0)
+        {
+            FlushPendingCommands();
+        }
+    }
+
+    internal void FlushPendingCommands()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        var count = 0;
+        lock (_commandLock)
+        {
+            count = _pendingCommands.Count;
+            if (count == 0)
+            {
+                return;
+            }
+        }
+
+        using var scope = AllocationManager.CreateStackScope();
+        using var localCopy = new UnsafeArray<PendingAnimCommand>(count, scope.AllocationHandle);
+        var actualCount = 0;
+        lock (_commandLock)
+        {
+            actualCount = Math.Min(count, _pendingCommands.Count);
+            if (actualCount > 0)
+            {
+                _pendingCommands.AsSpan().Slice(0, actualCount).CopyTo(localCopy.AsSpan());
+                if (actualCount == _pendingCommands.Count)
+                {
+                    _pendingCommands.Clear();
+                }
+                else
+                {
+                    var remaining = _pendingCommands.Count - actualCount;
+                    _pendingCommands.AsSpan().Slice(actualCount, remaining).CopyTo(_pendingCommands.AsSpan());
+                    _pendingCommands.UnsafeSetCount(remaining);
+                }
+            }
+        }
+
+        for (var i = 0; i < actualCount; i++)
+        {
+            ref readonly var cmd = ref localCopy[i];
+            switch (cmd.kind)
+            {
+                case PendingCommandKind.SetParam:
+                    ApplySetParamRaw(cmd.worldId, cmd.entity, cmd.paramId, cmd.paramValue);
+                    break;
+                case PendingCommandKind.PlayAction:
+                    ApplyPlayAction(cmd.worldId, cmd.entity, new Handle<AnimationClip>(cmd.handleId, cmd.handleGen), cmd.layer, cmd.float0, cmd.float1, cmd.int0, new Handle<BoneMask>(cmd.auxHandleId, cmd.auxHandleGen), cmd.float2, cmd.actionFlags);
+                    break;
+                case PendingCommandKind.StopAction:
+                    ApplyStopAction(cmd.worldId, cmd.entity, cmd.layer, cmd.float0);
+                    break;
+                case PendingCommandKind.RequestInertialization:
+                    ApplyRequestInertialization(cmd.worldId, cmd.entity, cmd.float0);
+                    break;
+                case PendingCommandKind.SetController:
+                    ApplySetController(cmd.worldId, cmd.entity, new Handle<IAnimController>(cmd.handleId, cmd.handleGen));
+                    break;
+                case PendingCommandKind.ClearSpringBones:
+                    ApplyClearSpringBones(cmd.worldId, cmd.entity);
+                    break;
+                case PendingCommandKind.ReleaseBoneMask:
+                    ApplyReleaseBoneMask(new Handle<BoneMask>(cmd.handleId, cmd.handleGen));
+                    break;
+                case PendingCommandKind.ReleaseBlendSpace1D:
+                    ApplyReleaseBlendSpace1D(new Handle<BlendSpace1D>(cmd.handleId, cmd.handleGen));
+                    break;
+                case PendingCommandKind.ReleaseBlendSpace2D:
+                    ApplyReleaseBlendSpace2D(new Handle<BlendSpace2D>(cmd.handleId, cmd.handleGen));
+                    break;
+                case PendingCommandKind.UnregisterController:
+                    ApplyUnregisterController(new Handle<IAnimController>(cmd.handleId, cmd.handleGen));
+                    break;
+            }
+        }
+    }
+
+    private void EnqueueCommand(in PendingAnimCommand cmd)
+    {
+        lock (_commandLock)
+        {
+            if (!_disposed && _pendingCommands.IsCreated)
+            {
+                _pendingCommands.Add(cmd);
+            }
+        }
     }
 
     /// <summary>
@@ -215,13 +370,14 @@ public sealed unsafe class AnimationService : IDisposable
     }
 
     /// <summary>
-    /// Registers a reusable <see cref="BoneMask"/> owned by this service.
+    /// Registers a reusable <see cref="BoneMask"/> owned by this service and clears the caller's struct to prevent double-dispose.
     /// </summary>
     public Handle<BoneMask> RegisterBoneMask(ref BoneMask mask)
     {
         lock (_resourceLock)
         {
             var id = _boneMasks.Add(mask, out var gen);
+            mask = default;
             return new Handle<BoneMask>(id, gen);
         }
     }
@@ -245,6 +401,17 @@ public sealed unsafe class AnimationService : IDisposable
             return;
         }
 
+        if (IsEvaluatingNow)
+        {
+            EnqueueCommand(new PendingAnimCommand { kind = PendingCommandKind.ReleaseBoneMask, handleId = handle.ID, handleGen = handle.Generation });
+            return;
+        }
+
+        ApplyReleaseBoneMask(handle);
+    }
+
+    private void ApplyReleaseBoneMask(Handle<BoneMask> handle)
+    {
         lock (_resourceLock)
         {
             if (_boneMasks.Remove(handle.ID, handle.Generation, out var removed))
@@ -290,6 +457,17 @@ public sealed unsafe class AnimationService : IDisposable
             return;
         }
 
+        if (IsEvaluatingNow)
+        {
+            EnqueueCommand(new PendingAnimCommand { kind = PendingCommandKind.ReleaseBlendSpace1D, handleId = handle.ID, handleGen = handle.Generation });
+            return;
+        }
+
+        ApplyReleaseBlendSpace1D(handle);
+    }
+
+    private void ApplyReleaseBlendSpace1D(Handle<BlendSpace1D> handle)
+    {
         lock (_resourceLock)
         {
             if (_blendSpaces1D.Remove(handle.ID, handle.Generation, out var removed))
@@ -335,6 +513,17 @@ public sealed unsafe class AnimationService : IDisposable
             return;
         }
 
+        if (IsEvaluatingNow)
+        {
+            EnqueueCommand(new PendingAnimCommand { kind = PendingCommandKind.ReleaseBlendSpace2D, handleId = handle.ID, handleGen = handle.Generation });
+            return;
+        }
+
+        ApplyReleaseBlendSpace2D(handle);
+    }
+
+    private void ApplyReleaseBlendSpace2D(Handle<BlendSpace2D> handle)
+    {
         lock (_resourceLock)
         {
             if (_blendSpaces2D.Remove(handle.ID, handle.Generation, out var removed))
@@ -388,6 +577,17 @@ public sealed unsafe class AnimationService : IDisposable
             return;
         }
 
+        if (IsEvaluatingNow)
+        {
+            EnqueueCommand(new PendingAnimCommand { kind = PendingCommandKind.UnregisterController, handleId = handle.ID, handleGen = handle.Generation });
+            return;
+        }
+
+        ApplyUnregisterController(handle);
+    }
+
+    private void ApplyUnregisterController(Handle<IAnimController> handle)
+    {
         lock (_resourceLock)
         {
             if (handle.ID < _controllers.Count)
@@ -460,9 +660,35 @@ public sealed unsafe class AnimationService : IDisposable
             return false;
         }
 
+        if (IsEvaluatingNow)
+        {
+            EnqueueCommand(new PendingAnimCommand
+            {
+                kind = PendingCommandKind.PlayAction,
+                worldId = world.ID.Value,
+                entity = entity,
+                handleId = clip.ID,
+                handleGen = clip.Generation,
+                auxHandleId = mask.ID,
+                auxHandleGen = mask.Generation,
+                layer = layer,
+                actionFlags = flags,
+                float0 = blendIn,
+                float1 = blendOut,
+                float2 = speed,
+                int0 = priority,
+            });
+            return true;
+        }
+
+        return ApplyPlayAction(world.ID.Value, entity, clip, layer, blendIn, blendOut, priority, mask, speed, flags);
+    }
+
+    private bool ApplyPlayAction(int worldId, Entity entity, Handle<AnimationClip> clip, AnimSlotLayer layer, float blendIn, float blendOut, int priority, Handle<BoneMask> mask, float speed, AnimActionFlags flags)
+    {
         lock (_slotLock)
         {
-            var slotHandle = EnsureSlotLocked(world.ID.Value, entity, 0);
+            var slotHandle = EnsureSlotLocked(worldId, entity, 0);
             ref var slot = ref _runtimeSlots.GetElementReferenceAt(slotHandle.ID, slotHandle.Generation, out var exists);
             if (!exists)
             {
@@ -484,9 +710,20 @@ public sealed unsafe class AnimationService : IDisposable
     /// </summary>
     public void StopAction(World world, Entity entity, AnimSlotLayer layer, float blendOut = 0.15f)
     {
+        if (IsEvaluatingNow)
+        {
+            EnqueueCommand(new PendingAnimCommand { kind = PendingCommandKind.StopAction, worldId = world.ID.Value, entity = entity, layer = layer, float0 = blendOut });
+            return;
+        }
+
+        ApplyStopAction(world.ID.Value, entity, layer, blendOut);
+    }
+
+    private void ApplyStopAction(int worldId, Entity entity, AnimSlotLayer layer, float blendOut)
+    {
         lock (_slotLock)
         {
-            if (!_entityToSlot.TryGetValue(new WorldEntityKey(world.ID.Value, entity), out var slotHandle))
+            if (!_entityToSlot.TryGetValue(new WorldEntityKey(worldId, entity), out var slotHandle))
             {
                 return;
             }
@@ -510,9 +747,20 @@ public sealed unsafe class AnimationService : IDisposable
             return;
         }
 
+        if (IsEvaluatingNow)
+        {
+            EnqueueCommand(new PendingAnimCommand { kind = PendingCommandKind.RequestInertialization, worldId = world.ID.Value, entity = entity, float0 = duration });
+            return;
+        }
+
+        ApplyRequestInertialization(world.ID.Value, entity, duration);
+    }
+
+    private void ApplyRequestInertialization(int worldId, Entity entity, float duration)
+    {
         lock (_slotLock)
         {
-            var slotHandle = EnsureSlotLocked(world.ID.Value, entity, 0);
+            var slotHandle = EnsureSlotLocked(worldId, entity, 0);
             ref var slot = ref _runtimeSlots.GetElementReferenceAt(slotHandle.ID, slotHandle.Generation, out var exists);
             if (exists)
             {
@@ -526,9 +774,20 @@ public sealed unsafe class AnimationService : IDisposable
     /// </summary>
     public void SetController(World world, Entity entity, Handle<IAnimController> controller)
     {
+        if (IsEvaluatingNow)
+        {
+            EnqueueCommand(new PendingAnimCommand { kind = PendingCommandKind.SetController, worldId = world.ID.Value, entity = entity, handleId = controller.ID, handleGen = controller.Generation });
+            return;
+        }
+
+        ApplySetController(world.ID.Value, entity, controller);
+    }
+
+    private void ApplySetController(int worldId, Entity entity, Handle<IAnimController> controller)
+    {
         lock (_slotLock)
         {
-            var slotHandle = EnsureSlotLocked(world.ID.Value, entity, 0);
+            var slotHandle = EnsureSlotLocked(worldId, entity, 0);
             ref var slot = ref _runtimeSlots.GetElementReferenceAt(slotHandle.ID, slotHandle.Generation, out var exists);
             if (exists)
             {
@@ -542,13 +801,29 @@ public sealed unsafe class AnimationService : IDisposable
     /// </summary>
     public void SetParam<T>(World world, Entity entity, AnimParam<T> param, T value) where T : unmanaged
     {
+        var packed = AnimatorRuntimeSlot.PackParam(value);
+        if (IsEvaluatingNow)
+        {
+            EnqueueCommand(new PendingAnimCommand { kind = PendingCommandKind.SetParam, worldId = world.ID.Value, entity = entity, paramId = param.Id, paramValue = packed });
+            return;
+        }
+
+        ApplySetParamRaw(world.ID.Value, entity, param.Id, packed);
+    }
+
+    private void ApplySetParamRaw(int worldId, Entity entity, ulong paramId, float4 packedValue)
+    {
         lock (_slotLock)
         {
-            var slotHandle = EnsureSlotLocked(world.ID.Value, entity, 0);
+            var slotHandle = EnsureSlotLocked(worldId, entity, 0);
             ref var slot = ref _runtimeSlots.GetElementReferenceAt(slotHandle.ID, slotHandle.Generation, out var exists);
             if (exists)
             {
-                slot.SetParam(param, value);
+                if (!slot.parameters.IsCreated)
+                {
+                    slot.parameters = new UnsafeHashMap<ulong, float4>(16, AllocationHandle.Persistent);
+                }
+                slot.parameters[paramId] = packedValue;
             }
         }
     }
@@ -665,7 +940,7 @@ public sealed unsafe class AnimationService : IDisposable
     /// <summary>
     /// Attaches spring dynamics to an entire descendant chain starting at <paramref name="rootBoneName"/> (e.g., hair, cape, or tail).
     /// </summary>
-    public int AddSpringChain(World world, Entity entity, string rootBoneName, float stiffness = 110.0f, float damping = 12.0f, float gravityScale = 0.45f, float maxAngleDeg = 40.0f, float weight = 1.0f)
+    public int AddSpringChain(World world, Entity entity, string rootBoneName, float stiffness = 120.0f, float damping = 12.0f, float gravityScale = 0.35f, float maxAngleDeg = 35.0f, float weight = 1.0f)
     {
         var em = world.EntityManager;
         if (!em.Exists(entity) || !em.HasComponent<Animator>(entity))
@@ -688,60 +963,82 @@ public sealed unsafe class AnimationService : IDisposable
         }
 
         var added = 0;
-        var cur = rootIdx;
-        while (cur >= 0)
+        var clampedWeight = Math.Clamp(weight, 0.0f, 1.0f);
+        var maxAngleRad = math.radians(maxAngleDeg);
+
+        lock (_slotLock)
         {
-            var nextChild = -1;
-            for (var c = cur + 1; c < skel.boneCount; c++)
+            var slotHandle = EnsureSlotLocked(world.ID.Value, entity, skel.boneCount);
+            ref var slot = ref _runtimeSlots.GetElementReferenceAt(slotHandle.ID, slotHandle.Generation, out var exists);
+            if (!exists)
             {
-                if (skel.parentIndices[c] == cur)
-                {
-                    nextChild = c;
-                    break;
-                }
+                return 0;
             }
 
-            var tipAxis = new float3(0, 1, 0);
-            var boneLen = 0.2f;
-            if (nextChild >= 0)
+            if (!slot.springBones.IsCreated)
             {
-                var off = skel.refTranslations[nextChild];
-                var l = math.length(off);
-                if (l > 1e-4f)
-                {
-                    tipAxis = off / l;
-                    boneLen = l;
-                }
+                slot.springBones = new UnsafeList<SpringBoneState>(4, AllocationHandle.Persistent);
             }
 
-            lock (_slotLock)
+            var cur = rootIdx;
+            while (cur >= 0)
             {
-                var slotHandle = EnsureSlotLocked(world.ID.Value, entity, skel.boneCount);
-                ref var slot = ref _runtimeSlots.GetElementReferenceAt(slotHandle.ID, slotHandle.Generation, out var exists);
-                if (exists)
+                var nextChild = -1;
+                for (var c = cur + 1; c < skel.boneCount; c++)
                 {
-                    if (!slot.springBones.IsCreated)
+                    if (skel.parentIndices[c] == cur)
                     {
-                        slot.springBones = new UnsafeList<SpringBoneState>(4, AllocationHandle.Persistent);
+                        nextChild = c;
+                        break;
                     }
-                    slot.springBones.Add(new SpringBoneState
-                    {
-                        boneIndex = cur,
-                        childBoneIndex = nextChild,
-                        localTipAxis = tipAxis,
-                        boneLength = boneLen,
-                        stiffness = stiffness,
-                        damping = damping,
-                        gravityScale = gravityScale,
-                        maxAngleRad = math.radians(maxAngleDeg),
-                        weight = Math.Clamp(weight, 0.0f, 1.0f),
-                        initialized = 0,
-                    });
-                    added++;
                 }
-            }
 
-            cur = nextChild;
+                var tipAxis = new float3(0, 1, 0);
+                var boneLen = 0.2f;
+                if (nextChild >= 0)
+                {
+                    var off = skel.refTranslations[nextChild];
+                    var l = math.length(off);
+                    if (l > 1e-4f)
+                    {
+                        tipAxis = off / l;
+                        boneLen = l;
+                    }
+                }
+
+                var spring = new SpringBoneState
+                {
+                    boneIndex = cur,
+                    childBoneIndex = nextChild,
+                    localTipAxis = tipAxis,
+                    boneLength = boneLen,
+                    stiffness = stiffness,
+                    damping = damping,
+                    gravityScale = gravityScale,
+                    maxAngleRad = maxAngleRad,
+                    weight = clampedWeight,
+                    initialized = 0,
+                };
+
+                var replaced = false;
+                for (var i = 0; i < slot.springBones.Count; i++)
+                {
+                    if (slot.springBones[i].boneIndex == cur)
+                    {
+                        slot.springBones[i] = spring;
+                        replaced = true;
+                        break;
+                    }
+                }
+
+                if (!replaced)
+                {
+                    slot.springBones.Add(spring);
+                }
+
+                added++;
+                cur = nextChild;
+            }
         }
 
         return added;
@@ -749,9 +1046,20 @@ public sealed unsafe class AnimationService : IDisposable
 
     public void ClearSpringBones(World world, Entity entity)
     {
+        if (IsEvaluatingNow)
+        {
+            EnqueueCommand(new PendingAnimCommand { kind = PendingCommandKind.ClearSpringBones, worldId = world.ID.Value, entity = entity });
+            return;
+        }
+
+        ApplyClearSpringBones(world.ID.Value, entity);
+    }
+
+    private void ApplyClearSpringBones(int worldId, Entity entity)
+    {
         lock (_slotLock)
         {
-            if (_entityToSlot.TryGetValue(new WorldEntityKey(world.ID.Value, entity), out var slotHandle))
+            if (_entityToSlot.TryGetValue(new WorldEntityKey(worldId, entity), out var slotHandle))
             {
                 ref var slot = ref _runtimeSlots.GetElementReferenceAt(slotHandle.ID, slotHandle.Generation, out var exists);
                 if (exists && slot.springBones.IsCreated)
@@ -1030,6 +1338,14 @@ public sealed unsafe class AnimationService : IDisposable
         }
 
         _disposed = true;
+
+        lock (_commandLock)
+        {
+            if (_pendingCommands.IsCreated)
+            {
+                _pendingCommands.Dispose();
+            }
+        }
 
         lock (_slotLock)
         {

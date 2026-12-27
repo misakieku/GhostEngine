@@ -236,7 +236,7 @@ internal sealed unsafe class HardwareRayTracingBackend : IRayTracingBackend
         }
     }
 
-    public void UpdateSkinnedBlas(scoped in RenderContext ctx, ICommandBuffer cmd, ReadOnlySpan<SkinnedBlasUpdate> updates)
+    public void UpdateSkinnedBlas(scoped in RenderContext ctx, ICommandBuffer cmd, ReadOnlySpan<SkinnedBlasUpdate> updates, in RayTracingBudgetSettings budget)
     {
         if (updates.IsEmpty)
         {
@@ -284,7 +284,9 @@ internal sealed unsafe class HardwareRayTracingBackend : IRayTracingBackend
                 }
             };
 
-            if (_skinnedBlasMap.TryGetValue(upd.instanceId, out var existing) && existing.mesh == upd.mesh && existing.gpuAddress != 0)
+            var hasValidExisting = _skinnedBlasMap.TryGetValue(upd.instanceId, out var existing) && existing.mesh == upd.mesh && existing.gpuAddress != 0;
+            var overBudget = initialBuiltCount > 0u && (initialBuiltCount >= budget.maxSkinnedInitialBlasBuildsPerFrame || initialBuiltTriangles >= budget.maxSkinnedInitialBlasTrianglesPerFrame);
+            if (hasValidExisting && (upd.forceRebuild == 0 || overBudget))
             {
                 // Queue true in-place DXR BLAS refit (PerformUpdate) with a disjoint scratch slice so all refits execute in parallel.
                 var sliceSize = RayTracingManager.Align256(Math.Max(existing.updateScratchSize, 256ul));
@@ -299,7 +301,7 @@ internal sealed unsafe class HardwareRayTracingBackend : IRayTracingBackend
                 continue;
             }
 
-            if (initialBuiltCount > 0u && (initialBuiltCount >= RayTracingManager.MAX_SKINNED_INITIAL_BLAS_BUILDS_PER_FRAME || initialBuiltTriangles >= RayTracingManager.MAX_SKINNED_INITIAL_BLAS_TRIANGLES_PER_FRAME))
+            if (overBudget)
             {
                 continue;
             }
@@ -403,7 +405,7 @@ internal sealed unsafe class HardwareRayTracingBackend : IRayTracingBackend
         }
     }
 
-    public void BuildPendingBlas(scoped in RenderContext ctx, ICommandBuffer cmd)
+    public void BuildPendingBlas(scoped in RenderContext ctx, ICommandBuffer cmd, in RayTracingBudgetSettings budget)
     {
         if (_pendingBlasBuilds.Count == 0)
         {
@@ -415,7 +417,7 @@ internal sealed unsafe class HardwareRayTracingBackend : IRayTracingBackend
         var builtTriangles = 0u;
         while (_pendingBlasBuilds.Count > 0)
         {
-            if (builtCount > 0u && (builtCount >= RayTracingManager.MAX_STATIC_BLAS_BUILDS_PER_FRAME || builtTriangles >= RayTracingManager.MAX_STATIC_BLAS_TRIANGLES_PER_FRAME))
+            if (builtCount > 0u && (builtCount >= budget.maxStaticBlasBuildsPerFrame || builtTriangles >= budget.maxStaticBlasTrianglesPerFrame))
             {
                 break;
             }

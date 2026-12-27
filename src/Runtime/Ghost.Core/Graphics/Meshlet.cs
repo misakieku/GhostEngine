@@ -13,47 +13,67 @@ public enum MeshFlags : byte
     None = 0,
     Skinned = 1 << 0,
     Skin16BitBones = 1 << 1,
-    HasSkinnedBounds = 1 << 2,
-}
-
-public enum SkinnedMeshletCullClass : byte
-{
-    None = 0,
-    Vfc = 1,
+    HasSkinnedBoneInfluences = 1 << 2,
 }
 
 /// <summary>
-/// Per-meshlet conservative bounding sphere in Principal Bone Bind Space (Unterguggenberger et al., PG 2021).
-/// Transforms to animated model space at runtime via a single matrix multiply with <c>bonePalette[principalBone]</c>.
+/// Per-meshlet or per-hierarchy-node unique influencing bone list for animation-free Bone-Union AABB culling.
+/// Stores up to <see cref="MAX_BONES"/> sorted bone indices padded with <see cref="INVALID_BONE"/>.
+/// <c>bone0 == INVALID_BONE</c> signals overflow (&gt;8 unique bones; fall back to instance animated AABB).
+/// <c>bone1 == INVALID_BONE</c> (with valid <c>bone0</c>) is the rigid single-bone fast path.
 /// </summary>
-[StructLayout(LayoutKind.Sequential, Pack = 4, Size = 20)]
-public struct SkinnedMeshletBounds
+[StructLayout(LayoutKind.Sequential, Pack = 2, Size = 16)]
+public struct SkinnedMeshletBones
 {
-    public const uint PRINCIPAL_BONE_MASK = 0xFFFFu;
-    public const uint CULL_CLASS_SHIFT = 16;
-    public const uint CULL_CLASS_MASK = 0x3u;
-    public const uint FLAG_RIGID_SINGLE_BONE = 1u << 18;
+    public const int MAX_BONES = 8;
+    public const ushort INVALID_BONE = 0xFFFF;
 
-    public float3 pbsCenter;
-    public float pbsExtendedRadius;
-    public uint packedBoneAndFlags;
+    public ushort bone0;
+    public ushort bone1;
+    public ushort bone2;
+    public ushort bone3;
+    public ushort bone4;
+    public ushort bone5;
+    public ushort bone6;
+    public ushort bone7;
 
-    public readonly ushort PrincipalBoneIndex => (ushort)(packedBoneAndFlags & PRINCIPAL_BONE_MASK);
-    public readonly SkinnedMeshletCullClass CullClass => (SkinnedMeshletCullClass)((packedBoneAndFlags >> (int)CULL_CLASS_SHIFT) & CULL_CLASS_MASK);
-    public readonly bool IsRigidSingleBone => (packedBoneAndFlags & FLAG_RIGID_SINGLE_BONE) != 0u;
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static uint PackBoneAndFlags(ushort principalBoneIndex, SkinnedMeshletCullClass cullClass, bool isRigidSingleBone)
+    public static SkinnedMeshletBones Overflow => new()
     {
-        return (uint)principalBoneIndex
-            | (((uint)cullClass & CULL_CLASS_MASK) << (int)CULL_CLASS_SHIFT)
-            | (isRigidSingleBone ? FLAG_RIGID_SINGLE_BONE : 0u);
+        bone0 = INVALID_BONE,
+        bone1 = INVALID_BONE,
+        bone2 = INVALID_BONE,
+        bone3 = INVALID_BONE,
+        bone4 = INVALID_BONE,
+        bone5 = INVALID_BONE,
+        bone6 = INVALID_BONE,
+        bone7 = INVALID_BONE,
+    };
+
+    public readonly bool IsOverflow => bone0 == INVALID_BONE;
+    public readonly bool IsRigidSingleBone => bone0 != INVALID_BONE && bone1 == INVALID_BONE;
+
+    public static unsafe SkinnedMeshletBones FromSpan(ReadOnlySpan<ushort> bones)
+    {
+        if (bones.Length == 0 || bones.Length > MAX_BONES)
+        {
+            return Overflow;
+        }
+
+        var result = Overflow;
+        var dst = &result.bone0;
+        for (var i = 0; i < bones.Length; i++)
+        {
+            dst[i] = bones[i];
+        }
+        return result;
     }
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 2, Size = 12)]
 public struct SkinVertexWeights : IEquatable<SkinVertexWeights>
 {
+    public const int PACKED_8BIT_BYTES = 8;
+    public const int PACKED_16BIT_BYTES = 12;
     public ushort bone0;
     public ushort bone1;
     public ushort bone2;
@@ -167,7 +187,8 @@ public struct MeshletMeshData : IDisposable
     public UnsafeList<MeshletHierarchyNode> hierarchyNodes;
     public UnsafeList<PackedVertex> meshletVertices;
     public UnsafeList<SkinVertexWeights> meshletSkinWeights;
-    public UnsafeList<SkinnedMeshletBounds> meshletSkinnedBounds;
+    public UnsafeList<SkinnedMeshletBones> meshletSkinnedBones;
+    public UnsafeList<SkinnedMeshletBones> hierarchyNodeBones;
     public UnsafeList<uint> meshletTriangles;
     public int meshletCount;
     public int meshletGroupCount;
@@ -185,7 +206,8 @@ public struct MeshletMeshData : IDisposable
         newData.hierarchyNodes = hierarchyNodes.Clone(AllocationHandle.Persistent);
         newData.meshletVertices = meshletVertices.Clone(AllocationHandle.Persistent);
         newData.meshletSkinWeights = meshletSkinWeights.IsCreated ? meshletSkinWeights.Clone(AllocationHandle.Persistent) : default;
-        newData.meshletSkinnedBounds = meshletSkinnedBounds.IsCreated ? meshletSkinnedBounds.Clone(AllocationHandle.Persistent) : default;
+        newData.meshletSkinnedBones = meshletSkinnedBones.IsCreated ? meshletSkinnedBones.Clone(AllocationHandle.Persistent) : default;
+        newData.hierarchyNodeBones = hierarchyNodeBones.IsCreated ? hierarchyNodeBones.Clone(AllocationHandle.Persistent) : default;
         newData.meshletTriangles = meshletTriangles.Clone(AllocationHandle.Persistent);
 
         return newData;
@@ -199,7 +221,8 @@ public struct MeshletMeshData : IDisposable
         hierarchyNodes.Dispose();
         meshletVertices.Dispose();
         meshletSkinWeights.Dispose();
-        meshletSkinnedBounds.Dispose();
+        meshletSkinnedBones.Dispose();
+        hierarchyNodeBones.Dispose();
         meshletTriangles.Dispose();
     }
 }
@@ -208,11 +231,11 @@ public struct MeshletMeshData : IDisposable
 public struct MeshContentHeader
 {
     public const uint MAGIC = 0x48534D47; // GMSH
-    public const uint VERSION = 9;
+    public const uint VERSION = 10;
 
     public const byte METADATA_MASK_HIERARCHY = 1 << 0;
     public const byte METADATA_MASK_GROUP = 1 << 1;
-    public const byte METADATA_MASK_MESHLET = 1 << 2;
+    public const byte METADATA_MASK_HIERARCHY_BONES = 1 << 2;
     public const byte METADATA_MASK_RAYTRACING_PROXY = 1 << 3;
 
     public const byte RT_PROXY_FLAG_HAS_UV0 = 1 << 0;
@@ -240,8 +263,8 @@ public struct MeshContentHeader
     public long hierarchySize;
     public long groupOffset;
     public long groupSize;
-    public long meshletOffset;
-    public long meshletSize;
+    public long hierarchyBonesOffset;
+    public long hierarchyBonesSize;
     public long pageDirectoryOffset;
     public long pageDirectorySize;
     public long rootPageOffset;
@@ -258,7 +281,7 @@ public struct MeshContentHeader
 
     public long hierarchyUncompressedSize;
     public long groupUncompressedSize;
-    public long meshletUncompressedSize;
+    public long hierarchyBonesUncompressedSize;
     public long rayTracingProxyUncompressedSize;
     public PageCompressionMethod metadataCompression;
     public byte metadataCompressionMask;

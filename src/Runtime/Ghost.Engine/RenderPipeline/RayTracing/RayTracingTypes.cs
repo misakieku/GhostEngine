@@ -43,6 +43,7 @@ internal struct SkinnedBlasUpdate
     public Handle<Mesh> mesh;
     public Handle<GPUBuffer> skinnedVertexBuffer;
     public uint vertexCount;
+    public byte forceRebuild;
 }
 
 public struct RTSceneBuildSettings

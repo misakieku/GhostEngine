@@ -27,6 +27,7 @@ public unsafe struct AnimationClip : IDisposable
     public int notifyCount;
     public AnimationClipFlags flags;
     public int rootBoneIndex;
+    public int rootTrackIndex;
     public float pelvisRestHeight;
 
     public readonly bool IsCreated => frameCount > 0;
@@ -78,12 +79,21 @@ public unsafe struct AnimationClip : IDisposable
             notifyCount = header.notifyCount,
             flags = header.flags,
             rootBoneIndex = header.rootBoneIndex,
+            rootTrackIndex = -1,
             pelvisRestHeight = header.pelvisRestHeight > 1e-4f ? header.pelvisRestHeight : 1.0f,
         };
 
         if (header.trackCount > 0)
         {
             data.Slice((int)header.trackHeadersOffset, (int)trackBytes).CopyTo(MemoryMarshal.AsBytes(clip.tracks.AsSpan()));
+            for (var i = 0; i < clip.trackCount; i++)
+            {
+                if (clip.tracks[i].targetBoneIndex == clip.rootBoneIndex)
+                {
+                    clip.rootTrackIndex = i;
+                    break;
+                }
+            }
         }
         if (header.constantDataSize > 0)
         {
@@ -144,7 +154,9 @@ public unsafe struct AnimationClip : IDisposable
         var alpha = framePos - f0;
 
         var pConst = constantData.IsCreated ? (byte*)constantData.GetUnsafePtr() : null;
+        var constLen = constantData.IsCreated ? constantData.Length : 0;
         var pFrame = frameData.IsCreated ? (byte*)frameData.GetUnsafePtr() : null;
+        var frameLen = frameData.IsCreated ? frameData.Length : 0;
         var pelvisScale = pelvisRestHeight > 1e-4f ? (skeleton.pelvisRestHeight / pelvisRestHeight) : 1.0f;
 
         for (var i = 0; i < trackCount; i++)
@@ -160,48 +172,10 @@ public unsafe struct AnimationClip : IDisposable
                 }
             }
 
-            var retargetMode = skeleton.retargetModes[boneIdx];
-            if (retargetMode != TranslationRetargetMode.Skeleton)
-            {
-                if ((tr.flags & AnimationTrackFlags.TranslationConstant) != 0 && pConst != null)
-                {
-                    var tVal = Unsafe.ReadUnaligned<float3>(pConst + tr.translationOffset);
-                    outTranslations[boneIdx] = retargetMode == TranslationRetargetMode.AnimationScaled ? (tVal * pelvisScale) : tVal;
-                }
-                else if ((tr.flags & AnimationTrackFlags.TranslationSampled) != 0 && pFrame != null)
-                {
-                    var basePtr = pFrame + tr.translationOffset;
-                    var t0 = Unsafe.ReadUnaligned<float3>(basePtr + f0 * sizeof(float3));
-                    var t1 = Unsafe.ReadUnaligned<float3>(basePtr + f1 * sizeof(float3));
-                    var tVal = math.lerp(t0, t1, alpha);
-                    outTranslations[boneIdx] = retargetMode == TranslationRetargetMode.AnimationScaled ? (tVal * pelvisScale) : tVal;
-                }
-            }
-
-            if ((tr.flags & AnimationTrackFlags.RotationConstant) != 0 && pConst != null)
-            {
-                var qPacked = Unsafe.ReadUnaligned<PackedQuaternion48>(pConst + tr.rotationOffset);
-                outRotations[boneIdx] = qPacked.Unpack();
-            }
-            else if ((tr.flags & AnimationTrackFlags.RotationSampled) != 0 && pFrame != null)
-            {
-                var basePtr = pFrame + tr.rotationOffset;
-                var q0 = Unsafe.ReadUnaligned<PackedQuaternion48>(basePtr + f0 * sizeof(PackedQuaternion48)).Unpack();
-                var q1 = Unsafe.ReadUnaligned<PackedQuaternion48>(basePtr + f1 * sizeof(PackedQuaternion48)).Unpack();
-                outRotations[boneIdx] = NlerpShortest(q0, q1, alpha);
-            }
-
-            if ((tr.flags & AnimationTrackFlags.ScaleConstant) != 0 && pConst != null)
-            {
-                outScales[boneIdx] = Unsafe.ReadUnaligned<float3>(pConst + tr.scaleOffset);
-            }
-            else if ((tr.flags & AnimationTrackFlags.ScaleSampled) != 0 && pFrame != null)
-            {
-                var basePtr = pFrame + tr.scaleOffset;
-                var s0 = Unsafe.ReadUnaligned<float3>(basePtr + f0 * sizeof(float3));
-                var s1 = Unsafe.ReadUnaligned<float3>(basePtr + f1 * sizeof(float3));
-                outScales[boneIdx] = math.lerp(s0, s1, alpha);
-            }
+            AnimationTrackCodec.SampleTrack(
+                in tr, pConst, constLen, pFrame, frameLen, f0, f1, alpha,
+                skeleton.retargetModes[boneIdx], pelvisScale,
+                ref outTranslations[boneIdx], ref outRotations[boneIdx], ref outScales[boneIdx]);
         }
     }
 
@@ -229,13 +203,20 @@ public unsafe struct AnimationClip : IDisposable
 
         var targetHash = skeleton.nameHashes[boneIndex];
         var trackIdx = -1;
-        for (var i = 0; i < trackCount; i++)
+        if (boneIndex == rootBoneIndex && (uint)rootTrackIndex < (uint)trackCount && tracks[rootTrackIndex].boneNameHash == targetHash)
         {
-            ref readonly var tr = ref tracks[i];
-            if ((tr.targetBoneIndex == boneIndex && tr.boneNameHash == targetHash) || tr.boneNameHash == targetHash)
+            trackIdx = rootTrackIndex;
+        }
+        else
+        {
+            for (var i = 0; i < trackCount; i++)
             {
-                trackIdx = i;
-                break;
+                ref readonly var tr = ref tracks[i];
+                if ((tr.targetBoneIndex == boneIndex && tr.boneNameHash == targetHash) || tr.boneNameHash == targetHash)
+                {
+                    trackIdx = i;
+                    break;
+                }
             }
         }
 
@@ -271,60 +252,42 @@ public unsafe struct AnimationClip : IDisposable
         var alpha = framePos - f0;
 
         var pConst = constantData.IsCreated ? (byte*)constantData.GetUnsafePtr() : null;
+        var constLen = constantData.IsCreated ? constantData.Length : 0;
         var pFrame = frameData.IsCreated ? (byte*)frameData.GetUnsafePtr() : null;
+        var frameLen = frameData.IsCreated ? frameData.Length : 0;
         var pelvisScale = pelvisRestHeight > 1e-4f ? (skeleton.pelvisRestHeight / pelvisRestHeight) : 1.0f;
 
         ref readonly var track = ref tracks[trackIdx];
-        var retargetMode = skeleton.retargetModes[boneIndex];
-        if (retargetMode != TranslationRetargetMode.Skeleton)
-        {
-            if ((track.flags & AnimationTrackFlags.TranslationConstant) != 0 && pConst != null)
-            {
-                var tVal = Unsafe.ReadUnaligned<float3>(pConst + track.translationOffset);
-                translation = retargetMode == TranslationRetargetMode.AnimationScaled ? (tVal * pelvisScale) : tVal;
-            }
-            else if ((track.flags & AnimationTrackFlags.TranslationSampled) != 0 && pFrame != null)
-            {
-                var basePtr = pFrame + track.translationOffset;
-                var t0 = Unsafe.ReadUnaligned<float3>(basePtr + f0 * sizeof(float3));
-                var t1 = Unsafe.ReadUnaligned<float3>(basePtr + f1 * sizeof(float3));
-                var tVal = math.lerp(t0, t1, alpha);
-                translation = retargetMode == TranslationRetargetMode.AnimationScaled ? (tVal * pelvisScale) : tVal;
-            }
-        }
-
-        if ((track.flags & AnimationTrackFlags.RotationConstant) != 0 && pConst != null)
-        {
-            rotation = Unsafe.ReadUnaligned<PackedQuaternion48>(pConst + track.rotationOffset).Unpack();
-        }
-        else if ((track.flags & AnimationTrackFlags.RotationSampled) != 0 && pFrame != null)
-        {
-            var basePtr = pFrame + track.rotationOffset;
-            var q0 = Unsafe.ReadUnaligned<PackedQuaternion48>(basePtr + f0 * sizeof(PackedQuaternion48)).Unpack();
-            var q1 = Unsafe.ReadUnaligned<PackedQuaternion48>(basePtr + f1 * sizeof(PackedQuaternion48)).Unpack();
-            rotation = NlerpShortest(q0, q1, alpha);
-        }
-
-        if ((track.flags & AnimationTrackFlags.ScaleConstant) != 0 && pConst != null)
-        {
-            scale = Unsafe.ReadUnaligned<float3>(pConst + track.scaleOffset);
-        }
-        else if ((track.flags & AnimationTrackFlags.ScaleSampled) != 0 && pFrame != null)
-        {
-            var basePtr = pFrame + track.scaleOffset;
-            var s0 = Unsafe.ReadUnaligned<float3>(basePtr + f0 * sizeof(float3));
-            var s1 = Unsafe.ReadUnaligned<float3>(basePtr + f1 * sizeof(float3));
-            scale = math.lerp(s0, s1, alpha);
-        }
+        AnimationTrackCodec.SampleTrack(
+            in track, pConst, constLen, pFrame, frameLen, f0, f1, alpha,
+            skeleton.retargetModes[boneIndex], pelvisScale,
+            ref translation, ref rotation, ref scale);
     }
 
     /// <summary>
     /// Emits instant and state-window animation notifies crossed between <paramref name="prevTime"/> and <paramref name="currTime"/>.
+    /// Supports both forward and reverse playback (<paramref name="reverse"/>).
     /// </summary>
-    internal readonly void EmitNotifiesInRange(Entity entity, float prevTime, float currTime, bool looping, int threadIndex, AnimationNotifyCollector collector)
+    internal readonly void EmitNotifiesInRange(Entity entity, float prevTime, float currTime, bool looping, int threadIndex, AnimationNotifyCollector collector, bool reverse = false)
     {
         if (notifyCount <= 0 || !notifies.IsCreated)
         {
+            return;
+        }
+
+        if (reverse)
+        {
+            if (looping && currTime > prevTime && duration > 1e-6f)
+            {
+                EmitNotifiesSegmentReverse(entity, prevTime, 0.0f, includeStart: false, threadIndex, collector);
+                EmitNotifiesSegmentReverse(entity, duration, currTime, includeStart: true, threadIndex, collector);
+                return;
+            }
+
+            if (currTime < prevTime)
+            {
+                EmitNotifiesSegmentReverse(entity, prevTime, currTime, includeStart: prevTime >= duration - 1e-6f, threadIndex, collector);
+            }
             return;
         }
 
@@ -338,6 +301,89 @@ public unsafe struct AnimationClip : IDisposable
         if (currTime > prevTime)
         {
             EmitNotifiesSegment(entity, prevTime, currTime, includeStart: prevTime <= 1e-6f, threadIndex, collector);
+        }
+    }
+
+    private readonly void EmitNotifiesSegmentReverse(Entity entity, float tFrom, float tTo, bool includeStart, int threadIndex, AnimationNotifyCollector collector)
+    {
+        for (var i = 0; i < notifyCount; i++)
+        {
+            ref readonly var n = ref notifies[i];
+            if (n.duration <= 1e-6f)
+            {
+                var crossed = includeStart ? (n.time <= tFrom && n.time >= tTo) : (n.time < tFrom && n.time >= tTo);
+                if (crossed)
+                {
+                    collector.Emit(threadIndex, new AnimationNotifyEvent
+                    {
+                        entity = entity,
+                        nameHash = n.eventId,
+                        clipTime = n.time,
+                        userData = n.payload,
+                        phase = AnimNotifyPhase.Instant,
+                    });
+                }
+            }
+            else
+            {
+                var winStart = n.time;
+                var winEnd = duration > 1e-6f ? Math.Min(duration, n.time + n.duration) : (n.time + n.duration);
+                var wasInside = !includeStart && tFrom > winStart && tFrom <= winEnd;
+                var isInside = tTo > winStart && tTo <= winEnd;
+
+                if (!wasInside && isInside)
+                {
+                    collector.Emit(threadIndex, new AnimationNotifyEvent
+                    {
+                        entity = entity,
+                        nameHash = n.eventId,
+                        clipTime = tTo,
+                        userData = n.payload,
+                        phase = AnimNotifyPhase.Begin,
+                    });
+                }
+                else if (wasInside && isInside)
+                {
+                    collector.Emit(threadIndex, new AnimationNotifyEvent
+                    {
+                        entity = entity,
+                        nameHash = n.eventId,
+                        clipTime = tTo,
+                        userData = n.payload,
+                        phase = AnimNotifyPhase.Tick,
+                    });
+                }
+                else if (wasInside && !isInside)
+                {
+                    collector.Emit(threadIndex, new AnimationNotifyEvent
+                    {
+                        entity = entity,
+                        nameHash = n.eventId,
+                        clipTime = winStart,
+                        userData = n.payload,
+                        phase = AnimNotifyPhase.End,
+                    });
+                }
+                else if (!wasInside && !isInside && tFrom >= winEnd && tTo <= winStart)
+                {
+                    collector.Emit(threadIndex, new AnimationNotifyEvent
+                    {
+                        entity = entity,
+                        nameHash = n.eventId,
+                        clipTime = winEnd,
+                        userData = n.payload,
+                        phase = AnimNotifyPhase.Begin,
+                    });
+                    collector.Emit(threadIndex, new AnimationNotifyEvent
+                    {
+                        entity = entity,
+                        nameHash = n.eventId,
+                        clipTime = winStart,
+                        userData = n.payload,
+                        phase = AnimNotifyPhase.End,
+                    });
+                }
+            }
         }
     }
 
@@ -479,21 +525,6 @@ public unsafe struct AnimationClip : IDisposable
         }
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static quaternion NlerpShortest(quaternion a, quaternion b, float t)
-    {
-        var va = a.value;
-        var vb = b.value;
-        if (math.dot(va, vb) < 0.0f)
-        {
-            vb = -vb;
-        }
-
-        var v = math.lerp(va, vb, t);
-        var lenSq = math.dot(v, v);
-        return lenSq > 1e-12f ? new quaternion(v * math.rsqrt(lenSq)) : quaternion.identity;
-    }
-
     public void Dispose()
     {
         tracks.Dispose();
@@ -503,5 +534,6 @@ public unsafe struct AnimationClip : IDisposable
         frameCount = 0;
         trackCount = 0;
         notifyCount = 0;
+        rootTrackIndex = -1;
     }
 }

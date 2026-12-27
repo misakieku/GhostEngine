@@ -1,4 +1,6 @@
 using Ghost.Core.Animation;
+using Misaki.HighPerformance.LowLevel.Buffer;
+using Misaki.HighPerformance.LowLevel.Collections;
 using Misaki.HighPerformance.Mathematics;
 using System.Runtime.CompilerServices;
 
@@ -50,18 +52,7 @@ public readonly ref struct ReadOnlyPoseView
 public static class AnimationPoseMath
 {
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static quaternion NlerpShortest(quaternion a, quaternion b, float t)
-    {
-        var va = a.value;
-        var vb = b.value;
-        if (math.dot(va, vb) < 0.0f)
-        {
-            vb = -vb;
-        }
-        var v = math.lerp(va, vb, t);
-        var lenSq = math.dot(v, v);
-        return lenSq > 1e-12f ? new quaternion(v * math.rsqrt(lenSq)) : quaternion.identity;
-    }
+    public static quaternion NlerpShortest(quaternion a, quaternion b, float t) => AnimationMath.NlerpShortest(a, b, t);
 
     /// <summary>
     /// Copies reference bind-pose TRS from <paramref name="skeleton"/> into <paramref name="dst"/>.
@@ -135,9 +126,11 @@ public static class AnimationPoseMath
         var n = Math.Min(skeleton.boneCount, Math.Min(dst.BoneCount, src.BoneCount));
         var hasMask = !boneMask.IsEmpty;
 
-        var dstMeshRot = n <= 128 ? stackalloc quaternion[n] : new quaternion[n];
-        var srcMeshRot = n <= 128 ? stackalloc quaternion[n] : new quaternion[n];
-        var outMeshRot = n <= 128 ? stackalloc quaternion[n] : new quaternion[n];
+        using var scratchScope = AllocationManager.CreateStackScope();
+        var alloc = scratchScope.AllocationHandle;
+        using var dstMeshRot = new UnsafeArray<quaternion>(n, alloc);
+        using var srcMeshRot = new UnsafeArray<quaternion>(n, alloc);
+        using var outMeshRot = new UnsafeArray<quaternion>(n, alloc);
 
         for (var i = 0; i < n; i++)
         {
@@ -200,6 +193,53 @@ public static class AnimationPoseMath
             var scaledDeltaR = NlerpShortest(quaternion.identity, deltaR, w);
             dst.Rotations[i] = math.normalize(math.mul(scaledDeltaR, dst.Rotations[i]));
             dst.Scales[i] += deltaS * w;
+        }
+    }
+
+    /// <summary>
+    /// Incrementally updates model-space matrices and rotations for <paramref name="rootBone"/> and its descendants only,
+    /// exploiting topological bone order (<c>parent &lt; child</c>) to avoid full-skeleton FK recomputation.
+    /// </summary>
+    public static void RecomputeSubtreeModelPose(in Skeleton skeleton, ReadOnlyPoseView localPose, int rootBone, Span<float3x4> modelMatrices, Span<quaternion> modelRotations)
+    {
+        var count = Math.Min(skeleton.boneCount, Math.Min(localPose.BoneCount, Math.Min(modelMatrices.Length, modelRotations.Length)));
+        if ((uint)rootBone >= (uint)count)
+        {
+            return;
+        }
+
+        using var dirtyScope = count > 256 ? AllocationManager.CreateStackScope() : default;
+        using var dirtyHeap = count > 256 ? new UnsafeArray<byte>(count, dirtyScope.AllocationHandle, AllocationOption.Clear) : default;
+        var dirty = count <= 256 ? stackalloc byte[count] : dirtyHeap.AsSpan();
+        if (count <= 256)
+        {
+            dirty.Clear();
+        }
+
+        var rootLocal = AffineMatrix3x4.FromTRS(localPose.Translations[rootBone], localPose.Rotations[rootBone], localPose.Scales[rootBone]);
+        var rootParent = skeleton.parentIndices[rootBone];
+        if (rootParent >= 0 && rootParent < rootBone)
+        {
+            modelMatrices[rootBone] = AffineMatrix3x4.Multiply(in modelMatrices[rootParent], in rootLocal);
+            modelRotations[rootBone] = math.normalize(math.mul(modelRotations[rootParent], localPose.Rotations[rootBone]));
+        }
+        else
+        {
+            modelMatrices[rootBone] = rootLocal;
+            modelRotations[rootBone] = localPose.Rotations[rootBone];
+        }
+        dirty[rootBone] = 1;
+
+        for (var i = rootBone + 1; i < count; i++)
+        {
+            var p = skeleton.parentIndices[i];
+            if (p >= rootBone && p < i && dirty[p] != 0)
+            {
+                var localMat = AffineMatrix3x4.FromTRS(localPose.Translations[i], localPose.Rotations[i], localPose.Scales[i]);
+                modelMatrices[i] = AffineMatrix3x4.Multiply(in modelMatrices[p], in localMat);
+                modelRotations[i] = math.normalize(math.mul(modelRotations[p], localPose.Rotations[i]));
+                dirty[i] = 1;
+            }
         }
     }
 
