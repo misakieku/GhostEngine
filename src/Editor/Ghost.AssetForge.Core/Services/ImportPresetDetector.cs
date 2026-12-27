@@ -14,6 +14,16 @@ public enum TextureImportPreset : byte
     CubeMap = 6,
 }
 
+public enum AudioImportPreset : byte
+{
+    SfxShort = 0,
+    SfxCompressed = 1,
+    UiSfx = 2,
+    MusicStream = 3,
+    AmbienceStream = 4,
+    VoiceStream = 5,
+}
+
 /// <summary>
 /// Stateless preset definitions and filename-suffix heuristics for texture import settings.
 /// </summary>
@@ -90,6 +100,64 @@ public static class ImportPresetDetector
             TextureImportPreset.CubeMap => "Cubemap",
             _ => preset.ToString(),
         };
+    }
+
+    public static string GetAudioPresetDisplayName(AudioImportPreset preset)
+    {
+        return preset switch
+        {
+            AudioImportPreset.SfxShort => "SFX (Short / Sample in RAM)",
+            AudioImportPreset.SfxCompressed => "SFX (Medium / Compressed in RAM)",
+            AudioImportPreset.UiSfx => "UI Sound (Sample in RAM)",
+            AudioImportPreset.MusicStream => "Music (Streaming)",
+            AudioImportPreset.AmbienceStream => "Ambience (Streaming)",
+            AudioImportPreset.VoiceStream => "Voice / Dialogue (Streaming)",
+            _ => preset.ToString(),
+        };
+    }
+
+    public static bool ApplyAudioPreset(IBakeSettings? settings, AudioImportPreset preset)
+    {
+        if (settings is not AudioBakeSettings audio)
+        {
+            return false;
+        }
+
+        switch (preset)
+        {
+            case AudioImportPreset.SfxShort:
+                audio.LoadMode = AudioLoadMode.Sample;
+                audio.DefaultBus = AudioBus.SFX;
+                return true;
+
+            case AudioImportPreset.SfxCompressed:
+                audio.LoadMode = AudioLoadMode.CompressedSample;
+                audio.DefaultBus = AudioBus.SFX;
+                return true;
+
+            case AudioImportPreset.UiSfx:
+                audio.LoadMode = AudioLoadMode.Sample;
+                audio.DefaultBus = AudioBus.UI;
+                return true;
+
+            case AudioImportPreset.MusicStream:
+                audio.LoadMode = AudioLoadMode.Stream;
+                audio.DefaultBus = AudioBus.Music;
+                return true;
+
+            case AudioImportPreset.AmbienceStream:
+                audio.LoadMode = AudioLoadMode.Stream;
+                audio.DefaultBus = AudioBus.Ambience;
+                return true;
+
+            case AudioImportPreset.VoiceStream:
+                audio.LoadMode = AudioLoadMode.Stream;
+                audio.DefaultBus = AudioBus.Voice;
+                return true;
+
+            default:
+                return false;
+        }
     }
 
     public static bool TryDetectTexturePreset(string filePath, out TextureImportPreset preset)

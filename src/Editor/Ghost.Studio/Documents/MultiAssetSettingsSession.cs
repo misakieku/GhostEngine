@@ -159,6 +159,21 @@ public sealed class MultiAssetSettingsSession
         return changed;
     }
 
+    public bool ApplyAudioPresetToActiveTargets(AudioImportPreset preset)
+    {
+        var active = GetActiveItems();
+        var changed = false;
+        for (var i = 0; i < active.Count; i++)
+        {
+            if (ImportPresetDetector.ApplyAudioPreset(active[i].Metadata?.Settings, preset))
+            {
+                changed = true;
+            }
+        }
+
+        return changed;
+    }
+
     public bool ResetActiveTargetsToDefaults(bool applyNamingPresets)
     {
         var active = GetActiveItems();

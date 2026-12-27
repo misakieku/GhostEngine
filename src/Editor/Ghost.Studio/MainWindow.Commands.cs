@@ -29,6 +29,18 @@ public partial class MainWindow : ArcWindow
         await _playModeService.StopPlayAsync();
     }
 
+    private void OnAudioMuteClicked(object? sender, RoutedEventArgs e)
+    {
+        var preview = _host?.AudioPreviewService;
+        if (preview == null)
+        {
+            return;
+        }
+
+        preview.SetMuted(!preview.IsMuted);
+        _audioMuteButton.Content = preview.IsMuted ? "Muted" : "Audio";
+    }
+
     private async Task StartPlayModeAsync()
     {
         if (_isStartingPlayMode || _playModeService.IsActive)

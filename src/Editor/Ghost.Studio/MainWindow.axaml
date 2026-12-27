@@ -183,6 +183,13 @@
                         Size="Small"
                         ToolTip.Tip="Stop Play Mode (Shift+F5)"
                         Variant="Secondary" />
+                    <arc:Button
+                        x:Name="_audioMuteButton"
+                        Click="OnAudioMuteClicked"
+                        Content="Audio"
+                        Size="Small"
+                        ToolTip.Tip="Toggle Editor Audio Preview Mute"
+                        Variant="Ghost" />
                     <TextBlock
                         x:Name="_playStatusText"
                         VerticalAlignment="Center"

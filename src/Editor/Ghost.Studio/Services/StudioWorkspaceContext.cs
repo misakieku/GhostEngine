@@ -1,6 +1,7 @@
 using Avalonia.Controls;
 using Avalonia.Input;
 using Ghost.AssetForge.Core.Services;
+using Ghost.Editor.Core.Audio;
 using Ghost.Editor.Core.Rendering;
 using Ghost.Editor.Core.Services;
 using Ghost.Editor.Core.Sync;
@@ -29,6 +30,7 @@ public sealed class StudioWorkspaceContext : IEditorWorkspace
     public EditorSceneSession? SceneSession => Host?.SceneSession;
     public AssetImportService? AssetImportService => Host?.AssetImportService;
     public ProjectFileWatcherService? FileWatcher => Host?.FileWatcher;
+    public EditorAudioPreviewService? AudioPreviewService => Host?.AudioPreviewService;
 
     public event Action<EditorEngineHost>? HostReady;
     public event Action? SyncTick;

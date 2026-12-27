@@ -720,9 +720,36 @@ public sealed partial class InspectorPanelControl : UserControl, IInspectorContr
         DropdownMenu.SetMenu(moreBtn, moreMenu);
         ToolTip.SetTip(moreBtn, $"{displayTitle} Actions");
 
-        var headerRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 4 };
+        var headerRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 4 };
         Grid.SetColumn(titleArea, 0);
-        Grid.SetColumn(moreBtn, 1);
+        if (comp.ComponentType == typeof(AudioSource))
+        {
+            var previewBtn = new ArcButton
+            {
+                Variant = ButtonVariant.Ghost,
+                Size = ControlSize.Small,
+                Padding = new Thickness(6, 0),
+                Height = 22,
+                Content = "Preview",
+            };
+            previewBtn.Click += (_, ev) =>
+            {
+                ev.Handled = true;
+                var world = _workspace?.Host?.EditorWorld;
+                var preview = _workspace?.AudioPreviewService;
+                if (world != null && preview != null && entity.EcsEntity.IsValid && world.EntityManager.Exists(entity.EcsEntity) && world.EntityManager.HasComponent<AudioSource>(entity.EcsEntity))
+                {
+                    ref readonly var src = ref world.EntityManager.GetComponent<AudioSource>(entity.EcsEntity);
+                    var playing = preview.TogglePreviewSource(in src);
+                    previewBtn.Content = playing ? "Stop" : "Preview";
+                }
+            };
+            ToolTip.SetTip(previewBtn, "Preview AudioSource clip");
+            Grid.SetColumn(previewBtn, 1);
+            headerRow.Children.Add(previewBtn);
+        }
+
+        Grid.SetColumn(moreBtn, 2);
         headerRow.Children.Add(titleArea);
         headerRow.Children.Add(moreBtn);
 
@@ -1395,6 +1422,11 @@ public sealed partial class InspectorPanelControl : UserControl, IInspectorContr
             return ArcIcons.Lightbulb;
         }
 
+        if (componentType == typeof(AudioSource) || componentType == typeof(AudioListener))
+        {
+            return ArcIcons.Volume2;
+        }
+
         if (componentType == typeof(RenderVolume) || componentType == typeof(RenderVolumeDataContainer))
         {
             return ArcIcons.Layers;
@@ -1405,7 +1437,7 @@ public sealed partial class InspectorPanelControl : UserControl, IInspectorContr
 
     private static ArcDesignTokenKind ResolveComponentIconToken(Type componentType)
     {
-        if (componentType == typeof(DirectionalLight) || componentType == typeof(PunctualLight))
+        if (componentType == typeof(DirectionalLight) || componentType == typeof(PunctualLight) || componentType == typeof(AudioSource) || componentType == typeof(AudioListener))
         {
             return ArcDesignTokenKind.Warning;
         }

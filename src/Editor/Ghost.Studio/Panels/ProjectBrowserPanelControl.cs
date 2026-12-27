@@ -97,6 +97,17 @@ public sealed partial class ProjectBrowserPanelControl : UserControl
     private readonly Border _importProgressBorder;
     private readonly ArcProgress _importProgressBar;
     private readonly TextBlock _importProgressText;
+    private readonly Border _audioPreviewBorder;
+    private readonly ArcButton _audioPlayPauseButton;
+    private readonly ArcButton _audioStopButton;
+    private readonly ArcButton _audioLoopButton;
+    private readonly TextBlock _audioPreviewTitleText;
+    private readonly TextBlock _audioPreviewTimeText;
+    private readonly TKCode.Arc.Slider _audioSeekSlider;
+    private readonly TKCode.Arc.Slider _audioVolumeSlider;
+    private string _selectedAudioPath = string.Empty;
+    private bool _suppressAudioSeek;
+    private bool _audioLoopEnabled;
     private readonly IDataTemplate _listItemTemplate;
     private readonly IDataTemplate _gridItemTemplate;
 
@@ -372,15 +383,114 @@ public sealed partial class ProjectBrowserPanelControl : UserControl
         _importProgressBorder[!Border.BackgroundProperty] = new DynamicResourceExtension("StudioHeaderBarBrush");
         _importProgressBorder[!Border.BorderBrushProperty] = new DynamicResourceExtension("StudioBorderBrush");
 
+        _audioPlayPauseButton = new ArcButton
+        {
+            Variant = ButtonVariant.Primary,
+            Size = ControlSize.Small,
+            Content = "Play",
+            MinWidth = 50,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _audioPlayPauseButton.Click += OnAudioPreviewPlayPauseClicked;
+
+        _audioStopButton = new ArcButton
+        {
+            Variant = ButtonVariant.Secondary,
+            Size = ControlSize.Small,
+            Content = "Stop",
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _audioStopButton.Click += OnAudioPreviewStopClicked;
+
+        _audioLoopButton = new ArcButton
+        {
+            Variant = ButtonVariant.Ghost,
+            Size = ControlSize.Small,
+            Content = "Loop",
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _audioLoopButton.Click += OnAudioPreviewLoopClicked;
+
+        _audioPreviewTitleText = new TextBlock
+        {
+            FontSize = 11.5,
+            FontWeight = FontWeight.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxWidth = 220,
+        };
+
+        _audioSeekSlider = new TKCode.Arc.Slider
+        {
+            Minimum = 0.0,
+            Maximum = 1.0,
+            Value = 0.0,
+            MinWidth = 90,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _audioSeekSlider.PropertyChanged += OnAudioSeekSliderPropertyChanged;
+
+        _audioPreviewTimeText = new TextBlock
+        {
+            FontSize = 11,
+            FontFamily = new FontFamily("JetBrainsMono NFM, Consolas, Monospace"),
+            VerticalAlignment = VerticalAlignment.Center,
+            Text = "0:00 / 0:00",
+        };
+        ArcTokens.Bind(_audioPreviewTimeText, TextBlock.ForegroundProperty, ArcDesignTokenKind.TextSecondary);
+
+        _audioVolumeSlider = new TKCode.Arc.Slider
+        {
+            Minimum = 0.0,
+            Maximum = 1.0,
+            Value = 0.85,
+            Width = 70,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        ToolTip.SetTip(_audioVolumeSlider, "Preview Volume");
+        _audioVolumeSlider.PropertyChanged += OnAudioVolumeSliderPropertyChanged;
+
+        var audioGrid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto,Auto,*,Auto,Auto"),
+            ColumnSpacing = 6,
+            Margin = new Thickness(8, 5),
+        };
+        Grid.SetColumn(_audioPlayPauseButton, 0);
+        Grid.SetColumn(_audioStopButton, 1);
+        Grid.SetColumn(_audioLoopButton, 2);
+        Grid.SetColumn(_audioPreviewTitleText, 3);
+        Grid.SetColumn(_audioSeekSlider, 4);
+        Grid.SetColumn(_audioPreviewTimeText, 5);
+        Grid.SetColumn(_audioVolumeSlider, 6);
+        audioGrid.Children.Add(_audioPlayPauseButton);
+        audioGrid.Children.Add(_audioStopButton);
+        audioGrid.Children.Add(_audioLoopButton);
+        audioGrid.Children.Add(_audioPreviewTitleText);
+        audioGrid.Children.Add(_audioSeekSlider);
+        audioGrid.Children.Add(_audioPreviewTimeText);
+        audioGrid.Children.Add(_audioVolumeSlider);
+
+        _audioPreviewBorder = new Border
+        {
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            IsVisible = false,
+            Child = audioGrid,
+        };
+        _audioPreviewBorder[!Border.BackgroundProperty] = new DynamicResourceExtension("StudioHeaderBarBrush");
+        _audioPreviewBorder[!Border.BorderBrushProperty] = new DynamicResourceExtension("StudioBorderBrush");
+
         var rootGrid = new Grid
         {
-            RowDefinitions = new RowDefinitions("Auto,*,Auto"),
+            RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto"),
         };
         Grid.SetRow(toolbarBorder, 0);
         Grid.SetRow(splitGrid, 1);
-        Grid.SetRow(_importProgressBorder, 2);
+        Grid.SetRow(_audioPreviewBorder, 2);
+        Grid.SetRow(_importProgressBorder, 3);
         rootGrid.Children.Add(toolbarBorder);
         rootGrid.Children.Add(splitGrid);
+        rootGrid.Children.Add(_audioPreviewBorder);
         rootGrid.Children.Add(_importProgressBorder);
 
         Content = rootGrid;
@@ -549,6 +659,7 @@ public sealed partial class ProjectBrowserPanelControl : UserControl
         _dirty = true;
         RefreshIfNeeded();
         UpdateImportProgressStrip();
+        UpdateAudioPreviewBar();
     }
 
     private void OnExternalDirectoryChanged()
@@ -603,6 +714,115 @@ public sealed partial class ProjectBrowserPanelControl : UserControl
 
         RefreshIfNeeded();
         UpdateImportProgressStrip();
+        UpdateAudioPreviewBar();
+    }
+
+    private static bool IsAudioFileExtension(string path)
+    {
+        var ext = Path.GetExtension(path);
+        return ext.Equals(".wav", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".ogg", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".flac", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".mp3", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void UpdateAudioPreviewSelection(string path)
+    {
+        if (!string.IsNullOrEmpty(path) && IsAudioFileExtension(path))
+        {
+            _selectedAudioPath = path;
+            _audioPreviewTitleText.Text = Path.GetFileName(path);
+            _audioPreviewBorder.IsVisible = true;
+            UpdateAudioPreviewBar();
+        }
+        else
+        {
+            _selectedAudioPath = string.Empty;
+            var preview = _workspace?.AudioPreviewService;
+            _audioPreviewBorder.IsVisible = preview != null && preview.HasActiveVoice && !string.IsNullOrEmpty(preview.CurrentSourcePath);
+        }
+    }
+
+    private void UpdateAudioPreviewBar()
+    {
+        var preview = _workspace?.AudioPreviewService;
+        if (preview == null || !_audioPreviewBorder.IsVisible)
+        {
+            return;
+        }
+
+        var isThisActive = !string.IsNullOrEmpty(_selectedAudioPath)
+            && string.Equals(preview.CurrentSourcePath, _selectedAudioPath, StringComparison.OrdinalIgnoreCase)
+            && preview.HasActiveVoice;
+
+        _audioPlayPauseButton.Content = isThisActive && preview.IsPlaying ? "Pause" : "Play";
+        _audioLoopButton.Variant = preview.Loop ? ButtonVariant.Secondary : ButtonVariant.Ghost;
+
+        var duration = isThisActive ? preview.Duration : 0.0f;
+        var current = isThisActive ? preview.CurrentTime : 0.0f;
+
+        _suppressAudioSeek = true;
+        _audioSeekSlider.Maximum = Math.Max(0.1, duration);
+        _audioSeekSlider.Value = Math.Clamp(current, 0.0, _audioSeekSlider.Maximum);
+        _suppressAudioSeek = false;
+
+        _audioPreviewTimeText.Text = $"{FormatAudioTime(current)} / {FormatAudioTime(duration)}";
+    }
+
+    private static string FormatAudioTime(float seconds)
+    {
+        var clamped = Math.Max(0, (int)MathF.Floor(seconds));
+        return $"{clamped / 60}:{clamped % 60:00}";
+    }
+
+    private void OnAudioPreviewPlayPauseClicked(object? sender, RoutedEventArgs e)
+    {
+        var preview = _workspace?.AudioPreviewService;
+        if (preview == null || string.IsNullOrEmpty(_selectedAudioPath))
+        {
+            return;
+        }
+
+        preview.SetLooping(_audioLoopEnabled);
+        preview.TogglePlayAsset(_selectedAudioPath);
+        UpdateAudioPreviewBar();
+    }
+
+    private void OnAudioPreviewStopClicked(object? sender, RoutedEventArgs e)
+    {
+        _workspace?.AudioPreviewService?.Stop();
+        UpdateAudioPreviewBar();
+    }
+
+    private void OnAudioPreviewLoopClicked(object? sender, RoutedEventArgs e)
+    {
+        _audioLoopEnabled = !_audioLoopEnabled;
+        _workspace?.AudioPreviewService?.SetLooping(_audioLoopEnabled);
+        UpdateAudioPreviewBar();
+    }
+
+    private void OnAudioSeekSliderPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (_suppressAudioSeek || e.Property != RangeBase.ValueProperty)
+        {
+            return;
+        }
+
+        var preview = _workspace?.AudioPreviewService;
+        if (preview != null && preview.HasActiveVoice && string.Equals(preview.CurrentSourcePath, _selectedAudioPath, StringComparison.OrdinalIgnoreCase))
+        {
+            preview.Seek((float)_audioSeekSlider.Value);
+        }
+    }
+
+    private void OnAudioVolumeSliderPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property != RangeBase.ValueProperty)
+        {
+            return;
+        }
+
+        _workspace?.AudioPreviewService?.SetVolume((float)_audioVolumeSlider.Value);
     }
 
     private void RefreshIfNeeded()

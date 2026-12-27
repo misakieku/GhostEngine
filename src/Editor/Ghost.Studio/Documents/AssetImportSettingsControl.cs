@@ -100,6 +100,14 @@ public sealed partial class AssetImportSettingsControl : UserControl
         }
     }
 
+    public void ApplyAudioPreset(AudioImportPreset preset)
+    {
+        if (_session.ApplyAudioPresetToActiveTargets(preset))
+        {
+            NotifyMutated(rebuildTree: true);
+        }
+    }
+
     public void ResetDefaults(bool applyNamingPresets)
     {
         if (_session.ResetActiveTargetsToDefaults(applyNamingPresets))
@@ -243,6 +251,47 @@ public sealed partial class AssetImportSettingsControl : UserControl
                 if (presetSelect.SelectedItem is TextureImportPreset chosen)
                 {
                     ApplyPreset(chosen);
+                }
+            };
+
+            _presetBar.Children.Add(presetLabel);
+            _presetBar.Children.Add(presetSelect);
+        }
+        else if (_session.ActiveSettingsType == typeof(AudioBakeSettings) && activeItems.Count > 0)
+        {
+            _presetBar.IsVisible = true;
+            var presetLabel = new TextBlock
+            {
+                Text = "Preset:",
+                FontSize = 11.5,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            ArcTokens.Bind(presetLabel, TextBlock.ForegroundProperty, ArcDesignTokenKind.TextSecondary);
+
+            var audioPresets = new[]
+            {
+                AudioImportPreset.SfxShort,
+                AudioImportPreset.SfxCompressed,
+                AudioImportPreset.UiSfx,
+                AudioImportPreset.MusicStream,
+                AudioImportPreset.AmbienceStream,
+                AudioImportPreset.VoiceStream,
+            };
+
+            var presetSelect = new Select
+            {
+                ItemsSource = audioPresets,
+                SelectedItem = null,
+                Placeholder = "Apply Audio Preset...",
+                Size = ControlSize.Small,
+                MinWidth = 210,
+                TextSelector = v => v is AudioImportPreset p ? ImportPresetDetector.GetAudioPresetDisplayName(p) : string.Empty,
+            };
+            presetSelect.SelectionChanged += (_, _) =>
+            {
+                if (presetSelect.SelectedItem is AudioImportPreset chosen)
+                {
+                    ApplyAudioPreset(chosen);
                 }
             };
 

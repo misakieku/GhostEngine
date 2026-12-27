@@ -1,6 +1,7 @@
 using Ghost.AssetForge.Core.Services;
 using Ghost.Core;
 using Ghost.Editor.Core.Assets;
+using Ghost.Editor.Core.Audio;
 using Ghost.Editor.Core.Commands;
 using Ghost.Editor.Core.Menus;
 using Ghost.Editor.Core.Rendering;
@@ -87,6 +88,11 @@ public sealed class EditorEngineHost : IDisposable
     /// Gets the background asset import and bake service.
     /// </summary>
     public AssetImportService AssetImportService { get; }
+
+    /// <summary>
+    /// Gets the editor audio preview controller wrapping <see cref="EngineCore.AudioService"/>.
+    /// </summary>
+    public EditorAudioPreviewService AudioPreviewService { get; }
 
     /// <summary>
     /// Gets the shared scene viewport input state.
@@ -189,6 +195,7 @@ public sealed class EditorEngineHost : IDisposable
         }
 
         Engine.SetupDefaultSystemGroups(EditorWorld, includeStaticTransforms: true);
+        AudioPreviewService = new EditorAudioPreviewService(Engine.AudioService, Engine.AssetManager, AssetCatalog);
         EditorWorld.SystemManager.GetSystem<SimulationSystemGroup>().AddSystem(new EditorCameraControllerSystem(ViewportInputState));
         EditorWorld.SystemManager.GetSystem<RenderSystemGroup>().AddSystem(new EditorCameraRenderSystem(ViewportTarget));
 
@@ -341,6 +348,7 @@ public sealed class EditorEngineHost : IDisposable
         AssetImportService.Dispose();
         AssetCatalog.SaveCacheSnapshot();
 
+        AudioPreviewService.Dispose();
         SceneSerializer.UnloadCurrentScene(EditorWorld, EditorSyncBridge.Instance, EditorSelection.Instance, CommandHistory.Instance);
         EditorSyncBridge.Instance.ReleaseAllTrackedResources();
         EditorSyncBridge.Instance.World = null;

@@ -397,6 +397,7 @@ public partial class MainWindow : ArcWindow
         _playStatusText.Text = status;
         _playStatusText.IsVisible = state != PlayModeState.Stopped;
         _viewport.IsRenderingPaused = state == PlayModeState.Running;
+        _host?.AudioPreviewService.SetSuspendedForPlayMode(state != PlayModeState.Stopped);
     }
 
     private static void HandleGameLogReceived(LogLevel level, string message, string? stackTrace)

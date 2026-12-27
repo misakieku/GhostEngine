@@ -8,5 +8,6 @@ public static class GizmoCategories
     public const string LIGHTS = "Lights";
     public const string CAMERAS = "Cameras";
     public const string VOLUMES = "Volumes";
+    public const string AUDIO = "Audio";
     public const string CUSTOM = "Custom";
 }

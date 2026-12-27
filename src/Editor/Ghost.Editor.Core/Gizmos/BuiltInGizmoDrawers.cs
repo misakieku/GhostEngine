@@ -1,5 +1,6 @@
 using Ghost.Core;
 using Ghost.Editor.Core.Icons;
+using Ghost.Engine.Audio;
 using Ghost.Engine.Components;
 using Ghost.Entities;
 using Misaki.HighPerformance.Mathematics;
@@ -246,5 +247,61 @@ public sealed class RenderVolumeGizmoDrawer : EntityGizmoDrawer<RenderVolume>
                 canvas.DrawWireSphere(pos, radius, lineCol, 28, 1.5f);
             }
         }
+    }
+}
+
+/// <summary>
+/// Built-in gizmo drawer for <see cref="AudioSource"/> components.
+/// </summary>
+[CustomGizmo(typeof(AudioSource), GizmoCategories.AUDIO)]
+public sealed class AudioSourceGizmoDrawer : EntityGizmoDrawer<AudioSource>
+{
+    public override string Category => GizmoCategories.AUDIO;
+
+    protected override void DrawGizmo(EntityManager em, Entity entity, in AudioSource source, in float4x4 localToWorld, bool isSelected, IGizmoCanvas canvas, in GizmoThemeColors tokens)
+    {
+        var pos = localToWorld.c3.xyz;
+        var tint = GizmoThemeColors.FromRgba(0xF5, 0xB8, 0x41);
+        var bgCol = GizmoThemeColors.WithAlpha(tokens.HeaderBar, 0.88f);
+        var borderCol = isSelected ? tokens.Accent : tokens.BorderSubtle;
+
+        canvas.DrawIcon(entity, pos, EditorIcons.ASSET_AUDIO, tint, bgCol, borderCol, isSelected, 20.0f);
+
+        if (isSelected && source.spatialMode == AudioSpatialMode.Spatial3D)
+        {
+            if (source.minDistance > 0.01f)
+            {
+                canvas.DrawWireSphere(pos, source.minDistance, GizmoThemeColors.WithAlpha(tint, 0.90f), 28, 1.5f);
+            }
+
+            if (source.maxDistance > source.minDistance)
+            {
+                canvas.DrawWireSphere(pos, source.maxDistance, GizmoThemeColors.WithAlpha(tint, 0.38f), 32, 1.25f);
+            }
+        }
+    }
+}
+
+/// <summary>
+/// Built-in gizmo drawer for <see cref="AudioListener"/> components.
+/// </summary>
+[CustomGizmo(typeof(AudioListener), GizmoCategories.AUDIO)]
+public sealed class AudioListenerGizmoDrawer : EntityGizmoDrawer<AudioListener>
+{
+    public override string Category => GizmoCategories.AUDIO;
+
+    protected override void DrawGizmo(EntityManager em, Entity entity, in AudioListener listener, in float4x4 localToWorld, bool isSelected, IGizmoCanvas canvas, in GizmoThemeColors tokens)
+    {
+        if (em.HasComponent<Camera>(entity) && !isSelected)
+        {
+            return;
+        }
+
+        var pos = localToWorld.c3.xyz;
+        var tint = listener.IsActive ? GizmoThemeColors.FromRgba(0x4E, 0xC9, 0xB0) : GizmoThemeColors.FromRgba(0x88, 0x88, 0x88);
+        var bgCol = GizmoThemeColors.WithAlpha(tokens.HeaderBar, 0.88f);
+        var borderCol = isSelected ? tokens.Accent : tokens.BorderSubtle;
+
+        canvas.DrawIcon(entity, pos, EditorIcons.ASSET_AUDIO, tint, bgCol, borderCol, isSelected, 18.0f);
     }
 }

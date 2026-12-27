@@ -319,6 +319,7 @@ public sealed partial class ProjectBrowserPanelControl : UserControl
                 return;
             case ".wav":
             case ".ogg":
+            case ".flac":
             case ".mp3":
             case ".bank":
                 iconGeometry = ArcIcons.Volume2;

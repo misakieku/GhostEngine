@@ -311,6 +311,7 @@ public sealed partial class ProjectBrowserPanelControl : UserControl
         }
 
         _selectedPath = primary;
+        UpdateAudioPreviewSelection(primary);
     }
 
     private void OnAssetListDoubleTapped(object? sender, TappedEventArgs e)
@@ -330,6 +331,15 @@ public sealed partial class ProjectBrowserPanelControl : UserControl
         if (item.IsDirectory)
         {
             NavigateToDirectory(item.FullPath);
+            e.Handled = true;
+            return;
+        }
+
+        if (IsAudioFileExtension(item.FullPath))
+        {
+            UpdateAudioPreviewSelection(item.FullPath);
+            _workspace?.AudioPreviewService?.TogglePlayAsset(item.FullPath);
+            UpdateAudioPreviewBar();
             e.Handled = true;
             return;
         }

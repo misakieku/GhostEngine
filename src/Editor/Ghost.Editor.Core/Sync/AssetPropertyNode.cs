@@ -300,6 +300,11 @@ public sealed class AssetPropertyNode : PropertyNode
             return AssetType.BlendSpace;
         }
 
+        if (resourceType == typeof(Ghost.Engine.Audio.AudioClip))
+        {
+            return AssetType.Audio;
+        }
+
         return AssetType.Unknown;
     }
 }
