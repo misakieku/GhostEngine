@@ -10,6 +10,7 @@ using Ghost.Editor.Core.Commands;
 using Ghost.Editor.Core.Selection;
 using Ghost.Editor.Core.Sync;
 using Ghost.Engine.Components;
+using Ghost.Entities;
 using Ghost.Studio.Controls;
 using Ghost.Studio.SDK;
 using Ghost.Studio.SDK.Editors;
@@ -697,11 +698,57 @@ public sealed partial class InspectorPanelControl : UserControl, IInspectorContr
             summaryPreview.IsVisible = false;
         }
 
-        var titleArea = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto,*"), ColumnSpacing = 6 };
+        var titleArea = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto,Auto,*"), ColumnSpacing = 6 };
         Grid.SetColumn(chevronGlyph, 0);
-        Grid.SetColumn(compGlyph, 1);
-        Grid.SetColumn(titleText, 2);
-        Grid.SetColumn(summaryPreview, 3);
+        var isEnableable = typeof(IEnableableComponent).IsAssignableFrom(comp.ComponentType);
+        if (isEnableable)
+        {
+            var enableCheckbox = new Checkbox
+            {
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, -2, 0),
+            };
+            var compId = ComponentRegistry.GetComponentID(comp.ComponentType);
+            var suppressToggle = false;
+
+            void SyncEnabledState()
+            {
+                var world = _workspace?.Host?.EditorWorld;
+                if (world != null && compId.IsValid && entity.EcsEntity.IsValid && world.EntityManager.Exists(entity.EcsEntity))
+                {
+                    suppressToggle = true;
+                    enableCheckbox.IsChecked = world.EntityManager.IsEnabled(entity.EcsEntity, compId);
+                    suppressToggle = false;
+                }
+            }
+
+            SyncEnabledState();
+            _liveRefreshers.Add(SyncEnabledState);
+
+            enableCheckbox.IsCheckedChanged += (_, _) =>
+            {
+                if (suppressToggle || !enableCheckbox.IsChecked.HasValue)
+                {
+                    return;
+                }
+
+                var world = _workspace?.Host?.EditorWorld;
+                if (world != null && compId.IsValid && entity.EcsEntity.IsValid && world.EntityManager.Exists(entity.EcsEntity))
+                {
+                    world.EntityManager.SetEnabled(entity.EcsEntity, compId, enableCheckbox.IsChecked.Value);
+                    EditorSyncBridge.Instance.SetSceneDirty(entity.SceneId, true);
+                }
+            };
+
+            enableCheckbox.PointerPressed += (_, ev) => ev.Handled = true;
+            ToolTip.SetTip(enableCheckbox, $"Enable/Disable {displayTitle}");
+            Grid.SetColumn(enableCheckbox, 1);
+            titleArea.Children.Add(enableCheckbox);
+        }
+
+        Grid.SetColumn(compGlyph, 2);
+        Grid.SetColumn(titleText, 3);
+        Grid.SetColumn(summaryPreview, 4);
         titleArea.Children.Add(chevronGlyph);
         titleArea.Children.Add(compGlyph);
         titleArea.Children.Add(titleText);

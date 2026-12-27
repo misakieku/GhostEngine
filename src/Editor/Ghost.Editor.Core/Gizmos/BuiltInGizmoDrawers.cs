@@ -298,7 +298,8 @@ public sealed class AudioListenerGizmoDrawer : EntityGizmoDrawer<AudioListener>
         }
 
         var pos = localToWorld.c3.xyz;
-        var tint = listener.IsActive ? GizmoThemeColors.FromRgba(0x4E, 0xC9, 0xB0) : GizmoThemeColors.FromRgba(0x88, 0x88, 0x88);
+        var isEnabled = em.IsEnabled<AudioListener>(entity);
+        var tint = isEnabled ? GizmoThemeColors.FromRgba(0x4E, 0xC9, 0xB0) : GizmoThemeColors.FromRgba(0x88, 0x88, 0x88);
         var bgCol = GizmoThemeColors.WithAlpha(tokens.HeaderBar, 0.88f);
         var borderCol = isSelected ? tokens.Accent : tokens.BorderSubtle;
 

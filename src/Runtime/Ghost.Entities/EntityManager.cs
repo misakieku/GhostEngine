@@ -1373,6 +1373,40 @@ public unsafe partial class EntityManager : IDisposable
     }
 
     /// <summary>
+    /// Gets whether an enableable component is currently enabled on the specified entity.
+    /// </summary>
+    public bool IsEnabled(Entity entity, Identifier<IComponent> componentID)
+    {
+        if (!_entityLocations.TryGetElementAt(entity.ID, entity.Generation, out var location))
+        {
+            return false;
+        }
+
+        ref var archetype = ref _world.ComponentManager.GetArchetypeReference(location.archetypeID);
+        var layoutResult = archetype.GetLayout(componentID);
+        if (layoutResult.Error != Error.None || layoutResult.Value.enableBitsOffset == -1)
+        {
+            return false;
+        }
+
+        ref var chunk = ref archetype.GetChunkReference(location.chunkIndex);
+        var maskBase = chunk.GetUnsafePtr() + layoutResult.Value.enableBitsOffset;
+        var byteIndex = location.rowIndex >> Chunk.BIT_SHIFT;
+        var bitIndex = location.rowIndex & Chunk.BIT_ALIGNMENT_MINUS_ONE;
+        return (maskBase[byteIndex] & (byte)(1 << bitIndex)) != 0;
+    }
+
+    /// <summary>
+    /// Gets whether an enableable component is currently enabled on the specified entity.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool IsEnabled<T>(Entity entity)
+        where T : unmanaged, IEnableableComponent
+    {
+        return IsEnabled(entity, ComponentTypeID<T>.Value);
+    }
+
+    /// <summary>
     /// Set the enabled state of an enableable component for the specified entity.
     /// </summary>
     /// <param name="entity">The entity to set the enabled state for.</param>

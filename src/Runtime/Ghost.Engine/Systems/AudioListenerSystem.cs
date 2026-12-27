@@ -40,7 +40,7 @@ public sealed class AudioListenerSystem : SystemBase
 
             for (var i = 0; i < chunk.EntityCount; i++)
             {
-                if (!listeners[i].IsActive)
+                if (!chunk.IsComponentEnabled<AudioListener>(i))
                 {
                     continue;
                 }
