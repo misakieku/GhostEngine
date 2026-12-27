@@ -111,6 +111,7 @@ internal unsafe partial class GhostRenderPipeline
         public uint dirtyBoundsSrv;
         public uint dirtyBoundsCount;
         public uint clipmapCount;
+        public uint maxDynamicClipmapLevel;
         public uint enableSeparateStaticDynamic;
         public uint enableReceiverMask;
         public uint isFullReset;
@@ -644,7 +645,7 @@ internal unsafe partial class GhostRenderPipeline
             : RHIUtility.INVALID_BINDLESS_INDEX;
         var pageFlagsSrv = ctx.ResourceDatabase.GetBindlessIndex(vsmResource.PageFlagsBuffer.AsResource(), BindlessAccess.ShaderResource);
         var pageFlagMipsSrv = ctx.ResourceDatabase.GetBindlessIndex(vsmResource.PageFlagMipsBuffer.AsResource(), BindlessAccess.ShaderResource);
-        var lodScale = dirRequest.shadowData.lodErrorScale > 0.0f ? dirRequest.shadowData.lodErrorScale : 1.0f;
+        var lodScale = (dirRequest.shadowData.lodErrorScale > 0.0f ? dirRequest.shadowData.lodErrorScale : 1.0f) * _settings.VsmLodErrorScale;
         var lodThreshold = (_settings.MeshletLodErrorThreshold + _assetManager.MeshletStreamingManager.DynamicLodErrorBias) * lodScale;
 
         var bufferSize = clipmapCount * (uint)sizeof(VSMProjectionData);
@@ -748,7 +749,7 @@ internal unsafe partial class GhostRenderPipeline
                     dirRequest.shadowData.depthBias * worldTexelSize * ndcDepthScale,
                     ndcDepthScale),
                 meta0 = new uint4(pageTableOffset, level, dirRequest.shadowData.renderingLayerMask, staticPageTableSrv),
-                cornerOffset = new int4(newCorner.x, newCorner.y, 0, 0),
+                cornerOffset = new int4(newCorner.x, newCorner.y, level > _settings.VsmMaxDynamicClipmapLevel ? 1 : 0, 0),
                 lodErrorThreshold = lodThreshold,
                 dynamicPageTableSrv = dynamicPageTableSrv,
                 pageFlagsSrv = pageFlagsSrv,
@@ -1302,6 +1303,7 @@ internal unsafe partial class GhostRenderPipeline
                 dirtyBoundsSrv = dirtyBoundsSrv,
                 dirtyBoundsCount = dirtyBoundsCount,
                 clipmapCount = vsmResource.ClipmapLevelCount,
+                maxDynamicClipmapLevel = _settings.VsmMaxDynamicClipmapLevel,
                 enableSeparateStaticDynamic = sepStaticDyn ? 1u : 0u,
                 enableReceiverMask = useReceiverMask ? 1u : 0u,
                 isFullReset = didFullReset ? 1u : 0u
@@ -1326,6 +1328,7 @@ internal unsafe partial class GhostRenderPipeline
                     statsUav = computeCtx.GetActualBindlessIndex(passData.statsBuffer, BindlessAccess.UnorderedAccess),
                     dirtyBoundsCount = passData.dirtyBoundsCount,
                     clipmapCount = passData.clipmapCount,
+                    maxDynamicClipmapLevel = passData.maxDynamicClipmapLevel,
                     enableSeparateStaticDynamic = passData.enableSeparateStaticDynamic,
                     enableReceiverMask = passData.enableReceiverMask,
                     isFullReset = passData.isFullReset
@@ -1778,7 +1781,8 @@ internal unsafe partial class GhostRenderPipeline
                     });
                 }
 
-                RecordVsmCullAndRasterLayer(renderGraph, cullProgram, physPool, pageTable, dynamicPageTable, pageFlags, pageFlagMips, dynamicBitmaskSrv, dynamicBitmaskWordCount, VsmConstants.VSM_FLAG_DYNAMIC_UNCACHED, 1u, projBufferSrv, vsmResource.ClipmapLevelCount, "VsmDynamic");
+                var dynamicClipmapCount = Math.Min(vsmResource.ClipmapLevelCount, _settings.VsmMaxDynamicClipmapLevel + 1u);
+                RecordVsmCullAndRasterLayer(renderGraph, cullProgram, physPool, pageTable, dynamicPageTable, pageFlags, pageFlagMips, dynamicBitmaskSrv, dynamicBitmaskWordCount, VsmConstants.VSM_FLAG_DYNAMIC_UNCACHED, 1u, projBufferSrv, dynamicClipmapCount, "VsmDynamic");
             }
             else
             {

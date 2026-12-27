@@ -462,6 +462,8 @@ internal unsafe partial class GhostRenderPipeline
         public uint vsmClipmapCount;
         public float vsmFirstLevelExtent;
         public float vsmLodBias;
+        public float vsmNormalBiasScale;
+        public float vsmScreenRayLength;
     }
 
     private Identifier<RGTexture> AddScreenSpaceDirectionalShadowPass(RenderGraph renderGraph, GhostRenderPayload payload, Identifier<RGTexture> depthTexture, HzbContext hzbContext,
@@ -549,7 +551,9 @@ internal unsafe partial class GhostRenderPipeline
             vsmProjectionBufferSrv = hasVsmDirectional ? vsmData.projectionDataBufferSrv : RHIUtility.INVALID_BINDLESS_INDEX,
             vsmClipmapCount = hasVsmDirectional ? vsmData.clipmapCount : 0u,
             vsmFirstLevelExtent = hasVsmDirectional ? vsmData.firstLevelExtent : 0.0f,
-            vsmLodBias = hasVsmDirectional ? vsmData.lodBias : 0.0f
+            vsmLodBias = hasVsmDirectional ? vsmData.lodBias : 0.0f,
+            vsmNormalBiasScale = _settings.VsmNormalBiasScale,
+            vsmScreenRayLength = _settings.VsmScreenRayLength
         });
 
         builder.SetRenderFunc<ScreenSpaceDirectionalShadowPassData>(static (ref readonly passData, computeCtx) =>
@@ -601,7 +605,9 @@ internal unsafe partial class GhostRenderPipeline
                 vsmProjectionBufferSrv = passData.vsmProjectionBufferSrv,
                 vsmClipmapCount = passData.vsmClipmapCount,
                 vsmFirstLevelExtent = passData.vsmFirstLevelExtent,
-                vsmLodBias = passData.vsmLodBias
+                vsmLodBias = passData.vsmLodBias,
+                vsmNormalBiasScale = passData.vsmNormalBiasScale,
+                vsmScreenRayLength = passData.vsmScreenRayLength
             };
 
             computeCtx.SetActiveCompute(passData.shader, 0);

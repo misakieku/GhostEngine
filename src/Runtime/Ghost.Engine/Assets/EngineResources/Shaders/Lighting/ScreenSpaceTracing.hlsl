@@ -149,6 +149,88 @@ bool TraceScreenContactShadow(float3 positionRWS, float3 normalWS, uint2 pixelCo
     return TraceScreenContactShadow(positionRWS, normalWS, pixelCoord, depthTextureIndex, rayDirWS, maxDistance, maxSteps, nearThickness, nearThicknessDistance, relativeThickness, maxThickness, hitDistance, dummyTraversed);
 }
 
+// UE5-style screen-space smart bias ray (VirtualShadowMapScreenRayCast).
+// Traces a short ray from the normal-biased receiver surface toward the light to skip past ambiguous
+// CLOD-mismatched receiver geometry. Never shadows the pixel directly: if the ray goes behind any
+// scene depth (regardless of thickness), it backs up safely along the ray and hands off to VSM.
+float TraceVsmScreenRayOffset(float3 biasedOriginRWS, TEXTURE2D depthTextureIndex, float3 rayDirWS, float rayLength, float dither)
+{
+    if (!IS_VALID_TEXTURE(depthTextureIndex) || rayLength <= 0.0f)
+    {
+        return 0.0f;
+    }
+
+    float3 rayEndRWS = biasedOriginRWS + rayDirWS * rayLength;
+    float4 rayStartClip = TransformWorldToHClip(biasedOriginRWS);
+    float4 rayEndClip = TransformWorldToHClip(rayEndRWS);
+    if (rayStartClip.w <= 0.0f)
+    {
+        return 0.0f;
+    }
+
+    float clippedLength = rayLength;
+    float nearPlane = g_ViewData.nearClip;
+    if (rayEndClip.w < nearPlane)
+    {
+        float t = saturate((rayStartClip.w - nearPlane) / max(rayStartClip.w - rayEndClip.w, 1e-5f));
+        rayEndClip = lerp(rayStartClip, rayEndClip, t);
+        clippedLength *= t;
+    }
+
+    float3 rayStartNdc = rayStartClip.xyz / rayStartClip.w;
+    float3 rayEndNdc = rayEndClip.xyz / rayEndClip.w;
+    float3 rayStartUVz = float3(rayStartNdc.xy * float2(0.5f, -0.5f) + 0.5f, rayStartNdc.z);
+    float3 rayEndUVz = float3(rayEndNdc.xy * float2(0.5f, -0.5f) + 0.5f, rayEndNdc.z);
+    if (any(rayStartUVz.xy < 0.0f) || any(rayStartUVz.xy > 1.0f))
+    {
+        return 0.0f;
+    }
+
+    float3 rayStepUVz = rayEndUVz - rayStartUVz;
+    Texture2D<float> depthTex = GET_TEXTURE2D(depthTextureIndex);
+    SamplerState ptSamp = GET_SAMPLER(POINT_CLAMP_SAMPLER);
+    float startDepth = depthTex.SampleLevel(ptSamp, rayStartUVz.xy, 0.0f);
+    if (rayStartUVz.z < startDepth)
+    {
+        return 0.0f;
+    }
+
+    float2 rayStepPixels = rayStepUVz.xy * g_ViewData.screenSize.xy;
+    if (dot(rayStepPixels, rayStepPixels) < 1.0f)
+    {
+        // Within a single pixel we only know the ray is unobstructed when moving toward the camera (increasing Reversed-Z).
+        return (rayStepUVz.z >= 0.0f) ? clippedLength : 0.0f;
+    }
+
+    const int steps = 8;
+    const float step = 1.0f / (float)steps;
+    float sampleTime = (dither - 0.5f) * step + step;
+
+    [unroll]
+    for (int i = 0; i < steps; ++i)
+    {
+        float3 sampleUVz = rayStartUVz + rayStepUVz * sampleTime;
+        if (any(sampleUVz.xy < 0.0f) || any(sampleUVz.xy > 1.0f))
+        {
+            return clippedLength * max(0.0f, sampleTime - 1.5f * step);
+        }
+
+        float sampleDepth = depthTex.SampleLevel(ptSamp, sampleUVz.xy, 0.0f);
+        if (sampleDepth != startDepth)
+        {
+            // Reversed-Z (near=1, far=0): sampleUVz.z < sampleDepth means the ray went behind scene geometry.
+            if (sampleUVz.z < sampleDepth)
+            {
+                return clippedLength * max(0.0f, sampleTime - 1.5f * step);
+            }
+        }
+
+        sampleTime += step;
+    }
+
+    return clippedLength;
+}
+
 float3 ReconstructRWSFromHzbUVZ(float2 hzbUV, float deviceZ, float2 invHzbUvFactor, float nf, float fMinusN, float n)
 {
     float2 screenUV = hzbUV * invHzbUvFactor;

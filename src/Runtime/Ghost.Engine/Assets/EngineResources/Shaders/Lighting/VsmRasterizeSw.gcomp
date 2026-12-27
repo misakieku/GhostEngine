@@ -128,7 +128,7 @@ compute "Lighting/VsmRasterizeSw"
                 packedCounts = meshlet.packedCounts;
                 flags = (reverseWinding ? 1u : 0u) | (backfaceCull ? 2u : 0u);
                 meshFlags = meshData.meshFlags;
-                if (instanceData.skinInstanceIndex != INVALID_SKIN_INSTANCE && (meshData.meshFlags & MESH_FLAG_SKINNED) != 0u && IS_VALID_BUFFER(g_FrameData.skinInstanceBuffer))
+                if (proj.cornerOffset.z == 0 && instanceData.skinInstanceIndex != INVALID_SKIN_INSTANCE && (meshData.meshFlags & MESH_FLAG_SKINNED) != 0u && IS_VALID_BUFFER(g_FrameData.skinInstanceBuffer))
                 {
                     StructuredBuffer<SkinInstanceData> skinBuf = GET_BUFFER(g_FrameData.skinInstanceBuffer);
                     currBonePaletteOffset = skinBuf[instanceData.skinInstanceIndex].currBonePaletteOffset;

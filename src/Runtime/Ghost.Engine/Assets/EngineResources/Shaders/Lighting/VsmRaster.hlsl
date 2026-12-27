@@ -146,7 +146,7 @@ void MSMain(
         s_VsmShadowMeshlet.pageFlagMipsSrv = proj.pageFlagMipsSrv;
         s_VsmShadowMeshlet.targetFlagBit = isDynamicPass ? VSM_FLAG_DYNAMIC_UNCACHED : VSM_FLAG_STATIC_UNCACHED;
         uint currBonePaletteOffset = INVALID_SKIN_INSTANCE;
-        if (instanceData.skinInstanceIndex != INVALID_SKIN_INSTANCE && (meshData.meshFlags & MESH_FLAG_SKINNED) != 0u && IS_VALID_BUFFER(g_FrameData.skinInstanceBuffer))
+        if (proj.cornerOffset.z == 0 && instanceData.skinInstanceIndex != INVALID_SKIN_INSTANCE && (meshData.meshFlags & MESH_FLAG_SKINNED) != 0u && IS_VALID_BUFFER(g_FrameData.skinInstanceBuffer))
         {
             StructuredBuffer<SkinInstanceData> skinBuf = GET_BUFFER(g_FrameData.skinInstanceBuffer);
             currBonePaletteOffset = skinBuf[instanceData.skinInstanceIndex].currBonePaletteOffset;

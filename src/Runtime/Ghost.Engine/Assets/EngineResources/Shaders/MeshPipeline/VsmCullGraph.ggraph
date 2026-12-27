@@ -168,9 +168,10 @@ compute "Internal/VsmCullGraph"
                     && IS_VALID_BUFFER(instance.meshBuffer))
                 {
                     MeshData mesh = LoadData<MeshData>(instance.meshBuffer, 0);
+                    bool disableFarDynamic = (proj.cornerOffset.z != 0);
                     float3 instBoundsMin = mesh.worldBoundsMin;
                     float3 instBoundsMax = mesh.worldBoundsMax;
-                    if (instance.skinInstanceIndex != INVALID_SKIN_INSTANCE && IS_VALID_BUFFER(g_FrameData.skinInstanceBuffer))
+                    if (!disableFarDynamic && instance.skinInstanceIndex != INVALID_SKIN_INSTANCE && IS_VALID_BUFFER(g_FrameData.skinInstanceBuffer))
                     {
                         StructuredBuffer<SkinInstanceData> skinBuf = GET_BUFFER(g_FrameData.skinInstanceBuffer);
                         SkinInstanceData skinInst = skinBuf[instance.skinInstanceIndex];
@@ -194,6 +195,10 @@ compute "Internal/VsmCullGraph"
                             {
                                 ByteAddressBuffer dynMask = GET_BUFFER(g_Properties.dynamicBitmaskSrv);
                                 instIsDynamic = ((dynMask.Load(wordIdx * 4u) >> (instanceIndex & 31u)) & 1u) != 0u;
+                            }
+                            if (disableFarDynamic)
+                            {
+                                instIsDynamic = false;
                             }
                             layerMatch = (g_Properties.cullLayer == 1u) ? instIsDynamic : !instIsDynamic;
                         }
@@ -240,7 +245,8 @@ compute "Internal/VsmCullGraph"
             float worldRadius = node.bounds.w * maxScale;
 
             VSMProjectionData proj = LoadData<VSMProjectionData>(g_Properties.projBufferSrv, rec.clipmapIndex);
-            bool isSkinned = (instance.skinInstanceIndex != INVALID_SKIN_INSTANCE)
+            bool isSkinned = (proj.cornerOffset.z == 0)
+                && (instance.skinInstanceIndex != INVALID_SKIN_INSTANCE)
                 && ((mesh.meshFlags & MESH_FLAG_SKINNED) != 0u)
                 && IS_VALID_BUFFER(g_FrameData.skinInstanceBuffer)
                 && IS_VALID_BUFFER(g_FrameData.bonePaletteBuffer);
@@ -395,7 +401,8 @@ compute "Internal/VsmCullGraph"
             dynamicBoundsMin = WaveReadLaneFirst(dynamicBoundsMin);
             dynamicBoundsMax = WaveReadLaneFirst(dynamicBoundsMax);
 
-            bool isSkinnedGroup = (currBonePaletteOffset != INVALID_SKIN_INSTANCE)
+            bool isSkinnedGroup = (proj.cornerOffset.z == 0)
+                && (currBonePaletteOffset != INVALID_SKIN_INSTANCE)
                 && ((meshFlags & MESH_FLAG_SKINNED) != 0u)
                 && IS_VALID_BUFFER(g_FrameData.bonePaletteBuffer);
             uint4 skinnedBones = uint4(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);

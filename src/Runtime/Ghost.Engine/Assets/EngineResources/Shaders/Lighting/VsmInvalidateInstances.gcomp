@@ -12,6 +12,7 @@ compute "Lighting/VsmInvalidateInstances"
         uint statsUav;
         uint dirtyBoundsCount;
         uint clipmapCount;
+        uint maxDynamicClipmapLevel;
         uint enableSeparateStaticDynamic;
         uint enableReceiverMask;
         uint isFullReset;
@@ -81,6 +82,12 @@ compute "Lighting/VsmInvalidateInstances"
 
             // On a full reset frame, only allocate dynamic overlay pages for active dynamic casters.
             if (g_Properties.isFullReset != 0u && !ensureDynamicOnly)
+            {
+                return;
+            }
+
+            // Far-clipmap cutoff: skip per-frame dynamic/animated invalidations beyond maxDynamicClipmapLevel (treated as static).
+            if (clipmapIdx > g_Properties.maxDynamicClipmapLevel && isDynamic && !invalidateBoth)
             {
                 return;
             }
