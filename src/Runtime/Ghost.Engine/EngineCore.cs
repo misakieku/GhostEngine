@@ -1,5 +1,6 @@
 using Ghost.Core;
 using Ghost.Engine.Animation;
+using Ghost.Engine.Audio;
 using Ghost.Engine.Core;
 using Ghost.Engine.Input;
 using Ghost.Engine.Physics;
@@ -88,6 +89,7 @@ public sealed partial class EngineCore : IDisposable
     private readonly RawInputManager _inputManager;
     private readonly AnimationService _animationService;
     private readonly PhysicsService _physicsService;
+    private readonly AudioService _audioService;
 
     private readonly Stopwatch _stopwatch;
     private float _lastFrameTime;
@@ -99,6 +101,7 @@ public sealed partial class EngineCore : IDisposable
     public RawInputManager InputManager => _inputManager;
     public AnimationService AnimationService => _animationService;
     public PhysicsService PhysicsService => _physicsService;
+    public AudioService AudioService => _audioService;
 
     public int FrameIndex => _frameIndex;
 
@@ -132,6 +135,7 @@ public sealed partial class EngineCore : IDisposable
         _inputManager = new RawInputManager();
         _animationService = new AnimationService(_assetManager.AnimationAssets, AnimationConfig.Default, _jobScheduler.WorkerCount);
         _physicsService = new PhysicsService(_jobScheduler);
+        _audioService = new AudioService(AudioConfig.Default, _assetManager);
         _stopwatch = new Stopwatch();
 
         _renderEngine.AddPreRenderLoopCommand(new StreamingCommand(_streamingProcessor), new MeshletStreamingPreCommand(_assetManager.MeshletStreamingManager), new VirtualTexturePreCommand(_assetManager.VirtualTextureStreamingManager));
@@ -153,7 +157,7 @@ public sealed partial class EngineCore : IDisposable
     /// Pass a non-null <paramref name="physicsConfig"/> to enable physics (e.g., <see cref="PhysicsConfig.Default"/>).
     /// </summary>
     // TODO: Collapse into 4 parallel DAG groups (PreSimulation, Simulation, PostSimulation, Render) once SystemGroup supports automatic query component Read/Write dependency analysis to prevent data races.
-    public void SetupDefaultSystemGroups(World world, bool includeStaticTransforms = false, PhysicsConfig? physicsConfig = null)
+    public void SetupDefaultSystemGroups(World world, bool includeStaticTransforms = false, PhysicsConfig? physicsConfig = null, bool enableAudio = true)
     {
         var preSim = new PreSimulationSystemGroup();
         var sim = new SimulationSystemGroup();
@@ -182,6 +186,21 @@ public sealed partial class EngineCore : IDisposable
         world.SystemManager.AddSystem(sim);
         world.SystemManager.AddSystem(new AnimationSystemGroup());
         world.SystemManager.AddSystem(transform);
+        if (enableAudio)
+        {
+            if (!_audioService.IsInitialized)
+            {
+                _audioService.Initialize();
+            }
+
+            if (!world.HasService<AudioService>())
+            {
+                world.AddService(_audioService);
+            }
+
+            world.SystemManager.AddSystem(new AudioSystemGroup());
+        }
+
         world.SystemManager.AddSystem(render);
     }
 
@@ -206,6 +225,10 @@ public sealed partial class EngineCore : IDisposable
             if (!world.HasService<PhysicsService>())
             {
                 world.AddService(_physicsService);
+            }
+            if (!world.HasService<AudioService>())
+            {
+                world.AddService(_audioService);
             }
 
             world.SystemManager.InitializeAll();
@@ -321,6 +344,7 @@ public sealed partial class EngineCore : IDisposable
 
         _renderEngine.ReleasePipeline();
 
+        _audioService.Dispose();
         _animationService.Dispose();
         _physicsService.Dispose();
         _inputManager.Dispose();

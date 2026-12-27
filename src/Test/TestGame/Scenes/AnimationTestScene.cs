@@ -3,6 +3,7 @@ using Ghost.Core.Animation;
 using Ghost.Core.Graphics;
 using Ghost.Engine;
 using Ghost.Engine.Animation;
+using Ghost.Engine.Audio;
 using Ghost.Engine.Components;
 using Ghost.Engine.Input;
 using Ghost.Engine.Physics;
@@ -43,6 +44,7 @@ internal sealed class AnimationTestScene : ITestScene
     private IAssetEntry? _runClipAsset;
     private IAssetEntry? _cubePrefab;
     private IAssetEntry? _skyAsset;
+    private IAssetEntry? _footstepAsset;
 
     private Entity _cameraEntity;
     private Entity _heroDwarf;
@@ -60,6 +62,7 @@ internal sealed class AnimationTestScene : ITestScene
     private Handle<BoneMask> _upperBodyMask;
     private Handle<BlendSpace1D> _stanceBlendSpace;
     private Handle<IAnimController> _heroControllerHandle;
+    private Handle<AudioClip> _footstepClip;
 
     private AnimationAssetStore? _assets;
     private AnimationService? _animService;
@@ -83,6 +86,7 @@ internal sealed class AnimationTestScene : ITestScene
         public Entity marchDwarf;
         public Entity headBeaconCube;
         public Entity headBeaconLight;
+        public Handle<AudioClip> footstepClip;
     }
 
     private sealed class HeroDemoController : IAnimController
@@ -163,6 +167,7 @@ internal sealed class AnimationTestScene : ITestScene
     {
         private readonly DemoRuntimeState _state;
         private AnimationService? _animService;
+        private AudioService? _audioService;
 
         public AnimationDemoSystem(DemoRuntimeState state)
         {
@@ -174,6 +179,10 @@ internal sealed class AnimationTestScene : ITestScene
             if (systemAPI.World.HasService<AnimationService>())
             {
                 _animService = systemAPI.World.GetService<AnimationService>();
+            }
+            if (systemAPI.World.HasService<AudioService>())
+            {
+                _audioService = systemAPI.World.GetService<AudioService>();
             }
         }
 
@@ -214,6 +223,15 @@ internal sealed class AnimationTestScene : ITestScene
                 if (ev.entity == _state.heroDwarf && (ev.phase == AnimNotifyPhase.Instant || ev.phase == AnimNotifyPhase.Begin))
                 {
                     _state.beaconFlashTimer = 0.35f;
+                }
+
+                if ((ev.nameHash == s_notifyMarchStepL || ev.nameHash == s_notifyMarchStepR) && ev.phase == AnimNotifyPhase.Instant && _audioService != null && _state.footstepClip.IsValid)
+                {
+                    var stepPos = em.Exists(ev.entity) && em.HasComponent<LocalToWorld>(ev.entity)
+                        ? em.GetComponent<LocalToWorld>(ev.entity).matrix.c3.xyz
+                        : float3.zero;
+                    var pitch = ev.nameHash == s_notifyMarchStepL ? 0.96f : 1.04f;
+                    _audioService.PlayOneShotAt(_state.footstepClip, stepPos, volume: 0.9f, minDistance: 1.0f, maxDistance: 25.0f, bus: AudioBus.SFX, pitch: pitch);
                 }
             }
 
@@ -290,7 +308,8 @@ internal sealed class AnimationTestScene : ITestScene
             },
             FirstPersonCamera.Default,
             new InputReceiver(InputProfileDatabase.FIRST_PERSON_CAMERA_PROFILE_ID, true),
-            default(ActionState));
+            default(ActionState),
+            AudioListener.Default);
 
         _cubePrefab = engine.AssetManager.ResolveAsset("Meshes/cube");
         _dwarfPrefab = engine.AssetManager.ResolveAsset("Meshes/Dwarf Idle");
@@ -298,6 +317,15 @@ internal sealed class AnimationTestScene : ITestScene
         if (_runClipAsset != null)
         {
             _runClipAsset.ReadAssetData(ref _runClip);
+        }
+
+        if (engine.AssetManager.TryResolveAsset("Audio/384901__ali_6868__knight-left-footstep-forestgrass-5-with-chainmail", out _footstepAsset))
+        {
+            _footstepAsset.ReadAssetData(ref _footstepClip);
+        }
+        else
+        {
+            Logger.Warning("[AnimDemo] Footstep audio asset not found in manifest. Publish Ghost.AssetForge.CLI and rebuild TestGame to bake it.");
         }
 
         // Studio floor with static physics collider (top surface at y = 0) for Foot IK raycasts.
@@ -405,6 +433,7 @@ internal sealed class AnimationTestScene : ITestScene
         _runtimeState.marchDwarf = _marchDwarf;
         _runtimeState.headBeaconCube = _headBeaconCube;
         _runtimeState.headBeaconLight = _headBeaconLight;
+        _runtimeState.footstepClip = _footstepClip;
         _runtimeState.initializeRuntimeAssets = () => TryInitializeDemoClipsAndController(world);
 
         world.SystemManager.GetSystem<SimulationSystemGroup>().AddSystem(new AnimationDemoSystem(_runtimeState));
@@ -444,6 +473,21 @@ internal sealed class AnimationTestScene : ITestScene
         ref readonly var skeleton = ref skelRef.Value;
         _idleClip = heroAnim.clip;
         var hasRealRunClip = _runClip.IsValid && _assets.GetClipReference(_runClip) is { IsSuccess: true } rr && rr.Value.IsCreated;
+
+        // Raw Mixamo FBX clips contain no baked notifies; attach left/right footstep notifies for the demo.
+        if (hasRealRunClip)
+        {
+            var runClipRef = _assets.GetClipReference(_runClip);
+            if (runClipRef.IsSuccess && runClipRef.Value.notifyCount == 0 && !runClipRef.Value.notifies.IsCreated && runClipRef.Value.duration > 0.0f)
+            {
+                ref var runClip = ref runClipRef.Value;
+                var notifyArr = new UnsafeArray<AnimationNotifyDef>(2, AllocationHandle.Persistent);
+                notifyArr[0] = new AnimationNotifyDef { time = runClip.duration * 0.15f, duration = 0.0f, eventId = s_notifyMarchStepL, payload = 0u };
+                notifyArr[1] = new AnimationNotifyDef { time = runClip.duration * 0.65f, duration = 0.0f, eventId = s_notifyMarchStepR, payload = 1u };
+                runClip.notifies = notifyArr;
+                runClip.notifyCount = 2;
+            }
+        }
 
         // Build procedural clips targeting the Dwarf's Mixamo skeleton for stance/action/additive slots.
         var heroic = BuildHeroicStanceClip(in skeleton);
@@ -948,5 +992,6 @@ internal sealed class AnimationTestScene : ITestScene
         _runClipAsset?.Release();
         _cubePrefab?.Release();
         _skyAsset?.Release();
+        _footstepAsset?.Release();
     }
 }

@@ -1,4 +1,5 @@
 using Ghost.AssetForge.Core.Bakers;
+using Ghost.Core;
 
 namespace Ghost.AssetForge.Core.Services;
 
@@ -63,6 +64,18 @@ public static class ImportPresetDetector
     {
         "cube", "cubemap", "skybox", "hdri", "env",
     };
+
+    private static readonly HashSet<string> s_audioStreamTokens = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "music", "bgm", "soundtrack", "amb", "ambience", "ambient", "vo", "voice", "dialog", "dialogue", "narration",
+    };
+
+    private static readonly HashSet<string> s_audioUiTokens = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ui", "hud", "menu", "button", "click", "hover",
+    };
+
+    private const long AUTO_STREAM_FILE_SIZE_THRESHOLD_BYTES = 1024L * 1024L;
 
     public static string GetPresetDisplayName(TextureImportPreset preset)
     {
@@ -224,8 +237,86 @@ public static class ImportPresetDetector
         {
             ApplyPreset(settings, preset);
         }
+        else if (applyNamingRules && settings is AudioBakeSettings audio)
+        {
+            ApplyAudioHeuristics(filePath, audio);
+        }
 
         return settings;
+    }
+
+    public static void ApplyAudioHeuristics(string filePath, AudioBakeSettings settings)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            return;
+        }
+
+        var normalized = filePath.Replace('\\', '/');
+        var stem = Path.GetFileNameWithoutExtension(filePath);
+        var pathParts = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var stemTokens = stem.Split(s_tokenSeparators, StringSplitOptions.RemoveEmptyEntries);
+
+        var streamHint = false;
+        var uiHint = false;
+        var musicHint = false;
+        var ambienceHint = false;
+        var voiceHint = false;
+
+        foreach (var part in pathParts.Concat(stemTokens))
+        {
+            if (s_audioStreamTokens.Contains(part))
+            {
+                streamHint = true;
+                if (part.Equals("music", StringComparison.OrdinalIgnoreCase) || part.Equals("bgm", StringComparison.OrdinalIgnoreCase) || part.Equals("soundtrack", StringComparison.OrdinalIgnoreCase))
+                {
+                    musicHint = true;
+                }
+                else if (part.Equals("amb", StringComparison.OrdinalIgnoreCase) || part.Equals("ambience", StringComparison.OrdinalIgnoreCase) || part.Equals("ambient", StringComparison.OrdinalIgnoreCase))
+                {
+                    ambienceHint = true;
+                }
+                else
+                {
+                    voiceHint = true;
+                }
+            }
+            else if (s_audioUiTokens.Contains(part))
+            {
+                uiHint = true;
+            }
+        }
+
+        var isLargeFile = false;
+        try
+        {
+            if (File.Exists(filePath))
+            {
+                isLargeFile = new FileInfo(filePath).Length >= AUTO_STREAM_FILE_SIZE_THRESHOLD_BYTES;
+            }
+        }
+        catch
+        {
+            // Leave file-size heuristic unset when source file is inaccessible.
+        }
+
+        settings.LoadMode = streamHint || isLargeFile ? AudioLoadMode.Stream : AudioLoadMode.Sample;
+        if (musicHint)
+        {
+            settings.DefaultBus = AudioBus.Music;
+        }
+        else if (ambienceHint)
+        {
+            settings.DefaultBus = AudioBus.Ambience;
+        }
+        else if (voiceHint)
+        {
+            settings.DefaultBus = AudioBus.Voice;
+        }
+        else if (uiHint)
+        {
+            settings.DefaultBus = AudioBus.UI;
+        }
     }
 
     public static string GetSettingsBadge(IBakeSettings? settings)
@@ -253,6 +344,16 @@ public static class ImportPresetDetector
         if (settings is MaterialBakeSettings)
         {
             return "Mat";
+        }
+
+        if (settings is AudioBakeSettings audio)
+        {
+            return audio.LoadMode switch
+            {
+                AudioLoadMode.Stream => "Stream",
+                AudioLoadMode.CompressedSample => "Comp",
+                _ => "Sample",
+            };
         }
 
         return string.Empty;

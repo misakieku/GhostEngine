@@ -1,0 +1,12 @@
+{
+  "Id": "48de444c-5446-4573-815a-4a730c4ce1a7",
+  "Type": "Audio",
+  "SettingsType": "Ghost.AssetForge.Core.Bakers.AudioBakeSettings",
+  "Settings": {
+    "Version": 1,
+    "LoadMode": "Sample",
+    "DefaultBus": "SFX",
+    "LoopStartSamples": 0,
+    "LoopEndSamples": 0
+  }
+}

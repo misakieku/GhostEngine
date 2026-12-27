@@ -129,6 +129,7 @@ public partial class AssetManager : IDisposable
     private readonly MeshletStreamingManager _meshletStreamingManager;
     private readonly VirtualTextureStreamingManager _virtualTextureStreamingManager;
     private readonly Animation.AnimationAssetStore _animationAssets;
+    private readonly Audio.AudioAssetStore _audioAssets;
     private readonly JobScheduler _jobScheduler;
     private readonly ShaderVariantRegistry _shaderVariants;
     private readonly ShaderBytecodePool? _bytecodePool;
@@ -164,6 +165,11 @@ public partial class AssetManager : IDisposable
     /// Stores loaded unmanaged <see cref="Animation.Skeleton"/> and <see cref="Animation.AnimationClip"/> assets.
     /// </summary>
     public Animation.AnimationAssetStore AnimationAssets => _animationAssets;
+
+    /// <summary>
+    /// Stores loaded unmanaged <see cref="Audio.AudioClipData"/> assets.
+    /// </summary>
+    public Audio.AudioAssetStore AudioAssets => _audioAssets;
 
     internal AssetManager(RenderEngine renderEngine, IContentProvider contentProvider, ResourceStreamingProcessor streamingProcessor, JobScheduler jobScheduler, uint frameBufferCount, StreamingSettings? streamingSettings = null)
         : this(renderEngine.GraphicsEngine.ResourceDatabase, renderEngine.ResourceManager, contentProvider, streamingProcessor, jobScheduler, renderEngine.GraphicsEngine, renderEngine.ShaderLibrary, frameBufferCount, streamingSettings)
@@ -221,6 +227,7 @@ public partial class AssetManager : IDisposable
         _entries = new ConcurrentDictionary<Guid, AssetEntry>();
         _stagingEntries = new ConcurrentDictionary<Guid, AssetEntry>();
         _animationAssets = new Animation.AnimationAssetStore();
+        _audioAssets = new Audio.AudioAssetStore();
     }
 
     internal bool TryGetPooledBytecode(ulong hash, out ShaderByteCode byteCode)
@@ -941,6 +948,7 @@ public partial class AssetManager : IDisposable
         _meshletStreamingManager.Dispose();
         _virtualTextureStreamingManager.Dispose();
         _animationAssets.Dispose();
+        _audioAssets.Dispose();
 
         GC.SuppressFinalize(this);
     }

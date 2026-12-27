@@ -88,6 +88,51 @@ public readonly struct AssetInfo()
     public Guid[] Dependencies { get; init; } = Array.Empty<Guid>();
 }
 
+public enum AudioBus : byte
+{
+    Master = 0,
+    Music = 1,
+    SFX = 2,
+    UI = 3,
+    Ambience = 4,
+    Voice = 5,
+}
+
+public enum AudioLoadMode : byte
+{
+    /// <summary>Short, frequent SFX decoded into RAM on a background thread for zero trigger latency.</summary>
+    Sample = 0,
+    /// <summary>Medium SFX kept compressed in RAM and decoded on demand while playing.</summary>
+    CompressedSample = 1,
+    /// <summary>Long music, ambience, or VO streamed from disk or pack in small ring buffers.</summary>
+    Stream = 2,
+}
+
+/// <summary>
+/// The uncompressed header stored alongside a baked audio asset (<c>GAUD</c>).
+/// </summary>
+[StructLayout(LayoutKind.Sequential, Size = 64)]
+public struct AudioContentHeader()
+{
+    public const uint MAGIC = 0x44554147; // "GAUD"
+    public const uint VERSION = 1;
+
+    public uint magic = MAGIC;
+    public uint version = VERSION;
+
+    public AudioLoadMode loadMode = AudioLoadMode.Sample;
+    public AudioBus defaultBus = AudioBus.SFX;
+    public byte channels;
+    public byte bitDepth;
+    public uint sampleRate;
+    public float durationSeconds;
+    public uint loopStartSamples;
+    public uint loopEndSamples;
+    public uint reserved;
+    public long dataOffset;
+    public long dataSize;
+}
+
 /// <summary>
 /// The header for a texture asset, containing metadata about the texture's properties.
 /// </summary>
