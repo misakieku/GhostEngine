@@ -34,6 +34,29 @@ public enum HumanoidBoneSlot
     RightToe,
 }
 
+/// <summary>
+/// Pluggable bone-classification rule for cross-rig retargeting (e.g., humanoid, quadruped, creature, or custom mech rigs).
+/// Return a canonical slot key string (case-insensitive) for bones that should match across skeletons, or <c>null</c> to skip.
+/// </summary>
+public interface IRigClassificationRule
+{
+    string? ClassifyBoneSlot(string boneName);
+}
+
+/// <summary>
+/// Default built-in humanoid rig classifier bridging Mixamo, Unreal Mannequin, Unity Humanoid, VRM, and Blender Rigify.
+/// </summary>
+public sealed class HumanoidRigClassificationRule : IRigClassificationRule
+{
+    public static readonly HumanoidRigClassificationRule Instance = new();
+
+    public string? ClassifyBoneSlot(string boneName)
+    {
+        var slot = RetargetProfile.ClassifyHumanoidBone(boneName);
+        return slot != HumanoidBoneSlot.None ? slot.ToString() : null;
+    }
+}
+
 public sealed class RetargetBoneMapping
 {
     public string SourceBone { get; set; } = string.Empty;
@@ -84,6 +107,15 @@ public sealed class RetargetProfile
     /// </summary>
     public static RetargetProfile AutoMatchHumanoid(ReadOnlySpan<string> sourceBoneNames, ReadOnlySpan<string> targetBoneNames, string name = "AutoHumanoid")
     {
+        return AutoMatch(sourceBoneNames, targetBoneNames, HumanoidRigClassificationRule.Instance, name);
+    }
+
+    /// <summary>
+    /// Automatically builds a <see cref="RetargetProfile"/> using exact bone name matches first,
+    /// followed by a pluggable <see cref="IRigClassificationRule"/> (humanoid, quadruped, or custom).
+    /// </summary>
+    public static RetargetProfile AutoMatch(ReadOnlySpan<string> sourceBoneNames, ReadOnlySpan<string> targetBoneNames, IRigClassificationRule? rule, string name = "AutoMatched")
+    {
         var profile = new RetargetProfile { Name = name };
         var mappedTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var mappedSources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -108,8 +140,12 @@ public sealed class RetargetProfile
             }
         }
 
-        // Canonical humanoid slot matching for cross-convention rigs (Mixamo <-> UE Mannequin <-> Unity/VRM/Rigify).
-        var sourceSlots = new Dictionary<HumanoidBoneSlot, string>();
+        if (rule == null)
+        {
+            return profile;
+        }
+
+        var sourceSlots = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i < sourceBoneNames.Length; i++)
         {
             var src = sourceBoneNames[i];
@@ -117,10 +153,10 @@ public sealed class RetargetProfile
             {
                 continue;
             }
-            var slot = ClassifyHumanoidBone(src);
-            if (slot != HumanoidBoneSlot.None)
+            var slotKey = rule.ClassifyBoneSlot(src);
+            if (!string.IsNullOrWhiteSpace(slotKey))
             {
-                sourceSlots.TryAdd(slot, src);
+                sourceSlots.TryAdd(slotKey, src);
             }
         }
 
@@ -131,8 +167,8 @@ public sealed class RetargetProfile
             {
                 continue;
             }
-            var slot = ClassifyHumanoidBone(tgt);
-            if (slot != HumanoidBoneSlot.None && sourceSlots.TryGetValue(slot, out var src) && mappedSources.Add(src))
+            var slotKey = rule.ClassifyBoneSlot(tgt);
+            if (!string.IsNullOrWhiteSpace(slotKey) && sourceSlots.TryGetValue(slotKey, out var src) && mappedSources.Add(src))
             {
                 mappedTargets.Add(tgt);
                 profile.Map(src, tgt);

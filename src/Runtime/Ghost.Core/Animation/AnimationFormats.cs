@@ -173,15 +173,18 @@ public struct AnimationTrackHeader
 
 /// <summary>
 /// Frame-accurate animation event / notify stored inside a .ganim clip.
+/// Supports both code-driven tags (<see cref="eventId"/> + <see cref="payload"/>) and data-driven references (<see cref="socketHash"/> + <see cref="assetGuid"/> + <see cref="param0"/>).
 /// </summary>
-[StructLayout(LayoutKind.Sequential, Pack = 4, Size = 24)]
+[StructLayout(LayoutKind.Sequential, Pack = 4, Size = 48)]
 public struct AnimationNotifyDef
 {
     public float time;
     public float duration;
     public ulong eventId;
+    public ulong socketHash;
+    public Guid assetGuid;
+    public float param0;
     public uint payload;
-    public uint flags;
 }
 
 /// <summary>
@@ -191,7 +194,7 @@ public struct AnimationNotifyDef
 public struct AnimationClipContentHeader
 {
     public const uint MAGIC = 0x4D4E4147; // 'GANM'
-    public const uint VERSION = 1;
+    public const uint VERSION = 2;
 
     public uint magic;
     public uint version;
@@ -213,6 +216,50 @@ public struct AnimationClipContentHeader
     public long notifiesOffset;
     private long _reserved0;
     private long _reserved1;
+}
+
+public enum BlendSpaceKind : byte
+{
+    OneD = 1,
+    TwoD = 2,
+}
+
+/// <summary>
+/// Serialized sample entry inside a baked .gblend binary payload.
+/// </summary>
+[StructLayout(LayoutKind.Sequential, Pack = 4, Size = 32)]
+public struct BlendSpaceSampleRecord
+{
+    public Guid clipGuid;
+    public float x;
+    public float y;
+    public float rateScale;
+    public float syncPhaseOffset;
+}
+
+/// <summary>
+/// Binary header for baked .gblend animation blend-space assets.
+/// </summary>
+[StructLayout(LayoutKind.Sequential, Pack = 4, Size = 64)]
+public struct BlendSpaceContentHeader
+{
+    public const uint MAGIC = 0x444C4247; // 'GBLD'
+    public const uint VERSION = 1;
+
+    public uint magic;
+    public uint version;
+    public BlendSpaceKind kind;
+    private byte _pad0;
+    private ushort _pad1;
+    public int sampleCount;
+    public ulong paramXHash;
+    public ulong paramYHash;
+    public float minX;
+    public float maxX;
+    public float minY;
+    public float maxY;
+    public long samplesOffset;
+    private long _reserved0;
 }
 
 /// <summary>

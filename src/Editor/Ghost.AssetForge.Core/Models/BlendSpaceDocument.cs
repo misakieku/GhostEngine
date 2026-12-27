@@ -16,22 +16,24 @@ public sealed class BlendSpaceSampleEntry
     public float X { get; set; }
     public float Y { get; set; }
     public float RateScale { get; set; } = 1.0f;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public float SyncPhaseOffset { get; set; }
+}
+
+[JsonSourceGenerationOptions(WriteIndented = true, UseStringEnumConverter = true)]
+[JsonSerializable(typeof(BlendSpaceDocument))]
+internal partial class BlendSpaceDocumentJsonContext : JsonSerializerContext
+{
 }
 
 /// <summary>
 /// File-backed authoring document (<c>.gblend</c>) for 1D and 2D phase-synchronized animation blend spaces.
+/// Plain human-readable JSON editable directly in text editors, scripts, or Ghost.Studio.
 /// </summary>
 public sealed class BlendSpaceDocument
 {
     public const string EXTENSION = ".gblend";
     public const int CURRENT_VERSION = 1;
-
-    private static readonly JsonSerializerOptions s_jsonOptions = new()
-    {
-        WriteIndented = true,
-        Converters = { new JsonStringEnumConverter() },
-    };
 
     public int Version { get; set; } = CURRENT_VERSION;
     public string Name { get; set; } = "New BlendSpace";
@@ -44,7 +46,7 @@ public sealed class BlendSpaceDocument
     public float MaxY { get; set; } = 1.0f;
     public List<BlendSpaceSampleEntry> Samples { get; set; } = new();
 
-    public string ToJson() => JsonSerializer.Serialize(this, s_jsonOptions);
+    public string ToJson() => JsonSerializer.Serialize(this, BlendSpaceDocumentJsonContext.Default.BlendSpaceDocument);
 
     public static BlendSpaceDocument? FromJson(string json)
     {
@@ -52,6 +54,6 @@ public sealed class BlendSpaceDocument
         {
             return null;
         }
-        return JsonSerializer.Deserialize<BlendSpaceDocument>(json, s_jsonOptions);
+        return JsonSerializer.Deserialize(json, BlendSpaceDocumentJsonContext.Default.BlendSpaceDocument);
     }
 }

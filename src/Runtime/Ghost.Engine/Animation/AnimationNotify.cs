@@ -1,3 +1,4 @@
+using Ghost.Core;
 using Ghost.Entities;
 using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.LowLevel.Collections;
@@ -15,16 +16,22 @@ public enum AnimNotifyPhase : byte
 }
 
 /// <summary>
-/// Unmanaged event emitted when an entity's animation crosses a notify timestamp or notify-state window.
+/// Unmanaged 64-byte (single cache line) event emitted when an entity's animation crosses a notify timestamp or notify-state window.
 /// </summary>
-[StructLayout(LayoutKind.Sequential, Pack = 4)]
+[StructLayout(LayoutKind.Sequential, Pack = 4, Size = 64)]
 public struct AnimationNotifyEvent
 {
     public Entity entity;
+    public Handle<AnimationClip> clip;
     public ulong nameHash;
+    public ulong socketHash;
+    public Guid assetGuid;
     public float clipTime;
+    public float param0;
     public uint userData;
     public AnimNotifyPhase phase;
+    private byte _pad0;
+    private ushort _pad1;
 }
 
 /// <summary>

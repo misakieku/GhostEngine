@@ -88,7 +88,7 @@ public struct DiskPageHeader
     public uint pageMinX;               // 20
     public uint pageMinY;               // 24
     public uint pageMinZ;               // 28
-    public uint packedPosFormat;        // 32: bits 0..7 bytesX, 8..15 bytesY, 16..23 bytesZ, 24 hasAnyVertexColor
+    public uint packedPosFormat;        // 32: bits 0..7 bytesX, 8..15 bytesY, 16..23 bytesZ, 24 hasAnyVertexColor, 25 isSkinned, 26 use16BitBones, 27 hasSkinnedBones
     public uint parentTableOffset;      // 36 (DiskMeshletHeader[] starts immediately after header at offset 80)
     public uint ctrlOffset;             // 40 (packed 2-bit control codes per vertex reference)
     public uint samePageRefOffset;      // 44 (ushort[] indices into unique vertices for code 01)
@@ -97,9 +97,9 @@ public struct DiskPageHeader
     public uint uniqueAttrOffset;       // 56 (SoA uint normals[], uint uvs[], optional uint colors[])
     public uint triangleOffset;         // 60 (concatenated per-meshlet 18-bit triangle bitstreams)
     public uint meshletOffset;          // 64 (embedded Meshlet[meshletCount] descriptors)
-    private uint _reserved0;            // 68
-    private uint _reserved1;            // 72
-    private uint _reserved2;            // 76
+    public uint uniqueSkinOffset;       // 68 (SoA uint skin word arrays for unique vertices, or 0 when static)
+    public uint diskSkinnedBonesOffset; // 72 (byte offset to SkinnedMeshletBones[meshletCount] in disk page, or 0)
+    public uint memorySkinnedBonesOffset; // 76 (byte offset to SkinnedMeshletBones[meshletCount] in transcoded memory page, or 0)
 }
 
 /// <summary>

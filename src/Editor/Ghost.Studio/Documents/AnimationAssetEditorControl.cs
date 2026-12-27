@@ -11,7 +11,6 @@ using Ghost.Core;
 using Ghost.Core.Animation;
 using Ghost.Studio.Controls;
 using Ghost.Studio.Services;
-using System.Text.Json;
 using TKCode.Arc;
 using TKCode.Arc.DesignTokens;
 
@@ -19,11 +18,13 @@ namespace Ghost.Studio.Documents;
 
 /// <summary>
 /// Multi-tab document editor for rigged <c>.fbx</c> animation assets:
-/// provides a searchable Skeleton &amp; Socket hierarchy editor and a Clips &amp; Notify Timeline editor
-/// backed directly by the model's <c>.meta</c> (<see cref="MeshBakeSettings"/>).
+/// provides a searchable Skeleton &amp; Socket hierarchy editor, retarget settings, and a Clips &amp; Notify Timeline editor
+/// backed directly by the model's plain-JSON <c>.meta</c> (<see cref="MeshBakeSettings"/>).
 /// </summary>
-public sealed class AnimationAssetEditorControl : UserControl, IAssetDocumentTab
+public sealed class AnimationAssetEditorControl : AssetDocumentEditorBase
 {
+    private static readonly string[] s_xyzLabels = new string[] { "X", "Y", "Z" };
+
     private sealed class BoneTreeNode
     {
         public required ModelBoneInspectionInfo Info { get; init; }
@@ -31,27 +32,17 @@ public sealed class AnimationAssetEditorControl : UserControl, IAssetDocumentTab
         public string DisplayLabel => $"[{Info.Index}] {Info.Name}";
     }
 
-    private readonly string _assetPath;
-    private readonly StudioWorkspaceContext _workspace;
-    private readonly TextBlock _headerTitle;
-    private readonly TextBlock _headerPath;
     private readonly TextBlock _headerSubtitle;
     private readonly TextBlock _errorBanner;
     private readonly ArcButton _tabSkeletonBtn;
     private readonly ArcButton _tabClipsBtn;
     private readonly ContentControl _activeTabHost;
-    private readonly ArcButton _revertBtn;
-    private readonly ArcButton _saveBtn;
-    private readonly TextBlock _statusText;
 
     private AssetMetadata _metadata = new();
     private MeshBakeSettings _settings = new();
     private ModelAnimationInspectionResult _inspection = new();
-    private string _baselineSettingsJson = string.Empty;
-    private bool _isDirty;
-    private string _statusMessage = string.Empty;
 
-    private int _activeTabIndex; // 0 = Skeleton & Sockets, 1 = Clips & Notifies
+    private int _activeTabIndex;
     private string _boneFilter = string.Empty;
     private ModelBoneInspectionInfo? _selectedBone;
     private int _selectedSocketIndex = -1;
@@ -63,21 +54,12 @@ public sealed class AnimationAssetEditorControl : UserControl, IAssetDocumentTab
     private AnimationTimelineCanvas? _timelineCanvas;
     private TextBlock? _playheadLabel;
 
-    public string AssetPath => _assetPath;
-    public string DisplayTitle => $"{Path.GetFileName(_assetPath)} (Anim)";
-    public bool IsDirty => _isDirty;
-
-    public event Action? DirtyStateChanged;
+    public override string DisplayTitle => $"{Path.GetFileName(_assetPath)} (Anim)";
 
     public AnimationAssetEditorControl(string assetPath, StudioWorkspaceContext workspace)
+        : base(assetPath, workspace, saveButtonVariant: ButtonVariant.Secondary)
     {
-        _assetPath = Path.GetFullPath(assetPath);
-        _workspace = workspace;
-
-        _headerTitle = new TextBlock { FontSize = 14, FontWeight = FontWeight.SemiBold };
-        _headerPath = new TextBlock { FontSize = 11.5, TextTrimming = TextTrimming.CharacterEllipsis };
-        _headerSubtitle = new TextBlock { FontSize = 11, FontFamily = new FontFamily("JetBrainsMono NFM, Consolas, Monospace") };
-        ArcTokens.Bind(_headerPath, TextBlock.ForegroundProperty, ArcDesignTokenKind.TextSecondary);
+        _headerSubtitle = new TextBlock { FontSize = 11, FontFamily = MonoFont };
         ArcTokens.Bind(_headerSubtitle, TextBlock.ForegroundProperty, ArcDesignTokenKind.TextMuted);
 
         _errorBanner = new TextBlock { FontSize = 12, IsVisible = false, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) };
@@ -92,24 +74,9 @@ public sealed class AnimationAssetEditorControl : UserControl, IAssetDocumentTab
         tabBar.Children.Add(_tabSkeletonBtn);
         tabBar.Children.Add(_tabClipsBtn);
 
-        var headerStack = new StackPanel { Spacing = 2, Margin = new Thickness(12, 10, 12, 8) };
-        headerStack.Children.Add(_headerTitle);
-        headerStack.Children.Add(_headerPath);
-        headerStack.Children.Add(_headerSubtitle);
-        headerStack.Children.Add(_errorBanner);
-        headerStack.Children.Add(tabBar);
-
-        var headerBorder = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Child = headerStack };
-        ArcTokens.Bind(headerBorder, Border.BackgroundProperty, ArcDesignTokenKind.SurfaceMuted);
-        ArcTokens.Bind(headerBorder, Border.BorderBrushProperty, ArcDesignTokenKind.BorderSubtle);
-
-        _activeTabHost = new ContentControl();
-
-        _revertBtn = new ArcButton { Content = "Revert", Variant = ButtonVariant.Secondary, Size = ControlSize.Small };
-        _revertBtn.Click += (_, _) => Revert();
-
-        _saveBtn = new ArcButton { Content = "Save", Variant = ButtonVariant.Secondary, Size = ControlSize.Small };
-        _saveBtn.Click += (_, _) => Save();
+        HeaderExtraPanel.Children.Add(_headerSubtitle);
+        HeaderExtraPanel.Children.Add(_errorBanner);
+        HeaderExtraPanel.Children.Add(tabBar);
 
         var saveReimportBtn = new ArcButton { Content = "Save & Reimport", Variant = ButtonVariant.Primary, Size = ControlSize.Small };
         saveReimportBtn.Click += (_, _) =>
@@ -117,36 +84,21 @@ public sealed class AnimationAssetEditorControl : UserControl, IAssetDocumentTab
             if (Save())
             {
                 _workspace.AssetImportService?.EnqueueReimport(_assetPath, forceRebake: true);
-                _statusMessage = "Saved metadata and queued reimport.";
-                UpdateHeaderAndFooter();
+                StatusMessage = "Saved metadata and queued reimport.";
             }
         };
+        FooterButtonsPanel.Children.Add(saveReimportBtn);
 
-        var footerButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        footerButtons.Children.Add(_revertBtn);
-        footerButtons.Children.Add(_saveBtn);
-        footerButtons.Children.Add(saveReimportBtn);
-
-        _statusText = new TextBlock { FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis };
-        ArcTokens.Bind(_statusText, TextBlock.ForegroundProperty, ArcDesignTokenKind.TextMuted);
-
-        var footerStack = new StackPanel { Spacing = 4, Margin = new Thickness(12, 8) };
-        footerStack.Children.Add(footerButtons);
-        footerStack.Children.Add(_statusText);
-
-        var footerBorder = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Child = footerStack };
-        ArcTokens.Bind(footerBorder, Border.BackgroundProperty, ArcDesignTokenKind.SurfaceMuted);
-        ArcTokens.Bind(footerBorder, Border.BorderBrushProperty, ArcDesignTokenKind.BorderSubtle);
+        _activeTabHost = new ContentControl();
 
         var dock = new DockPanel { LastChildFill = true };
-        DockPanel.SetDock(headerBorder, global::Avalonia.Controls.Dock.Top);
-        DockPanel.SetDock(footerBorder, global::Avalonia.Controls.Dock.Bottom);
-        dock.Children.Add(headerBorder);
-        dock.Children.Add(footerBorder);
+        DockPanel.SetDock(HeaderChrome, global::Avalonia.Controls.Dock.Top);
+        DockPanel.SetDock(FooterChrome, global::Avalonia.Controls.Dock.Bottom);
+        dock.Children.Add(HeaderChrome);
+        dock.Children.Add(FooterChrome);
         dock.Children.Add(_activeTabHost);
 
         Content = dock;
-        ArcTokens.Bind(this, BackgroundProperty, ArcDesignTokenKind.Surface);
 
         LoadFromDisk();
         RebuildActiveTab();
@@ -158,7 +110,7 @@ public sealed class AnimationAssetEditorControl : UserControl, IAssetDocumentTab
         base.OnDetachedFromVisualTree(e);
     }
 
-    public bool Save()
+    public override bool Save()
     {
         try
         {
@@ -166,24 +118,21 @@ public sealed class AnimationAssetEditorControl : UserControl, IAssetDocumentTab
             _metadata = _metadata with { Settings = _settings };
             _workspace.FileWatcher?.SuppressPath(metaPath);
             _workspace.ProjectService.SaveMetadata(metaPath, _metadata);
-            _baselineSettingsJson = JsonSerializer.Serialize(_settings);
-            _statusMessage = $"Saved '{Path.GetFileName(metaPath)}'.";
-            UpdateDirtyState();
+            ClearDirty($"Saved '{Path.GetFileName(metaPath)}'.");
             return true;
         }
         catch (Exception ex)
         {
             Logger.Error($"Failed to save animation metadata for '{_assetPath}': {ex.Message}");
-            _statusMessage = $"Save failed: {ex.Message}";
-            UpdateHeaderAndFooter();
+            StatusMessage = $"Save failed: {ex.Message}";
             return false;
         }
     }
 
-    public void Revert()
+    public override void Revert()
     {
         LoadFromDisk();
-        _statusMessage = "Reverted unsaved changes.";
+        StatusMessage = "Reverted unsaved changes.";
         RebuildActiveTab();
     }
 
@@ -194,8 +143,8 @@ public sealed class AnimationAssetEditorControl : UserControl, IAssetDocumentTab
         _settings = _metadata.Settings as MeshBakeSettings ?? new MeshBakeSettings();
         _settings.Sockets ??= new List<SocketAuthoringEntry>();
         _settings.ClipNotifies ??= new List<ClipNotifyAuthoringEntry>();
+        _settings.ClipSettings ??= new List<ClipImportSettingsEntry>();
         _metadata = _metadata with { Settings = _settings };
-        _baselineSettingsJson = JsonSerializer.Serialize(_settings);
 
         _inspection = MeshBaker.InspectModelAnimation(_assetPath, _settings);
         if (_inspection.Bones.Count > 0 && _selectedBone == null)
@@ -211,7 +160,7 @@ public sealed class AnimationAssetEditorControl : UserControl, IAssetDocumentTab
             _selectedSocketIndex = 0;
         }
 
-        UpdateDirtyState();
+        ClearDirty();
     }
 
     private void SwitchTab(int tabIndex)
@@ -228,33 +177,16 @@ public sealed class AnimationAssetEditorControl : UserControl, IAssetDocumentTab
         RebuildActiveTab();
     }
 
-    private void UpdateDirtyState()
+    protected override void UpdateHeaderAndFooter()
     {
-        var curJson = JsonSerializer.Serialize(_settings);
-        var nextDirty = !string.Equals(curJson, _baselineSettingsJson, StringComparison.Ordinal);
-        var changed = nextDirty != _isDirty;
-        _isDirty = nextDirty;
-        UpdateHeaderAndFooter();
-        if (changed)
-        {
-            DirtyStateChanged?.Invoke();
-        }
-    }
-
-    private void UpdateHeaderAndFooter()
-    {
-        _headerTitle.Text = Path.GetFileNameWithoutExtension(_assetPath);
-        _headerPath.Text = _assetPath;
+        HeaderTitle.Text = Path.GetFileNameWithoutExtension(_assetPath);
         _headerSubtitle.Text = _inspection.HasSkeleton
             ? $"Bones: {_inspection.Bones.Count}  |  Pelvis: #{_inspection.PelvisBoneIndex} (H={_inspection.PelvisRestHeight:F2}m)  |  Clips: {_inspection.Clips.Count}  |  Sockets: {_settings.Sockets.Count}  |  Notifies: {_settings.ClipNotifies.Count}"
             : $"No skeleton found  |  Clips: {_inspection.Clips.Count}";
 
         _errorBanner.IsVisible = !_inspection.IsSuccess;
         _errorBanner.Text = _inspection.ErrorMessage;
-
-        _revertBtn.IsEnabled = _isDirty;
-        _saveBtn.IsEnabled = _isDirty;
-        _statusText.Text = string.IsNullOrEmpty(_statusMessage) ? (_isDirty ? "Unsaved changes." : "Up to date.") : _statusMessage;
+        base.UpdateHeaderAndFooter();
     }
 
     private void RebuildActiveTab()
@@ -272,7 +204,6 @@ public sealed class AnimationAssetEditorControl : UserControl, IAssetDocumentTab
             Margin = new Thickness(12),
         };
 
-        // Left: searchable bone hierarchy tree.
         var searchBox = new ArcInput
         {
             IsLabelVisible = false,
@@ -293,7 +224,7 @@ public sealed class AnimationAssetEditorControl : UserControl, IAssetDocumentTab
                     {
                         Text = node.Info.Index == _inspection.PelvisBoneIndex ? $"{node.Info.RetargetMode} (Pelvis)" : node.Info.RetargetMode.ToString(),
                         FontSize = 10.5,
-                        FontFamily = new FontFamily("JetBrainsMono NFM, Consolas, Monospace"),
+                        FontFamily = MonoFont,
                         VerticalAlignment = VerticalAlignment.Center,
                     };
                     ArcTokens.Bind(modeBadge, TextBlock.ForegroundProperty, node.Info.Index == _inspection.PelvisBoneIndex ? ArcDesignTokenKind.Accent : ArcDesignTokenKind.TextMuted);
@@ -404,6 +335,28 @@ public sealed class AnimationAssetEditorControl : UserControl, IAssetDocumentTab
     {
         var stack = new StackPanel { Spacing = 12 };
 
+        // Skeleton Sharing & Retargeting card (MeshBakeSettings v6).
+        var retargetCard = new StackPanel { Spacing = 6 };
+        retargetCard.Children.Add(new TextBlock { Text = "Skeleton Sharing & Retargeting", FontSize = 12.5, FontWeight = FontWeight.SemiBold });
+        var extSkelPicker = new AssetPickerControl
+        {
+            Workspace = _workspace,
+            ExpectedAssetType = AssetType.Skeleton,
+            SelectedGuid = _settings.ExternalSkeletonGuid,
+        };
+        extSkelPicker.AssetChanged += guid =>
+        {
+            _settings.ExternalSkeletonGuid = guid;
+            MarkDirty();
+        };
+        retargetCard.Children.Add(CreateRow("External Skeleton", extSkelPicker, "38*,62*"));
+        retargetCard.Children.Add(CreateTextInputRow("Retarget Profile (.gretarget)", _settings.RetargetProfilePath, val =>
+        {
+            _settings.RetargetProfilePath = val;
+            MarkDirty();
+        }, placeholder: "e.g. Animation/MixamoToHero.gretarget"));
+        stack.Children.Add(WrapCard(retargetCard));
+
         // Selected Bone info card.
         var boneCard = new StackPanel { Spacing = 4 };
         boneCard.Children.Add(new TextBlock { Text = "Selected Bone", FontSize = 12.5, FontWeight = FontWeight.SemiBold });
@@ -425,12 +378,12 @@ public sealed class AnimationAssetEditorControl : UserControl, IAssetDocumentTab
                 {
                     Name = $"{b.Name}_Socket",
                     BoneName = b.Name,
-                    LocalPosition = [0.0f, 0.0f, 0.0f],
-                    LocalRotationEulerDeg = [0.0f, 0.0f, 0.0f],
-                    LocalScale = [1.0f, 1.0f, 1.0f],
+                    LocalPosition = new float[] { 0.0f, 0.0f, 0.0f },
+                    LocalRotationEulerDeg = new float[] { 0.0f, 0.0f, 0.0f },
+                    LocalScale = new float[] { 1.0f, 1.0f, 1.0f },
                 });
                 _selectedSocketIndex = _settings.Sockets.Count - 1;
-                UpdateDirtyState();
+                MarkDirty();
                 refreshRight();
             };
             boneCard.Children.Add(addSocketOnBoneBtn);
@@ -454,7 +407,7 @@ public sealed class AnimationAssetEditorControl : UserControl, IAssetDocumentTab
             var defaultBone = _selectedBone?.Name ?? (_inspection.Bones.Count > 0 ? _inspection.Bones[0].Name : string.Empty);
             _settings.Sockets.Add(new SocketAuthoringEntry { Name = $"Socket_{_settings.Sockets.Count + 1}", BoneName = defaultBone });
             _selectedSocketIndex = _settings.Sockets.Count - 1;
-            UpdateDirtyState();
+            MarkDirty();
             refreshRight();
         };
         DockPanel.SetDock(addSocketBtn, global::Avalonia.Controls.Dock.Right);
@@ -487,7 +440,7 @@ public sealed class AnimationAssetEditorControl : UserControl, IAssetDocumentTab
             {
                 _settings.Sockets.RemoveAt(idx);
                 _selectedSocketIndex = Math.Min(_selectedSocketIndex, _settings.Sockets.Count - 1);
-                UpdateDirtyState();
+                MarkDirty();
                 refreshRight();
             };
 
@@ -505,16 +458,43 @@ public sealed class AnimationAssetEditorControl : UserControl, IAssetDocumentTab
             sock.LocalScale = EnsureVec3(sock.LocalScale, 1.0f);
 
             socketsCard.Children.Add(new Separator());
-            socketsCard.Children.Add(CreateTextInputRow("Socket Name", sock.Name, val => { sock.Name = val; UpdateDirtyState(); refreshRight(); }));
-            socketsCard.Children.Add(CreateTextInputRow("Bone Name", sock.BoneName, val => { sock.BoneName = val; UpdateDirtyState(); refreshRight(); }));
+            socketsCard.Children.Add(CreateTextInputRow("Socket Name", sock.Name, val => { sock.Name = val; MarkDirty(); refreshRight(); }));
+            socketsCard.Children.Add(CreateTextInputRow("Bone Name", sock.BoneName, val => { sock.BoneName = val; MarkDirty(); refreshRight(); }));
             socketsCard.Children.Add(CreateMonoRow("Socket Hash", $"0x{AnimationNameHash.Hash(sock.Name):X16}"));
-            socketsCard.Children.Add(CreateLabeledControl("Local Position", StudioInspectorWidgets.CreateVectorOrColorRow(sock.LocalPosition, ["X", "Y", "Z"], false, false, _ => UpdateDirtyState())));
-            socketsCard.Children.Add(CreateLabeledControl("Local Rotation (deg)", StudioInspectorWidgets.CreateVectorOrColorRow(sock.LocalRotationEulerDeg, ["X", "Y", "Z"], false, false, _ => UpdateDirtyState())));
-            socketsCard.Children.Add(CreateLabeledControl("Local Scale", StudioInspectorWidgets.CreateVectorOrColorRow(sock.LocalScale, ["X", "Y", "Z"], false, false, _ => UpdateDirtyState())));
+            socketsCard.Children.Add(CreateRow("Local Position", StudioInspectorWidgets.CreateVectorOrColorRow(sock.LocalPosition, s_xyzLabels, false, false, _ => MarkDirty()), "38*,62*"));
+            socketsCard.Children.Add(CreateRow("Local Rotation (deg)", StudioInspectorWidgets.CreateVectorOrColorRow(sock.LocalRotationEulerDeg, s_xyzLabels, false, false, _ => MarkDirty()), "38*,62*"));
+            socketsCard.Children.Add(CreateRow("Local Scale", StudioInspectorWidgets.CreateVectorOrColorRow(sock.LocalScale, s_xyzLabels, false, false, _ => MarkDirty()), "38*,62*"));
         }
 
         stack.Children.Add(WrapCard(socketsCard));
         return stack;
+    }
+
+    private ClipImportSettingsEntry GetOrCreateClipSetting(string clipName)
+    {
+        for (var i = 0; i < _settings.ClipSettings.Count; i++)
+        {
+            if (string.Equals(_settings.ClipSettings[i].ClipName, clipName, StringComparison.OrdinalIgnoreCase))
+            {
+                return _settings.ClipSettings[i];
+            }
+        }
+
+        var entry = new ClipImportSettingsEntry { ClipName = clipName };
+        _settings.ClipSettings.Add(entry);
+        return entry;
+    }
+
+    private ClipImportSettingsEntry? FindClipSetting(string clipName)
+    {
+        for (var i = 0; i < _settings.ClipSettings.Count; i++)
+        {
+            if (string.Equals(_settings.ClipSettings[i].ClipName, clipName, StringComparison.OrdinalIgnoreCase))
+            {
+                return _settings.ClipSettings[i];
+            }
+        }
+        return null;
     }
 
     private Control BuildClipsAndTimelineTab()
@@ -526,7 +506,6 @@ public sealed class AnimationAssetEditorControl : UserControl, IAssetDocumentTab
             Margin = new Thickness(12),
         };
 
-        // Left: Clip list.
         var clipListPanel = new StackPanel { Spacing = 4 };
         clipListPanel.Children.Add(new TextBlock { Text = $"Animation Clips ({_inspection.Clips.Count})", FontSize = 12.5, FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
 
@@ -558,7 +537,6 @@ public sealed class AnimationAssetEditorControl : UserControl, IAssetDocumentTab
         ArcTokens.Bind(leftBorder, Border.BackgroundProperty, ArcDesignTokenKind.SurfaceMuted);
         ArcTokens.Bind(leftBorder, Border.BorderBrushProperty, ArcDesignTokenKind.BorderSubtle);
 
-        // Right: Selected Clip Timeline + Notifies editor.
         var rightStack = new StackPanel { Spacing = 10 };
         if (_selectedClipIndex >= 0 && _selectedClipIndex < _inspection.Clips.Count)
         {
@@ -569,16 +547,38 @@ public sealed class AnimationAssetEditorControl : UserControl, IAssetDocumentTab
                 _selectedNotifyIndex = clipNotifies.Count - 1;
             }
 
-            rightStack.Children.Add(WrapCard(new StackPanel
+            var clipSetting = FindClipSetting(clip.Name);
+            var isLooping = clipSetting?.Looping ?? ((clip.Flags & AnimationClipFlags.Looping) != 0);
+            var isRootMotion = clipSetting?.EnableRootMotion ?? ((clip.Flags & AnimationClipFlags.HasRootMotion) != 0);
+            var rootBoneName = clipSetting?.RootBoneName ?? string.Empty;
+
+            var clipInfoStack = new StackPanel { Spacing = 6 };
+            clipInfoStack.Children.Add(new TextBlock { Text = clip.Name, FontSize = 13, FontWeight = FontWeight.SemiBold });
+            clipInfoStack.Children.Add(CreateMonoRow("Duration / Rate", $"{clip.Duration:F3}s  |  {clip.SampleRate:F1} fps  |  {clip.FrameCount} frames  |  {clip.TrackCount} tracks"));
+
+            var loopCheck = new Checkbox { IsChecked = isLooping, MinHeight = 24, Height = 24, VerticalAlignment = VerticalAlignment.Center };
+            loopCheck.IsCheckedChanged += (_, _) =>
             {
-                Spacing = 4,
-                Children =
-                {
-                    new TextBlock { Text = clip.Name, FontSize = 13, FontWeight = FontWeight.SemiBold },
-                    CreateMonoRow("Duration / Rate", $"{clip.Duration:F3}s  |  {clip.SampleRate:F1} fps  |  {clip.FrameCount} frames  |  {clip.TrackCount} tracks"),
-                    CreateMonoRow("Flags", clip.Flags.ToString()),
-                },
-            }));
+                GetOrCreateClipSetting(clip.Name).Looping = loopCheck.IsChecked == true;
+                MarkDirty();
+            };
+            clipInfoStack.Children.Add(CreateRow("Looping", loopCheck, "38*,62*"));
+
+            var rootMotionCheck = new Checkbox { IsChecked = isRootMotion, MinHeight = 24, Height = 24, VerticalAlignment = VerticalAlignment.Center };
+            rootMotionCheck.IsCheckedChanged += (_, _) =>
+            {
+                GetOrCreateClipSetting(clip.Name).EnableRootMotion = rootMotionCheck.IsChecked == true;
+                MarkDirty();
+            };
+            clipInfoStack.Children.Add(CreateRow("Enable Root Motion", rootMotionCheck, "38*,62*"));
+
+            clipInfoStack.Children.Add(CreateTextInputRow("Root Bone Override", rootBoneName, val =>
+            {
+                GetOrCreateClipSetting(clip.Name).RootBoneName = val;
+                MarkDirty();
+            }, placeholder: "(Default bone 0)"));
+
+            rightStack.Children.Add(WrapCard(clipInfoStack));
 
             // Transport bar.
             var transport = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
@@ -590,7 +590,7 @@ public sealed class AnimationAssetEditorControl : UserControl, IAssetDocumentTab
             _playheadLabel = new TextBlock
             {
                 FontSize = 11.5,
-                FontFamily = new FontFamily("JetBrainsMono NFM, Consolas, Monospace"),
+                FontFamily = MonoFont,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(8, 0, 0, 0),
             };
@@ -619,7 +619,10 @@ public sealed class AnimationAssetEditorControl : UserControl, IAssetDocumentTab
                 {
                     StartPlaybackTimer(clip.Duration, () =>
                     {
-                        _timelineCanvas?.PlayheadTime = _playheadTime;
+                        if (_timelineCanvas != null)
+                        {
+                            _timelineCanvas.PlayheadTime = _playheadTime;
+                        }
                         UpdatePlayheadReadout();
                     });
                     playBtn.Content = "Pause";
@@ -649,7 +652,7 @@ public sealed class AnimationAssetEditorControl : UserControl, IAssetDocumentTab
                 };
                 _settings.ClipNotifies.Add(entry);
                 _selectedNotifyIndex = clipNotifies.Count;
-                UpdateDirtyState();
+                MarkDirty();
                 RebuildActiveTab();
             };
 
@@ -682,7 +685,7 @@ public sealed class AnimationAssetEditorControl : UserControl, IAssetDocumentTab
                 if (idx >= 0 && idx < clipNotifies.Count)
                 {
                     clipNotifies[idx].Time = newTime;
-                    UpdateDirtyState();
+                    MarkDirty();
                 }
             };
             rightStack.Children.Add(_timelineCanvas);
@@ -716,7 +719,7 @@ public sealed class AnimationAssetEditorControl : UserControl, IAssetDocumentTab
                 {
                     _settings.ClipNotifies.Remove(n);
                     _selectedNotifyIndex = Math.Min(_selectedNotifyIndex, clipNotifies.Count - 2);
-                    UpdateDirtyState();
+                    MarkDirty();
                     RebuildActiveTab();
                 };
                 DockPanel.SetDock(delBtn, global::Avalonia.Controls.Dock.Right);
@@ -729,25 +732,47 @@ public sealed class AnimationAssetEditorControl : UserControl, IAssetDocumentTab
             {
                 var n = clipNotifies[_selectedNotifyIndex];
                 notifyCard.Children.Add(new Separator());
-                notifyCard.Children.Add(CreateTextInputRow("Notify Name", n.Name, val => { n.Name = val; UpdateDirtyState(); RebuildActiveTab(); }));
+                notifyCard.Children.Add(CreateTextInputRow("Notify Name", n.Name, val => { n.Name = val; MarkDirty(); RebuildActiveTab(); }));
                 notifyCard.Children.Add(CreateMonoRow("Name Hash", $"0x{AnimationNameHash.Hash(n.Name):X16}"));
                 notifyCard.Children.Add(CreateFloatScrubRow("Time (s)", n.Time, 0.0, Math.Max(0.001, clip.Duration), 0.01, v =>
                 {
                     n.Time = v;
-                    _timelineCanvas?.InvalidateVisual();
-                    UpdateDirtyState();
+                    _timelineCanvas?.SetNotifies(clipNotifies, _selectedNotifyIndex);
+                    MarkDirty();
                 }));
                 notifyCard.Children.Add(CreateFloatScrubRow("Duration (s, 0=Instant)", n.Duration, 0.0, Math.Max(0.001, clip.Duration), 0.01, v =>
                 {
                     n.Duration = v;
-                    _timelineCanvas?.InvalidateVisual();
-                    UpdateDirtyState();
+                    _timelineCanvas?.SetNotifies(clipNotifies, _selectedNotifyIndex);
+                    MarkDirty();
                 }));
                 notifyCard.Children.Add(CreateFloatScrubRow("User Data (uint)", n.UserData, 0.0, uint.MaxValue, 1.0, v =>
                 {
                     n.UserData = (uint)Math.Max(0.0, Math.Round(v));
-                    UpdateDirtyState();
+                    MarkDirty();
                 }));
+                notifyCard.Children.Add(CreateFloatScrubRow("Param0 (float)", n.Param0, -100000.0, 100000.0, 0.05, v =>
+                {
+                    n.Param0 = v;
+                    MarkDirty();
+                }));
+                notifyCard.Children.Add(CreateTextInputRow("Socket (optional)", n.Socket, val =>
+                {
+                    n.Socket = val;
+                    MarkDirty();
+                }, placeholder: "e.g. RightHandWeaponTip"));
+
+                var assetPicker = new AssetPickerControl
+                {
+                    Workspace = _workspace,
+                    SelectedGuid = n.AssetGuid,
+                };
+                assetPicker.AssetChanged += guid =>
+                {
+                    n.AssetGuid = guid;
+                    MarkDirty();
+                };
+                notifyCard.Children.Add(CreateRow("Asset Reference (optional)", assetPicker, "38*,62*"));
             }
 
             rightStack.Children.Add(WrapCard(notifyCard));
@@ -817,76 +842,6 @@ public sealed class AnimationAssetEditorControl : UserControl, IAssetDocumentTab
         {
             return arr;
         }
-        return [fill, fill, fill];
-    }
-
-    private static Border WrapCard(Control child)
-    {
-        var border = new Border { BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4), Padding = new Thickness(10), Child = child };
-        ArcTokens.Bind(border, Border.BackgroundProperty, ArcDesignTokenKind.SurfaceMuted);
-        ArcTokens.Bind(border, Border.BorderBrushProperty, ArcDesignTokenKind.BorderSubtle);
-        return border;
-    }
-
-    private static Control CreateMonoRow(string label, string value)
-    {
-        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("38*,62*"), ColumnSpacing = 8 };
-        var lbl = new TextBlock { Text = label, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
-        var val = new TextBlock { Text = value, FontSize = 11.5, FontFamily = new FontFamily("JetBrainsMono NFM, Consolas, Monospace"), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
-        ArcTokens.Bind(lbl, TextBlock.ForegroundProperty, ArcDesignTokenKind.TextSecondary);
-        Grid.SetColumn(lbl, 0);
-        Grid.SetColumn(val, 1);
-        row.Children.Add(lbl);
-        row.Children.Add(val);
-        return row;
-    }
-
-    private static Control CreateLabeledControl(string label, Control editor)
-    {
-        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("38*,62*"), ColumnSpacing = 8 };
-        var lbl = new TextBlock { Text = label, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
-        ArcTokens.Bind(lbl, TextBlock.ForegroundProperty, ArcDesignTokenKind.TextSecondary);
-        Grid.SetColumn(lbl, 0);
-        Grid.SetColumn(editor, 1);
-        row.Children.Add(lbl);
-        row.Children.Add(editor);
-        return row;
-    }
-
-    private static Control CreateTextInputRow(string label, string initialValue, Action<string> onCommitted)
-    {
-        var input = new ArcInput { IsLabelVisible = false, Size = ControlSize.Small, Text = initialValue };
-        input.LostFocus += (_, _) =>
-        {
-            var next = input.Text ?? string.Empty;
-            if (!string.Equals(next, initialValue, StringComparison.Ordinal))
-            {
-                onCommitted(next);
-            }
-        };
-        return CreateLabeledControl(label, input);
-    }
-
-    private static Control CreateFloatScrubRow(string label, float value, double min, double max, double step, Action<float> onChanged)
-    {
-        var scrub = new ScrubInput
-        {
-            Size = ControlSize.Small,
-            Minimum = min,
-            Maximum = max,
-            Step = step,
-            FineStep = step * 0.1,
-            CoarseStep = step * 10.0,
-            Precision = step >= 1.0 ? 0 : 3,
-            Value = value,
-        };
-        scrub.ValueChanged += (_, e) =>
-        {
-            if (e.ChangeSource != ScrubInputChangeSource.Programmatic)
-            {
-                onChanged((float)e.NewValue);
-            }
-        };
-        return CreateLabeledControl(label, scrub);
+        return new float[] { fill, fill, fill };
     }
 }

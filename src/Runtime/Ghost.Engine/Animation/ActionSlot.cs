@@ -41,6 +41,8 @@ public struct ActionSlotState
 {
     public Handle<AnimationClip> clip;
     public Handle<BoneMask> mask;
+    public Handle<AnimationClip> interruptedClip;
+    public float interruptedTime;
     public float time;
     public float speed;
     public float blendIn;
@@ -53,6 +55,7 @@ public struct ActionSlotState
     public ActionSlotPlayState state;
 
     public readonly bool IsActive => state != ActionSlotPlayState.Inactive && clip.IsValid;
+    public readonly bool HasPendingInterrupt => interruptedClip.IsValid;
 
     public bool TryStart(Handle<AnimationClip> newClip, float blendInTime, float blendOutTime, int newPriority, Handle<BoneMask> boneMask, float playSpeed, AnimActionFlags actionFlags)
     {
@@ -64,6 +67,13 @@ public struct ActionSlotState
         if (state != ActionSlotPlayState.Inactive && state != ActionSlotPlayState.BlendingOut && newPriority < priority)
         {
             return false;
+        }
+
+        // Preserve any active clip being preempted so evaluation emits guaranteed End notifies for open duration windows.
+        if (state != ActionSlotPlayState.Inactive && clip.IsValid)
+        {
+            interruptedClip = clip;
+            interruptedTime = time;
         }
 
         clip = newClip;
@@ -101,7 +111,12 @@ public struct ActionSlotState
         var effectiveOut = blendOutOverride >= 0.0f ? blendOutOverride : blendOut;
         if (effectiveOut <= 1e-4f)
         {
-            Reset();
+            if (clip.IsValid)
+            {
+                interruptedClip = clip;
+                interruptedTime = time;
+            }
+            Reset(clearInterrupt: false);
             return;
         }
 
@@ -111,10 +126,31 @@ public struct ActionSlotState
         state = ActionSlotPlayState.BlendingOut;
     }
 
-    public void Reset()
+    public bool ConsumePendingInterrupt(out Handle<AnimationClip> prevClip, out float prevTime)
+    {
+        if (interruptedClip.IsValid)
+        {
+            prevClip = interruptedClip;
+            prevTime = interruptedTime;
+            interruptedClip = default;
+            interruptedTime = 0.0f;
+            return true;
+        }
+
+        prevClip = default;
+        prevTime = 0.0f;
+        return false;
+    }
+
+    public void Reset(bool clearInterrupt = true)
     {
         clip = default;
         mask = default;
+        if (clearInterrupt)
+        {
+            interruptedClip = default;
+            interruptedTime = 0.0f;
+        }
         time = 0.0f;
         speed = 1.0f;
         blendIn = 0.0f;
@@ -127,13 +163,20 @@ public struct ActionSlotState
         state = ActionSlotPlayState.Inactive;
     }
 
+    public bool Advance(float deltaTime, float clipDuration, out float prevTime, out float currTime)
+    {
+        return Advance(deltaTime, clipDuration, out prevTime, out currTime, out _);
+    }
+
     /// <summary>
     /// Advances clip playback and blend-in/out weights for one frame. Returns true if the slot should be composited this frame.
+    /// Sets <paramref name="endedEarly"/> when blend-out finishes before clip end so open duration notifies receive a guaranteed End event.
     /// </summary>
-    public bool Advance(float deltaTime, float clipDuration, out float prevTime, out float currTime)
+    public bool Advance(float deltaTime, float clipDuration, out float prevTime, out float currTime, out bool endedEarly)
     {
         prevTime = time;
         currTime = time;
+        endedEarly = false;
 
         if (state == ActionSlotPlayState.Inactive || clip.IsInvalid)
         {
@@ -158,6 +201,10 @@ public struct ActionSlotState
             {
                 time = clipDuration;
             }
+            else if (time < 0.0f)
+            {
+                time = 0.0f;
+            }
         }
         currTime = time;
 
@@ -172,7 +219,8 @@ public struct ActionSlotState
                 {
                     if (time >= clipDuration)
                     {
-                        Reset();
+                        endedEarly = true;
+                        Reset(clearInterrupt: false);
                         return false;
                     }
                 }
@@ -213,7 +261,8 @@ public struct ActionSlotState
                 }
                 if (blendOut <= 1e-4f || blendTimer >= blendOut)
                 {
-                    Reset();
+                    endedEarly = true;
+                    Reset(clearInterrupt: false);
                     return false;
                 }
                 currentWeight = blendOutStartWeight * (1.0f - Math.Clamp(blendTimer / blendOut, 0.0f, 1.0f));

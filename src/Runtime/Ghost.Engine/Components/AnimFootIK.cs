@@ -14,7 +14,11 @@ namespace Ghost.Engine.Components;
 [StructLayout(LayoutKind.Sequential, Pack = 4)]
 public struct AnimFootIK : IComponentData
 {
+    public ulong leftThighBoneHash;
+    public ulong leftKneeBoneHash;
     public ulong leftFootBoneHash;
+    public ulong rightThighBoneHash;
+    public ulong rightKneeBoneHash;
     public ulong rightFootBoneHash;
     public short leftThighBone;
     public short leftKneeBone;
@@ -57,5 +61,18 @@ public struct AnimFootIK : IComponentData
             layerMask = layerMask != 0u ? layerMask : PhysicsLayer.MaskOf(PhysicsLayer.Static),
             alignFootRotation = alignFootRotation ? (byte)1 : (byte)0,
         };
+    }
+
+    /// <summary>
+    /// Creates Foot IK with explicit thigh, knee, and foot bone names per leg (safe for rigs containing thigh/calf twist bones).
+    /// </summary>
+    public static AnimFootIK CreateExplicit(string leftThighBoneName, string leftKneeBoneName, string leftFootBoneName, string rightThighBoneName, string rightKneeBoneName, string rightFootBoneName, float footHeightOffset = 0.0f, float maxPelvisDrop = 0.45f, float maxStepUp = 0.45f, float3? kneePoleLocalDir = null, float smoothSpeed = 14.0f, uint layerMask = 0u, bool alignFootRotation = true, float weight = 1.0f, float rayUpOffset = 0.65f, float rayDownDistance = 0.75f)
+    {
+        var ik = Create(leftFootBoneName, rightFootBoneName, footHeightOffset, maxPelvisDrop, maxStepUp, kneePoleLocalDir, smoothSpeed, layerMask, alignFootRotation, weight, rayUpOffset, rayDownDistance);
+        ik.leftThighBoneHash = AnimationNameHash.Hash(leftThighBoneName);
+        ik.leftKneeBoneHash = AnimationNameHash.Hash(leftKneeBoneName);
+        ik.rightThighBoneHash = AnimationNameHash.Hash(rightThighBoneName);
+        ik.rightKneeBoneHash = AnimationNameHash.Hash(rightKneeBoneName);
+        return ik;
     }
 }

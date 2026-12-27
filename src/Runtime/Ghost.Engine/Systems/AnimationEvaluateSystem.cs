@@ -92,7 +92,13 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
                 var effectiveDt = !isPaused && deltaTime > 0.0f ? deltaTime : 0.0f;
 
                 var hasSpringBones = slot != null && slot->springBones.IsCreated && slot->springBones.Count > 0;
-                var needsWorldMatrix = hasSignificance || hasFootIK || hasLookAt || hasSpringBones;
+                var controller = (animationService != null && slot != null && slot->controller.IsValid)
+                    ? animationService.ResolveController(slot->controller)
+                    : null;
+                var postProcessor = (animationService != null && slot != null && slot->postProcessor.IsValid)
+                    ? animationService.ResolvePostProcessor(slot->postProcessor)
+                    : (controller as IAnimPostProcessor);
+                var needsWorldMatrix = hasSignificance || hasFootIK || hasLookAt || hasSpringBones || postProcessor != null;
                 var entityWorld = needsWorldMatrix
                     ? ComputeEntityWorldMatrix(i, hasHierarchy, hierarchies, hasLocalTransform, localTransforms, hasLocalToWorld, localToWorlds)
                     : float4x4.identity;
@@ -119,7 +125,7 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
 
                 var basePose = new PoseView(localT.AsSpan(), localR.AsSpan(), localS.AsSpan());
 
-                EvaluateBasePose(entity, ref animator, ref skeleton, slot, basePose, effectiveDt, threadIndex);
+                EvaluateBasePose(entity, ref animator, ref skeleton, controller, slot, basePose, scratchAlloc, effectiveDt, threadIndex);
 
                 if (animationService != null && slot != null)
                 {
@@ -131,13 +137,14 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
                     slot->inertialization.ApplyAndUpdate(basePose, effectiveDt);
                 }
 
-                if (!skipSecondary && slot != null && ((hasFootIK && physicsService != null) || hasLookAt || hasSpringBones))
+                var runBuiltInProcedural = !skipSecondary && slot != null && ((hasFootIK && physicsService != null) || hasLookAt || hasSpringBones);
+                if (runBuiltInProcedural || (postProcessor != null && slot != null))
                 {
                     EvaluateProceduralStage(
-                        entity, in skeleton, in entityWorld,
-                        hasFootIK, hasFootIK ? (AnimFootIK*)Unsafe.AsPointer(ref footIKs.GetElementUnsafe(i)) : null,
-                        hasLookAt, hasLookAt ? (AnimLookAt*)Unsafe.AsPointer(ref lookAts.GetElementUnsafe(i)) : null,
-                        hasSpringBones, slot, basePose, modelMats.AsSpan(), scratchAlloc, effectiveDt);
+                        entity, ref skeleton, in entityWorld,
+                        runBuiltInProcedural && hasFootIK, (runBuiltInProcedural && hasFootIK) ? (AnimFootIK*)Unsafe.AsPointer(ref footIKs.GetElementUnsafe(i)) : null,
+                        runBuiltInProcedural && hasLookAt, (runBuiltInProcedural && hasLookAt) ? (AnimLookAt*)Unsafe.AsPointer(ref lookAts.GetElementUnsafe(i)) : null,
+                        runBuiltInProcedural && hasSpringBones, postProcessor, slot, basePose, modelMats.AsSpan(), scratchAlloc, effectiveDt, threadIndex);
                 }
 
                 SubmitGpuSkinData(in skeleton, ref animRef, slot, localT.AsSpan(), localR.AsSpan(), localS.AsSpan(), modelMats.AsSpan(), skinMats.AsSpan(), boneCount);
@@ -218,16 +225,12 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
             return true;
         }
 
-        private readonly void EvaluateBasePose(Entity entity, ref Animator animator, ref Skeleton skeleton, AnimatorRuntimeSlot* slot, PoseView basePose, float effectiveDt, int threadIndex)
+        private readonly void EvaluateBasePose(Entity entity, ref Animator animator, ref Skeleton skeleton, IAnimController? controller, AnimatorRuntimeSlot* slot, PoseView basePose, AllocationHandle scratchAlloc, float effectiveDt, int threadIndex)
         {
-            var controller = (animationService != null && slot != null && slot->controller.IsValid)
-                ? animationService.ResolveController(slot->controller)
-                : null;
-
             if (controller != null && animationService != null && notifyCollector != null && slot != null)
             {
                 var skeletonPtr = (Skeleton*)Unsafe.AsPointer(ref skeleton);
-                var evalCtx = new AnimEvalContext(animationService, animationAssets, notifyCollector, entity, effectiveDt * animator.speed, skeletonPtr, slot, basePose, threadIndex);
+                var evalCtx = new AnimEvalContext(animationService, animationAssets, notifyCollector, entity, effectiveDt * animator.speed, skeletonPtr, slot, basePose, scratchAlloc, threadIndex);
                 controller.Evaluate(ref evalCtx);
             }
             else
@@ -238,6 +241,16 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
 
         private readonly void EvaluateDirectClip(Entity entity, ref Animator animator, in Skeleton skeleton, AnimatorRuntimeSlot* slot, PoseView basePose, float effectiveDt, int threadIndex)
         {
+            // Emit guaranteed End notifies for any duration notify left open on the previous clip when switching clips mid-window.
+            if (slot != null && slot->hasLastClipTime != 0 && slot->lastClip.IsValid && slot->lastClip != animator.clip && notifyCollector != null)
+            {
+                var prevClipRef = animationAssets.GetClipReference(slot->lastClip);
+                if (prevClipRef.IsSuccess && prevClipRef.Value.IsCreated)
+                {
+                    prevClipRef.Value.EmitActiveNotifyEnds(entity, slot->lastClip, slot->prevClipTime, threadIndex, notifyCollector);
+                }
+            }
+
             var prevTime = animator.time;
             if (effectiveDt > 0.0f)
             {
@@ -278,7 +291,7 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
 
                     if (notifyCollector != null)
                     {
-                        clip.EmitNotifiesInRange(entity, prevTime, animator.time, looping, threadIndex, notifyCollector, reverse: isReverse);
+                        clip.EmitNotifiesInRange(entity, prevTime, animator.time, looping, threadIndex, notifyCollector, animator.clip, reverse: isReverse);
                     }
 
                     if (slot != null && (animator.flags & AnimatorFlags.ApplyRootMotion) != 0)
@@ -302,12 +315,22 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
 
             if (!hasClip)
             {
+                if (slot != null)
+                {
+                    slot->lastClip = default;
+                    slot->hasLastClipTime = 0;
+                }
                 AnimationPoseMath.CopyRefPose(in skeleton, basePose);
             }
         }
 
         private readonly void CompositeActionSlots(Entity entity, in Skeleton skeleton, AnimatorRuntimeSlot* slot, PoseView basePose, float effectiveDt, int threadIndex)
         {
+            if (!slot->actionSlots.IsCreated || slot->actionSlotCount <= 0)
+            {
+                return;
+            }
+
             var boneCount = basePose.BoneCount;
             using var scratchScope = AllocationManager.CreateStackScope();
             var scratchAlloc = scratchScope.AllocationHandle;
@@ -316,15 +339,27 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
             using var tmpS = new UnsafeArray<float3>(boneCount, scratchAlloc);
             var actionPose = new PoseView(tmpT.AsSpan(), tmpR.AsSpan(), tmpS.AsSpan());
 
-            for (var layerIdx = 0; layerIdx < (int)AnimSlotLayer.Count; layerIdx++)
+            for (var layerIdx = 0; layerIdx < slot->actionSlotCount; layerIdx++)
             {
-                ref var actionSlot = ref *AnimatorRuntimeSlot.GetActionSlotPtr(slot, (AnimSlotLayer)layerIdx);
+                ref var actionSlot = ref *AnimatorRuntimeSlot.GetActionSlotPtr(slot, (byte)layerIdx);
+
+                // Flush guaranteed End notifies if this slot was stopped or preempted since last frame.
+                if (actionSlot.ConsumePendingInterrupt(out var prevClip, out var prevInterruptTime) && notifyCollector != null)
+                {
+                    var prevRef = animationAssets.GetClipReference(prevClip);
+                    if (prevRef.IsSuccess && prevRef.Value.IsCreated)
+                    {
+                        prevRef.Value.EmitActiveNotifyEnds(entity, prevClip, prevInterruptTime, threadIndex, notifyCollector);
+                    }
+                }
+
                 if (!actionSlot.IsActive)
                 {
                     continue;
                 }
 
-                var clipRef = animationAssets.GetClipReference(actionSlot.clip);
+                var activeClipHandle = actionSlot.clip;
+                var clipRef = animationAssets.GetClipReference(activeClipHandle);
                 if (clipRef.IsFailure || !clipRef.Value.IsCreated)
                 {
                     actionSlot.Reset();
@@ -332,17 +367,23 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
                 }
 
                 ref readonly var clip = ref clipRef.Value;
-                if (!actionSlot.Advance(effectiveDt, clip.duration, out var prevTime, out var currTime))
+                var looping = (actionSlot.flags & AnimActionFlags.Loop) != 0;
+                var isReverse = actionSlot.speed < 0.0f;
+                if (!actionSlot.Advance(effectiveDt, clip.duration, out var prevTime, out var currTime, out var endedEarly))
                 {
+                    if (notifyCollector != null && endedEarly)
+                    {
+                        clip.EmitNotifiesInRange(entity, prevTime, currTime, looping, threadIndex, notifyCollector, activeClipHandle, reverse: isReverse);
+                        clip.EmitActiveNotifyEnds(entity, activeClipHandle, currTime, threadIndex, notifyCollector);
+                    }
                     continue;
                 }
 
                 clip.SamplePose(in skeleton, currTime, actionPose.Translations, actionPose.Rotations, actionPose.Scales);
 
-                var looping = (actionSlot.flags & AnimActionFlags.Loop) != 0;
                 if (notifyCollector != null)
                 {
-                    clip.EmitNotifiesInRange(entity, prevTime, currTime, looping, threadIndex, notifyCollector, reverse: actionSlot.speed < 0.0f);
+                    clip.EmitNotifiesInRange(entity, prevTime, currTime, looping, threadIndex, notifyCollector, activeClipHandle, reverse: isReverse);
                 }
 
                 var weight = actionSlot.currentWeight;
@@ -393,18 +434,20 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
 
         private readonly void EvaluateProceduralStage(
             Entity entity,
-            in Skeleton skeleton,
+            ref Skeleton skeleton,
             in float4x4 entityWorld,
             bool hasFootIK,
             AnimFootIK* pFootIk,
             bool hasLookAt,
             AnimLookAt* pLookAt,
             bool hasSpringBones,
+            IAnimPostProcessor? postProcessor,
             AnimatorRuntimeSlot* slot,
             PoseView basePose,
             Span<float3x4> modelMats,
             AllocationHandle scratchAlloc,
-            float effectiveDt)
+            float effectiveDt,
+            int threadIndex)
         {
             var invEntityWorld = math.inverse(entityWorld);
             if (float.IsNaN(invEntityWorld.c0.x))
@@ -412,7 +455,7 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
                 return;
             }
 
-            // Compute model-space pose once and incrementally refresh only touched subtrees across Foot IK, LookAt, and Spring Bones.
+            // Compute model-space pose once and incrementally refresh only touched subtrees across Foot IK, LookAt, Spring Bones, and custom post-processors.
             using var modelRots = new UnsafeArray<quaternion>(basePose.BoneCount, scratchAlloc);
             AnimationIK.ComputeModelPose(in skeleton, basePose.AsReadOnly(), modelMats, modelRots.AsSpan());
 
@@ -432,6 +475,13 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
                 {
                     AnimationIK.StepSpringBoneCached(in skeleton, in entityWorld, in invEntityWorld, basePose, modelMats, modelRots.AsSpan(), ref slot->springBones[s], effectiveDt, worldGravity);
                 }
+            }
+
+            if (postProcessor != null)
+            {
+                var skelPtr = (Skeleton*)Unsafe.AsPointer(ref skeleton);
+                var postCtx = new AnimPostContext(notifyCollector, entity, effectiveDt, skelPtr, slot, basePose, modelMats, modelRots.AsSpan(), in entityWorld, in invEntityWorld, scratchAlloc, threadIndex);
+                postProcessor.EvaluatePost(ref postCtx);
             }
         }
 

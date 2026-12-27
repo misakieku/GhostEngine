@@ -39,13 +39,11 @@ internal unsafe struct AnimatorRuntimeSlot : IDisposable
     public UnsafeHashMap<ulong, float4> parameters;
     public UnsafeList<SpringBoneState> springBones;
     public ProceduralIKRuntimeState ikState;
-
-    public ActionSlotState slotFullBody;
-    public ActionSlotState slotUpperBody;
-    public ActionSlotState slotLowerBody;
-    public ActionSlotState slotAdditive;
+    public UnsafeArray<ActionSlotState> actionSlots;
+    public int actionSlotCount;
 
     public Handle<IAnimController> controller;
+    public Handle<IAnimPostProcessor> postProcessor;
     public Handle<AnimationClip> lastClip;
     public float prevClipTime;
     public float3 rootDeltaPosition;
@@ -57,10 +55,12 @@ internal unsafe struct AnimatorRuntimeSlot : IDisposable
     public byte hasRootMotion;
     public byte hasLastClipTime;
 
-    public void Initialize(int ownerWorldId, int initialBoneCount)
+    public void Initialize(int ownerWorldId, int initialBoneCount, int maxActionSlots)
     {
         worldId = ownerWorldId;
         parameters = new UnsafeHashMap<ulong, float4>(16, AllocationHandle.Persistent);
+        actionSlotCount = Math.Max((int)AnimSlotLayer.Count, maxActionSlots);
+        actionSlots = new UnsafeArray<ActionSlotState>(actionSlotCount, AllocationHandle.Persistent, AllocationOption.Clear);
         rootDeltaPosition = float3.zero;
         rootDeltaRotation = quaternion.identity;
         EnsureBoneCapacity(initialBoneCount);
@@ -83,15 +83,14 @@ internal unsafe struct AnimatorRuntimeSlot : IDisposable
         hasModelMatrices = 0;
     }
 
-    public static ActionSlotState* GetActionSlotPtr(AnimatorRuntimeSlot* slot, AnimSlotLayer layer)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ActionSlotState* GetActionSlotPtr(AnimatorRuntimeSlot* slot, byte layerIndex)
     {
-        switch (layer)
+        if (!slot->actionSlots.IsCreated || layerIndex >= (uint)slot->actionSlotCount)
         {
-            case AnimSlotLayer.UpperBody: return &slot->slotUpperBody;
-            case AnimSlotLayer.LowerBody: return &slot->slotLowerBody;
-            case AnimSlotLayer.Additive: return &slot->slotAdditive;
-            default: return &slot->slotFullBody;
+            return null;
         }
+        return (ActionSlotState*)slot->actionSlots.GetUnsafePtr() + layerIndex;
     }
 
     public void SetParam<T>(AnimParam<T> param, T value) where T : unmanaged
@@ -155,6 +154,11 @@ internal unsafe struct AnimatorRuntimeSlot : IDisposable
         {
             springBones.Dispose();
         }
+        if (actionSlots.IsCreated)
+        {
+            actionSlots.Dispose();
+        }
+        actionSlotCount = 0;
         boneCount = 0;
         hasModelMatrices = 0;
     }
@@ -174,17 +178,19 @@ public sealed unsafe class AnimationService : IDisposable
         StopAction,
         RequestInertialization,
         SetController,
+        SetPostProcessor,
         ClearSpringBones,
         ReleaseBoneMask,
         ReleaseBlendSpace1D,
         ReleaseBlendSpace2D,
         UnregisterController,
+        UnregisterPostProcessor,
     }
 
     private struct PendingAnimCommand
     {
         public PendingCommandKind kind;
-        public AnimSlotLayer layer;
+        public byte layerIndex;
         public AnimActionFlags actionFlags;
         public int worldId;
         public Entity entity;
@@ -207,6 +213,13 @@ public sealed unsafe class AnimationService : IDisposable
         public bool inUse;
     }
 
+    private struct PostProcessorEntry
+    {
+        public IAnimPostProcessor? instance;
+        public int generation;
+        public bool inUse;
+    }
+
     private readonly AnimationAssetStore _assets;
     private readonly AnimationConfig _config;
     private readonly int _workerCount;
@@ -220,6 +233,8 @@ public sealed unsafe class AnimationService : IDisposable
     private UnsafeSlotMap<BlendSpace2D> _blendSpaces2D;
     private readonly List<ControllerEntry> _controllers = new(16);
     private readonly Stack<int> _freeControllerIds = new();
+    private readonly List<PostProcessorEntry> _postProcessors = new(16);
+    private readonly Stack<int> _freePostProcessorIds = new();
     private UnsafeList<PendingAnimCommand> _pendingCommands;
 
     private readonly Lock _slotLock = new();
@@ -315,16 +330,19 @@ public sealed unsafe class AnimationService : IDisposable
                     ApplySetParamRaw(cmd.worldId, cmd.entity, cmd.paramId, cmd.paramValue);
                     break;
                 case PendingCommandKind.PlayAction:
-                    ApplyPlayAction(cmd.worldId, cmd.entity, new Handle<AnimationClip>(cmd.handleId, cmd.handleGen), cmd.layer, cmd.float0, cmd.float1, cmd.int0, new Handle<BoneMask>(cmd.auxHandleId, cmd.auxHandleGen), cmd.float2, cmd.actionFlags);
+                    ApplyPlayAction(cmd.worldId, cmd.entity, new Handle<AnimationClip>(cmd.handleId, cmd.handleGen), cmd.layerIndex, cmd.float0, cmd.float1, cmd.int0, new Handle<BoneMask>(cmd.auxHandleId, cmd.auxHandleGen), cmd.float2, cmd.actionFlags);
                     break;
                 case PendingCommandKind.StopAction:
-                    ApplyStopAction(cmd.worldId, cmd.entity, cmd.layer, cmd.float0);
+                    ApplyStopAction(cmd.worldId, cmd.entity, cmd.layerIndex, cmd.float0);
                     break;
                 case PendingCommandKind.RequestInertialization:
                     ApplyRequestInertialization(cmd.worldId, cmd.entity, cmd.float0);
                     break;
                 case PendingCommandKind.SetController:
                     ApplySetController(cmd.worldId, cmd.entity, new Handle<IAnimController>(cmd.handleId, cmd.handleGen));
+                    break;
+                case PendingCommandKind.SetPostProcessor:
+                    ApplySetPostProcessor(cmd.worldId, cmd.entity, new Handle<IAnimPostProcessor>(cmd.handleId, cmd.handleGen));
                     break;
                 case PendingCommandKind.ClearSpringBones:
                     ApplyClearSpringBones(cmd.worldId, cmd.entity);
@@ -340,6 +358,9 @@ public sealed unsafe class AnimationService : IDisposable
                     break;
                 case PendingCommandKind.UnregisterController:
                     ApplyUnregisterController(new Handle<IAnimController>(cmd.handleId, cmd.handleGen));
+                    break;
+                case PendingCommandKind.UnregisterPostProcessor:
+                    ApplyUnregisterPostProcessor(new Handle<IAnimPostProcessor>(cmd.handleId, cmd.handleGen));
                     break;
             }
         }
@@ -616,6 +637,104 @@ public sealed unsafe class AnimationService : IDisposable
     }
 
     /// <summary>
+    /// Registers a reusable <see cref="IAnimPostProcessor"/> executed after Action Slots, Inertialization, and built-in IK.
+    /// </summary>
+    public Handle<IAnimPostProcessor> RegisterPostProcessor(IAnimPostProcessor processor)
+    {
+        ArgumentNullException.ThrowIfNull(processor);
+
+        lock (_resourceLock)
+        {
+            if (_freePostProcessorIds.Count > 0)
+            {
+                var id = _freePostProcessorIds.Pop();
+                var entry = _postProcessors[id];
+                entry.instance = processor;
+                entry.generation++;
+                entry.inUse = true;
+                _postProcessors[id] = entry;
+                return new Handle<IAnimPostProcessor>(id, entry.generation);
+            }
+
+            var newId = _postProcessors.Count;
+            _postProcessors.Add(new PostProcessorEntry { instance = processor, generation = 1, inUse = true });
+            return new Handle<IAnimPostProcessor>(newId, 1);
+        }
+    }
+
+    public void UnregisterPostProcessor(Handle<IAnimPostProcessor> handle)
+    {
+        if (_disposed || handle.IsInvalid)
+        {
+            return;
+        }
+
+        if (IsEvaluatingNow)
+        {
+            EnqueueCommand(new PendingAnimCommand { kind = PendingCommandKind.UnregisterPostProcessor, handleId = handle.ID, handleGen = handle.Generation });
+            return;
+        }
+
+        ApplyUnregisterPostProcessor(handle);
+    }
+
+    private void ApplyUnregisterPostProcessor(Handle<IAnimPostProcessor> handle)
+    {
+        lock (_resourceLock)
+        {
+            if (handle.ID < _postProcessors.Count)
+            {
+                var entry = _postProcessors[handle.ID];
+                if (entry.inUse && entry.generation == handle.Generation)
+                {
+                    entry.instance = null;
+                    entry.inUse = false;
+                    _postProcessors[handle.ID] = entry;
+                    _freePostProcessorIds.Push(handle.ID);
+                }
+            }
+        }
+    }
+
+    internal IAnimPostProcessor? ResolvePostProcessor(Handle<IAnimPostProcessor> handle)
+    {
+        if (handle.IsInvalid || handle.ID >= _postProcessors.Count)
+        {
+            return null;
+        }
+
+        var entry = _postProcessors[handle.ID];
+        return entry.inUse && entry.generation == handle.Generation ? entry.instance : null;
+    }
+
+    /// <summary>
+    /// Assigns an <see cref="IAnimPostProcessor"/> to <paramref name="entity"/>. Pass <see cref="Handle{T}.Invalid"/> to clear.
+    /// </summary>
+    public void SetPostProcessor(World world, Entity entity, Handle<IAnimPostProcessor> processor)
+    {
+        if (IsEvaluatingNow)
+        {
+            EnqueueCommand(new PendingAnimCommand { kind = PendingCommandKind.SetPostProcessor, worldId = world.ID.Value, entity = entity, handleId = processor.ID, handleGen = processor.Generation });
+            return;
+        }
+
+        ApplySetPostProcessor(world.ID.Value, entity, processor);
+    }
+
+    private void ApplySetPostProcessor(int worldId, Entity entity, Handle<IAnimPostProcessor> processor)
+    {
+        lock (_slotLock)
+        {
+            var slotHandle = EnsureSlotLocked(worldId, entity, 0);
+            ref var slot = ref _runtimeSlots.GetElementReferenceAt(slotHandle.ID, slotHandle.Generation, out var exists);
+            if (exists)
+            {
+                slot.postProcessor = processor;
+            }
+        }
+    }
+
+    /// <summary>
     /// Switches the base clip on <paramref name="entity"/> and automatically requests inertialization over <paramref name="blendDuration"/> seconds.
     /// </summary>
     public void PlayClip(World world, Entity entity, Handle<AnimationClip> clip, float blendDuration = 0.2f, float speed = 1.0f, bool loop = true, bool resetTime = true)
@@ -655,6 +774,18 @@ public sealed unsafe class AnimationService : IDisposable
     /// </summary>
     public bool PlayAction(World world, Entity entity, Handle<AnimationClip> clip, AnimSlotLayer layer = AnimSlotLayer.FullBody, float blendIn = 0.1f, float blendOut = 0.15f, int priority = 0, Handle<BoneMask> mask = default, float speed = 1.0f, AnimActionFlags flags = AnimActionFlags.None)
     {
+        if (layer == AnimSlotLayer.Additive)
+        {
+            flags |= AnimActionFlags.Additive;
+        }
+        return PlayAction(world, entity, clip, (byte)layer, blendIn, blendOut, priority, mask, speed, flags);
+    }
+
+    /// <summary>
+    /// Plays a fire-and-forget action on an arbitrary dynamic slot index (<c>0 .. maxSlotsPerAnimator - 1</c>).
+    /// </summary>
+    public bool PlayAction(World world, Entity entity, Handle<AnimationClip> clip, byte layerIndex, float blendIn = 0.1f, float blendOut = 0.15f, int priority = 0, Handle<BoneMask> mask = default, float speed = 1.0f, AnimActionFlags flags = AnimActionFlags.None)
+    {
         if (clip.IsInvalid)
         {
             return false;
@@ -671,7 +802,7 @@ public sealed unsafe class AnimationService : IDisposable
                 handleGen = clip.Generation,
                 auxHandleId = mask.ID,
                 auxHandleGen = mask.Generation,
-                layer = layer,
+                layerIndex = layerIndex,
                 actionFlags = flags,
                 float0 = blendIn,
                 float1 = blendOut,
@@ -681,10 +812,10 @@ public sealed unsafe class AnimationService : IDisposable
             return true;
         }
 
-        return ApplyPlayAction(world.ID.Value, entity, clip, layer, blendIn, blendOut, priority, mask, speed, flags);
+        return ApplyPlayAction(world.ID.Value, entity, clip, layerIndex, blendIn, blendOut, priority, mask, speed, flags);
     }
 
-    private bool ApplyPlayAction(int worldId, Entity entity, Handle<AnimationClip> clip, AnimSlotLayer layer, float blendIn, float blendOut, int priority, Handle<BoneMask> mask, float speed, AnimActionFlags flags)
+    private bool ApplyPlayAction(int worldId, Entity entity, Handle<AnimationClip> clip, byte layerIndex, float blendIn, float blendOut, int priority, Handle<BoneMask> mask, float speed, AnimActionFlags flags)
     {
         lock (_slotLock)
         {
@@ -695,13 +826,9 @@ public sealed unsafe class AnimationService : IDisposable
                 return false;
             }
 
-            if (layer == AnimSlotLayer.Additive)
-            {
-                flags |= AnimActionFlags.Additive;
-            }
-
             var slotPtr = (AnimatorRuntimeSlot*)Unsafe.AsPointer(ref slot);
-            return AnimatorRuntimeSlot.GetActionSlotPtr(slotPtr, layer)->TryStart(clip, blendIn, blendOut, priority, mask, speed, flags);
+            var actionSlot = AnimatorRuntimeSlot.GetActionSlotPtr(slotPtr, layerIndex);
+            return actionSlot != null && actionSlot->TryStart(clip, blendIn, blendOut, priority, mask, speed, flags);
         }
     }
 
@@ -710,16 +837,24 @@ public sealed unsafe class AnimationService : IDisposable
     /// </summary>
     public void StopAction(World world, Entity entity, AnimSlotLayer layer, float blendOut = 0.15f)
     {
+        StopAction(world, entity, (byte)layer, blendOut);
+    }
+
+    /// <summary>
+    /// Fades out any active action playing on dynamic slot <paramref name="layerIndex"/> for <paramref name="entity"/>.
+    /// </summary>
+    public void StopAction(World world, Entity entity, byte layerIndex, float blendOut = 0.15f)
+    {
         if (IsEvaluatingNow)
         {
-            EnqueueCommand(new PendingAnimCommand { kind = PendingCommandKind.StopAction, worldId = world.ID.Value, entity = entity, layer = layer, float0 = blendOut });
+            EnqueueCommand(new PendingAnimCommand { kind = PendingCommandKind.StopAction, worldId = world.ID.Value, entity = entity, layerIndex = layerIndex, float0 = blendOut });
             return;
         }
 
-        ApplyStopAction(world.ID.Value, entity, layer, blendOut);
+        ApplyStopAction(world.ID.Value, entity, layerIndex, blendOut);
     }
 
-    private void ApplyStopAction(int worldId, Entity entity, AnimSlotLayer layer, float blendOut)
+    private void ApplyStopAction(int worldId, Entity entity, byte layerIndex, float blendOut)
     {
         lock (_slotLock)
         {
@@ -732,7 +867,11 @@ public sealed unsafe class AnimationService : IDisposable
             if (exists)
             {
                 var slotPtr = (AnimatorRuntimeSlot*)Unsafe.AsPointer(ref slot);
-                AnimatorRuntimeSlot.GetActionSlotPtr(slotPtr, layer)->Stop(blendOut);
+                var actionSlot = AnimatorRuntimeSlot.GetActionSlotPtr(slotPtr, layerIndex);
+                if (actionSlot != null)
+                {
+                    actionSlot->Stop(blendOut);
+                }
             }
         }
     }
@@ -1323,7 +1462,7 @@ public sealed unsafe class AnimationService : IDisposable
         }
 
         var slot = new AnimatorRuntimeSlot();
-        slot.Initialize(worldId, boneCount);
+        slot.Initialize(worldId, boneCount, _config.maxSlotsPerAnimator);
         var id = _runtimeSlots.Add(slot, out var gen);
         var handle = new Handle<AnimatorRuntimeSlot>(id, gen);
         _entityToSlot[key] = handle;
@@ -1388,6 +1527,8 @@ public sealed unsafe class AnimationService : IDisposable
 
             _controllers.Clear();
             _freeControllerIds.Clear();
+            _postProcessors.Clear();
+            _freePostProcessorIds.Clear();
         }
     }
 }

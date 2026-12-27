@@ -333,6 +333,7 @@ public sealed class EditorAssetCatalog
             AssetType.Audio => "[AUD]",
             AssetType.Skeleton => "[SKL]",
             AssetType.AnimationClip => "[ANM]",
+            AssetType.BlendSpace => "[BLD]",
             _ => "[AST]",
         };
     }

@@ -11,15 +11,15 @@ namespace Ghost.AssetForge.Core.Bakers;
 /// different local bone axes, and different character heights/proportions, producing a native target <see cref="ParsedAnimationClip"/>
 /// with zero runtime retargeting overhead.
 /// </summary>
-internal static unsafe class AnimationRetargeter
+public static unsafe class AnimationRetargeter
 {
     /// <summary>
     /// Retargets <paramref name="sourceClip"/> authored on <paramref name="sourceSkeleton"/> onto <paramref name="targetSkeleton"/>
-    /// according to <paramref name="profile"/> (or auto-matched humanoid mappings if <paramref name="profile"/> is null).
+    /// according to <paramref name="profile"/> (or auto-matched mappings via <paramref name="classificationRule"/> / humanoid default if null).
     /// </summary>
-    public static ParsedAnimationClip RetargetClip(ParsedSkeleton sourceSkeleton, ParsedAnimationClip sourceClip, ParsedSkeleton targetSkeleton, RetargetProfile? profile = null, AnimationCompressionSettings? compression = null)
+    public static ParsedAnimationClip RetargetClip(ParsedSkeleton sourceSkeleton, ParsedAnimationClip sourceClip, ParsedSkeleton targetSkeleton, RetargetProfile? profile = null, AnimationCompressionSettings? compression = null, IRigClassificationRule? classificationRule = null)
     {
-        var activeProfile = profile ?? RetargetProfile.AutoMatchHumanoid(sourceSkeleton.BoneNames, targetSkeleton.BoneNames);
+        var activeProfile = profile ?? RetargetProfile.AutoMatch(sourceSkeleton.BoneNames, targetSkeleton.BoneNames, classificationRule ?? HumanoidRigClassificationRule.Instance);
         var comp = compression ?? AnimationCompressionSettings.Default;
 
         var srcCount = sourceSkeleton.BoneCount;

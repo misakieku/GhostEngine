@@ -1,19 +1,19 @@
 # GhostEngine Animation System Architecture
 
-This document describes GhostEngine's skeletal animation framework for developers and AI agents. It covers the layered architecture, ECS components, `AnimationService` lifecycle and ownership, system execution order and threading model, code-first controllers (`IAnimController`), blending/inertialization/IK/retargeting APIs, `Ghost.Studio` authoring tools, and common pitfalls.
+This document describes GhostEngine's skeletal animation framework for developers and AI agents. It covers the layered architecture, ECS components, `AnimationService` lifecycle and command-buffer concurrency model, system execution order, code-first controllers (`IAnimController`) & post-processors (`IAnimPostProcessor`), blending/inertialization/IK/retargeting APIs, `Ghost.Studio` authoring tools, and common pitfalls.
 
-For deep dives into binary asset baking (`.gskel`/`.ganim`/128 KB pages), Unterguggenberger PBS conservative meshlet culling, on-demand GPU skinning, and in-place RT BVH refitting, see [Skeletal Animation: Baking, On-Demand Skinning & PBS Meshlet Culling](../notes/skeletal_animation_skinning_and_pbs_meshlet_culling.md).
+For deep dives into binary asset baking (`.gskel`/`.ganim`/`.gblend`/deduplicated 128 KB pages), animation-free UE5-style Bone-Union AABB meshlet culling, on-demand GPU skinning, and in-place RT BVH refitting, see [Skeletal Animation: Baking, On-Demand Skinning & Bone-Union AABB Culling](../notes/skeletal_animation_skinning_and_pbs_meshlet_culling.md).
 
 ---
 
 ## 1. Overview & Design Goals
 
-GhostEngine's animation framework is designed around **code-first clarity with first-class editor authoring**, avoiding sprawling visual state-machine ("FSM spaghetti") graphs while supporting production game features:
+GhostEngine's animation framework is designed around **code-first clarity with plain-JSON, editor-optional authoring** (no editor lock-in, no sprawling FSM spaghetti graphs):
 
-- **Code-First + Composable**: Gameplay logic drives transitions directly through typed `AnimParam<T>` parameters and C# `IAnimController` implementations (or simple clip playback via `Animator`), while artists author skeletons, sockets, notifies, 1D/2D BlendSpaces (`.gblend`), and retarget profiles (`.gretarget`) in `Ghost.Studio`.
-- **Inertialization by Default**: Pose transitions snap immediately to the new state and decay the pose/velocity delta via quintic Hermite curves—eliminating expensive double-graph crossfade evaluation and state-explosion transitions.
-- **Zero-GC Unmanaged Steady State**: Runtime slots, pose buffers, inertialization deltas, action slots, spring-bone states, and thread-local notify buckets live in unmanaged memory (`Misaki.HighPerformance.LowLevel.Collections`).
-- **AOT & Trimmable**: All ECS components are `unmanaged` value types, and JSON authoring/retarget types use source-generated `JsonSerializerContext`.
+- **Code-First + Data-Driven Friendly**: Gameplay logic drives transitions directly via typed `AnimParam<T>` parameters, `IAnimController`, `IAnimPostProcessor`, and dynamic `ActionSlot` layers, while all authoring files (`.fbx.meta`, `.gblend`, `.gretarget`) are plain human-readable JSON editable in any text editor, script, or visually in `Ghost.Studio`.
+- **Binary Runtime, Zero-GC Steady State**: All `.gskel`, `.ganim`, `.gblend`, and skinned `.gmesh` files bake to compact unmanaged binary payloads. Runtime slots, single-slab `InertializationBuffer`, dynamic `ActionSlotState[]`, spring-bone states, and thread-local 64-byte notify buckets live in unmanaged memory (`Misaki.HighPerformance.LowLevel.Collections`).
+- **Inertialization by Default**: Pose cuts snap immediately to the new pose and decay the pose/velocity delta via $C^2$-continuous quintic Hermite curves—eliminating double-graph crossfade costs.
+- **Race-Free Parallel Evaluation**: `AnimationService` defers concurrent gameplay mutations through a lock-guarded command buffer during parallel evaluation (`BeginEvaluation` / `EndEvaluation` / `FlushPendingCommands`), keeping all runtime pools structurally immutable while worker jobs run.
 - **Single Engine-Wide Service**: `AnimationService` is owned and disposed by `EngineCore` (multi-world safe; `World` is passed into API calls rather than stored inside the service).
 
 ---
@@ -22,18 +22,19 @@ GhostEngine's animation framework is designed around **code-first clarity with f
 
 ```mermaid
 flowchart TD
-    subgraph Authoring ["Offline Baking & Ghost.Studio Authoring"]
-        FBX[".fbx + .fbx.meta (Sockets & Notifies)"]
-        BLD[".gblend (1D/2D BlendSpace)"]
-        RTG[".gretarget (Cross-Rig RetargetProfile)"]
-        BAKER["MeshBaker + AnimationRetargeter (Ghost.AssetForge.Core)"]
-        STUDIO["Ghost.Studio Editors (Animation / BlendSpace / Retarget)"]
+    subgraph Authoring ["Offline Baking & Plain-JSON Authoring (Ghost.Studio Optional)"]
+        FBX[".fbx + .fbx.meta (Sockets, Notifies, ClipSettings)"]
+        BLD[".gblend (1D/2D BlendSpace JSON)"]
+        RTG[".gretarget (Cross-Rig RetargetProfile JSON)"]
+        BAKER["MeshBaker + BlendSpaceBaker + AnimationRetargeter"]
+        STUDIO["Ghost.Studio Editors (Optional Visual View)"]
         FBX --> BAKER
         RTG --> BAKER
+        BLD --> BAKER
         STUDIO <--> FBX
         STUDIO <--> BLD
         STUDIO <--> RTG
-        BAKER --> ASSETS[".gskel + .ganim + Skinned .gmesh (128 KB pages + PBS bounds)"]
+        BAKER --> ASSETS[".gskel + .ganim + .gblend (GBLD) + Skinned .gmesh (DPAG + Bone-Union)"]
     end
 
     subgraph Runtime ["ECS Frame Pipeline (EngineCore)"]
@@ -42,48 +43,47 @@ flowchart TD
         subgraph AnimGroup ["AnimationSystemGroup (parallelize: false, before TransformSystemGroup)"]
             CLEAN["AnimationCleanupSystem"]
             BUILD["AnimationBuildSystem"]
-            EVAL["AnimationEvaluateSystem (Parallel Chunk Job)"]
+            EVAL["AnimationEvaluateSystem (Main-Thread Prep -> Parallel Chunk Job)"]
             POST["AnimationPostSystem (Notifies + RootMotionDelta + BoneAttachment)"]
             CLEAN --> BUILD --> EVAL --> POST
         end
         TRANS["TransformSystemGroup (LocalTransform -> LocalToWorld)"]
-        RENDER["RenderSystemGroup (GPUSkinManager -> Cull/Raster/VSM/RT Refit)"]
+        RENDER["RenderSystemGroup (GPUSkinManager -> Bone-Union Cull/Raster/VSM/RT Refit)"]
 
         PHYS --> SIM --> AnimGroup --> TRANS --> RENDER
     end
 
-    SVC["AnimationService (EngineCore-owned, multi-world)"]
+    SVC["AnimationService (EngineCore-owned, multi-world, command-buffered)"]
     ASSETS --> STORE["AnimationAssetStore"]
     STORE --> EVAL
     SVC <--> CLEAN
     SVC <--> BUILD
     SVC <--> EVAL
     SVC <--> POST
-    PHYS -. "Foot IK raycasts" .-> EVAL
+    PHYS -. "Foot IK raycasts + gravity" .-> EVAL
 ```
 
 ### Directory Layout
 
 | Layer | Path | Purpose |
 | --- | --- | --- |
-| Binary formats & retargeting | `src/Runtime/Ghost.Core/Animation/` | `AnimationFormats.cs` (`.gskel`/`.ganim`, `PackedQuaternion48`, `AffineMatrix3x4`, `AnimationNameHash`), `RetargetProfile.cs` |
-| Runtime service & pose math | `src/Runtime/Ghost.Engine/Animation/` | `AnimationService`, `AnimationAssetStore`, `Skeleton`, `AnimationClip`, `AnimationPoseMath`, `IAnimController`, `AnimParam`, `BlendSpace`, `Inertialization`, `ActionSlot`, `BoneMask`, `AnimationNotify`, `AnimationIK`, `AnimationConfig` |
+| Binary formats, codecs & math | `src/Runtime/Ghost.Core/Animation/` | `AnimationFormats.cs` (`.gskel`/`.ganim`/`.gblend`, `PackedQuaternion48`, `AffineMatrix3x4`, `AnimationNameHash`), `AnimationTrackCodec.cs`, `BlendSpaceMath.cs` (shared `double`-precision Delaunay), `RetargetProfile.cs` (`IRigClassificationRule`) |
+| Runtime service & pose math | `src/Runtime/Ghost.Engine/Animation/` | `AnimationService`, `AnimationAssetStore`, `Skeleton`, `AnimationClip`, `AnimationPoseMath`, `IAnimController` (`IAnimPostProcessor`, `ScratchPose`), `AnimParam`, `BlendSpace` (`BlendSpaceAsset`), `Inertialization`, `ActionSlot`, `BoneMask`, `AnimationNotify`, `AnimationIK`, `AnimationConfig` |
+| Streaming asset entries | `src/Runtime/Ghost.Engine/Streaming/` | `SkeletonAssetEntry`, `AnimationClipAssetEntry`, `BlendSpaceAssetEntry` |
 | ECS components | `src/Runtime/Ghost.Engine/Components/` | `Animator`, `AnimatorRef`, `SkinnedMesh`, `BoneAttachment`, `RootMotionDelta`, `AnimFootIK`, `AnimLookAt`, `AnimSignificance` |
 | ECS systems | `src/Runtime/Ghost.Engine/Systems/` | `AnimationSystemGroup`, `AnimationCleanupSystem`, `AnimationBuildSystem`, `AnimationEvaluateSystem`, `AnimationPostSystem` |
 | GPU rendering & RT | `src/Runtime/Ghost.Engine/RenderPipeline/` | `GPUSkinManager`, `GhostRenderPayload.Skinning.cs`, `RayTracingManager`, `SoftwareRayTracingBackend`, `HardwareRayTracingBackend` |
-| Offline baking & retargeting | `src/Editor/Ghost.AssetForge.Core/` | `MeshBaker.Animation.cs`, `MeshBaker.SkinnedBounds.cs`, `AnimationRetargeter.cs`, `BlendSpaceDocument.cs`, `MeshBakerSettings.cs` |
-| Studio editors & inspector | `src/Editor/Ghost.Studio/`, `src/Editor/Ghost.Editor.Core/` | `AnimationAssetEditorControl`, `AnimationTimelineCanvas`, `BlendSpaceEditorControl`, `BlendSpaceCanvas`, `RetargetProfileEditorControl`, `AssetPropertyNode` |
+| Offline baking & retargeting | `src/Editor/Ghost.AssetForge.Core/` | `MeshBaker.Animation.cs`, `MeshBaker.SkinnedBounds.cs`, `BlendSpaceBaker.cs`, `AnimationRetargeter.cs`, `BlendSpaceDocument.cs`, `MeshBakerSettings.cs` (v6) |
+| Studio editors & inspector | `src/Editor/Ghost.Studio/`, `src/Editor/Ghost.Editor.Core/` | `AssetDocumentEditorBase`, `AnimationAssetEditorControl`, `AnimationTimelineCanvas`, `BlendSpaceEditorControl`, `BlendSpaceCanvas`, `RetargetProfileEditorControl`, `AssetPropertyNode` |
 
 ---
 
 ## 3. Enabling Animation & Service Ownership
 
 ### Ownership Rule
-Following GhostEngine's **"who calls `new`, calls `Dispose`"** rule, `EngineCore` owns the single engine-wide `AnimationService` (just like `PhysicsService`) and registers it on each configured `World`. `EngineCore.Dispose()` disposes `AnimationService`, freeing all unmanaged slot maps, inertialization buffers, spring-bone arrays, and thread-local notify buckets with zero memory leaks.
+Following GhostEngine's **"who calls `new`, calls `Dispose`"** rule, `EngineCore` owns the single engine-wide `AnimationService` (just like `PhysicsService`) and registers it on each configured `World`. `EngineCore.Dispose()` disposes `AnimationService`, freeing all unmanaged slot maps, single-slab inertialization buffers, dynamic action-slot arrays, spring-bone arrays, pending command queues, and thread-local notify buckets with zero memory leaks.
 
 ### Configuration (`EngineCore.SetupDefaultSystemGroups`)
-
-Pass a non-null `AnimationConfig` in [EngineCore.cs](file:///f:/csharp/GhostEngine/src/Runtime/Ghost.Engine/EngineCore.cs):
 
 ```csharp
 engine.SetupDefaultSystemGroups(
@@ -97,8 +97,8 @@ engine.SetupDefaultSystemGroups(
 | Field | Default | Notes |
 | --- | --- | --- |
 | `initialInstanceCapacity` | `64` | Initial slot capacity in `AnimationService` (grows automatically) |
-| `maxNotifyEvents` | `4096` | Initial capacity for merged double-buffered notify events |
-| `maxSlotsPerAnimator` | `4` | Concurrent `ActionSlot` override slots per animator |
+| `maxNotifyEvents` | `4096` | Max merged double-buffered notify events per frame |
+| `maxSlotsPerAnimator` | `4` | Dynamic `ActionSlotState` count per animator (minimum 4 for `AnimSlotLayer`, configurable to any count up to 255) |
 
 ---
 
@@ -108,129 +108,87 @@ All animation ECS components live in `src/Runtime/Ghost.Engine/Components/`:
 
 | Component | Kind | Purpose |
 | --- | --- | --- |
-| `Animator` | Authoring | Primary playback component: `Handle<Skeleton> skeleton`, `Handle<AnimationClip> clip`, `float time`, `float speed`, `AnimatorFlags flags` (`Loop`, `Paused`, `ApplyRootMotion`, `UseController`), `uint controllerId`, `float boundsInflation` |
-| `AnimatorRef` | `[TransientComponent]`, `ICleanupComponent` | Runtime handles allocated by `AnimationBuildSystem`: `runtimeSlotId`, `runtimeSlotGeneration`, `skinInstanceIndex`, `boneBaseOffset`, `boneCount`, `activeHalf`, `initialized` |
-| `SkinnedMesh` | Authoring | Links a renderable mesh entity (`MeshRenderer`) to an `Entity animatorEntity` (supports multi-part characters where multiple sub-meshes share one `Animator`) |
+| `Animator` | Authoring | Primary playback component: `Handle<Skeleton> skeleton`, `Handle<AnimationClip> clip`, `float time`, `float speed`, `AnimatorFlags flags` (`Loop`, `Paused`, `ApplyRootMotion`) |
+| `AnimatorRef` | `[TransientComponent]`, `ICleanupComponent` | Runtime handles allocated by `AnimationBuildSystem`: `runtimeSlotId`, `runtimeSlotGeneration`, `skinInstanceIndex`, `boneBaseOffset`, `boneCount`, `activeBufferParity`, `initialized`, `dynamicBoundsMin/Max` |
+| `SkinnedMesh` | Authoring | Links a renderable mesh entity (`MeshInstance`) to an `Entity animatorEntity` (supports multi-part characters sharing one `Animator`) |
 | `BoneAttachment` | Authoring | Attaches an entity (weapon, prop, VFX) to a target `Animator` entity by `boneOrSocketHash` (`AnimationNameHash.Hash("RightHand")` or socket name) with optional local TRS offset |
 | `RootMotionDelta` | Runtime output | Published each frame by `AnimationPostSystem`: `float3 deltaPosition`, `quaternion deltaRotation`, `byte valid` |
-| `AnimFootIK` | Authoring | 2-bone analytical Foot IK settings for left/right legs (`leftHip/Knee/Foot`, `rightHip/Knee/Foot`, `pelvisBone`, `raycastUp/Down`, `footHeightOffset`, `maxPelvisDrop`, `blendSpeed`, `layerMask`, `weight`) |
-| `AnimLookAt` | Authoring | Procedural aim/LookAt chain (`headBone`, `neckBone`, `chestBone`, `targetWorldPosition`, `maxYawDeg`, `maxPitchDeg`, `weight`, `blendSpeed`) |
-| `AnimSignificance` | Authoring | Distance and frustum-based Update Rate Optimization (URO): `fullRateDistance`, `halfRateDistance`, `quarterRateDistance`, `maxDistance`, `skipSecondaryWhenThrottled`, `pauseBeyondMaxDistance`, runtime `currentTickStride` |
-
-### Minimal Spawning Example
-
-```csharp
-var animService = world.GetService<AnimationService>();
-
-var character = em.CreateEntity();
-em.AddComponent(character, LocalTransform.FromPosition(new float3(0, 0, 0)));
-em.AddComponent(character, new Animator
-{
-    skeleton = skeletonHandle,
-    clip = idleClipHandle,
-    speed = 1.0f,
-    flags = AnimatorFlags.Loop | AnimatorFlags.UseController,
-    controllerId = locomotionControllerId,
-    boundsInflation = 0.25f,
-});
-em.AddComponent(character, AnimFootIK.Create(leftHip, leftKnee, leftFoot, rightHip, rightKnee, rightFoot, pelvisBone));
-em.AddComponent(character, AnimSignificance.Default);
-
-// Sub-mesh child entity referencing the Animator
-var bodyMesh = em.CreateEntity();
-em.AddComponent(bodyMesh, new MeshRenderer { mesh = meshHandle, materialPalette = matPalette });
-em.AddComponent(bodyMesh, new SkinnedMesh { animatorEntity = character });
-
-// Weapon entity snapped to a socket or bone
-var sword = em.CreateEntity();
-em.AddComponent(sword, LocalTransform.Identity);
-em.AddComponent(sword, BoneAttachment.Create(character, "RightHandWeaponSocket"));
-```
+| `AnimFootIK` | Authoring | 2-bone analytical Foot IK (`AnimFootIK.Create` for auto-parent resolution or `AnimFootIK.CreateExplicit` with explicit `(thigh, knee, foot)` names for twist-bone rigs; configurable `rayUpOffset`, `rayDownDistance`, `footHeightOffset`, `maxPelvisDrop`, `maxStepUp`, `smoothSpeed`, `layerMask`, `alignFootRotation`) |
+| `AnimLookAt` | Authoring | Procedural aim/LookAt chain (`AnimLookAt.Create` with normalized weights summing $\le 1$, smooth Hermite `fadeOutYawRad`, `targetEntity` or `worldTarget`, `maxYawRad`, `maxPitchRad`, `smoothSpeed`) |
+| `AnimSignificance` | Authoring | Distance and frustum-based Update Rate Optimization (URO) selecting the primary swapchain/highest-priority `Camera` |
 
 ---
 
-## 5. System Execution Order & Threading Model
+## 5. System Execution Order & Concurrency Invariants
 
 ### `AnimationSystemGroup`
 
-Defined in [AnimationSystemGroup.cs](file:///f:/csharp/GhostEngine/src/Runtime/Ghost.Engine/Systems/AnimationSystemGroup.cs), ordered **after** `SimulationSystemGroup` and **before** `TransformSystemGroup`:
+Ordered **after** `SimulationSystemGroup` and **before** `TransformSystemGroup`:
 
-1. **`AnimationCleanupSystem`**: Destroys `AnimatorRuntimeSlot` entries and releases GPU bone-palette slots (`GPUSkinManager.ReleaseSkinInstance`) for entities whose `Animator` was removed or destroyed (via `ICleanupComponent` `AnimatorRef`).
-2. **`AnimationBuildSystem`**: Detects newly added `Animator` entities without `AnimatorRef`, resolves the `Skeleton`, allocates a runtime slot in `AnimationService` and a double-buffered bone range in `GPUSkinManager`, and attaches `AnimatorRef`.
-3. **`AnimationEvaluateSystem`**: Dispatches `EvaluateChunkJob` (`IJobChunk`) across worker threads via `ScheduleChunkParallel` to evaluate every animator in parallel.
-4. **`AnimationPostSystem`**: Runs on the main thread after `AnimationEvaluateSystem` completes:
-   - Calls `AnimationService.MergeAndSwapNotifies(world)` to consolidate lock-free per-thread notify buckets into the double-buffered read queue.
-   - Publishes `RootMotionDelta` components on animated entities.
-   - Updates `LocalTransform` on all `BoneAttachment` entities using the freshly evaluated model-space bone/socket transforms (so `TransformSystemGroup` computes accurate `LocalToWorld` the very same frame).
+1. **`AnimationCleanupSystem`**: Destroys `AnimatorRuntimeSlot` entries and releases GPU bone-palette slots (`GPUSkinManager.ReleaseSkinInstance`) when `Animator` is removed/destroyed.
+2. **`AnimationBuildSystem`**: Detects new `Animator` entities without `AnimatorRef`, validates `boneCount <= ushort.MaxValue`, allocates a runtime slot and double-buffered bone palette range, and attaches `AnimatorRef`.
+3. **`AnimationEvaluateSystem`**:
+   - **Main-Thread Prep**: Selects the primary active camera for URO, pre-resolves all `AnimLookAt.targetEntity` world positions into a read-only map (so worker threads never touch `EntityManager`), flushes deferred `AnimationService` commands, and ensures runtime slot bone capacities.
+   - **Parallel Evaluation**: Calls `AnimationService.BeginEvaluation()`, dispatches `EvaluateChunkJob` via `ScheduleChunkParallel`, explicitly waits on the job handle when `SelfJobHandle` is invalid, and calls `AnimationService.EndEvaluation()` (which flushes any commands enqueued concurrently).
+4. **`AnimationPostSystem`**: Merges/swaps per-thread notify buckets, publishes `RootMotionDelta`, and updates `LocalTransform` on `BoneAttachment` entities.
 
-### Threading Safety Invariants (Important!)
-
-- **Explicit Job Wait Under `parallelize: false`**: Because `AnimationSystemGroup` runs with `base(parallelize: false)`, `systemAPI.SelfJobHandle` is invalid. `AnimationEvaluateSystem` **explicitly calls `systemAPI.World.JobScheduler.Wait(jobHandle)`** before returning so `AnimationPostSystem` and `AllocationManager.ResetTempAllocator()` never race with active worker threads.
-- **Per-Thread Stack Allocator**: Inside `EvaluateChunkJob`, `AnimationIK`, and `BlendSpace`, all transient pose and matrix scratch arrays use **`AllocationManager.CreateStackScope()`** (thread-local, lock-free), **never** the global `AllocationHandle.Temp`.
-- **Future Parallel DAG Roadmap**: A `TODO` in [EngineCore.cs](file:///f:/csharp/GhostEngine/src/Runtime/Ghost.Engine/EngineCore.cs) tracks collapsing system groups into 4 parallel DAG groups (`PreSimulation`, `Simulation`, `PostSimulation`, `Render`) once `SystemGroup` supports automatic query component Read/Write dependency tracking.
+### Concurrency Rules
+- **Command Buffer Protection**: Calling `SetParam`, `PlayAction`, `StopAction`, `RequestInertialization`, `SetController`, `SetPostProcessor`, `ClearSpringBones`, or resource `Release*` while evaluation is active safely defers the mutation until `EndEvaluation()`.
+- **Per-Thread Stack Allocator**: Inside `EvaluateChunkJob`, `IAnimController`, `AnimationIK`, and `BlendSpace`, all transient pose/matrix buffers use `AllocationManager.CreateStackScope()` (or `ctx.AllocScratchPose()`), never `AllocationHandle.Temp`.
+- **Ownership Move on `RegisterBoneMask(ref BoneMask mask)`**: Transfers ownership into `AnimationService` and resets `mask = default` so callers cannot double-dispose.
 
 ---
 
-## 6. Pose Evaluation Pipeline & Runtime Features
+## 6. Pose Evaluation Pipeline & Runtime APIs
 
-Inside `AnimationEvaluateSystem.EvaluateChunkJob`, each animator proceeds through 8 deterministic stages:
+Inside `AnimationEvaluateSystem.EvaluateChunkJob`, each entity runs through clean stage helpers:
 
-1. **Significance / URO Throttling (`AnimSignificance`)**:
-   - Computes distance and camera-forward dot product (`dot < -0.25 * dist` = behind camera).
-   - Assigns tick stride `1` (full rate), `2` (half), `4` (quarter/behind camera), `8`, or `0` (paused beyond `maxDistance`).
-   - Frame 0 (`animRef.initialized == 0`) **never** skips so bind/initial pose and GPU bounds are always valid.
-   - When throttled (`stride != 1`) and `skipSecondaryWhenThrottled != 0`, skips Foot IK, LookAt, and Spring Bones while accumulating `deltaTime` for the next evaluation tick.
+1. **Significance / URO (`EvaluateSignificance`)**: Distance/frustum tick stride (`1 / 2 / 4 / 8 / 0`) with accumulated `deltaTime` catch-up and Frame-0 guarantee.
+2. **Base Pose (`EvaluateBasePose` / `EvaluateDirectClip`)**:
+   - **Direct Clip Mode**: Samples `Animator.clip` (forward or reverse playback), emits notifies (and emits guaranteed `End` notifies if switching away from a clip with an open duration notify), and extracts root motion using the clip's cached `rootTrackIndex`.
+   - **Controller Mode (`IAnimController`)**: Receives `AnimEvalContext` with:
+     - `ctx.GetParam(param)` (zero-boxing `unmanaged`, asserted `sizeof(T) <= 16`)
+     - `using var scratch = ctx.AllocScratchPose();` (zero-GC stack-scoped temporary pose)
+     - `ctx.EvaluateClip(...)`, `ctx.EvaluateBlendSpace(Handle<BlendSpaceAsset>, ...)` (baked `.gblend` 1D/2D), `ctx.EvaluateBlendSpace1D(...)`, `ctx.EvaluateBlendSpace2D(...)` (all honoring per-sample `syncPhaseOffset`)
+     - `ctx.BlendLayer(...)` (local or mesh-space via `AllocationManager.CreateStackScope`), `ctx.BlendAdditive(...)`, `ctx.RequestInertialization(duration)`, `ctx.SetRootMotion(...)`, `ctx.EmitNotify(...)`.
+3. **Dynamic Action Slots (`CompositeActionSlots`)**:
+   - Iterates `0 .. slot->actionSlotCount - 1` (backed by `UnsafeArray<ActionSlotState>` sized by `AnimationConfig.maxSlotsPerAnimator`).
+   - Use `AnimSlotLayer` (`FullBody`, `UpperBody`, `LowerBody`, `Additive`) or arbitrary `byte layerIndex` overloads on `PlayAction` / `StopAction`.
+   - **Guaranteed `End` on Interrupt**: If a slot is preempted by a higher-priority action, stopped immediately, or finishes blending out while inside a duration notify window, `EmitActiveNotifyEnds` automatically fires `AnimNotifyPhase.End`.
+   - `BoneMask` supports `FromBranch`, `FromWeights`, `SetBoneWeight`, `SetBranchWeight`, and `BlendFeather(skeleton, startBone, endBone, w0, w1)`.
+4. **Inertialization (`InertializationBuffer`)**:
+   - Single contiguous unmanaged byte slab per animator (12 arrays packed into 1 allocation) decaying pose/velocity offsets via $C^2$ quintic Hermite curves.
+5. **Procedural & Post-Processor Stage (`EvaluateProceduralStage`)**:
+   - Computes model-space `modelMats`/`modelRots` **once** and incrementally refreshes only touched subtrees via `AnimationPoseMath.RecomputeSubtreeModelPose`:
+     - **Foot IK (`AnimFootIK`)**: Pelvis drop converted into pelvis-parent local space (safe on rotated FBX roots), analytical two-bone IK (auto-parent or explicit twist-bone-safe chains), optional ground-normal alignment.
+     - **LookAt (`AnimLookAt`)**: Multi-bone yaw/pitch with normalized weights and smooth Hermite fade-out band beyond `maxYawRad`.
+     - **Spring Bones**: World-space spring chains driven by `PhysicsService.GetGravity(world)`.
+     - **Custom Post-Processor (`IAnimPostProcessor`)**: Runs any standalone processor registered via `RegisterPostProcessor` / `SetPostProcessor` (or any `IAnimController` that also implements `IAnimPostProcessor`) with `AnimPostContext` (precomputed `ModelMatrices`, `ModelRotations`, `EntityWorldMatrix`, `AllocScratchPose()`, `SolveTwoBoneIK`, `RecomputeSubtreeModelPose`, `EmitNotify`).
+6. **Skin Matrix & Dynamic Bounds Submission (`SubmitGpuSkinData`)**:
+   - Computes final `float3x4` skinning matrices and conservative `dynamicBoundsMin/Max`, swaps double-buffer parity, and submits to `GhostRenderPayload`.
 
-2. **Base Pose Evaluation (`IAnimController` or Single Clip)**:
-   - **Direct Mode**: Samples `Animator.clip` at `Animator.time` via `AnimationClip.SamplePose`, honoring `TranslationRetargetMode` and collecting crossed notifies into the thread-local notify bucket.
-   - **Controller Mode (`AnimatorFlags.UseController`)**: Invokes the registered `IAnimController.Evaluate(ref AnimationGraphContext ctx, PoseView outPose)`.
-   - Gameplay code communicates with controllers via zero-boxing typed parameters:
-     ```csharp
-     public static readonly AnimParam<float> Speed = AnimParam.Float("Speed");
-     public static readonly AnimParam<bool> IsGrounded = AnimParam.Bool("IsGrounded");
+### Reading Animation Notifies (Code-Driven & Data-Driven)
 
-     animService.SetParam(world, character, Speed, velocity.Length);
-     ```
-
-3. **1D & 2D BlendSpaces (`BlendSpace.cs`)**:
-   - **1D BlendSpace**: Sorted sample axis with linear interpolation between bracketing clips.
-   - **2D BlendSpace**: Automatic **Delaunay triangulation** over `(X, Y)` sample points with barycentric triangle lookup (and nearest-edge fallback outside the convex hull).
-   - **Normalized Phase Sync**: Aligns footstep cycles across walk/run/strafe clips of different durations by advancing a shared normalized phase `u ∈ [0, 1)` driven by the weight-averaged cycle rate.
-
-4. **Inertialization (`Inertialization.cs`)**:
-   - Calling `ctx.RequestInertialize(duration)` (e.g., on state switches inside `IAnimController`) snapshots the current pose and per-bone linear/angular velocity delta (`InertializationBuffer`) without keeping the previous state alive.
-   - Over the next `duration` seconds, the offset decays smoothly to zero using a $C^2$-continuous quintic Hermite polynomial ($x(0)=x_0, x'(0)=v_0, x''(0)=a_0, x(T)=x'(T)=x''(T)=0$).
-
-5. **Action Slots, Bone Masks & Additive Layers (`ActionSlot.cs`, `BoneMask.cs`)**:
-   - Trigger one-shot actions (attacks, reloads, hit reactions) from gameplay via `animService.PlayActionSlot(world, entity, slotIndex, clip, fadeIn, fadeOut, mask, additive)`.
-   - `BoneMask` masks per-bone blend weights (e.g., upper body from `Spine` upward) using hierarchical branch helpers (`BoneMask.FromBranch(skeleton, spineBoneIndex)`).
-   - Additive layers apply `targetPos + refDelta * weight` and `q_delta^w * targetRot`.
-
-6. **Root Motion Extraction**:
-   - When `AnimatorFlags.ApplyRootMotion` is set, extracts frame-to-frame root translation/rotation delta (correctly handling loop wrap-around), zeros root horizontal drift on the local skeleton pose so the mesh doesn't double-move, and stores the delta on `AnimatorRuntimeSlot` for `AnimationPostSystem` to publish as `RootMotionDelta`.
-
-7. **Procedural & IK Stage (`AnimationIK.cs`)**:
-   - **Two-Bone Analytical Foot IK (`AnimFootIK`)**: Raycasts downward from each foot through `PhysicsService` using `ik.layerMask`, drops the pelvis smoothly by `min(leftDelta, rightDelta)` clamped to `maxPelvisDrop`, and solves analytical law-of-cosines hip/knee/ankle rotations with pole-vector alignment and `float.IsFinite` / `minDist < maxDist` stability guards.
-   - **Aim / LookAt (`AnimLookAt`)**: Distributes yaw/pitch toward `targetWorldPosition` across `chest → neck → head` with angular clamps and exponential smoothing.
-   - **Spring Bones**: Per-slot damped spring chains (`AddSpringBone`) simulating capes, hair, or dangling armor pouches in world space.
-
-8. **Skinning Matrices, Dynamic Bounds & GPU Submission**:
-   - Converts final local TRS pose $\to$ model-space `float3x4[]` (cached on `AnimatorRuntimeSlot` for `BoneAttachment` sockets) $\to$ multiplies by `skeleton.inverseBindMatrices` to produce final skinning matrices.
-   - Transforms each bone's `BoneLocalBounds` to compute a tight dynamic local AABB (`dynamicBoundsMin/Max`).
-   - Swaps `activeHalf` (`0 ↔ 1`) and appends the matrix slice + `SkinInstanceData` to `GhostRenderPayload` for `GPUSkinManager.UploadSkinUpdates`.
-
-### Reading Animation Notifies
-
-`AnimationNotifyCollector` writes events into lock-free per-thread buckets during `EvaluateChunkJob` and merges/swaps them in `AnimationPostSystem`. Any gameplay system can read the previous/current frame's notifies with zero allocations:
+`AnimationNotifyEvent` is an exact **64-byte (1 CPU cache line) unmanaged struct** supporting both code-driven and data-driven gameplay patterns from the same plain-JSON `.meta` source:
 
 ```csharp
-var notifies = animService.GetNotifies(world);
+var notifies = animService.GetNotifyEvents(world);
 for (var i = 0; i < notifies.Length; i++)
 {
     ref readonly var ev = ref notifies[i];
-    if (ev.eventId == FootstepEventHash)
+
+    // Code-driven style: dispatch by hashed event name + userData
+    if (ev.nameHash == HitboxHash)
     {
-        PlayFootstepAudio(ev.entity, ev.payload);
+        SetHitboxActive(ev.entity, ev.phase != AnimNotifyPhase.End, ev.userData);
+    }
+
+    // Data-driven style: spawn VFX/SFX directly from authored AssetGuid + Socket + Param0
+    if (ev.nameHash == PlayVfxHash && ev.assetGuid != Guid.Empty)
+    {
+        short cached = -1;
+        animService.TryGetSocketWorldTransform(world, ev.entity, ev.socketHash, ref cached, out var socketWorld);
+        SpawnVfx(ev.assetGuid, socketWorld, scale: ev.param0);
     }
 }
 ```
@@ -239,29 +197,24 @@ for (var i = 0; i < notifies.Length; i++)
 
 ## 7. Offline Cross-Rig Retargeting
 
-To reuse animations across different rigs (e.g., Mixamo $\leftrightarrow$ Unreal Mannequin $\leftrightarrow$ Unity Humanoid $\leftrightarrow$ VRM $\leftrightarrow$ Blender Rigify):
-
-- [`RetargetProfile`](file:///f:/csharp/GhostEngine/src/Runtime/Ghost.Core/Animation/RetargetProfile.cs) maps `SourceBone → TargetBone` with optional `TranslationRetargetMode` overrides and `ScalePelvisTranslation`.
-- `RetargetProfile.AutoMatchHumanoid(sourceBones, targetBones)` matches exact bone names first, then classifies remaining bones into canonical `HumanoidBoneSlot`s automatically.
-- [`AnimationRetargeter.RetargetClip`](file:///f:/csharp/GhostEngine/src/Editor/Ghost.AssetForge.Core/Bakers/AnimationRetargeter.cs) performs bind-pose delta retargeting offline:
-  $$R_{\text{target,model}} = R_{\text{source,model}} \cdot R_{\text{source,bind}}^{-1} \cdot R_{\text{target,bind}}$$
-  and bakes a native `.ganim` clip targeting the destination skeleton—incurring **zero runtime retargeting cost**.
+- [`RetargetProfile`](file:///f:/csharp/GhostEngine/src/Runtime/Ghost.Core/Animation/RetargetProfile.cs) uses token-delimited bone classification (`HasWordToken` so names like `"Bend"`, `"Tendon"`, `"Spike"` are never falsely excluded) and supports pluggable **`IRigClassificationRule`** implementations via `RetargetProfile.AutoMatch(srcBones, tgtBones, customRule)` (with `HumanoidRigClassificationRule` built in).
+- [`AnimationRetargeter.RetargetClip`](file:///f:/csharp/GhostEngine/src/Editor/Ghost.AssetForge.Core/Bakers/AnimationRetargeter.cs) is public, preserves non-identity bone scale tracks, and runs automatically during FBX baking whenever `MeshBakeSettings` specifies `ExternalSkeletonGuid` + `RetargetProfilePath` (or `RetargetProfileGuid`), registering incremental cache dependencies on both the `.gretarget` file and target skeleton `.fbx`.
 
 ---
 
-## 8. `Ghost.Studio` Authoring Tools & Asset Workflow
+## 8. `Ghost.Studio` Authoring Tools & Plain-JSON Workflow
 
-`Ghost.Studio` integrates animation authoring directly into the multi-tab document workspace:
+All three Studio animation editors inherit [`AssetDocumentEditorBase`](file:///f:/csharp/GhostEngine/src/Editor/Ghost.Studio/Documents/AssetDocumentEditorBase.cs) (explicit `MarkDirty()` tracking with zero reflection JSON serialization on edits) and render theme-aware canvases bound to `ArcDesignTokenKind`:
 
-| Tool | Trigger | Capabilities |
+| Tool | Source File (Plain JSON) | Capabilities |
 | --- | --- | --- |
-| **Animation Asset Editor** ([`AnimationAssetEditorControl.cs`](file:///f:/csharp/GhostEngine/src/Editor/Ghost.Studio/Documents/AnimationAssetEditorControl.cs)) | Double-click `.fbx` or right-click → **Open Animation Editor** | **Skeleton & Sockets** tab (searchable bone `TreeView`, rest TRS/hash/retarget mode, socket CRUD) + **Clips & Notify Timeline** tab (playback transport, [`AnimationTimelineCanvas`](file:///f:/csharp/GhostEngine/src/Editor/Ghost.Studio/Controls/AnimationTimelineCanvas.cs) with draggable instant diamonds & state-window bars, **Save** & **Save & Reimport** to `.fbx.meta`) |
-| **BlendSpace Editor** ([`BlendSpaceEditorControl.cs`](file:///f:/csharp/GhostEngine/src/Editor/Ghost.Studio/Documents/BlendSpaceEditorControl.cs)) | **Create → BlendSpace (`.gblend`)** or double-click `.gblend` | 1D/2D editor with [`BlendSpaceCanvas`](file:///f:/csharp/GhostEngine/src/Editor/Ghost.Studio/Controls/BlendSpaceCanvas.cs) live Delaunay wireframe, draggable sample dots, preview crosshair with live barycentric weights, and `AssetPickerControl` clip binding |
-| **Retarget Profile Editor** ([`RetargetProfileEditorControl.cs`](file:///f:/csharp/GhostEngine/src/Editor/Ghost.Studio/Documents/RetargetProfileEditorControl.cs)) | **Create → Retarget Profile (`.gretarget`)** or double-click `.gretarget` | Inspect source/target `.fbx` rigs via `MeshBaker.InspectModelAnimation`, one-click `AutoMatchHumanoid`, `ScalePelvisTranslation` toggle, and editable `BoneMappings` table with humanoid slot badges |
-| **ECS Inspector** ([`AssetPropertyNode.cs`](file:///f:/csharp/GhostEngine/src/Editor/Ghost.Editor.Core/Sync/AssetPropertyNode.cs)) | Select entity with `Animator` | Native `AssetPickerControl` pills for `Handle<Skeleton>` (`[SKL]`) and `Handle<AnimationClip>` (`[ANM]`) |
+| **Animation Asset Editor** ([`AnimationAssetEditorControl.cs`](file:///f:/csharp/GhostEngine/src/Editor/Ghost.Studio/Documents/AnimationAssetEditorControl.cs)) | `.fbx.meta` (`MeshBakeSettings` v6) | **Skeleton & Sockets** tab (bone `TreeView`, `ExternalSkeletonGuid` + `RetargetProfilePath`, socket CRUD) + **Clips & Notify Timeline** tab (per-clip `Looping` / `RootBoneName` / `EnableRootMotion`, [`AnimationTimelineCanvas`](file:///f:/csharp/GhostEngine/src/Editor/Ghost.Studio/Controls/AnimationTimelineCanvas.cs) with greedy interval lane packing + cached geometry/text, full notify payload editor for `UserData`, `Param0`, `Socket`, `AssetGuid`) |
+| **BlendSpace Editor** ([`BlendSpaceEditorControl.cs`](file:///f:/csharp/GhostEngine/src/Editor/Ghost.Studio/Documents/BlendSpaceEditorControl.cs)) | `.gblend` (`BlendSpaceDocument`, baked by `BlendSpaceBaker`) | 1D/2D editor with [`BlendSpaceCanvas`](file:///f:/csharp/GhostEngine/src/Editor/Ghost.Studio/Controls/BlendSpaceCanvas.cs) sharing `BlendSpaceMath` Delaunay triangulation, cached geometries/labels, and zero-rebuild in-place `ScrubInput` updates during drag |
+| **Retarget Profile Editor** ([`RetargetProfileEditorControl.cs`](file:///f:/csharp/GhostEngine/src/Editor/Ghost.Studio/Documents/RetargetProfileEditorControl.cs)) | `.gretarget` (`RetargetProfile`) | Inspect source/target `.fbx` rigs, one-click `AutoMatchHumanoid`, `ScalePelvisTranslation`, and manual bone-pair table |
+| **ECS Inspector** ([`AssetPropertyNode.cs`](file:///f:/csharp/GhostEngine/src/Editor/Ghost.Editor.Core/Sync/AssetPropertyNode.cs)) | Scene/Prefab properties | Native `AssetPickerControl` pills for `Skeleton` (`[SKL]`), `AnimationClip` (`[ANM]`), and `BlendSpaceAsset` (`[BLD]`) |
 
 ### Baker Re-Publish Workflow
-Whenever baker code in `Ghost.AssetForge.Core` changes (such as `MeshBakeSettings` version bumps), republish `Ghost.AssetForge.CLI` and clean/rebuild game asset caches using:
+Whenever baker code in `Ghost.AssetForge.Core` changes, republish `Ghost.AssetForge.CLI` and clean/rebuild game asset caches using:
 
 ```powershell
 src/Test/TestGame/run-this-when-assets-forge-changed.ps1 -c Debug -p:Platform=x64
@@ -271,18 +224,11 @@ src/Test/TestGame/run-this-when-assets-forge-changed.ps1 -c Debug -p:Platform=x6
 
 ## 9. Common Pitfalls & Troubleshooting
 
-1. **`PhysicsLayer` Index vs. Bitmask in `AnimFootIK`**:
-   `PhysicsLayer.Static` is a layer **index** (`1u`), NOT a bitmask. Always pass `PhysicsLayer.MaskOf(PhysicsLayer.Static)` (`1u << 1 = 2u`) to raycast masks (this is now the default in `AnimFootIK.Create`).
-2. **Never Use `AllocationHandle.Temp` Inside Parallel Animation Jobs**:
-   Worker threads inside `EvaluateChunkJob` must allocate scratch arrays via `AllocationManager.CreateStackScope()`. Using `AllocationHandle.Temp` risks data corruption if the main thread resets the frame temp allocator concurrently.
-3. **Always Wait on `ScheduleChunkParallel` When `SelfJobHandle` Is Invalid**:
-   Any `SystemGroup` with `parallelize: false` leaves `systemAPI.SelfJobHandle` invalid. Systems scheduling parallel chunk jobs inside such a group must explicitly call `systemAPI.World.JobScheduler.Wait(jobHandle)`.
-4. **Mixamo Root-Motion Clips Sinking Below Ground**:
-   Ensure the skeleton's pelvis bone uses `TranslationRetargetMode.AnimationScaled` and that the clip's `pelvisRestHeight` was baked properly (handled automatically by `MeshBaker.Animation.cs`).
-5. **External / Unbaked Clips and PBS Culling**:
-   PBS `SkinnedMeshletBounds` are baked over the clips linked during mesh baking. If an entity plays an external clip with larger extreme poses (or heavy procedural IK), set `Animator.boundsInflation` appropriately or flag `SkinInstanceData.FLAG_BYPASS_MESHLET_VFC` so limbs are never falsely meshlet-culled.
-6. **Tests**:
-   Run the full animation runtime, IK, retargeting, significance, and authoring round-trip test suite with:
+1. **`PhysicsLayer` Index vs. Bitmask in `AnimFootIK`**: Always use `PhysicsLayer.MaskOf(PhysicsLayer.Static)` (`1u << 1`), not raw layer index `1u` (default in `AnimFootIK.Create` / `CreateExplicit`).
+2. **Twist Bones in Leg Rigs**: If a character's leg has thigh/calf twist bones between hip and foot, use `AnimFootIK.CreateExplicit("LThigh", "LKnee", "LFoot", ...)` instead of auto-parent resolution.
+3. **Never Use `AllocationHandle.Temp` Inside Parallel Animation Jobs**: Always use `ctx.AllocScratchPose()` or `AllocationManager.CreateStackScope()`.
+4. **Always Wait on `ScheduleChunkParallel` When `SelfJobHandle` Is Invalid**: `AnimationEvaluateSystem` explicitly calls `JobScheduler.Wait(jobHandle)` under `AnimationSystemGroup(parallelize: false)`.
+5. **Tests**:
    ```powershell
-   dotnet run --project src/Test/Ghost.Editor.Test/Ghost.Editor.Test.csproj -c Debug_Editor -p:Platform=x64 -- --filter "ClassName~AnimationRuntimeTests"
+   dotnet run --project src/Test/Ghost.Editor.Test/Ghost.Editor.Test.csproj -c Debug_Editor -p:Platform=x64 -- --filter "ClassName~AnimationRuntimeTests|ClassName~AnimationPipelineTests|ClassName~MeshBakerTests"
    ```

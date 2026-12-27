@@ -218,14 +218,14 @@ public static class AnimationIK
 
         var n = Math.Min(skeleton.boneCount, pose.BoneCount);
 
-        // Lazily resolve foot -> knee -> thigh bone chains once per entity.
+        // Lazily resolve foot -> knee -> thigh bone chains once per entity (prefer explicit hashes for twist-bone rigs).
         if (ik.leftFootBone < 0 && ik.leftFootBoneHash != 0ul)
         {
-            ResolveLegChain(in skeleton, ik.leftFootBoneHash, out ik.leftThighBone, out ik.leftKneeBone, out ik.leftFootBone);
+            ResolveLegChain(in skeleton, ik.leftThighBoneHash, ik.leftKneeBoneHash, ik.leftFootBoneHash, out ik.leftThighBone, out ik.leftKneeBone, out ik.leftFootBone);
         }
         if (ik.rightFootBone < 0 && ik.rightFootBoneHash != 0ul)
         {
-            ResolveLegChain(in skeleton, ik.rightFootBoneHash, out ik.rightThighBone, out ik.rightKneeBone, out ik.rightFootBone);
+            ResolveLegChain(in skeleton, ik.rightThighBoneHash, ik.rightKneeBoneHash, ik.rightFootBoneHash, out ik.rightThighBone, out ik.rightKneeBone, out ik.rightFootBone);
         }
 
         var hasLeft = (uint)ik.leftThighBone < (uint)n && (uint)ik.leftKneeBone < (uint)n && (uint)ik.leftFootBone < (uint)n;
@@ -373,7 +373,7 @@ public static class AnimationIK
         AnimationPoseMath.RecomputeSubtreeModelPose(in skeleton, pose.AsReadOnly(), footBone, modelMats, modelRots);
     }
 
-    private static void ResolveLegChain(in Skeleton skeleton, ulong footHash, out short thigh, out short knee, out short foot)
+    private static void ResolveLegChain(in Skeleton skeleton, ulong thighHash, ulong kneeHash, ulong footHash, out short thigh, out short knee, out short foot)
     {
         thigh = -1;
         knee = -1;
@@ -381,6 +381,18 @@ public static class AnimationIK
         if (foot < 0)
         {
             return;
+        }
+
+        if (thighHash != 0ul && kneeHash != 0ul)
+        {
+            var explicitKnee = skeleton.FindBoneIndex(kneeHash);
+            var explicitThigh = skeleton.FindBoneIndex(thighHash);
+            if (explicitKnee >= 0 && explicitThigh >= 0)
+            {
+                knee = (short)explicitKnee;
+                thigh = (short)explicitThigh;
+                return;
+            }
         }
 
         var k = skeleton.parentIndices[foot];

@@ -457,13 +457,19 @@ public static unsafe class PagePacker
         public readonly uint packedNormal;
         public readonly uint uv;
         public readonly uint color;
+        public readonly uint skin0;
+        public readonly uint skin1;
+        public readonly uint skin2;
 
-        public DedupeVertexKey(uint qx, uint qy, uint qz, uint packedNormal, uint uv, uint color)
+        public DedupeVertexKey(uint qx, uint qy, uint qz, uint packedNormal, uint uv, uint color, uint skin0 = 0u, uint skin1 = 0u, uint skin2 = 0u)
         {
             PackedVertex.PackQuantOrigin(qx, qy, qz, out qPos0, out qPos1);
             this.packedNormal = packedNormal;
             this.uv = uv;
             this.color = color;
+            this.skin0 = skin0;
+            this.skin1 = skin1;
+            this.skin2 = skin2;
         }
 
         public bool Equals(DedupeVertexKey other)
@@ -472,11 +478,14 @@ public static unsafe class PagePacker
                    qPos1 == other.qPos1 &&
                    packedNormal == other.packedNormal &&
                    uv == other.uv &&
-                   color == other.color;
+                   color == other.color &&
+                   skin0 == other.skin0 &&
+                   skin1 == other.skin1 &&
+                   skin2 == other.skin2;
         }
 
         public override bool Equals(object? obj) => obj is DedupeVertexKey other && Equals(other);
-        public override int GetHashCode() => HashCode.Combine(qPos0, qPos1, packedNormal, uv, color);
+        public override int GetHashCode() => HashCode.Combine(qPos0, qPos1, packedNormal, uv, color, skin0, skin1, skin2);
     }
 
     private readonly struct ParentVertexLocation
@@ -543,6 +552,10 @@ public static unsafe class PagePacker
         byte predominantLod,
         SphereBounds pageBounds,
         uint memoryPageSize,
+        bool isSkinned,
+        bool use16BitBones,
+        bool hasSkinnedBones,
+        uint memorySkinnedBonesOffset,
         MeshletMeshData* meshletData,
         ReadOnlySpan<int> pageOrigMeshletIndices,
         ReadOnlySpan<Meshlet> pageMeshlets,
@@ -591,6 +604,9 @@ public static unsafe class PagePacker
         var uniqueNormals = new List<uint>();
         var uniqueUvs = new List<uint>();
         var uniqueColors = new List<uint>();
+        var uniqueSkin0 = isSkinned ? new List<uint>() : null;
+        var uniqueSkin1 = isSkinned ? new List<uint>() : null;
+        var uniqueSkin2 = (isSkinned && use16BitBones) ? new List<uint>() : null;
         var samePageRefs = new List<ushort>();
         var parentRefs = new List<uint>();
         var meshletHeaders = new DiskMeshletHeader[mlCount];
@@ -639,7 +655,22 @@ public static unsafe class PagePacker
                 PackedVertex.QuantizePosition(vert.position, boundsMin, quantStep, maxGrid, out var qx, out var qy, out var qz);
                 var uvBits = Unsafe.BitCast<half2, uint>(vert.uv);
                 var colorBits = info.hasVertexColor ? PackColor32ToUint(vert.color) : 0xFFFFFFFFu;
-                var key = new DedupeVertexKey(qx, qy, qz, vert.packedNormal, uvBits, colorBits);
+                uint skin0 = 0u, skin1 = 0u, skin2 = 0u;
+                if (isSkinned)
+                {
+                    ref readonly var skin = ref meshletData->meshletSkinWeights[(int)srcMl.vertexOffset + v];
+                    if (use16BitBones)
+                    {
+                        skin.PackBoneIndices16(out skin0, out skin1);
+                        skin2 = skin.PackWeights();
+                    }
+                    else
+                    {
+                        skin0 = skin.PackBoneIndices8();
+                        skin1 = skin.PackWeights();
+                    }
+                }
+                var key = new DedupeVertexKey(qx, qy, qz, vert.packedNormal, uvBits, colorBits, skin0, skin1, skin2);
 
                 if (m < DiskPageCodec.MAX_LOCAL_MESHLETS && v < DiskPageCodec.MAX_LOCAL_VERTICES && !pageVertexIndex.vertices.ContainsKey(key))
                 {
@@ -690,6 +721,12 @@ public static unsafe class PagePacker
                         uniqueNormals.Add(vert.packedNormal);
                         uniqueUvs.Add(uvBits);
                         uniqueColors.Add(colorBits);
+                        if (isSkinned)
+                        {
+                            uniqueSkin0!.Add(skin0);
+                            uniqueSkin1!.Add(skin1);
+                            uniqueSkin2?.Add(skin2);
+                        }
 
                         if (qx < pageMinX) pageMinX = qx;
                         if (qy < pageMinY) pageMinY = qy;
@@ -762,8 +799,13 @@ public static unsafe class PagePacker
         var dzBytes = DiskPageCodec.Align4(uniqueCount * bytesZ);
         var uniqueAttrOffset = uniquePosOffset + dxBytes + dyBytes + dzBytes;
         var uniqueAttrBytes = uniqueCount * (hasAnyColor ? 12 : 8);
-        var triangleOffset = uniqueAttrOffset + uniqueAttrBytes;
-        var totalDiskBytes = triangleOffset + triBytesList.Count;
+        var uniqueSkinOffset = uniqueAttrOffset + uniqueAttrBytes;
+        var skinBytesPerVert = isSkinned ? (use16BitBones ? SkinVertexWeights.PACKED_16BIT_BYTES : SkinVertexWeights.PACKED_8BIT_BYTES) : 0;
+        var uniqueSkinBytes = uniqueCount * skinBytesPerVert;
+        var triangleOffset = uniqueSkinOffset + uniqueSkinBytes;
+        var diskSkinnedBonesOffset = DiskPageCodec.Align4(triangleOffset + triBytesList.Count);
+        var diskSkinnedBonesBytes = hasSkinnedBones ? (mlCount * sizeof(SkinnedMeshletBones)) : 0;
+        var totalDiskBytes = diskSkinnedBonesOffset + diskSkinnedBonesBytes;
 
         if (totalDiskBytes >= (int)memoryPageSize)
         {
@@ -789,7 +831,7 @@ public static unsafe class PagePacker
             pHeader->pageMinX = pageMinX;
             pHeader->pageMinY = pageMinY;
             pHeader->pageMinZ = pageMinZ;
-            pHeader->packedPosFormat = DiskPageCodec.PackPosFormat(bytesX, bytesY, bytesZ, hasAnyColor);
+            pHeader->packedPosFormat = DiskPageCodec.PackPosFormat(bytesX, bytesY, bytesZ, hasAnyColor, isSkinned, use16BitBones, hasSkinnedBones);
             pHeader->parentTableOffset = (uint)parentTableOffset;
             pHeader->ctrlOffset = (uint)ctrlOffset;
             pHeader->samePageRefOffset = (uint)samePageRefOffset;
@@ -798,6 +840,9 @@ public static unsafe class PagePacker
             pHeader->uniqueAttrOffset = (uint)uniqueAttrOffset;
             pHeader->triangleOffset = (uint)triangleOffset;
             pHeader->meshletOffset = (uint)meshletDescOffset;
+            pHeader->uniqueSkinOffset = isSkinned ? (uint)uniqueSkinOffset : 0u;
+            pHeader->diskSkinnedBonesOffset = (hasSkinnedBones && mlCount > 0) ? (uint)diskSkinnedBonesOffset : 0u;
+            pHeader->memorySkinnedBonesOffset = hasSkinnedBones ? memorySkinnedBonesOffset : 0u;
 
             if (mlCount > 0)
             {
@@ -846,11 +891,33 @@ public static unsafe class PagePacker
                     var pColors = pUvs + uniqueCount;
                     MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(uniqueColors)).CopyTo(new Span<byte>(pColors, uniqueCount * sizeof(uint)));
                 }
+
+                if (isSkinned)
+                {
+                    var pSkin0 = (uint*)(pDisk + uniqueSkinOffset);
+                    var pSkin1 = pSkin0 + uniqueCount;
+                    MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(uniqueSkin0!)).CopyTo(new Span<byte>(pSkin0, uniqueCount * sizeof(uint)));
+                    MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(uniqueSkin1!)).CopyTo(new Span<byte>(pSkin1, uniqueCount * sizeof(uint)));
+                    if (use16BitBones)
+                    {
+                        var pSkin2 = pSkin1 + uniqueCount;
+                        MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(uniqueSkin2!)).CopyTo(new Span<byte>(pSkin2, uniqueCount * sizeof(uint)));
+                    }
+                }
             }
 
             if (triBytesList.Count > 0)
             {
                 CollectionsMarshal.AsSpan(triBytesList).CopyTo(new Span<byte>(pDisk + triangleOffset, triBytesList.Count));
+            }
+
+            if (hasSkinnedBones && mlCount > 0)
+            {
+                var pSkinnedDst = (SkinnedMeshletBones*)(pDisk + diskSkinnedBonesOffset);
+                for (var m = 0; m < mlCount; m++)
+                {
+                    pSkinnedDst[m] = meshletData->meshletSkinnedBones[pageOrigMeshletIndices[m]];
+                }
             }
         }
 
@@ -1040,17 +1107,14 @@ public static unsafe class PagePacker
         }
 
         var isPageSkinned = (meshletData->meshFlags & MeshFlags.Skinned) != 0 && meshletData->meshletSkinWeights.IsCreated;
-        byte[]? diskBuffer = null;
-        ushort parentPageCount = 0;
-        if (!isPageSkinned)
-        {
-            var pageBounds = ComputePageBounds(meshletData, groupIndices);
-            diskBuffer = TryBuildDeduplicatedDiskPage(
-                pageIndex, isRootPage, predominantLod, pageBounds, totalPayloadBytes,
-                meshletData, pageOrigMeshletIndices.AsSpan(), pageMeshlets.AsSpan(), encodingInfos, boundsMin, quantStep, maxGrid,
-                packedPageIndices, out parentPageCount, out var pageVertexIndex);
-            packedPageIndices.Add(pageVertexIndex);
-        }
+        var pageUse16BitBones = (meshletData->meshFlags & MeshFlags.Skin16BitBones) != 0;
+        var pageBounds = ComputePageBounds(meshletData, groupIndices);
+        var diskBuffer = TryBuildDeduplicatedDiskPage(
+            pageIndex, isRootPage, predominantLod, pageBounds, totalPayloadBytes,
+            isPageSkinned, pageUse16BitBones, hasSkinnedBones, hasSkinnedBones ? skinnedBonesOffset : 0u,
+            meshletData, pageOrigMeshletIndices.AsSpan(), pageMeshlets.AsSpan(), encodingInfos, boundsMin, quantStep, maxGrid,
+            packedPageIndices, out var parentPageCount, out var pageVertexIndex);
+        packedPageIndices.Add(pageVertexIndex);
 
         var finalPayload = diskBuffer ?? pageBuffer;
         var flags = diskBuffer != null ? PageFlags.Deduplicated : PageFlags.None;

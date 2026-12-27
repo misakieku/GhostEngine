@@ -11,14 +11,17 @@ public sealed class AnimationAssetStore : IDisposable
 {
     private UnsafeSlotMap<Skeleton> _skeletons;
     private UnsafeSlotMap<AnimationClip> _clips;
+    private UnsafeSlotMap<BlendSpaceAsset> _blendSpaces;
     private readonly Lock _skeletonLock = new();
     private readonly Lock _clipLock = new();
+    private readonly Lock _blendSpaceLock = new();
     private bool _disposed;
 
     public AnimationAssetStore(int initialCapacity = 32)
     {
         _skeletons = new UnsafeSlotMap<Skeleton>(initialCapacity, AllocationHandle.Persistent);
         _clips = new UnsafeSlotMap<AnimationClip>(initialCapacity * 4, AllocationHandle.Persistent);
+        _blendSpaces = new UnsafeSlotMap<BlendSpaceAsset>(Math.Max(16, initialCapacity), AllocationHandle.Persistent);
     }
 
     public Handle<Skeleton> RegisterSkeleton(ref Skeleton skeleton)
@@ -145,6 +148,68 @@ public sealed class AnimationAssetStore : IDisposable
         }
     }
 
+    public Handle<BlendSpaceAsset> RegisterBlendSpace(ref BlendSpaceAsset blendSpace)
+    {
+        lock (_blendSpaceLock)
+        {
+            var id = _blendSpaces.Add(blendSpace, out var generation);
+            return new Handle<BlendSpaceAsset>(id, generation);
+        }
+    }
+
+    public bool TryReplaceBlendSpace(Handle<BlendSpaceAsset> handle, ref BlendSpaceAsset replacement)
+    {
+        if (handle.IsInvalid)
+        {
+            return false;
+        }
+
+        lock (_blendSpaceLock)
+        {
+            ref var existing = ref _blendSpaces.GetElementReferenceAt(handle.ID, handle.Generation, out var exists);
+            if (!exists)
+            {
+                return false;
+            }
+
+            existing.Dispose();
+            existing = replacement;
+            return true;
+        }
+    }
+
+    public RefResult<BlendSpaceAsset, Error> GetBlendSpaceReference(Handle<BlendSpaceAsset> handle)
+    {
+        if (handle.IsInvalid)
+        {
+            return Error.NotFound;
+        }
+
+        ref var bs = ref _blendSpaces.GetElementReferenceAt(handle.ID, handle.Generation, out var exists);
+        if (!exists)
+        {
+            return Error.NotFound;
+        }
+
+        return RefResult<BlendSpaceAsset, Error>.Success(ref bs);
+    }
+
+    public void ReleaseBlendSpace(Handle<BlendSpaceAsset> handle)
+    {
+        if (handle.IsInvalid)
+        {
+            return;
+        }
+
+        lock (_blendSpaceLock)
+        {
+            if (_blendSpaces.Remove(handle.ID, handle.Generation, out var removed))
+            {
+                removed.Dispose();
+            }
+        }
+    }
+
     public void Dispose()
     {
         if (_disposed)
@@ -168,6 +233,15 @@ public sealed class AnimationAssetStore : IDisposable
                 clip.Dispose();
             }
             _clips.Dispose();
+        }
+
+        lock (_blendSpaceLock)
+        {
+            foreach (ref var bs in _blendSpaces)
+            {
+                bs.Dispose();
+            }
+            _blendSpaces.Dispose();
         }
 
         _disposed = true;

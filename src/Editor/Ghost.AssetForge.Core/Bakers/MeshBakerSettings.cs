@@ -1,4 +1,5 @@
 using Ghost.Core.Graphics;
+using System.Text.Json.Serialization;
 
 namespace Ghost.AssetForge.Core.Bakers;
 
@@ -28,18 +29,45 @@ public sealed class SocketAuthoringEntry
     public float[] LocalScale { get; set; } = new float[] { 1.0f, 1.0f, 1.0f };
 }
 
+/// <summary>
+/// Plain-JSON animation notify entry authored in a model's <c>.meta</c> file.
+/// Supports both code-driven tags (<see cref="Name"/> + <see cref="UserData"/>) and optional data-driven payloads (<see cref="Socket"/>, <see cref="AssetGuid"/>, <see cref="Param0"/>).
+/// </summary>
 public sealed class ClipNotifyAuthoringEntry
 {
     public string ClipName { get; set; } = string.Empty;
     public string Name { get; set; } = "Notify";
     public float Time { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public float Duration { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public uint UserData { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public float Param0 { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public string Socket { get; set; } = string.Empty;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public Guid AssetGuid { get; set; } = Guid.Empty;
+}
+
+/// <summary>
+/// Per-clip import override stored in <see cref="MeshBakeSettings"/> (<c>.meta</c>).
+/// Leave <see cref="ClipName"/> empty to apply as the default for all clips in the model.
+/// </summary>
+public sealed class ClipImportSettingsEntry
+{
+    public string ClipName { get; set; } = string.Empty;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Looping { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public string RootBoneName { get; set; } = string.Empty;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool EnableRootMotion { get; set; }
 }
 
 public class MeshBakeSettings : IBakeSettings
 {
-    public const int VERSION = 5;
+    public const int VERSION = 6;
 
     public int Version { get; set; } = VERSION;
 
@@ -93,6 +121,12 @@ public class MeshBakeSettings : IBakeSettings
 
     public Guid ExternalSkeletonGuid { get; set; } = Guid.Empty;
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public string RetargetProfilePath { get; set; } = string.Empty;
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public Guid RetargetProfileGuid { get; set; } = Guid.Empty;
+
     public bool BakeAnimations { get; set; } = true;
 
     public float AnimationSampleRate { get; set; } = 30.0f;
@@ -100,4 +134,6 @@ public class MeshBakeSettings : IBakeSettings
     public List<SocketAuthoringEntry> Sockets { get; set; } = new();
 
     public List<ClipNotifyAuthoringEntry> ClipNotifies { get; set; } = new();
+
+    public List<ClipImportSettingsEntry> ClipSettings { get; set; } = new();
 }

@@ -1,6 +1,8 @@
+using Ghost.Core;
 using Ghost.Core.Animation;
 using Ghost.Core.Utilities;
 using Ghost.Ufbx;
+using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.Mathematics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -8,7 +10,7 @@ using System.Text;
 
 namespace Ghost.AssetForge.Core.Bakers;
 
-internal sealed unsafe class ParsedSkeleton
+public sealed unsafe class ParsedSkeleton
 {
     public ufbx_node*[] BoneNodes { get; }
     public short[] ParentIndices { get; }
@@ -82,7 +84,7 @@ internal sealed unsafe class ParsedSkeleton
     }
 }
 
-internal sealed class ParsedAnimationClip
+public sealed class ParsedAnimationClip
 {
     public string Name { get; set; } = string.Empty;
     public float Duration { get; set; }
@@ -714,14 +716,185 @@ public unsafe partial class MeshBaker
             list.Add(new AnimationNotifyDef
             {
                 eventId = AnimationNameHash.Hash(entry.Name),
+                socketHash = AnimationNameHash.Hash(entry.Socket),
+                assetGuid = entry.AssetGuid,
                 time = Math.Clamp(entry.Time, 0.0f, MathF.Max(0.0f, clip.Duration)),
                 duration = MathF.Max(0.0f, entry.Duration),
+                param0 = entry.Param0,
                 payload = entry.UserData,
             });
         }
 
         list.Sort((a, b) => a.time.CompareTo(b.time));
         return list.ToArray();
+    }
+
+    internal static void ApplyClipImportSettings(ParsedAnimationClip clip, ParsedSkeleton skeleton, List<ClipImportSettingsEntry>? clipSettings)
+    {
+        if (clipSettings == null || clipSettings.Count == 0)
+        {
+            return;
+        }
+
+        // Apply wildcard entries (empty ClipName) first, then exact clip-name overrides.
+        for (var pass = 0; pass < 2; pass++)
+        {
+            for (var i = 0; i < clipSettings.Count; i++)
+            {
+                var entry = clipSettings[i];
+                var isWildcard = string.IsNullOrWhiteSpace(entry.ClipName);
+                if ((pass == 0) != isWildcard)
+                {
+                    continue;
+                }
+                if (!isWildcard && !string.Equals(entry.ClipName, clip.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (entry.Looping.HasValue)
+                {
+                    if (entry.Looping.Value)
+                    {
+                        clip.Flags |= AnimationClipFlags.Looping;
+                    }
+                    else
+                    {
+                        clip.Flags &= ~AnimationClipFlags.Looping;
+                    }
+                }
+
+                if (entry.EnableRootMotion)
+                {
+                    clip.Flags |= AnimationClipFlags.HasRootMotion;
+                }
+
+                if (!string.IsNullOrWhiteSpace(entry.RootBoneName))
+                {
+                    var boneIdx = Array.FindIndex(skeleton.BoneNames, b => string.Equals(b, entry.RootBoneName, StringComparison.OrdinalIgnoreCase));
+                    if (boneIdx >= 0)
+                    {
+                        clip.RootBoneIndex = boneIdx;
+                    }
+                }
+            }
+        }
+    }
+
+    internal static RetargetProfile? TryLoadRetargetProfile(MeshBakeSettings settings, AssetBakerContext ctx)
+    {
+        string? resolvedPath = null;
+        if (!string.IsNullOrWhiteSpace(settings.RetargetProfilePath))
+        {
+            if (Path.IsPathRooted(settings.RetargetProfilePath) && File.Exists(settings.RetargetProfilePath))
+            {
+                resolvedPath = settings.RetargetProfilePath;
+            }
+            else
+            {
+                var rel = settings.RetargetProfilePath.Replace('\\', '/').TrimStart('/');
+                for (var i = ctx.AssetDirectories.Count - 1; i >= 0; i--)
+                {
+                    var candidate = Path.Combine(ctx.AssetDirectories[i], rel);
+                    if (File.Exists(candidate))
+                    {
+                        resolvedPath = candidate;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (resolvedPath == null && settings.RetargetProfileGuid != Guid.Empty)
+        {
+            for (var i = ctx.AssetDirectories.Count - 1; i >= 0 && resolvedPath == null; i--)
+            {
+                var dir = ctx.AssetDirectories[i];
+                if (!Directory.Exists(dir))
+                {
+                    continue;
+                }
+
+                foreach (var metaFile in Directory.EnumerateFiles(dir, $"*{RetargetProfile.EXTENSION}.meta", SearchOption.AllDirectories))
+                {
+                    var meta = Models.ProjectContext.LoadMetadata(metaFile);
+                    if (meta != null && meta.Id == settings.RetargetProfileGuid)
+                    {
+                        var candidate = metaFile[..^5];
+                        if (File.Exists(candidate))
+                        {
+                            resolvedPath = candidate;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (resolvedPath == null)
+        {
+            return null;
+        }
+
+        try
+        {
+            ctx.AddDependency(resolvedPath);
+            return RetargetProfile.FromJson(File.ReadAllText(resolvedPath));
+        }
+        catch (Exception ex)
+        {
+            Logger.Warning($"MeshBaker: Failed to load RetargetProfile '{resolvedPath}': {ex.Message}");
+            return null;
+        }
+    }
+
+    internal static ParsedSkeleton? TryLoadExternalTargetSkeleton(Guid externalSkeletonGuid, AssetBakerContext ctx)
+    {
+        if (externalSkeletonGuid == Guid.Empty)
+        {
+            return null;
+        }
+
+        for (var i = ctx.AssetDirectories.Count - 1; i >= 0; i--)
+        {
+            var dir = ctx.AssetDirectories[i];
+            if (!Directory.Exists(dir))
+            {
+                continue;
+            }
+
+            foreach (var metaFile in Directory.EnumerateFiles(dir, "*.fbx.meta", SearchOption.AllDirectories))
+            {
+                var meta = Models.ProjectContext.LoadMetadata(metaFile);
+                if (meta == null)
+                {
+                    continue;
+                }
+
+                var skelSubGuid = Ghost.Core.Utilities.GuidUtility.DeriveSubAssetGuid(meta.Id, "Skeleton");
+                if (skelSubGuid != externalSkeletonGuid)
+                {
+                    continue;
+                }
+
+                var fbxPath = metaFile[..^5];
+                if (!File.Exists(fbxPath))
+                {
+                    continue;
+                }
+
+                ctx.AddDependency(fbxPath);
+                var targetSettings = meta.Settings as MeshBakeSettings ?? new MeshBakeSettings();
+                var parsed = MeshProcessor.ParseModelScene(fbxPath, targetSettings, AllocationHandle.Persistent);
+                if (parsed.IsSuccess)
+                {
+                    using var targetScene = parsed.Value;
+                    return targetScene.Skeleton;
+                }
+            }
+        }
+
+        return null;
     }
 
     /// <summary>

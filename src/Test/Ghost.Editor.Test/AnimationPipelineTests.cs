@@ -373,10 +373,17 @@ public unsafe class AnimationPipelineTests
                 }
             }
 
-            // Verify PagePacker writes SkinnedMeshletBones into the page and sets PageHeader.skinnedBonesOffset.
+            // Verify PagePacker writes SkinnedMeshletBones into the page (raw PAGE or deduplicated DPAG).
             using var packed = PagePacker.PackPages(pData, new AABB(new float3(-1, 0, -1), new float3(1, 2, 1)), 21, AllocationHandle.Persistent);
-            var pageBytes = packed.pageBuffers[0];
-            fixed (byte* pPage = pageBytes)
+            var rawPageBytes = packed.pageBuffers[0];
+            var memPage = rawPageBytes;
+            if ((packed.pageDirectory[0].flags & PageFlags.Deduplicated) != 0)
+            {
+                memPage = new byte[packed.pageDirectory[0].memoryPageSize];
+                Assert.IsTrue(DiskPageCodec.TryDecodeToMemoryPage(rawPageBytes, default, memPage, out var written));
+                Assert.AreEqual((int)packed.pageDirectory[0].memoryPageSize, written);
+            }
+            fixed (byte* pPage = memPage)
             {
                 var pHeader = (PageHeader*)pPage;
                 Assert.IsGreaterThan(pHeader->triangleOffset, pHeader->skinnedBonesOffset);
@@ -385,6 +392,143 @@ public unsafe class AnimationPipelineTests
                 Assert.AreEqual(sb.bone1, packedSb.bone1);
                 Assert.AreEqual(sb.bone2, packedSb.bone2);
             }
+        }
+        finally
+        {
+            vertices.Dispose();
+            skinWeights.Dispose();
+            indices.Dispose();
+            parts.Dispose();
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void SkinnedDiskPageCodec_DeduplicatesAndRoundTripsSkinWeightsAndBones(bool use16BitBones)
+    {
+        // Build a 16x16 skinned grid (multiple meshlets sharing boundary vertices) so DPAG deduplication activates.
+        const int GRID = 16;
+        var vertCount = (GRID + 1) * (GRID + 1);
+        var triCount = GRID * GRID * 2;
+        var vertices = new UnsafeList<Vertex>(vertCount, AllocationHandle.Persistent);
+        var skinWeights = new UnsafeList<SkinVertexWeights>(vertCount, AllocationHandle.Persistent);
+        var indices = new UnsafeList<uint>(triCount * 3, AllocationHandle.Persistent);
+        var parts = new UnsafeArray<MaterialPartInfo>(1, AllocationHandle.Persistent);
+
+        try
+        {
+            for (var y = 0; y <= GRID; y++)
+            {
+                for (var x = 0; x <= GRID; x++)
+                {
+                    vertices.Add(new Vertex
+                    {
+                        position = new float3(x * 0.1f, y * 0.1f, 0.0f),
+                        normal = new float3(0, 0, 1),
+                        uv = new float2((float)x / GRID, (float)y / GRID),
+                        color = new Color128(1, 1, 1, 1),
+                    });
+
+                    var b0 = (ushort)(use16BitBones ? (300 + (y % 4)) : (y % 4));
+                    var b1 = (ushort)(b0 + 1);
+                    skinWeights.Add(new SkinVertexWeights { bone0 = b0, bone1 = b1, weight0 = 190, weight1 = 65 });
+                }
+            }
+
+            for (var y = 0; y < GRID; y++)
+            {
+                for (var x = 0; x < GRID; x++)
+                {
+                    var v0 = (uint)(y * (GRID + 1) + x);
+                    var v1 = v0 + 1u;
+                    var v2 = v0 + (uint)(GRID + 1);
+                    var v3 = v2 + 1u;
+                    indices.Add(v0); indices.Add(v1); indices.Add(v2);
+                    indices.Add(v1); indices.Add(v3); indices.Add(v2);
+                }
+            }
+
+            parts[0] = new MaterialPartInfo { materialIndex = 0, vertexStart = 0, vertexCount = vertCount, indexStart = 0, indexCount = triCount * 3 };
+            var flags = MeshFlags.Skinned | (use16BitBones ? MeshFlags.Skin16BitBones : MeshFlags.None);
+            var settings = new MeshBakeSettings();
+
+            using var meshletDataPtr = MeshProcessor.BuildMeshlets(vertices.AsReadOnly(), indices.AsReadOnly(), parts.AsReadOnly(), settings, AllocationHandle.Persistent, skinWeights.AsReadOnly(), flags);
+            var pData = meshletDataPtr.Get();
+            MeshProcessor.BuildClusterLodHierarchy(pData, AllocationHandle.Persistent);
+            MeshProcessor.BuildSkinnedBoneInfluences(pData, boneCount: use16BitBones ? 400 : 8, AllocationHandle.Persistent);
+
+            using var packed = PagePacker.PackPages(pData, new AABB(float3.zero, new float3(2, 2, 1)), 21, AllocationHandle.Persistent);
+            var foundDeduped = false;
+            var decodedPages = new byte[packed.pageBuffers.Length][];
+            Span<uint> parentIdx = stackalloc uint[DiskPageCodec.MAX_PARENT_PAGES];
+
+            for (var p = 0; p < packed.pageBuffers.Length; p++)
+            {
+                var dir = packed.pageDirectory[p];
+                var diskBytes = packed.pageBuffers[p];
+                if ((dir.flags & PageFlags.Deduplicated) != 0)
+                {
+                    foundDeduped = true;
+                    Assert.IsTrue(DiskPageCodec.TryReadParentPageIndices(diskBytes, parentIdx, out var pCount));
+
+                    var handles = new System.Runtime.InteropServices.GCHandle[pCount];
+                    var parentPtrs = new nint[pCount];
+                    try
+                    {
+                        for (var k = 0; k < pCount; k++)
+                        {
+                            handles[k] = System.Runtime.InteropServices.GCHandle.Alloc(decodedPages[parentIdx[k]], System.Runtime.InteropServices.GCHandleType.Pinned);
+                            parentPtrs[k] = handles[k].AddrOfPinnedObject();
+                        }
+
+                        var mem = new byte[dir.memoryPageSize];
+                        Assert.IsTrue(DiskPageCodec.TryDecodeToMemoryPage(diskBytes, parentPtrs, mem, out var written));
+                        Assert.AreEqual((int)dir.memoryPageSize, written);
+                        decodedPages[p] = mem;
+                    }
+                    finally
+                    {
+                        for (var k = 0; k < handles.Length; k++)
+                        {
+                            if (handles[k].IsAllocated) handles[k].Free();
+                        }
+                    }
+                }
+                else
+                {
+                    decodedPages[p] = diskBytes;
+                }
+
+                fixed (byte* pMem = decodedPages[p])
+                {
+                    var hdr = (PageHeader*)pMem;
+                    Assert.AreEqual(PageHeader.MAGIC, hdr->magic);
+                    Assert.AreNotEqual(0u, hdr->skinnedBonesOffset, "Decoded skinned memory page must preserve PageHeader.skinnedBonesOffset.");
+
+                    var pMeshlets = (Meshlet*)(pMem + hdr->meshletOffset);
+                    var pBones = (SkinnedMeshletBones*)(pMem + hdr->skinnedBonesOffset);
+                    var skinBytes = use16BitBones ? SkinVertexWeights.PACKED_16BIT_BYTES : SkinVertexWeights.PACKED_8BIT_BYTES;
+                    for (var m = 0; m < hdr->meshletCount; m++)
+                    {
+                        Assert.AreNotEqual(SkinnedMeshletBones.INVALID_BONE, pBones[m].bone0);
+                        ref readonly var ml = ref pMeshlets[m];
+                        var hasColor = (ml.packedFormat & (1u << 15)) != 0u;
+                        var baseAttr = hasColor ? 12 : 8;
+                        var stride = baseAttr + skinBytes;
+                        var attrBase = ((ml.packedFormat >> 16) & 0x7FFFu) << 2;
+                        for (var v = 0; v < ml.vertexCount; v++)
+                        {
+                            var pSkin = (uint*)(pMem + attrBase + v * stride + baseAttr);
+                            var weightsPacked = use16BitBones ? pSkin[2] : pSkin[1];
+                            Assert.AreEqual(190u, weightsPacked & 0xFFu);
+                            Assert.AreEqual(65u, (weightsPacked >> 8) & 0xFFu);
+                        }
+                    }
+                }
+            }
+
+            Assert.IsTrue(foundDeduped, "Multi-meshlet skinned grid should activate DPAG deduplication.");
         }
         finally
         {

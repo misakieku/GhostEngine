@@ -268,7 +268,7 @@ public unsafe struct AnimationClip : IDisposable
     /// Emits instant and state-window animation notifies crossed between <paramref name="prevTime"/> and <paramref name="currTime"/>.
     /// Supports both forward and reverse playback (<paramref name="reverse"/>).
     /// </summary>
-    internal readonly void EmitNotifiesInRange(Entity entity, float prevTime, float currTime, bool looping, int threadIndex, AnimationNotifyCollector collector, bool reverse = false)
+    internal readonly void EmitNotifiesInRange(Entity entity, float prevTime, float currTime, bool looping, int threadIndex, AnimationNotifyCollector collector, Handle<AnimationClip> clipHandle = default, bool reverse = false)
     {
         if (notifyCount <= 0 || !notifies.IsCreated)
         {
@@ -279,32 +279,77 @@ public unsafe struct AnimationClip : IDisposable
         {
             if (looping && currTime > prevTime && duration > 1e-6f)
             {
-                EmitNotifiesSegmentReverse(entity, prevTime, 0.0f, includeStart: false, threadIndex, collector);
-                EmitNotifiesSegmentReverse(entity, duration, currTime, includeStart: true, threadIndex, collector);
+                EmitNotifiesSegmentReverse(entity, clipHandle, prevTime, 0.0f, includeStart: false, threadIndex, collector);
+                EmitNotifiesSegmentReverse(entity, clipHandle, duration, currTime, includeStart: true, threadIndex, collector);
                 return;
             }
 
             if (currTime < prevTime)
             {
-                EmitNotifiesSegmentReverse(entity, prevTime, currTime, includeStart: prevTime >= duration - 1e-6f, threadIndex, collector);
+                EmitNotifiesSegmentReverse(entity, clipHandle, prevTime, currTime, includeStart: prevTime >= duration - 1e-6f, threadIndex, collector);
             }
             return;
         }
 
         if (looping && currTime < prevTime && duration > 1e-6f)
         {
-            EmitNotifiesSegment(entity, prevTime, duration, includeStart: false, threadIndex, collector);
-            EmitNotifiesSegment(entity, 0.0f, currTime, includeStart: true, threadIndex, collector);
+            EmitNotifiesSegment(entity, clipHandle, prevTime, duration, includeStart: false, threadIndex, collector);
+            EmitNotifiesSegment(entity, clipHandle, 0.0f, currTime, includeStart: true, threadIndex, collector);
             return;
         }
 
         if (currTime > prevTime)
         {
-            EmitNotifiesSegment(entity, prevTime, currTime, includeStart: prevTime <= 1e-6f, threadIndex, collector);
+            EmitNotifiesSegment(entity, clipHandle, prevTime, currTime, includeStart: prevTime <= 1e-6f, threadIndex, collector);
         }
     }
 
-    private readonly void EmitNotifiesSegmentReverse(Entity entity, float tFrom, float tTo, bool includeStart, int threadIndex, AnimationNotifyCollector collector)
+    /// <summary>
+    /// Emits a guaranteed <see cref="AnimNotifyPhase.End"/> event for every duration notify active at <paramref name="atTime"/>
+    /// when playback is interrupted or switched before the notify window closes.
+    /// </summary>
+    internal readonly void EmitActiveNotifyEnds(Entity entity, Handle<AnimationClip> clipHandle, float atTime, int threadIndex, AnimationNotifyCollector collector)
+    {
+        if (notifyCount <= 0 || !notifies.IsCreated)
+        {
+            return;
+        }
+
+        for (var i = 0; i < notifyCount; i++)
+        {
+            ref readonly var n = ref notifies[i];
+            if (n.duration <= 1e-6f)
+            {
+                continue;
+            }
+
+            var winStart = n.time;
+            var winEnd = duration > 1e-6f ? Math.Min(duration, n.time + n.duration) : (n.time + n.duration);
+            if (atTime >= winStart && atTime < winEnd)
+            {
+                collector.Emit(threadIndex, MakeNotifyEvent(entity, clipHandle, in n, atTime, AnimNotifyPhase.End));
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static AnimationNotifyEvent MakeNotifyEvent(Entity entity, Handle<AnimationClip> clipHandle, in AnimationNotifyDef n, float clipTime, AnimNotifyPhase phase)
+    {
+        return new AnimationNotifyEvent
+        {
+            entity = entity,
+            clip = clipHandle,
+            nameHash = n.eventId,
+            socketHash = n.socketHash,
+            assetGuid = n.assetGuid,
+            clipTime = clipTime,
+            param0 = n.param0,
+            userData = n.payload,
+            phase = phase,
+        };
+    }
+
+    private readonly void EmitNotifiesSegmentReverse(Entity entity, Handle<AnimationClip> clipHandle, float tFrom, float tTo, bool includeStart, int threadIndex, AnimationNotifyCollector collector)
     {
         for (var i = 0; i < notifyCount; i++)
         {
@@ -314,14 +359,7 @@ public unsafe struct AnimationClip : IDisposable
                 var crossed = includeStart ? (n.time <= tFrom && n.time >= tTo) : (n.time < tFrom && n.time >= tTo);
                 if (crossed)
                 {
-                    collector.Emit(threadIndex, new AnimationNotifyEvent
-                    {
-                        entity = entity,
-                        nameHash = n.eventId,
-                        clipTime = n.time,
-                        userData = n.payload,
-                        phase = AnimNotifyPhase.Instant,
-                    });
+                    collector.Emit(threadIndex, MakeNotifyEvent(entity, clipHandle, in n, n.time, AnimNotifyPhase.Instant));
                 }
             }
             else
@@ -333,61 +371,26 @@ public unsafe struct AnimationClip : IDisposable
 
                 if (!wasInside && isInside)
                 {
-                    collector.Emit(threadIndex, new AnimationNotifyEvent
-                    {
-                        entity = entity,
-                        nameHash = n.eventId,
-                        clipTime = tTo,
-                        userData = n.payload,
-                        phase = AnimNotifyPhase.Begin,
-                    });
+                    collector.Emit(threadIndex, MakeNotifyEvent(entity, clipHandle, in n, tTo, AnimNotifyPhase.Begin));
                 }
                 else if (wasInside && isInside)
                 {
-                    collector.Emit(threadIndex, new AnimationNotifyEvent
-                    {
-                        entity = entity,
-                        nameHash = n.eventId,
-                        clipTime = tTo,
-                        userData = n.payload,
-                        phase = AnimNotifyPhase.Tick,
-                    });
+                    collector.Emit(threadIndex, MakeNotifyEvent(entity, clipHandle, in n, tTo, AnimNotifyPhase.Tick));
                 }
                 else if (wasInside && !isInside)
                 {
-                    collector.Emit(threadIndex, new AnimationNotifyEvent
-                    {
-                        entity = entity,
-                        nameHash = n.eventId,
-                        clipTime = winStart,
-                        userData = n.payload,
-                        phase = AnimNotifyPhase.End,
-                    });
+                    collector.Emit(threadIndex, MakeNotifyEvent(entity, clipHandle, in n, winStart, AnimNotifyPhase.End));
                 }
                 else if (!wasInside && !isInside && tFrom >= winEnd && tTo <= winStart)
                 {
-                    collector.Emit(threadIndex, new AnimationNotifyEvent
-                    {
-                        entity = entity,
-                        nameHash = n.eventId,
-                        clipTime = winEnd,
-                        userData = n.payload,
-                        phase = AnimNotifyPhase.Begin,
-                    });
-                    collector.Emit(threadIndex, new AnimationNotifyEvent
-                    {
-                        entity = entity,
-                        nameHash = n.eventId,
-                        clipTime = winStart,
-                        userData = n.payload,
-                        phase = AnimNotifyPhase.End,
-                    });
+                    collector.Emit(threadIndex, MakeNotifyEvent(entity, clipHandle, in n, winEnd, AnimNotifyPhase.Begin));
+                    collector.Emit(threadIndex, MakeNotifyEvent(entity, clipHandle, in n, winStart, AnimNotifyPhase.End));
                 }
             }
         }
     }
 
-    private readonly void EmitNotifiesSegment(Entity entity, float t0, float t1, bool includeStart, int threadIndex, AnimationNotifyCollector collector)
+    private readonly void EmitNotifiesSegment(Entity entity, Handle<AnimationClip> clipHandle, float t0, float t1, bool includeStart, int threadIndex, AnimationNotifyCollector collector)
     {
         for (var i = 0; i < notifyCount; i++)
         {
@@ -397,14 +400,7 @@ public unsafe struct AnimationClip : IDisposable
                 var crossed = includeStart ? (n.time >= t0 && n.time <= t1) : (n.time > t0 && n.time <= t1);
                 if (crossed)
                 {
-                    collector.Emit(threadIndex, new AnimationNotifyEvent
-                    {
-                        entity = entity,
-                        nameHash = n.eventId,
-                        clipTime = n.time,
-                        userData = n.payload,
-                        phase = AnimNotifyPhase.Instant,
-                    });
+                    collector.Emit(threadIndex, MakeNotifyEvent(entity, clipHandle, in n, n.time, AnimNotifyPhase.Instant));
                 }
             }
             else
@@ -416,55 +412,20 @@ public unsafe struct AnimationClip : IDisposable
 
                 if (!wasInside && isInside)
                 {
-                    collector.Emit(threadIndex, new AnimationNotifyEvent
-                    {
-                        entity = entity,
-                        nameHash = n.eventId,
-                        clipTime = t1,
-                        userData = n.payload,
-                        phase = AnimNotifyPhase.Begin,
-                    });
+                    collector.Emit(threadIndex, MakeNotifyEvent(entity, clipHandle, in n, t1, AnimNotifyPhase.Begin));
                 }
                 else if (wasInside && isInside)
                 {
-                    collector.Emit(threadIndex, new AnimationNotifyEvent
-                    {
-                        entity = entity,
-                        nameHash = n.eventId,
-                        clipTime = t1,
-                        userData = n.payload,
-                        phase = AnimNotifyPhase.Tick,
-                    });
+                    collector.Emit(threadIndex, MakeNotifyEvent(entity, clipHandle, in n, t1, AnimNotifyPhase.Tick));
                 }
                 else if (wasInside && !isInside)
                 {
-                    collector.Emit(threadIndex, new AnimationNotifyEvent
-                    {
-                        entity = entity,
-                        nameHash = n.eventId,
-                        clipTime = winEnd,
-                        userData = n.payload,
-                        phase = AnimNotifyPhase.End,
-                    });
+                    collector.Emit(threadIndex, MakeNotifyEvent(entity, clipHandle, in n, winEnd, AnimNotifyPhase.End));
                 }
                 else if (!wasInside && !isInside && t0 <= winStart && t1 >= winEnd)
                 {
-                    collector.Emit(threadIndex, new AnimationNotifyEvent
-                    {
-                        entity = entity,
-                        nameHash = n.eventId,
-                        clipTime = winStart,
-                        userData = n.payload,
-                        phase = AnimNotifyPhase.Begin,
-                    });
-                    collector.Emit(threadIndex, new AnimationNotifyEvent
-                    {
-                        entity = entity,
-                        nameHash = n.eventId,
-                        clipTime = winEnd,
-                        userData = n.payload,
-                        phase = AnimNotifyPhase.End,
-                    });
+                    collector.Emit(threadIndex, MakeNotifyEvent(entity, clipHandle, in n, winStart, AnimNotifyPhase.Begin));
+                    collector.Emit(threadIndex, MakeNotifyEvent(entity, clipHandle, in n, winEnd, AnimNotifyPhase.End));
                 }
             }
         }

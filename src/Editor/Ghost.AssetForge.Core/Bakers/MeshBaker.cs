@@ -1,4 +1,6 @@
+using Ghost.AssetForge.Core.Models;
 using Ghost.Core;
+using Ghost.Core.Animation;
 using Ghost.Core.Graphics;
 using Ghost.Core.Utilities;
 using Ghost.MeshOptimizer;
@@ -109,14 +111,44 @@ public unsafe partial class MeshBaker : IAssetBaker
 
             if (meshSettings.BakeAnimations)
             {
+                ParsedSkeleton? retargetTargetSkeleton = null;
+                RetargetProfile? retargetProfile = null;
+                var hasRetargetRequest = meshSettings.ExternalSkeletonGuid != Guid.Empty &&
+                    (!string.IsNullOrWhiteSpace(meshSettings.RetargetProfilePath) || meshSettings.RetargetProfileGuid != Guid.Empty);
+                if (hasRetargetRequest)
+                {
+                    retargetProfile = TryLoadRetargetProfile(meshSettings, ctx);
+                    retargetTargetSkeleton = TryLoadExternalTargetSkeleton(meshSettings.ExternalSkeletonGuid, ctx);
+                    if (retargetTargetSkeleton == null)
+                    {
+                        Logger.Warning($"MeshBaker: RetargetProfile specified for '{src}' but external target skeleton {meshSettings.ExternalSkeletonGuid} could not be resolved; baking clips on source skeleton.");
+                    }
+                }
+
+                var effectiveSkeleton = retargetTargetSkeleton ?? modelScene.Skeleton;
                 var bestClipScore = -1L;
                 for (var c = 0; c < modelScene.AnimationClips.Count; c++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var clip = modelScene.AnimationClips[c];
+                    if (retargetTargetSkeleton != null)
+                    {
+                        clip = AnimationRetargeter.RetargetClip(modelScene.Skeleton, clip, retargetTargetSkeleton, retargetProfile);
+                    }
+                    if (meshSettings.ClipSettings is { Count: > 0 })
+                    {
+                        ApplyClipImportSettings(clip, effectiveSkeleton, meshSettings.ClipSettings);
+                    }
                     if (meshSettings.ClipNotifies is { Count: > 0 })
                     {
                         clip.Notifies = BuildMergedClipNotifies(clip, meshSettings.ClipNotifies);
+                        for (var n = 0; n < clip.Notifies.Length; n++)
+                        {
+                            if (clip.Notifies[n].assetGuid != Guid.Empty)
+                            {
+                                ctx.AddAssetDependency(clip.Notifies[n].assetGuid);
+                            }
+                        }
                     }
                     var safeClipName = SanitizeAssetFileName(clip.Name, c.ToString());
                     var clipSubPath = MakeUniqueSubPath($"Anim_{safeClipName}", usedSubPaths);

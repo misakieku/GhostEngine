@@ -14,12 +14,14 @@ public struct BlendSpaceSample1D
     public float position;
     public Handle<AnimationClip> clip;
     public float rateScale;
+    public float syncPhaseOffset;
 
-    public BlendSpaceSample1D(float position, Handle<AnimationClip> clip, float rateScale = 1.0f)
+    public BlendSpaceSample1D(float position, Handle<AnimationClip> clip, float rateScale = 1.0f, float syncPhaseOffset = 0.0f)
     {
         this.position = position;
         this.clip = clip;
         this.rateScale = rateScale > 1e-4f ? rateScale : 1.0f;
+        this.syncPhaseOffset = syncPhaseOffset;
     }
 }
 
@@ -31,12 +33,56 @@ public struct BlendSpaceSample2D
     public float2 position;
     public Handle<AnimationClip> clip;
     public float rateScale;
+    public float syncPhaseOffset;
 
-    public BlendSpaceSample2D(float2 position, Handle<AnimationClip> clip, float rateScale = 1.0f)
+    public BlendSpaceSample2D(float2 position, Handle<AnimationClip> clip, float rateScale = 1.0f, float syncPhaseOffset = 0.0f)
     {
         this.position = position;
         this.clip = clip;
         this.rateScale = rateScale > 1e-4f ? rateScale : 1.0f;
+        this.syncPhaseOffset = syncPhaseOffset;
+    }
+}
+
+/// <summary>
+/// Runtime unmanaged wrapper for a baked <c>.gblend</c> asset (either 1D or 2D).
+/// </summary>
+public struct BlendSpaceAsset : IDisposable
+{
+    public BlendSpaceKind kind;
+    public ulong paramXHash;
+    public ulong paramYHash;
+    public float minX;
+    public float maxX;
+    public float minY;
+    public float maxY;
+    public BlendSpace1D blendSpace1D;
+    public BlendSpace2D blendSpace2D;
+
+    public readonly bool IsCreated => kind == BlendSpaceKind.OneD ? blendSpace1D.IsCreated : (kind == BlendSpaceKind.TwoD && blendSpace2D.IsCreated);
+
+    public readonly void Evaluate(in Skeleton skeleton, AnimationAssetStore assets, float2 param, ref float normalizedPhase, float deltaTime, PoseView outPose, out BlendSpaceEvalInfo info)
+    {
+        if (kind == BlendSpaceKind.OneD)
+        {
+            blendSpace1D.Evaluate(in skeleton, assets, param.x, ref normalizedPhase, deltaTime, outPose, out info);
+        }
+        else if (kind == BlendSpaceKind.TwoD)
+        {
+            blendSpace2D.Evaluate(in skeleton, assets, param, ref normalizedPhase, deltaTime, outPose, out info);
+        }
+        else
+        {
+            info = default;
+            AnimationPoseMath.CopyRefPose(in skeleton, outPose);
+        }
+    }
+
+    public void Dispose()
+    {
+        blendSpace1D.Dispose();
+        blendSpace2D.Dispose();
+        kind = 0;
     }
 }
 
@@ -202,7 +248,7 @@ public struct BlendSpace1D : IDisposable
             }
         }
 
-        var t0 = normalizedPhase * c0.duration;
+        var t0 = WrapPhase(normalizedPhase + s0.syncPhaseOffset) * c0.duration;
         c0.SamplePose(in skeleton, t0, outPose.Translations, outPose.Rotations, outPose.Scales);
 
         if (i1 != i0 && alpha > 1e-4f)
@@ -215,7 +261,7 @@ public struct BlendSpace1D : IDisposable
             using var tmpR = new UnsafeArray<quaternion>(boneCount, scratchAlloc);
             using var tmpS = new UnsafeArray<float3>(boneCount, scratchAlloc);
 
-            var t1 = normalizedPhase * c1.duration;
+            var t1 = WrapPhase(normalizedPhase + s1.syncPhaseOffset) * c1.duration;
             c1.SamplePose(in skeleton, t1, tmpT.AsSpan(), tmpR.AsSpan(), tmpS.AsSpan());
             AnimationPoseMath.BlendOverride(outPose, new ReadOnlyPoseView(tmpT.AsSpan(), tmpR.AsSpan(), tmpS.AsSpan()), alpha);
 
@@ -224,7 +270,7 @@ public struct BlendSpace1D : IDisposable
                 info = new BlendSpaceEvalInfo
                 {
                     dominantClip = s1.clip,
-                    prevDominantTime = prevPhase * c1.duration,
+                    prevDominantTime = WrapPhase(prevPhase + s1.syncPhaseOffset) * c1.duration,
                     currDominantTime = t1,
                 };
                 return;
@@ -234,9 +280,15 @@ public struct BlendSpace1D : IDisposable
         info = new BlendSpaceEvalInfo
         {
             dominantClip = s0.clip,
-            prevDominantTime = prevPhase * c0.duration,
+            prevDominantTime = WrapPhase(prevPhase + s0.syncPhaseOffset) * c0.duration,
             currDominantTime = t0,
         };
+    }
+
+    internal static float WrapPhase(float phase)
+    {
+        var p = phase % 1.0f;
+        return p < 0.0f ? p + 1.0f : p;
     }
 
     public void Dispose()
@@ -354,12 +406,13 @@ public struct BlendSpace2D : IDisposable
         rawW[1] = w.y;
         rawW[2] = w.z;
 
-        // Deduplicate indices and drop invalid/zero-weight samples.
+        // Deduplicate indices with matching clip + phase offset and drop invalid/zero-weight samples.
         var validCount = 0;
         Span<Handle<AnimationClip>> clipHandles = stackalloc Handle<AnimationClip>[3];
         Span<float> clipWeights = stackalloc float[3];
         Span<float> clipScaledDurations = stackalloc float[3];
         Span<float> clipRawDurations = stackalloc float[3];
+        Span<float> clipPhaseOffsets = stackalloc float[3];
 
         var totalWeight = 0.0f;
         for (var k = 0; k < 3; k++)
@@ -379,7 +432,7 @@ public struct BlendSpace2D : IDisposable
             var merged = false;
             for (var j = 0; j < validCount; j++)
             {
-                if (clipHandles[j] == s.clip)
+                if (clipHandles[j] == s.clip && MathF.Abs(clipPhaseOffsets[j] - s.syncPhaseOffset) <= 1e-5f)
                 {
                     clipWeights[j] += rawW[k];
                     merged = true;
@@ -394,6 +447,7 @@ public struct BlendSpace2D : IDisposable
                 clipWeights[validCount] = rawW[k];
                 clipRawDurations[validCount] = rawDur;
                 clipScaledDurations[validCount] = rawDur / s.rateScale;
+                clipPhaseOffsets[validCount] = s.syncPhaseOffset;
                 validCount++;
             }
 
@@ -431,7 +485,7 @@ public struct BlendSpace2D : IDisposable
         }
 
         var firstClip = assets.GetClipReference(clipHandles[0]);
-        firstClip.Value.SamplePose(in skeleton, normalizedPhase * clipRawDurations[0], outPose.Translations, outPose.Rotations, outPose.Scales);
+        firstClip.Value.SamplePose(in skeleton, BlendSpace1D.WrapPhase(normalizedPhase + clipPhaseOffsets[0]) * clipRawDurations[0], outPose.Translations, outPose.Rotations, outPose.Scales);
 
         if (validCount > 1)
         {
@@ -446,7 +500,7 @@ public struct BlendSpace2D : IDisposable
             for (var j = 1; j < validCount; j++)
             {
                 var nextClip = assets.GetClipReference(clipHandles[j]);
-                nextClip.Value.SamplePose(in skeleton, normalizedPhase * clipRawDurations[j], tmpT.AsSpan(), tmpR.AsSpan(), tmpS.AsSpan());
+                nextClip.Value.SamplePose(in skeleton, BlendSpace1D.WrapPhase(normalizedPhase + clipPhaseOffsets[j]) * clipRawDurations[j], tmpT.AsSpan(), tmpR.AsSpan(), tmpS.AsSpan());
                 accWeight += clipWeights[j];
                 var blendAlpha = accWeight > 1e-6f ? (clipWeights[j] / accWeight) : 0.0f;
                 AnimationPoseMath.BlendOverride(outPose, new ReadOnlyPoseView(tmpT.AsSpan(), tmpR.AsSpan(), tmpS.AsSpan()), blendAlpha);
@@ -456,8 +510,8 @@ public struct BlendSpace2D : IDisposable
         info = new BlendSpaceEvalInfo
         {
             dominantClip = clipHandles[dominantIdx],
-            prevDominantTime = prevPhase * clipRawDurations[dominantIdx],
-            currDominantTime = normalizedPhase * clipRawDurations[dominantIdx],
+            prevDominantTime = BlendSpace1D.WrapPhase(prevPhase + clipPhaseOffsets[dominantIdx]) * clipRawDurations[dominantIdx],
+            currDominantTime = BlendSpace1D.WrapPhase(normalizedPhase + clipPhaseOffsets[dominantIdx]) * clipRawDurations[dominantIdx],
         };
     }
 

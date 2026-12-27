@@ -36,6 +36,7 @@ internal static class AssetEntryFactory
             AssetType.Scene => new SceneAssetEntry(manager, resourceDatabase, resourceManager, assetId, dependencies, assetName),
             AssetType.Skeleton => new SkeletonAssetEntry(manager, resourceDatabase, resourceManager, assetId, dependencies, assetName),
             AssetType.AnimationClip => new AnimationClipAssetEntry(manager, resourceDatabase, resourceManager, assetId, dependencies, assetName),
+            AssetType.BlendSpace => new BlendSpaceAssetEntry(manager, resourceDatabase, resourceManager, assetId, dependencies, assetName),
             AssetType.Audio => throw new NotImplementedException(),
             AssetType.Video => throw new NotImplementedException(),
             AssetType.Json => throw new NotImplementedException(),

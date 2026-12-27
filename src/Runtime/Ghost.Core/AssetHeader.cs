@@ -26,7 +26,8 @@ public enum AssetType
     WorkGraph,
     VirtualTexture,
     Skeleton,
-    AnimationClip
+    AnimationClip,
+    BlendSpace
 }
 
 public enum CompressionMethod

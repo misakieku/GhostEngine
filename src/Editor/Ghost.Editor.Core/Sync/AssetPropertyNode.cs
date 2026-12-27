@@ -295,6 +295,11 @@ public sealed class AssetPropertyNode : PropertyNode
             return AssetType.AnimationClip;
         }
 
+        if (resourceType == typeof(Ghost.Engine.Animation.BlendSpaceAsset))
+        {
+            return AssetType.BlendSpace;
+        }
+
         return AssetType.Unknown;
     }
 }

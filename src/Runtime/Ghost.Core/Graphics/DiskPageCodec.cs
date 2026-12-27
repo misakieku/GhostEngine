@@ -28,13 +28,21 @@ public static unsafe class DiskPageCodec
         return 3;
     }
 
+    public const uint POS_FORMAT_HAS_COLOR_BIT = 1u << 24;
+    public const uint POS_FORMAT_IS_SKINNED_BIT = 1u << 25;
+    public const uint POS_FORMAT_SKIN_16BIT_BIT = 1u << 26;
+    public const uint POS_FORMAT_HAS_SKINNED_BONES_BIT = 1u << 27;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static uint PackPosFormat(int bytesX, int bytesY, int bytesZ, bool hasAnyVertexColor)
+    public static uint PackPosFormat(int bytesX, int bytesY, int bytesZ, bool hasAnyVertexColor, bool isSkinned = false, bool use16BitBones = false, bool hasSkinnedBones = false)
     {
         return ((uint)bytesX & 0xFFu)
             | (((uint)bytesY & 0xFFu) << 8)
             | (((uint)bytesZ & 0xFFu) << 16)
-            | (hasAnyVertexColor ? (1u << 24) : 0u);
+            | (hasAnyVertexColor ? POS_FORMAT_HAS_COLOR_BIT : 0u)
+            | (isSkinned ? POS_FORMAT_IS_SKINNED_BIT : 0u)
+            | (use16BitBones ? POS_FORMAT_SKIN_16BIT_BIT : 0u)
+            | (hasSkinnedBones ? POS_FORMAT_HAS_SKINNED_BONES_BIT : 0u);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -227,7 +235,11 @@ public static unsafe class DiskPageCodec
             var bytesX = (int)(header->packedPosFormat & 0xFFu);
             var bytesY = (int)((header->packedPosFormat >> 8) & 0xFFu);
             var bytesZ = (int)((header->packedPosFormat >> 16) & 0xFFu);
-            var hasAnyColor = (header->packedPosFormat & (1u << 24)) != 0u;
+            var hasAnyColor = (header->packedPosFormat & POS_FORMAT_HAS_COLOR_BIT) != 0u;
+            var isSkinned = (header->packedPosFormat & POS_FORMAT_IS_SKINNED_BIT) != 0u;
+            var use16BitBones = (header->packedPosFormat & POS_FORMAT_SKIN_16BIT_BIT) != 0u;
+            var hasSkinnedBones = (header->packedPosFormat & POS_FORMAT_HAS_SKINNED_BONES_BIT) != 0u;
+            var skinBytes = isSkinned ? (use16BitBones ? SkinVertexWeights.PACKED_16BIT_BYTES : SkinVertexWeights.PACKED_8BIT_BYTES) : 0;
             var uniqueCount = (int)header->uniqueVertexCount;
 
             var pMlHeaders = (DiskMeshletHeader*)(pDisk + sizeof(DiskPageHeader));
@@ -241,6 +253,16 @@ public static unsafe class DiskPageCodec
             var pNormals = (uint*)(pDisk + header->uniqueAttrOffset);
             var pUvs = pNormals + uniqueCount;
             var pColors = hasAnyColor ? (pUvs + uniqueCount) : null;
+
+            uint* pSkin0 = null;
+            uint* pSkin1 = null;
+            uint* pSkin2 = null;
+            if (isSkinned && header->uniqueSkinOffset != 0u)
+            {
+                pSkin0 = (uint*)(pDisk + header->uniqueSkinOffset);
+                pSkin1 = pSkin0 + uniqueCount;
+                pSkin2 = use16BitBones ? (pSkin1 + uniqueCount) : null;
+            }
 
             var srcTriCursor = pDisk + header->triangleOffset;
             var totalTriangles = 0u;
@@ -256,7 +278,8 @@ public static unsafe class DiskPageCodec
                 var totalPosBits = bitsX + bitsY + bitsZ;
                 var hasColor = (ml.packedFormat & (1u << 15)) != 0u;
                 var attrBase = ((ml.packedFormat >> 16) & 0x7FFFu) << 2;
-                var attrStride = hasColor ? 12 : 8;
+                var baseAttrBytes = hasColor ? 12 : 8;
+                var attrStride = baseAttrBytes + skinBytes;
 
                 UnpackQuantOrigin(ml.packedQuantOrigin0, ml.packedQuantOrigin1, out var mlMinX, out var mlMinY, out var mlMinZ);
 
@@ -272,6 +295,7 @@ public static unsafe class DiskPageCodec
                 {
                     var code = (pCtrl[v >> 4] >> ((v & 15) * 2)) & 0x3u;
                     uint qx, qy, qz, normal, uv, color;
+                    uint skin0 = 0u, skin1 = 0u, skin2 = 0u;
 
                     if (code == REF_CODE_NEW_UNIQUE || code == REF_CODE_SAME_PAGE)
                     {
@@ -290,6 +314,12 @@ public static unsafe class DiskPageCodec
                         normal = pNormals[uIdx];
                         uv = pUvs[uIdx];
                         color = pColors != null ? pColors[uIdx] : 0xFFFFFFFFu;
+                        if (isSkinned && pSkin0 != null)
+                        {
+                            skin0 = pSkin0[uIdx];
+                            skin1 = pSkin1[uIdx];
+                            skin2 = pSkin2 != null ? pSkin2[uIdx] : 0u;
+                        }
                     }
                     else
                     {
@@ -320,7 +350,8 @@ public static unsafe class DiskPageCodec
                         var pTotalPosBits = pBitsX + pBitsY + pBitsZ;
                         var pHasColor = (pMl.packedFormat & (1u << 15)) != 0u;
                         var pAttrBase = ((pMl.packedFormat >> 16) & 0x7FFFu) << 2;
-                        var pAttrStride = pHasColor ? 12 : 8;
+                        var pBaseAttrBytes = pHasColor ? 12 : 8;
+                        var pAttrStride = pBaseAttrBytes + skinBytes;
 
                         UnpackQuantOrigin(pMl.packedQuantOrigin0, pMl.packedQuantOrigin1, out var pMinX, out var pMinY, out var pMinZ);
 
@@ -334,6 +365,16 @@ public static unsafe class DiskPageCodec
                         normal = pAttrSrc[0];
                         uv = pAttrSrc[1];
                         color = pHasColor ? pAttrSrc[2] : 0xFFFFFFFFu;
+                        if (isSkinned)
+                        {
+                            var pSkinSrc = (uint*)((byte*)pAttrSrc + pBaseAttrBytes);
+                            skin0 = pSkinSrc[0];
+                            skin1 = pSkinSrc[1];
+                            if (use16BitBones)
+                            {
+                                skin2 = pSkinSrc[2];
+                            }
+                        }
                     }
 
                     if (totalPosBits > 0)
@@ -351,6 +392,16 @@ public static unsafe class DiskPageCodec
                     {
                         pOutAttr[2] = color;
                     }
+                    if (isSkinned)
+                    {
+                        var pOutSkin = (uint*)((byte*)pOutAttr + baseAttrBytes);
+                        pOutSkin[0] = skin0;
+                        pOutSkin[1] = skin1;
+                        if (use16BitBones)
+                        {
+                            pOutSkin[2] = skin2;
+                        }
+                    }
                 }
 
                 var triBits = ml.triangleCount * 18;
@@ -364,6 +415,19 @@ public static unsafe class DiskPageCodec
                 totalTriangles += ml.triangleCount;
             }
 
+            var resolvedSkinnedBonesOffset = 0u;
+            if (hasSkinnedBones && header->diskSkinnedBonesOffset != 0u && header->memorySkinnedBonesOffset != 0u && mlCount > 0)
+            {
+                var bonesBytes = mlCount * sizeof(SkinnedMeshletBones);
+                if (header->diskSkinnedBonesOffset + bonesBytes > diskPage.Length || header->memorySkinnedBonesOffset + bonesBytes > (int)header->memoryPageSize)
+                {
+                    return false;
+                }
+
+                Buffer.MemoryCopy(pDisk + header->diskSkinnedBonesOffset, pDst + header->memorySkinnedBonesOffset, bonesBytes, bonesBytes);
+                resolvedSkinnedBonesOffset = header->memorySkinnedBonesOffset;
+            }
+
             var pHeader = (PageHeader*)pDst;
             pHeader->magic = PageHeader.MAGIC;
             pHeader->meshletCount = header->meshletCount;
@@ -373,7 +437,7 @@ public static unsafe class DiskPageCodec
             pHeader->vertexOffset = mlCount > 0 ? pDstMeshlets[0].vertexOffset : (uint)(sizeof(PageHeader) + meshletTableBytes);
             pHeader->triangleOffset = mlCount > 0 ? pDstMeshlets[0].triangleOffset : (uint)(sizeof(PageHeader) + meshletTableBytes);
             pHeader->pageIndex = mlCount > 0 ? pDstMeshlets[0].pageIndex : 0u;
-            pHeader->skinnedBonesOffset = 0u;
+            pHeader->skinnedBonesOffset = resolvedSkinnedBonesOffset;
 
             bytesWritten = (int)header->memoryPageSize;
             return true;

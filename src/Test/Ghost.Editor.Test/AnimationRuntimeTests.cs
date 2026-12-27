@@ -1021,6 +1021,358 @@ public unsafe class AnimationRuntimeTests
         Assert.IsLessThan(math.radians(70.0f), angleFromForward);
     }
 
+    private sealed class ScratchAndPostTestController : IAnimController
+    {
+        public Handle<AnimationClip> ClipA;
+        public Handle<AnimationClip> ClipB;
+
+        public void Evaluate(ref AnimEvalContext ctx)
+        {
+            ctx.EvaluateClip(ClipA, 0.0f);
+            using var scratch = ctx.AllocScratchPose();
+            ctx.EvaluateClip(ClipB, 0.0f, scratch.View);
+            ctx.BlendLayer(scratch.AsReadOnly(), 0.5f);
+        }
+    }
+
+    private sealed class OffsetPostProcessor : IAnimPostProcessor
+    {
+        public int TargetBone;
+        public float3 AddedOffset;
+        public int CallCount;
+
+        public void EvaluatePost(ref AnimPostContext ctx)
+        {
+            Interlocked.Increment(ref CallCount);
+            ctx.OutputPose.Translations[TargetBone] += AddedOffset;
+            ctx.RecomputeSubtreeModelPose(TargetBone);
+        }
+    }
+
+    private sealed class QuadrupedTestRule : IRigClassificationRule
+    {
+        public string? ClassifyBoneSlot(string boneName)
+        {
+            if (boneName.Contains("FrontPawL", StringComparison.OrdinalIgnoreCase) || boneName.Contains("FL_Hoof", StringComparison.OrdinalIgnoreCase))
+            {
+                return "FrontLeftFoot";
+            }
+            return null;
+        }
+    }
+
+    [TestMethod]
+    public void BlendSpaceBaker_RoundTrip_And_SyncPhaseOffset_ShiftsSampleTime()
+    {
+        var clipGuidA = Guid.NewGuid();
+        var clipGuidB = Guid.NewGuid();
+        var doc = new Ghost.AssetForge.Core.Models.BlendSpaceDocument
+        {
+            Name = "Locomotion1D",
+            Dimension = Ghost.AssetForge.Core.Models.BlendSpaceDimension.OneD,
+            ParameterXName = "Speed",
+            MinX = 0.0f,
+            MaxX = 6.0f,
+            Samples =
+            {
+                new Ghost.AssetForge.Core.Models.BlendSpaceSampleEntry { ClipGuid = clipGuidA, ClipName = "Walk", X = 1.0f, RateScale = 1.0f, SyncPhaseOffset = 0.0f },
+                new Ghost.AssetForge.Core.Models.BlendSpaceSampleEntry { ClipGuid = clipGuidB, ClipName = "Run", X = 5.0f, RateScale = 1.5f, SyncPhaseOffset = 0.5f },
+            },
+        };
+
+        using var ms = new MemoryStream();
+        BlendSpaceBaker.WriteBlendSpaceContent(doc, ms);
+        var bytes = ms.ToArray();
+
+        var header = System.Runtime.InteropServices.MemoryMarshal.Read<BlendSpaceContentHeader>(bytes);
+        Assert.AreEqual(BlendSpaceContentHeader.MAGIC, header.magic);
+        Assert.AreEqual(BlendSpaceContentHeader.VERSION, header.version);
+        Assert.AreEqual(BlendSpaceKind.OneD, header.kind);
+        Assert.AreEqual(2, header.sampleCount);
+        Assert.AreEqual(AnimationNameHash.Hash("Speed"), header.paramXHash);
+
+        var recs = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, BlendSpaceSampleRecord>(bytes.AsSpan((int)header.samplesOffset, header.sampleCount * sizeof(BlendSpaceSampleRecord)));
+        Assert.AreEqual(clipGuidB, recs[1].clipGuid);
+        Assert.AreEqual(0.5f, recs[1].syncPhaseOffset, 1e-5f);
+
+        // Verify SyncPhaseOffset shifts sampling by +0.5 phase at runtime.
+        using var assets = new AnimationAssetStore();
+        using var skel = BuildSimpleChainSkeleton(2);
+        var clip = BuildLinearTranslationClip(in skel, boneIdx: 1, startX: 0.0f, endX: 10.0f, duration: 1.0f);
+        var clipHandle = assets.RegisterClip(ref clip);
+
+        using var bs = BlendSpace1D.Create(new BlendSpaceSample1D[] { new(0.0f, clipHandle, 1.0f, syncPhaseOffset: 0.5f) });
+        Span<float3> t = stackalloc float3[2];
+        Span<quaternion> r = stackalloc quaternion[2];
+        Span<float3> s = stackalloc float3[2];
+        var phase = 0.0f;
+        bs.Evaluate(in skel, assets, 0.0f, ref phase, 0.0f, new PoseView(t, r, s), out var info);
+        Assert.AreEqual(5.0f, t[1].x, 0.1f, "SyncPhaseOffset=0.5 at phase=0.0 must sample clip midpoint.");
+        Assert.AreEqual(0.5f, info.currDominantTime, 1e-3f);
+    }
+
+    [TestMethod]
+    public void DynamicActionSlots_BeyondFourLayers_And_InterruptedDurationNotifyEmitsEnd()
+    {
+        Assert.AreEqual(48, sizeof(AnimationNotifyDef));
+        Assert.AreEqual(64, sizeof(AnimationNotifyEvent));
+
+        var desc = new JobSchedulerDesc { ThreadCount = 2, DependencyChainCapacity = 256, ThreadPriority = ThreadPriority.Normal };
+        using var scheduler = new JobScheduler(in desc);
+        using var world = World.Create(scheduler, 64);
+        using var assets = new AnimationAssetStore();
+        var cfg = AnimationConfig.Default;
+        cfg.maxSlotsPerAnimator = 8;
+        using var animService = new AnimationService(assets, in cfg, scheduler.WorkerCount);
+
+        world.AddService(animService);
+        world.SystemManager.AddSystem(new AnimationSystemGroup());
+        world.SystemManager.InitializeAll();
+
+        var skel = BuildSimpleChainSkeleton(2);
+        var skelHandle = assets.RegisterSkeleton(ref skel);
+
+        var assetGuid = Guid.NewGuid();
+        var notifies = new UnsafeArray<AnimationNotifyDef>(1, AllocationHandle.Persistent);
+        notifies[0] = new AnimationNotifyDef
+        {
+            time = 0.05f,
+            duration = 0.8f,
+            eventId = AnimationNameHash.Hash("HitboxWindow"),
+            socketHash = AnimationNameHash.Hash("WeaponTip"),
+            assetGuid = assetGuid,
+            param0 = 2.5f,
+            payload = 42u,
+        };
+        var actionClip = new AnimationClip
+        {
+            duration = 1.0f,
+            sampleRate = 30.0f,
+            frameCount = 30,
+            notifies = notifies,
+            notifyCount = 1,
+        };
+        var actionHandle = assets.RegisterClip(ref actionClip);
+
+        var entity = world.EntityManager.CreateEntity(LocalTransform.Identity, Animator.Create(skelHandle));
+        world.SystemManager.UpdateAll(new TimeData { FrameIndex = 0, DeltaTime = 0.016f, ElapsedTime = 0.0f });
+        world.PlaybackEntityCommandBuffers();
+
+        // Play action on dynamic slot 6 (> 4 default slots).
+        Assert.IsTrue(animService.PlayAction(world, entity, actionHandle, layerIndex: 6, blendIn: 0.0f, blendOut: 0.0f));
+        world.SystemManager.UpdateAll(new TimeData { FrameIndex = 1, DeltaTime = 0.1f, ElapsedTime = 0.1f });
+        world.PlaybackEntityCommandBuffers();
+
+        var beginEvents = animService.GetNotifyEvents(world);
+        Assert.AreEqual(1, beginEvents.Length);
+        Assert.AreEqual(AnimNotifyPhase.Begin, beginEvents[0].phase);
+        Assert.AreEqual(actionHandle, beginEvents[0].clip);
+        Assert.AreEqual(AnimationNameHash.Hash("WeaponTip"), beginEvents[0].socketHash);
+        Assert.AreEqual(assetGuid, beginEvents[0].assetGuid);
+        Assert.AreEqual(2.5f, beginEvents[0].param0, 1e-5f);
+        Assert.AreEqual(42u, beginEvents[0].userData);
+
+        // Immediately stop slot 6 mid-window -> guaranteed End notify must be emitted next frame.
+        animService.StopAction(world, entity, layerIndex: 6, blendOut: 0.0f);
+        world.SystemManager.UpdateAll(new TimeData { FrameIndex = 2, DeltaTime = 0.016f, ElapsedTime = 0.116f });
+        world.PlaybackEntityCommandBuffers();
+
+        var endEvents = animService.GetNotifyEvents(world);
+        Assert.AreEqual(1, endEvents.Length);
+        Assert.AreEqual(AnimNotifyPhase.End, endEvents[0].phase);
+        Assert.AreEqual(AnimationNameHash.Hash("HitboxWindow"), endEvents[0].nameHash);
+        Assert.AreEqual(actionHandle, endEvents[0].clip);
+
+        world.SystemManager.CleanupAll();
+    }
+
+    [TestMethod]
+    public void AnimController_AllocScratchPose_And_IAnimPostProcessor_ExecuteInPipeline()
+    {
+        var desc = new JobSchedulerDesc { ThreadCount = 2, DependencyChainCapacity = 256, ThreadPriority = ThreadPriority.Normal };
+        using var scheduler = new JobScheduler(in desc);
+        using var world = World.Create(scheduler, 64);
+        using var assets = new AnimationAssetStore();
+        using var animService = new AnimationService(assets, AnimationConfig.Default, scheduler.WorkerCount);
+
+        world.AddService(animService);
+        world.SystemManager.AddSystem(new AnimationSystemGroup());
+        world.SystemManager.InitializeAll();
+
+        var skel = BuildSimpleChainSkeleton(2);
+        var skelHandle = assets.RegisterSkeleton(ref skel);
+        var skelRef = assets.GetSkeletonReference(skelHandle);
+        var clipA = BuildLinearTranslationClip(in skelRef.Value, boneIdx: 1, startX: 0.0f, endX: 0.0f, duration: 1.0f);
+        var clipB = BuildLinearTranslationClip(in skelRef.Value, boneIdx: 1, startX: 4.0f, endX: 4.0f, duration: 1.0f);
+        var clipAHandle = assets.RegisterClip(ref clipA);
+        var clipBHandle = assets.RegisterClip(ref clipB);
+
+        var controller = new ScratchAndPostTestController { ClipA = clipAHandle, ClipB = clipBHandle };
+        var postProc = new OffsetPostProcessor { TargetBone = 1, AddedOffset = new float3(0.0f, 3.0f, 0.0f) };
+        var ctrlHandle = animService.RegisterController(controller);
+        var postHandle = animService.RegisterPostProcessor(postProc);
+
+        var entity = world.EntityManager.CreateEntity(LocalTransform.Identity, Animator.Create(skelHandle));
+        animService.SetController(world, entity, ctrlHandle);
+        animService.SetPostProcessor(world, entity, postHandle);
+
+        for (var f = 0; f < 3; f++)
+        {
+            world.SystemManager.UpdateAll(new TimeData { FrameIndex = f, DeltaTime = 0.016f, ElapsedTime = f * 0.016f });
+            world.PlaybackEntityCommandBuffers();
+        }
+
+        Assert.IsGreaterThan(0, postProc.CallCount);
+        Assert.IsTrue(animService.TryGetBoneModelTransform(world, entity, 1, out var bone1Mat));
+        Assert.AreEqual(2.0f, bone1Mat.c3.x, 0.05f, "AllocScratchPose 50/50 blend between x=0 and x=4 should yield x=2.");
+        Assert.AreEqual(4.0f, bone1Mat.c3.y, 0.05f, "PostProcessor should add +3 to default y=1 -> y=4.");
+
+        world.SystemManager.CleanupAll();
+    }
+
+    [TestMethod]
+    public void AnimFootIK_CreateExplicit_SkipsTwistBones()
+    {
+        var desc = new JobSchedulerDesc { ThreadCount = 2, DependencyChainCapacity = 512, ThreadPriority = ThreadPriority.Normal };
+        using var scheduler = new JobScheduler(in desc);
+        using var world = World.Create(scheduler, 64);
+        using var assets = new AnimationAssetStore();
+        using var animService = new AnimationService(assets, AnimationConfig.Default, scheduler.WorkerCount);
+        using var physicsService = new Ghost.Engine.Physics.PhysicsService(scheduler);
+        var physicsCfg = Ghost.Engine.Physics.PhysicsConfig.Default;
+        physicsService.RegisterWorld(world, in physicsCfg);
+
+        world.AddService(animService);
+        world.AddService(physicsService);
+        world.SystemManager.AddSystem(new PhysicsSystemGroup());
+        world.SystemManager.AddSystem(new AnimationSystemGroup());
+        world.SystemManager.InitializeAll();
+
+        // Leg chain with intermediate twist bones: Hips(0) -> LThigh(1)->LThighTwist(2)->LKnee(3)->LKneeTwist(4)->LFoot(5), RThigh(6)->RKnee(7)->RFoot(8).
+        var names = new string[] { "Hips", "LThigh", "LThighTwist", "LKnee", "LKneeTwist", "LFoot", "RThigh", "RKnee", "RFoot" };
+        var parents = new short[] { -1, 0, 1, 2, 3, 4, 0, 6, 7 };
+        var refT = new float3[]
+        {
+            new(0.0f, 1.0f, 0.0f),
+            new(0.2f, 0.0f, 0.0f),
+            new(0.0f, -0.25f, 0.0f),
+            new(0.0f, -0.25f, 0.0f),
+            new(0.0f, -0.25f, 0.0f),
+            new(0.0f, -0.25f, 0.0f),
+            new(-0.2f, 0.0f, 0.0f),
+            new(0.0f, -0.5f, 0.0f),
+            new(0.0f, -0.5f, 0.0f),
+        };
+        var n = names.Length;
+        var hashes = new ulong[n];
+        var refR = new quaternion[n];
+        var refS = new float3[n];
+        var model = new float3x4[n];
+        var invBinds = new float3x4[n];
+        var retargetModes = new TranslationRetargetMode[n];
+        var localBounds = new BoneLocalBounds[n];
+        for (var i = 0; i < n; i++)
+        {
+            hashes[i] = AnimationNameHash.Hash(names[i]);
+            refR[i] = quaternion.identity;
+            refS[i] = float3.one;
+            var local = AffineMatrix3x4.FromTRS(refT[i], refR[i], refS[i]);
+            model[i] = parents[i] < 0 ? local : AffineMatrix3x4.Multiply(in model[parents[i]], in local);
+            invBinds[i] = AffineMatrix3x4.FromFloat4x4(math.inverse(AffineMatrix3x4.ToFloat4x4(in model[i])));
+            retargetModes[i] = TranslationRetargetMode.Animation;
+            localBounds[i] = new BoneLocalBounds { min = new float3(-0.1f), max = new float3(0.1f), hasVertices = 1u };
+        }
+
+        var parsed = new ParsedSkeleton(new Ghost.Ufbx.ufbx_node*[n], parents, names, hashes, refT, refR, refS, invBinds, retargetModes, localBounds, Array.Empty<SkeletonSocketDef>(), new Dictionary<IntPtr, int>(), 0, 1.0f);
+        using var ms = new MemoryStream();
+        MeshBaker.WriteSkeletonContent(ms, parsed);
+        var skel = Skeleton.LoadFromBytes(ms.ToArray(), AllocationHandle.Persistent).GetValueOrThrow();
+        var skelHandle = assets.RegisterSkeleton(ref skel);
+
+        var em = world.EntityManager;
+        em.CreateEntity(new LocalTransform { position = new float3(0.0f, -0.5f, 0.0f), rotation = quaternion.identity, scale = new float3(10.0f, 0.5f, 10.0f) }, PhysicsCollider.Box(float3.one, layer: Ghost.Engine.Physics.PhysicsLayer.Static), default(StaticTransform));
+        em.CreateEntity(new LocalTransform { position = new float3(0.2f, 0.125f, 0.0f), rotation = quaternion.identity, scale = new float3(0.15f, 0.125f, 0.4f) }, PhysicsCollider.Box(float3.one, layer: Ghost.Engine.Physics.PhysicsLayer.Static), default(StaticTransform));
+
+        var footIk = AnimFootIK.CreateExplicit("LThigh", "LKnee", "LFoot", "RThigh", "RKnee", "RFoot", smoothSpeed: 0.0f);
+        var hero = em.CreateEntity(LocalTransform.Identity, Animator.Create(skelHandle), footIk);
+
+        for (var f = 0; f < 4; f++)
+        {
+            world.SystemManager.UpdateAll(new TimeData { FrameIndex = f, DeltaTime = 1.0f / 60.0f, ElapsedTime = f / 60.0f });
+            world.PlaybackEntityCommandBuffers();
+        }
+
+        ref readonly var resolvedIk = ref em.GetComponent<AnimFootIK>(hero);
+        Assert.AreEqual((short)1, resolvedIk.leftThighBone);
+        Assert.AreEqual((short)3, resolvedIk.leftKneeBone);
+        Assert.AreEqual((short)5, resolvedIk.leftFootBone);
+        Assert.IsTrue(animService.TryGetBoneModelTransform(world, hero, 5, out var lFootMat));
+        Assert.AreEqual(0.25f, lFootMat.c3.y, 0.03f, $"Explicit twist-bone leg should lift left foot to y=0.25, got {lFootMat.c3.y}");
+
+        world.SystemManager.CleanupAll();
+    }
+
+    [TestMethod]
+    public void BoneMask_FeatherAndBranchWeight_And_CustomRetargetRule()
+    {
+        using var skel = BuildSimpleChainSkeleton(5);
+        using var mask = BoneMask.FromWeights(5, ReadOnlySpan<float>.Empty, defaultWeight: 0.0f);
+        Assert.IsTrue(mask.BlendFeather(in skel, "Bone1", "Bone3", 0.0f, 1.0f));
+        Assert.AreEqual(0.0f, mask.weights[0], 1e-5f);
+        Assert.AreEqual(0.0f, mask.weights[1], 1e-5f);
+        Assert.AreEqual(0.5f, mask.weights[2], 1e-5f);
+        Assert.AreEqual(1.0f, mask.weights[3], 1e-5f);
+        Assert.AreEqual(1.0f, mask.weights[4], 1e-5f);
+
+        mask.SetBranchWeight(in skel, "Bone3", 0.25f);
+        Assert.AreEqual(0.25f, mask.weights[3], 1e-5f);
+        Assert.AreEqual(0.25f, mask.weights[4], 1e-5f);
+
+        var profile = RetargetProfile.AutoMatch(new string[] { "Root", "FrontPawL" }, new string[] { "Root", "FL_Hoof" }, new QuadrupedTestRule());
+        Assert.HasCount(2, profile.BoneMappings);
+        Assert.AreEqual("FL_Hoof", profile.BoneMappings[1].TargetBone);
+    }
+
+    private static AnimationClip BuildLinearTranslationClip(in Skeleton skel, int boneIdx, float startX, float endX, float duration)
+    {
+        const int FRAMES = 11;
+        var frames = new float3[FRAMES];
+        for (var i = 0; i < FRAMES; i++)
+        {
+            var t = (float)i / (FRAMES - 1);
+            frames[i] = new float3(math.lerp(startX, endX, t), skel.refTranslations[boneIdx].y, 0.0f);
+        }
+
+        var trackHeaders = new AnimationTrackHeader[]
+        {
+            new()
+            {
+                boneNameHash = skel.nameHashes[boneIdx],
+                targetBoneIndex = boneIdx,
+                flags = AnimationTrackFlags.TranslationSampled,
+                translationOffset = 0u,
+            },
+        };
+        var parsed = new ParsedAnimationClip
+        {
+            Name = "LinearTest",
+            Duration = duration,
+            SampleRate = 10.0f,
+            FrameCount = FRAMES,
+            Flags = AnimationClipFlags.Looping,
+            RootBoneIndex = 0,
+            PelvisRestHeight = skel.pelvisRestHeight,
+            TrackHeaders = trackHeaders,
+            ConstantData = Array.Empty<byte>(),
+            FrameData = System.Runtime.InteropServices.MemoryMarshal.AsBytes(frames.AsSpan()).ToArray(),
+            Notifies = Array.Empty<AnimationNotifyDef>(),
+        };
+
+        using var ms = new MemoryStream();
+        MeshBaker.WriteAnimationClipContent(ms, parsed, Guid.Empty);
+        return AnimationClip.LoadFromBytes(ms.ToArray(), AllocationHandle.Persistent).GetValueOrThrow();
+    }
+
     private static Skeleton BuildSimpleChainSkeleton(int count)
     {
         var names = new string[count];
