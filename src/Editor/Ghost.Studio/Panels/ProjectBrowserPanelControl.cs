@@ -717,14 +717,7 @@ public sealed partial class ProjectBrowserPanelControl : UserControl
         UpdateAudioPreviewBar();
     }
 
-    private static bool IsAudioFileExtension(string path)
-    {
-        var ext = Path.GetExtension(path);
-        return ext.Equals(".wav", StringComparison.OrdinalIgnoreCase)
-            || ext.Equals(".ogg", StringComparison.OrdinalIgnoreCase)
-            || ext.Equals(".flac", StringComparison.OrdinalIgnoreCase)
-            || ext.Equals(".mp3", StringComparison.OrdinalIgnoreCase);
-    }
+    private static bool IsAudioFileExtension(string path) => Ghost.Core.AudioFileFormats.IsSupportedExtension(path);
 
     private void UpdateAudioPreviewSelection(string path)
     {

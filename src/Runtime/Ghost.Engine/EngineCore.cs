@@ -154,10 +154,11 @@ public sealed partial class EngineCore : IDisposable
 
     /// <summary>
     /// Registers the standard ordered frame-phase system groups on <paramref name="world"/> and populates them with essential engine and render pipeline systems.
-    /// Pass a non-null <paramref name="physicsConfig"/> to enable physics (e.g., <see cref="PhysicsConfig.Default"/>).
+    /// Pass a non-null <paramref name="physicsConfig"/> to enable physics (e.g., <see cref="PhysicsConfig.Default"/>)
+    /// and a non-null <paramref name="audioConfig"/> to enable audio (e.g., <see cref="AudioConfig.Default"/>).
     /// </summary>
     // TODO: Collapse into 4 parallel DAG groups (PreSimulation, Simulation, PostSimulation, Render) once SystemGroup supports automatic query component Read/Write dependency analysis to prevent data races.
-    public void SetupDefaultSystemGroups(World world, bool includeStaticTransforms = false, PhysicsConfig? physicsConfig = null, bool enableAudio = true)
+    public void SetupDefaultSystemGroups(World world, bool includeStaticTransforms = false, PhysicsConfig? physicsConfig = null, AudioConfig? audioConfig = null)
     {
         var preSim = new PreSimulationSystemGroup();
         var sim = new SimulationSystemGroup();
@@ -186,11 +187,11 @@ public sealed partial class EngineCore : IDisposable
         world.SystemManager.AddSystem(sim);
         world.SystemManager.AddSystem(new AnimationSystemGroup());
         world.SystemManager.AddSystem(transform);
-        if (enableAudio)
+        if (audioConfig is { } resolvedAudioConfig)
         {
             if (!_audioService.IsInitialized)
             {
-                _audioService.Initialize();
+                _audioService.Initialize(in resolvedAudioConfig);
             }
 
             if (!world.HasService<AudioService>())
@@ -226,7 +227,7 @@ public sealed partial class EngineCore : IDisposable
             {
                 world.AddService(_physicsService);
             }
-            if (!world.HasService<AudioService>())
+            if (_audioService.IsInitialized && !world.HasService<AudioService>())
             {
                 world.AddService(_audioService);
             }

@@ -268,15 +268,7 @@ public sealed partial class AssetImportSettingsControl : UserControl
             };
             ArcTokens.Bind(presetLabel, TextBlock.ForegroundProperty, ArcDesignTokenKind.TextSecondary);
 
-            var audioPresets = new[]
-            {
-                AudioImportPreset.SfxShort,
-                AudioImportPreset.SfxCompressed,
-                AudioImportPreset.UiSfx,
-                AudioImportPreset.MusicStream,
-                AudioImportPreset.AmbienceStream,
-                AudioImportPreset.VoiceStream,
-            };
+            var audioPresets = Enum.GetValues<AudioImportPreset>();
 
             var presetSelect = new Select
             {

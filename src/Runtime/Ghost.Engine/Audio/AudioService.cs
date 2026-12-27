@@ -30,9 +30,9 @@ public sealed class AudioService : IDisposable
         }
     }
 
-    private readonly AudioConfig _config;
+    private AudioConfig _config;
     private readonly AssetManager _assetManager;
-    private readonly FmodAudioBackend _backend;
+    private FmodAudioBackend _backend;
 
     private readonly Lock _cacheLock = new();
     private readonly Dictionary<Guid, CachedClipEntry> _clipCache = new();
@@ -50,6 +50,27 @@ public sealed class AudioService : IDisposable
         _config = config;
         _assetManager = assetManager;
         _backend = new FmodAudioBackend(in config, assetManager.AudioAssets, assetManager.ContentProvider.PageReader, OnLazyVoiceFinished);
+        assetManager.AudioAssets.ClipReleased += HandleAssetStoreClipReleased;
+    }
+
+    private void HandleAssetStoreClipReleased(Handle<AudioClip> clipHandle)
+    {
+        if (!_disposed)
+        {
+            _backend.ReleaseSound(clipHandle);
+        }
+    }
+
+    internal Result Initialize(in AudioConfig config)
+    {
+        if (_backend.IsInitialized)
+        {
+            return Result.Success();
+        }
+
+        _config = config;
+        _backend = new FmodAudioBackend(in config, _assetManager.AudioAssets, _assetManager.ContentProvider.PageReader, OnLazyVoiceFinished);
+        return Initialize();
     }
 
     internal Result Initialize()
@@ -139,6 +160,7 @@ public sealed class AudioService : IDisposable
     public void SetVolume(Handle<AudioVoice> handle, float volume) => _backend.SetVolume(handle, volume);
     public void SetPitch(Handle<AudioVoice> handle, float pitch) => _backend.SetPitch(handle, pitch);
     public void SetTransform(Handle<AudioVoice> handle, float3 position, float3 velocity = default) => _backend.SetTransform(handle, position, velocity);
+    public void SetDistance(Handle<AudioVoice> handle, float minDistance, float maxDistance) => _backend.SetDistance(handle, minDistance, maxDistance);
     public void SetLooping(Handle<AudioVoice> handle, bool loop) => _backend.SetLooping(handle, loop);
     public void SetPlaybackTime(Handle<AudioVoice> handle, float seconds) => _backend.SetPlaybackTime(handle, seconds);
     public float GetPlaybackTime(Handle<AudioVoice> handle) => _backend.GetPlaybackTime(handle);
@@ -203,6 +225,9 @@ public sealed class AudioService : IDisposable
             return;
         }
 
+        List<Handle<AudioClip>>? toReleaseSounds = null;
+        List<IAssetEntry>? toReleaseAssets = null;
+
         lock (_cacheLock)
         {
             _evictScratch.Clear();
@@ -214,13 +239,20 @@ public sealed class AudioService : IDisposable
                 }
             }
 
-            for (var i = 0; i < _evictScratch.Count; i++)
+            if (_evictScratch.Count > 0)
             {
-                EvictEntryLocked(_evictScratch[i]);
-            }
+                toReleaseSounds = new List<Handle<AudioClip>>(_evictScratch.Count);
+                toReleaseAssets = new List<IAssetEntry>(_evictScratch.Count);
+                for (var i = 0; i < _evictScratch.Count; i++)
+                {
+                    CollectEvictedEntryLocked(_evictScratch[i], toReleaseSounds, toReleaseAssets);
+                }
 
-            _evictScratch.Clear();
+                _evictScratch.Clear();
+            }
         }
+
+        ReleaseEvictedOutsideLock(toReleaseSounds, toReleaseAssets);
     }
 
     public void SetListenerTransform(float3 position, float3 forward, float3 up, float3 velocity = default)
@@ -295,6 +327,9 @@ public sealed class AudioService : IDisposable
 
     private void UpdateClipCacheRetention()
     {
+        List<Handle<AudioClip>>? toReleaseSounds = null;
+        List<IAssetEntry>? toReleaseAssets = null;
+
         lock (_cacheLock)
         {
             if (_clipCache.Count == 0)
@@ -332,12 +367,17 @@ public sealed class AudioService : IDisposable
                 }
             }
 
-            for (var i = 0; i < _evictScratch.Count; i++)
+            if (_evictScratch.Count > 0)
             {
-                EvictEntryLocked(_evictScratch[i]);
-            }
+                toReleaseSounds ??= new List<Handle<AudioClip>>(_evictScratch.Count);
+                toReleaseAssets ??= new List<IAssetEntry>(_evictScratch.Count);
+                for (var i = 0; i < _evictScratch.Count; i++)
+                {
+                    CollectEvictedEntryLocked(_evictScratch[i], toReleaseSounds, toReleaseAssets);
+                }
 
-            _evictScratch.Clear();
+                _evictScratch.Clear();
+            }
 
             if (_cachedSampleBytes > sampleBudget)
             {
@@ -351,17 +391,24 @@ public sealed class AudioService : IDisposable
 
                 _evictScratch.Sort(static (a, b) => a.lastUsedTime.CompareTo(b.lastUsedTime));
 
-                for (var i = 0; i < _evictScratch.Count && _cachedSampleBytes > sampleBudget; i++)
+                if (_evictScratch.Count > 0)
                 {
-                    EvictEntryLocked(_evictScratch[i]);
+                    toReleaseSounds ??= new List<Handle<AudioClip>>();
+                    toReleaseAssets ??= new List<IAssetEntry>();
+                    for (var i = 0; i < _evictScratch.Count && _cachedSampleBytes > sampleBudget; i++)
+                    {
+                        CollectEvictedEntryLocked(_evictScratch[i], toReleaseSounds, toReleaseAssets);
+                    }
                 }
 
                 _evictScratch.Clear();
             }
         }
+
+        ReleaseEvictedOutsideLock(toReleaseSounds, toReleaseAssets);
     }
 
-    private void EvictEntryLocked(CachedClipEntry entry)
+    private void CollectEvictedEntryLocked(CachedClipEntry entry, List<Handle<AudioClip>> toReleaseSounds, List<IAssetEntry> toReleaseAssets)
     {
         if (!_clipCache.Remove(entry.assetId))
         {
@@ -373,8 +420,22 @@ public sealed class AudioService : IDisposable
             _cachedSampleBytes = Math.Max(0L, _cachedSampleBytes - entry.cachedBytes);
         }
 
-        _backend.ReleaseSound(entry.clipHandle);
-        entry.assetEntry.Release();
+        toReleaseSounds.Add(entry.clipHandle);
+        toReleaseAssets.Add(entry.assetEntry);
+    }
+
+    private void ReleaseEvictedOutsideLock(List<Handle<AudioClip>>? toReleaseSounds, List<IAssetEntry>? toReleaseAssets)
+    {
+        if (toReleaseSounds == null || toReleaseAssets == null)
+        {
+            return;
+        }
+
+        for (var i = 0; i < toReleaseSounds.Count; i++)
+        {
+            _backend.ReleaseSound(toReleaseSounds[i]);
+            toReleaseAssets[i].Release();
+        }
     }
 
     public void Dispose()
@@ -385,19 +446,30 @@ public sealed class AudioService : IDisposable
         }
 
         _disposed = true;
+        _assetManager.AudioAssets.ClipReleased -= HandleAssetStoreClipReleased;
+
+        List<Handle<AudioClip>>? toReleaseSounds = null;
+        List<IAssetEntry>? toReleaseAssets = null;
 
         lock (_cacheLock)
         {
-            foreach (var entry in _clipCache.Values)
+            if (_clipCache.Count > 0)
             {
-                _backend.ReleaseSound(entry.clipHandle);
-                entry.assetEntry.Release();
+                toReleaseSounds = new List<Handle<AudioClip>>(_clipCache.Count);
+                toReleaseAssets = new List<IAssetEntry>(_clipCache.Count);
+                foreach (var entry in _clipCache.Values)
+                {
+                    toReleaseSounds.Add(entry.clipHandle);
+                    toReleaseAssets.Add(entry.assetEntry);
+                }
+
+                _clipCache.Clear();
             }
 
-            _clipCache.Clear();
             _cachedSampleBytes = 0;
         }
 
+        ReleaseEvictedOutsideLock(toReleaseSounds, toReleaseAssets);
         _backend.Dispose();
     }
 }

@@ -40,7 +40,7 @@ public sealed class AudioCleanupSystem : SystemBase
 
             for (var i = 0; i < chunk.EntityCount; i++)
             {
-                if (refs[i].voice.IsValid)
+                if (refs[i].stopOnDestroy != 0 && refs[i].voice.IsValid)
                 {
                     _audioService.Stop(refs[i].voice);
                 }

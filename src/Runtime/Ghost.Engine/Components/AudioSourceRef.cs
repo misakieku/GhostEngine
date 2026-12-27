@@ -18,4 +18,5 @@ public struct AudioSourceRef : IComponentData
     public float3 lastPosition;
     public byte hasPlayedOnAwake;
     public byte hasLastPosition;
+    public byte stopOnDestroy;
 }

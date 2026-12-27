@@ -75,9 +75,19 @@ public static class ImportPresetDetector
         "cube", "cubemap", "skybox", "hdri", "env",
     };
 
-    private static readonly HashSet<string> s_audioStreamTokens = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> s_audioMusicTokens = new(StringComparer.OrdinalIgnoreCase)
     {
-        "music", "bgm", "soundtrack", "amb", "ambience", "ambient", "vo", "voice", "dialog", "dialogue", "narration",
+        "music", "bgm", "soundtrack",
+    };
+
+    private static readonly HashSet<string> s_audioAmbienceTokens = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "amb", "ambience", "ambient",
+    };
+
+    private static readonly HashSet<string> s_audioVoiceTokens = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "vo", "voice", "dialog", "dialogue", "narration",
     };
 
     private static readonly HashSet<string> s_audioUiTokens = new(StringComparer.OrdinalIgnoreCase)
@@ -333,21 +343,20 @@ public static class ImportPresetDetector
 
         foreach (var part in pathParts.Concat(stemTokens))
         {
-            if (s_audioStreamTokens.Contains(part))
+            if (s_audioMusicTokens.Contains(part))
             {
                 streamHint = true;
-                if (part.Equals("music", StringComparison.OrdinalIgnoreCase) || part.Equals("bgm", StringComparison.OrdinalIgnoreCase) || part.Equals("soundtrack", StringComparison.OrdinalIgnoreCase))
-                {
-                    musicHint = true;
-                }
-                else if (part.Equals("amb", StringComparison.OrdinalIgnoreCase) || part.Equals("ambience", StringComparison.OrdinalIgnoreCase) || part.Equals("ambient", StringComparison.OrdinalIgnoreCase))
-                {
-                    ambienceHint = true;
-                }
-                else
-                {
-                    voiceHint = true;
-                }
+                musicHint = true;
+            }
+            else if (s_audioAmbienceTokens.Contains(part))
+            {
+                streamHint = true;
+                ambienceHint = true;
+            }
+            else if (s_audioVoiceTokens.Contains(part))
+            {
+                streamHint = true;
+                voiceHint = true;
             }
             else if (s_audioUiTokens.Contains(part))
             {

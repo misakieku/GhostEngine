@@ -11,6 +11,7 @@ using Ghost.Editor.Core.Services;
 using Ghost.Editor.Core.Sync;
 using Ghost.Editor.Core.Systems;
 using Ghost.Engine;
+using Ghost.Engine.Audio;
 using Ghost.Engine.Components;
 using Ghost.Engine.RenderPipeline;
 using Ghost.Engine.Streaming;
@@ -194,7 +195,7 @@ public sealed class EditorEngineHost : IDisposable
             EditorSyncBridge.Instance.RegisterScene(0, null);
         }
 
-        Engine.SetupDefaultSystemGroups(EditorWorld, includeStaticTransforms: true);
+        Engine.SetupDefaultSystemGroups(EditorWorld, includeStaticTransforms: true, audioConfig: AudioConfig.Default);
         AudioPreviewService = new EditorAudioPreviewService(Engine.AudioService, Engine.AssetManager, AssetCatalog);
         EditorWorld.SystemManager.GetSystem<SimulationSystemGroup>().AddSystem(new EditorCameraControllerSystem(ViewportInputState));
         EditorWorld.SystemManager.GetSystem<RenderSystemGroup>().AddSystem(new EditorCameraRenderSystem(ViewportTarget));

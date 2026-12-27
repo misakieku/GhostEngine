@@ -70,74 +70,99 @@ internal static unsafe class FmodPackFileSystem
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static RESULT OnOpen(IntPtr name, uint* filesize, IntPtr* handle, IntPtr userdata)
     {
-        var streamId = (int)userdata;
-        if (!s_streams.TryGetValue(streamId, out var descriptor))
+        try
         {
-            return RESULT.ERR_FILE_NOTFOUND;
-        }
+            var streamId = (int)userdata;
+            if (!s_streams.TryGetValue(streamId, out var descriptor))
+            {
+                return RESULT.ERR_FILE_NOTFOUND;
+            }
 
-        var handleId = Interlocked.Increment(ref s_nextHandleId);
-        s_openHandles[handleId] = new OpenHandle(descriptor);
-        *filesize = (uint)Math.Clamp(descriptor.length, 0L, uint.MaxValue);
-        *handle = (nint)handleId;
-        return RESULT.OK;
+            var handleId = Interlocked.Increment(ref s_nextHandleId);
+            s_openHandles[handleId] = new OpenHandle(descriptor);
+            *filesize = (uint)Math.Clamp(descriptor.length, 0L, uint.MaxValue);
+            *handle = (nint)handleId;
+            return RESULT.OK;
+        }
+        catch
+        {
+            return RESULT.ERR_FILE_BAD;
+        }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static RESULT OnClose(IntPtr handle, IntPtr userdata)
     {
-        var handleId = (int)handle;
-        s_openHandles.TryRemove(handleId, out _);
-        return RESULT.OK;
+        try
+        {
+            s_openHandles.TryRemove((int)handle, out _);
+            return RESULT.OK;
+        }
+        catch
+        {
+            return RESULT.OK;
+        }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static RESULT OnRead(IntPtr handle, IntPtr buffer, uint sizebytes, uint* bytesread, IntPtr userdata)
     {
-        *bytesread = 0;
-        var handleId = (int)handle;
-        if (!s_openHandles.TryGetValue(handleId, out var open))
+        try
         {
-            return RESULT.ERR_INVALID_HANDLE;
+            *bytesread = 0;
+            if (!s_openHandles.TryGetValue((int)handle, out var open))
+            {
+                return RESULT.ERR_INVALID_HANDLE;
+            }
+
+            var remaining = open.descriptor.length - open.position;
+            if (remaining <= 0)
+            {
+                return RESULT.ERR_FILE_EOF;
+            }
+
+            var toRead = (int)Math.Min(sizebytes, remaining);
+            var req = new PageReadRequest(open.descriptor.fileId, open.descriptor.baseOffset + open.position, toRead);
+            var dst = new Span<byte>((void*)buffer, toRead);
+
+            var result = open.descriptor.pageReader.Read(in req, dst);
+            if (result.IsFailure)
+            {
+                return RESULT.ERR_FILE_BAD;
+            }
+
+            var actual = result.Value;
+            open.position += actual;
+            *bytesread = (uint)actual;
+            return actual < sizebytes ? RESULT.ERR_FILE_EOF : RESULT.OK;
         }
-
-        var remaining = open.descriptor.length - open.position;
-        if (remaining <= 0)
-        {
-            return RESULT.ERR_FILE_EOF;
-        }
-
-        var toRead = (int)Math.Min(sizebytes, remaining);
-        var req = new PageReadRequest(open.descriptor.fileId, open.descriptor.baseOffset + open.position, toRead);
-        var dst = new Span<byte>((void*)buffer, toRead);
-
-        var result = open.descriptor.pageReader.Read(in req, dst);
-        if (result.IsFailure)
+        catch
         {
             return RESULT.ERR_FILE_BAD;
         }
-
-        var actual = result.Value;
-        open.position += actual;
-        *bytesread = (uint)actual;
-        return actual < sizebytes ? RESULT.ERR_FILE_EOF : RESULT.OK;
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static RESULT OnSeek(IntPtr handle, uint pos, IntPtr userdata)
     {
-        var handleId = (int)handle;
-        if (!s_openHandles.TryGetValue(handleId, out var open))
+        try
         {
-            return RESULT.ERR_INVALID_HANDLE;
-        }
+            if (!s_openHandles.TryGetValue((int)handle, out var open))
+            {
+                return RESULT.ERR_INVALID_HANDLE;
+            }
 
-        if (pos > open.descriptor.length)
+            if (pos > open.descriptor.length)
+            {
+                return RESULT.ERR_FILE_COULDNOTSEEK;
+            }
+
+            open.position = pos;
+            return RESULT.OK;
+        }
+        catch
         {
             return RESULT.ERR_FILE_COULDNOTSEEK;
         }
-
-        open.position = pos;
-        return RESULT.OK;
     }
 }

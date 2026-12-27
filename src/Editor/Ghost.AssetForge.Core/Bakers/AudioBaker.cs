@@ -3,7 +3,7 @@ using System.Buffers.Binary;
 
 namespace Ghost.AssetForge.Core.Bakers;
 
-[AssetBaker(Extensions = [".wav", ".ogg", ".flac", ".mp3"], SettingsType = typeof(AudioBakeSettings), SettingsVersion = AudioBakeSettings.VERSION)]
+[AssetBaker(Extensions = [AudioFileFormats.WAV, AudioFileFormats.OGG, AudioFileFormats.FLAC, AudioFileFormats.MP3], SettingsType = typeof(AudioBakeSettings), SettingsVersion = AudioBakeSettings.VERSION)]
 internal sealed class AudioBaker : IAssetBaker
 {
     private const uint RIFF_MAGIC = 0x46464952; // "RIFF"
@@ -15,9 +15,7 @@ internal sealed class AudioBaker : IAssetBaker
     {
         var audioSettings = settings as AudioBakeSettings ?? new AudioBakeSettings();
         var ext = Path.GetExtension(src);
-        var isAlreadyCompressed = ext.Equals(".ogg", StringComparison.OrdinalIgnoreCase) ||
-                                  ext.Equals(".mp3", StringComparison.OrdinalIgnoreCase) ||
-                                  ext.Equals(".flac", StringComparison.OrdinalIgnoreCase);
+        var isAlreadyCompressed = AudioFileFormats.IsCompressedExtension(ext);
 
         ctx.OutputAssetType = AssetType.Audio;
 
@@ -35,7 +33,7 @@ internal sealed class AudioBaker : IAssetBaker
             dataSize = fs.Length,
         };
 
-        if (ext.Equals(".wav", StringComparison.OrdinalIgnoreCase))
+        if (ext.Equals(AudioFileFormats.WAV, StringComparison.OrdinalIgnoreCase))
         {
             TryPopulateWavMetadata(fs, ref header);
             fs.Position = 0;

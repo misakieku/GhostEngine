@@ -1,5 +1,6 @@
 using Ghost.Core;
 using Ghost.Engine;
+using Ghost.Engine.Audio;
 using Ghost.Engine.Components;
 using Ghost.Engine.Input;
 using Ghost.Engine.RenderPipeline;
@@ -103,7 +104,7 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
         _world.AddService<InputProfileDatabase>();
         _world.AddService(engine.RenderEngine);
 
-        engine.SetupDefaultSystemGroups(_world, physicsConfig: _scene.PhysicsConfig);
+        engine.SetupDefaultSystemGroups(_world, physicsConfig: _scene.PhysicsConfig, audioConfig: AudioConfig.Default);
         _world.SystemManager.GetSystem<PreSimulationSystemGroup>().AddSystem<InputEvaluationSystem>();
         _world.SystemManager.GetSystem<SimulationSystemGroup>().AddSystem<FirstPersonCameraSystem>();
 

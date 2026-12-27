@@ -38,6 +38,8 @@ public sealed class AudioAssetStore : IDisposable
     private readonly Lock _clipLock = new();
     private bool _disposed;
 
+    public event Action<Handle<AudioClip>>? ClipReleased;
+
     public AudioAssetStore(int initialCapacity = 64)
     {
         _clips = new UnsafeSlotMap<AudioClipData>(initialCapacity, AllocationHandle.Persistent);
@@ -81,13 +83,16 @@ public sealed class AudioAssetStore : IDisposable
             return Error.NotFound;
         }
 
-        ref var clip = ref _clips.GetElementReferenceAt(handle.ID, handle.Generation, out var exists);
-        if (!exists)
+        lock (_clipLock)
         {
-            return Error.NotFound;
-        }
+            ref var clip = ref _clips.GetElementReferenceAt(handle.ID, handle.Generation, out var exists);
+            if (!exists)
+            {
+                return Error.NotFound;
+            }
 
-        return RefResult<AudioClipData, Error>.Success(ref clip);
+            return RefResult<AudioClipData, Error>.Success(ref clip);
+        }
     }
 
     public bool TryGetClipSnapshot(Handle<AudioClip> handle, out AudioClipData snapshot)
@@ -119,12 +124,19 @@ public sealed class AudioAssetStore : IDisposable
             return;
         }
 
+        var removedOk = false;
         lock (_clipLock)
         {
             if (_clips.Remove(handle.ID, handle.Generation, out var removed))
             {
                 removed.Dispose();
+                removedOk = true;
             }
+        }
+
+        if (removedOk)
+        {
+            ClipReleased?.Invoke(handle);
         }
     }
 

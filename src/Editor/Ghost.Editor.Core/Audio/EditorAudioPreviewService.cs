@@ -22,6 +22,7 @@ public sealed class EditorAudioPreviewService : IDisposable
     private Handle<AudioVoice> _currentVoice = Handle<AudioVoice>.Invalid;
     private string _currentSourcePath = string.Empty;
     private float _volume = 0.85f;
+    private float _sourceVolumeScale = 1.0f;
     private bool _loop;
     private bool _muted;
     private bool _suspendedForPlayMode;
@@ -82,10 +83,11 @@ public sealed class EditorAudioPreviewService : IDisposable
         _previewEntry = entry;
         _currentClip = clip;
         _currentSourcePath = fullSourcePath;
+        _sourceVolumeScale = 1.0f;
 
         var desc = AudioPlayDesc.Default;
         desc.bus = AudioBus.UI;
-        desc.volume = _muted ? 0.0f : _volume;
+        desc.volume = _volume;
         desc.loop = _loop;
         _currentVoice = _audioService.Play(_currentClip, in desc);
         StateChanged?.Invoke();
@@ -119,10 +121,11 @@ public sealed class EditorAudioPreviewService : IDisposable
         Stop();
         _currentClip = source.clip;
         _currentSourcePath = string.Empty;
+        _sourceVolumeScale = source.Mute ? 0.0f : source.volume;
 
         var desc = AudioPlayDesc.Default;
         desc.bus = source.bus;
-        desc.volume = _muted || source.Mute ? 0.0f : source.volume * _volume;
+        desc.volume = _sourceVolumeScale * _volume;
         desc.pitch = source.pitch;
         desc.loop = source.Loop;
         _currentVoice = _audioService.Play(_currentClip, in desc);
@@ -181,9 +184,9 @@ public sealed class EditorAudioPreviewService : IDisposable
     public void SetVolume(float volume)
     {
         _volume = Math.Clamp(volume, 0.0f, 1.5f);
-        if (_currentVoice.IsValid && !_muted)
+        if (_currentVoice.IsValid)
         {
-            _audioService.SetVolume(_currentVoice, _volume);
+            _audioService.SetVolume(_currentVoice, _sourceVolumeScale * _volume);
         }
 
         StateChanged?.Invoke();

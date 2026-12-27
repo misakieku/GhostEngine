@@ -88,6 +88,38 @@ public readonly struct AssetInfo()
     public Guid[] Dependencies { get; init; } = Array.Empty<Guid>();
 }
 
+public static class AudioFileFormats
+{
+    public const string WAV = ".wav";
+    public const string OGG = ".ogg";
+    public const string FLAC = ".flac";
+    public const string MP3 = ".mp3";
+
+    public static readonly string[] SupportedExtensions = [WAV, OGG, FLAC, MP3];
+
+    public static bool IsSupportedExtension(string pathOrExt)
+    {
+        var ext = pathOrExt.StartsWith('.') ? pathOrExt : Path.GetExtension(pathOrExt);
+        for (var i = 0; i < SupportedExtensions.Length; i++)
+        {
+            if (ext.Equals(SupportedExtensions[i], StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static bool IsCompressedExtension(string pathOrExt)
+    {
+        var ext = pathOrExt.StartsWith('.') ? pathOrExt : Path.GetExtension(pathOrExt);
+        return ext.Equals(OGG, StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(FLAC, StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(MP3, StringComparison.OrdinalIgnoreCase);
+    }
+}
+
 public enum AudioBus : byte
 {
     Master = 0,

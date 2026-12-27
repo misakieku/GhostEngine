@@ -18,6 +18,7 @@ public sealed class AudioSourceSystem : SystemBase
     private AudioService _audioService = null!;
     private Identifier<EntityQuery> _newSourcesQueryID;
     private Identifier<EntityQuery> _activeSourcesQueryID;
+    private bool _hasRun;
 
     protected override void OnInitialize(scoped in SystemAPI systemAPI)
     {
@@ -35,9 +36,9 @@ public sealed class AudioSourceSystem : SystemBase
 
     protected override void OnUpdate(scoped in SystemUpdateAPI systemAPI)
     {
-        var em = systemAPI.World.EntityManager;
         var dt = systemAPI.Time.DeltaTime;
-        var isFirstRun = LastSystemVersion == uint.MaxValue - 1;
+        var isFirstRun = !_hasRun;
+        _hasRun = true;
 
         InitializeNewSources(systemAPI);
 
@@ -56,12 +57,22 @@ public sealed class AudioSourceSystem : SystemBase
             {
                 ref readonly var src = ref sources[i];
                 ref var state = ref refs[i];
+                state.stopOnDestroy = src.StopOnDestroy ? (byte)1 : (byte)0;
+
                 var worldPos = hasTransform ? transforms[i].matrix.c3.xyz : float3.zero;
+                var prevPos = state.lastPosition;
+                var hadPrevPos = state.hasLastPosition != 0;
                 var velocity = float3.zero;
 
-                if (hasTransform && state.hasLastPosition != 0 && dt > 1e-5f)
+                if (hasTransform)
                 {
-                    velocity = (worldPos - state.lastPosition) / dt;
+                    if (hadPrevPos && dt > 1e-5f)
+                    {
+                        velocity = (worldPos - prevPos) / dt;
+                    }
+
+                    state.lastPosition = worldPos;
+                    state.hasLastPosition = 1;
                 }
 
                 // Restart voice when the referenced clip changes.
@@ -96,8 +107,6 @@ public sealed class AudioSourceSystem : SystemBase
 
                     state.voice = _audioService.Play(src.clip, in desc);
                     state.hasPlayedOnAwake = 1;
-                    state.lastPosition = worldPos;
-                    state.hasLastPosition = hasTransform ? (byte)1 : (byte)0;
                     continue;
                 }
 
@@ -106,7 +115,8 @@ public sealed class AudioSourceSystem : SystemBase
                     continue;
                 }
 
-                if (!_audioService.IsPlaying(state.voice))
+                var voiceState = _audioService.GetVoiceState(state.voice);
+                if (voiceState is AudioVoiceState.Stopped or AudioVoiceState.Invalid)
                 {
                     state.voice = Handle<AudioVoice>.Invalid;
                     continue;
@@ -117,16 +127,15 @@ public sealed class AudioSourceSystem : SystemBase
                     _audioService.SetVolume(state.voice, src.Mute ? 0.0f : src.volume);
                     _audioService.SetPitch(state.voice, src.pitch);
                     _audioService.SetLooping(state.voice, src.Loop);
+                    _audioService.SetDistance(state.voice, src.minDistance, src.maxDistance);
                 }
 
                 if (transformChanged && src.spatialMode == AudioSpatialMode.Spatial3D)
                 {
-                    var deltaSq = math.lengthsq(worldPos - state.lastPosition);
-                    if (deltaSq > POSITION_EPSILON_SQ || state.hasLastPosition == 0)
+                    var deltaSq = math.lengthsq(worldPos - prevPos);
+                    if (deltaSq > POSITION_EPSILON_SQ || !hadPrevPos)
                     {
                         _audioService.SetTransform(state.voice, worldPos, velocity);
-                        state.lastPosition = worldPos;
-                        state.hasLastPosition = 1;
                     }
                 }
             }
@@ -140,6 +149,7 @@ public sealed class AudioSourceSystem : SystemBase
         foreach (var chunk in newQuery.GetChunkIterator())
         {
             var entities = chunk.GetEntities();
+            var sources = chunk.GetComponentData<AudioSource>();
             var hasTransform = chunk.HasComponent<LocalToWorld>();
             var transforms = hasTransform ? chunk.GetComponentData<LocalToWorld>() : default;
 
@@ -153,6 +163,7 @@ public sealed class AudioSourceSystem : SystemBase
                     lastPosition = pos,
                     hasPlayedOnAwake = 0,
                     hasLastPosition = hasTransform ? (byte)1 : (byte)0,
+                    stopOnDestroy = sources[i].StopOnDestroy ? (byte)1 : (byte)0,
                 });
             }
         }
