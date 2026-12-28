@@ -1,3 +1,7 @@
+#if GHOST_UNITTEST
+using Ghost.Engine.Streaming;
+#endif
+
 namespace Ghost.UnitTest.Streaming;
 
 #if GHOST_UNITTEST

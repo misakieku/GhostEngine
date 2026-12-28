@@ -1,3 +1,11 @@
+#if GHOST_UNITTEST
+using Ghost.Engine;
+using Ghost.Engine.RenderPipeline;
+using Ghost.Graphics.RHI;
+using Ghost.UnitTest.MockingEnvironment;
+using Misaki.HighPerformance.Mathematics;
+#endif
+
 namespace Ghost.UnitTest.Rendering;
 
 #if GHOST_UNITTEST

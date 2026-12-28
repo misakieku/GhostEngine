@@ -1,3 +1,15 @@
+#if GHOST_UNITTEST
+using Ghost.Core;
+using Ghost.Core.Graphics;
+using Ghost.Engine.Streaming;
+using Ghost.Graphics;
+using Ghost.Graphics.RHI;
+using Ghost.Graphics.Services;
+using Ghost.UnitTest.MockingEnvironment;
+using Misaki.HighPerformance.LowLevel.Buffer;
+using Misaki.HighPerformance.LowLevel.Collections;
+#endif
+
 namespace Ghost.UnitTest.Streaming;
 
 #if GHOST_UNITTEST

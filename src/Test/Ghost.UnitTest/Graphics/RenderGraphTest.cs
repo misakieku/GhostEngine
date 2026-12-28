@@ -1,4 +1,7 @@
 using Ghost.Core;
+#if GHOST_UNITTEST
+using Ghost.Engine.Utilities;
+#endif
 using Ghost.Graphics.RenderGraphModule;
 using Ghost.Graphics.RHI;
 using Ghost.Graphics.Services;
