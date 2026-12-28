@@ -97,7 +97,7 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     /// <summary>
     /// Enables or disables HDR output support in the render pipeline. Default is false.
     /// </summary>
-    public bool EnableHDROutput
+    public bool EnableHDROutput // TODO: Currently do nothing.
     {
         get;
         init;
@@ -130,6 +130,8 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     /// <remarks>
     /// This value controls the threshold for culling instances based on their size in screen-percentage. A higher value results in more aggressive culling (fewer instances rendered), while a lower value results in less aggressive culling (more instances rendered). Adjust this value based on performance and visual quality requirements.
     /// </remarks>
+    
+    // TODO: Maybe we can replace the culled instance with voxel or billboard rather than dissapearing them completely.
     public float InstanceCullingThreshold
     {
         get;
@@ -193,42 +195,6 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     } = 2048u;
 
     /// <summary>
-    /// Exponential-to-linear curve factor for OIT depth warp mapping in meters. Default is 4.0f. Acceptable range is 0.1f to 10.0f.
-    /// </summary>
-    public float OitLinearizationFactor
-    {
-        get;
-        set => field = Math.Clamp(value, 0.1f, 10.0f);
-    } = 4.0f;
-
-    /// <summary>
-    /// Maximum view-space distance (in meters) mapped into the OIT depth warp volume. Default is 500.0f. Acceptable range is 1.0f to 1000.0f.
-    /// </summary>
-    public float OitFarPlane
-    {
-        get;
-        set => field = Math.Clamp(value, 1.0f, 1000.0f);
-    } = 500.0f;
-
-    /// <summary>
-    /// Normalized transmittance threshold below which transparent slabs trigger full-res early-Z depth priming. Default is 0.005f. Acceptable range is 0.0f to 0.1f.
-    /// </summary>
-    public float OitZeroTransmittanceThreshold
-    {
-        get;
-        set => field = Math.Clamp(value, 0.0f, 0.1f);
-    } = 0.005f;
-
-    /// <summary>
-    /// Sample bias (in physical slices) applied when evaluating transmittance along the depth volume. Default is -2.0f. Acceptable range is -4.0f to 0.0f.
-    /// </summary>
-    public float OitSampleBias
-    {
-        get;
-        set => field = Math.Clamp(value, -4.0f, 0.0f);
-    } = -2.0f;
-
-    /// <summary>
     /// Screen-space pixel size of each volumetric fog froxel cell in X and Y. Default is 8. Acceptable range is 4 to 16.
     /// </summary>
     public uint VolumetricFogTileSize
@@ -245,6 +211,15 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
         get;
         set => field = Math.Clamp(value, 32u, 128u);
     } = 64u;
+
+    /// <summary>
+    /// The screen percentage threshold for animation and skinning culling. Default is 2.0f. Acceptable range is 0.0f to 10.0f (0 disables culling).
+    /// </summary>
+    public float AnimationCullingThreshold
+    {
+        get;
+        set => field = Math.Clamp(value, 0.0f, 10.0f);
+    } = 2.0f;
 
     /// <summary>
     /// Maximum number of physical 128x128 pages allocated for Virtual Shadow Maps. Default is 4096 (256 MB per R32 layer). Acceptable range is 1024 to 8192.
@@ -272,51 +247,6 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
         get;
         set => field = Math.Clamp(value, 1.0f, 64.0f);
     } = 16.0f;
-
-    /// <summary>
-    /// Resolution LOD bias applied during Virtual Shadow Map page marking. Default is 0.0f.
-    /// </summary>
-    public float VsmResolutionLodBias
-    {
-        get;
-        set => field = Math.Clamp(value, -4.0f, 4.0f);
-    } = 0.0f;
-
-    /// <summary>
-    /// CLOD geometric error multiplier for Virtual Shadow Map meshlet selection. Values below 1.0 (default 0.5) force finer shadow LODs to prevent main-camera vs. VSM LOD mismatch self-shadowing.
-    /// </summary>
-    public float VsmLodErrorScale
-    {
-        get;
-        set => field = Math.Clamp(value, 0.1f, 4.0f);
-    } = 0.5f;
-
-    /// <summary>
-    /// Camera-pixel-scaled receiver normal bias multiplier for Virtual Shadow Maps (default 1.5). Eliminates curved-surface CLOD self-shadowing across clipmap transitions without large constant offsets.
-    /// </summary>
-    public float VsmNormalBiasScale
-    {
-        get;
-        set => field = Math.Clamp(value, 0.0f, 8.0f);
-    } = 1.5f;
-
-    /// <summary>
-    /// Length of the UE5-style screen-space smart shadow bias ray (as a fraction of view depth, default 0.015) traced away from the normal-biased receiver before VSM lookup to skip CLOD LOD mismatch without shadowing directly or jumping past thin occluders. Set 0 to disable.
-    /// </summary>
-    public float VsmScreenRayLength
-    {
-        get;
-        set => field = Math.Clamp(value, 0.0f, 0.25f);
-    } = 0.015f;
-
-    /// <summary>
-    /// Highest directional VSM clipmap level that tracks per-frame dynamic/animated casters (default 5). Coarser clipmaps above this level treat dynamic/skinned casters as static and skip GPU skinning.
-    /// </summary>
-    public uint VsmMaxDynamicClipmapLevel
-    {
-        get;
-        set => field = Math.Clamp(value, 0u, 22u);
-    } = 5u;
 
     /// <summary>
     /// Separates static and dynamic geometry into distinct Virtual Shadow Map caching layers. Default is true.

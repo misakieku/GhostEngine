@@ -62,6 +62,8 @@ public sealed class ShaderVariantRenderingTest
 
         public KeywordMask128 ActiveKeywords => default;
 
+        public float4 ScreenSize => default;
+
         public void SetPipelineState(Key128<PipelineState> pso)
         {
         }

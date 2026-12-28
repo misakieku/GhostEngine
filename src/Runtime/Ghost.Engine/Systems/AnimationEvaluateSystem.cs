@@ -28,6 +28,8 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
         public UnsafeHashMap<Entity, float3> lookAtTargetPositions;
         public float3 cameraPosition;
         public float3 cameraForward;
+        public float cameraProjY;
+        public float animationCullingThreshold;
         public float3 worldGravity;
         public int frameIndex;
         public byte hasCamera;
@@ -98,10 +100,16 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
                 var postProcessor = (animationService != null && slot != null && slot->postProcessor.IsValid)
                     ? animationService.ResolvePostProcessor(slot->postProcessor)
                     : (controller as IAnimPostProcessor);
-                var needsWorldMatrix = hasSignificance || hasFootIK || hasLookAt || hasSpringBones || postProcessor != null;
+                var needsCullingCheck = hasCamera != 0 && animationCullingThreshold > 0.0f && cameraProjY > 0.0f && animRef.initialized != 0;
+                var needsWorldMatrix = needsCullingCheck || hasSignificance || hasFootIK || hasLookAt || hasSpringBones || postProcessor != null;
                 var entityWorld = needsWorldMatrix
                     ? ComputeEntityWorldMatrix(i, hasHierarchy, hierarchies, hasLocalTransform, localTransforms, hasLocalToWorld, localToWorlds)
                     : float4x4.identity;
+
+                if (needsCullingCheck && IsCulledByScreenSize(in animRef, in entityWorld))
+                {
+                    continue;
+                }
 
                 var skipSecondary = false;
                 if (hasSignificance && !EvaluateSignificance(entity, ref animRef, ref significances.GetElementUnsafe(i), in entityWorld, slot, effectiveDt, out skipSecondary))
@@ -168,6 +176,25 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
                 return localTransforms.GetElementUnsafe(index).ToMatrix();
             }
             return float4x4.identity;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private readonly bool IsCulledByScreenSize(in AnimatorRef animRef, in float4x4 entityWorld)
+        {
+            var centerLocal = (animRef.dynamicBoundsMin + animRef.dynamicBoundsMax) * 0.5f;
+            var halfExtents = (animRef.dynamicBoundsMax - animRef.dynamicBoundsMin) * 0.5f;
+            var dX = entityWorld.c0.xyz * halfExtents.x;
+            var dY = entityWorld.c1.xyz * halfExtents.y;
+            var dZ = entityWorld.c2.xyz * halfExtents.z;
+            var worldRadius = math.sqrt(math.dot(dX, dX) + math.dot(dY, dY) + math.dot(dZ, dZ));
+            var centerRWS = math.mul(entityWorld, new float4(centerLocal, 1.0f)).xyz - cameraPosition;
+            var zView = math.dot(centerRWS, cameraForward);
+            if (zView > worldRadius && math.length(centerRWS) > worldRadius)
+            {
+                var screenPercentage = (worldRadius * cameraProjY * 100.0f) / zView;
+                return screenPercentage <= animationCullingThreshold;
+            }
+            return false;
         }
 
         private readonly bool EvaluateSignificance(Entity entity, ref AnimatorRef animRef, ref AnimSignificance sig, in float4x4 entityWorld, AnimatorRuntimeSlot* slot, float effectiveDt, out bool skipSecondary)
@@ -641,6 +668,7 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
         // Select the primary active camera for URO distance/frustum throttling (prefer swapchain camera, then highest priority).
         var camPos = float3.zero;
         var camFwd = new float3(0.0f, 0.0f, 1.0f);
+        var camProjY = 0.0f;
         byte hasCamera = 0;
         var bestIsSwapChain = false;
         var bestPriority = int.MinValue;
@@ -659,6 +687,7 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
                     camPos = ltw.matrix.c3.xyz;
                     var fwd = ltw.matrix.c2.xyz;
                     camFwd = math.lengthsq(fwd) > 1e-6f ? math.normalize(fwd) : new float3(0.0f, 0.0f, 1.0f);
+                    camProjY = cam.sensorSize.y > 1e-5f ? (2.0f * cam.focalLength) / cam.sensorSize.y : 0.0f;
                     bestIsSwapChain = isSwapChain;
                     bestPriority = cam.priority;
                     hasCamera = 1;
@@ -723,6 +752,7 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
             : new float3(0.0f, -9.81f, 0.0f);
 
         var payload = _renderEngine != null ? (GhostRenderPayload)_renderEngine.GetCurrentFramePayload(systemAPI.Time.FrameIndex) : null;
+        var animationCullingThreshold = (_renderEngine?.RenderPipeline as GhostRenderPipeline)?.Settings.AnimationCullingThreshold ?? 0.0f;
 
         var job = new EvaluateChunkJob
         {
@@ -735,6 +765,8 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
             lookAtTargetPositions = _lookAtTargetPositions,
             cameraPosition = camPos,
             cameraForward = camFwd,
+            cameraProjY = camProjY,
+            animationCullingThreshold = animationCullingThreshold,
             worldGravity = worldGravity,
             frameIndex = systemAPI.Time.FrameIndex,
             hasCamera = hasCamera,

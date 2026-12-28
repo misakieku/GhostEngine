@@ -278,7 +278,8 @@ internal partial class GhostRenderPipeline
 
         ref readonly var clusterLightData = ref rg.Blackboard.Get<ClusterLightData>();
 
-        var config = BuildOitFrameConfig(viewId, renderSize);
+        ref readonly var oitSettings = ref ghostPayload.GetViewVolumeData<OitSettings>(viewId);
+        var config = BuildOitFrameConfig(viewId, renderSize, in oitSettings);
         var resources = CreateOitFrameResources(rg, in config);
 
         rg.AddClearBufferPass(resources.globalOccupancy, _meshPipelineResource.clearBufferShader, (ulong)config.occupancyWordsPerTile * sizeof(uint), passName: "OitClearGlobalOccupancy");
@@ -313,8 +314,9 @@ internal partial class GhostRenderPipeline
         return sceneDepthTexture;
     }
 
-    private OitFrameConfig BuildOitFrameConfig(uint viewId, uint2 renderSize)
+    private OitFrameConfig BuildOitFrameConfig(uint viewId, uint2 renderSize, in OitSettings oitSettings)
     {
+        var oitDefaults = OitSettings.Default;
         var oitWidth = Math.Max(1u, (renderSize.x + OIT_TILE_SCALE - 1u) / OIT_TILE_SCALE);
         var oitHeight = Math.Max(1u, (renderSize.y + OIT_TILE_SCALE - 1u) / OIT_TILE_SCALE);
         var occTilesX = Math.Max(1u, (oitWidth + OIT_OCC_TILE_SIZE - 1u) / OIT_OCC_TILE_SIZE);
@@ -338,10 +340,10 @@ internal partial class GhostRenderPipeline
             totalOccTiles = occTilesX * occTilesY,
             maxQuadCount = quadTilesX * quadTilesY,
             maxVisibleMeshlets = _settings.MaxVisibleMeshletsOnScreen,
-            linearizationFactor = _settings.OitLinearizationFactor,
-            farPlane = _settings.OitFarPlane,
-            zeroTransThreshold = _settings.OitZeroTransmittanceThreshold,
-            sampleBias = _settings.OitSampleBias,
+            linearizationFactor = math.clamp(oitSettings.linearizationFactor.GetValueOrDefault(oitDefaults.linearizationFactor!.Value), 0.1f, 10.0f),
+            farPlane = math.clamp(oitSettings.farPlane.GetValueOrDefault(oitDefaults.farPlane!.Value), 1.0f, 1000.0f),
+            zeroTransThreshold = math.clamp(oitSettings.zeroTransmittanceThreshold.GetValueOrDefault(oitDefaults.zeroTransmittanceThreshold!.Value), 0.0f, 0.1f),
+            sampleBias = math.clamp(oitSettings.sampleBias.GetValueOrDefault(oitDefaults.sampleBias!.Value), -4.0f, 0.0f),
             viewId = viewId
         };
     }

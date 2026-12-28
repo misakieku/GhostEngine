@@ -121,6 +121,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
     public GPUScene GPUScene => _gpuScene;
     internal GPUSkinManager GPUSkinManager => _gpuSkinManager;
     public GPUViewManager GPUViewManager => _gpuViewManager;
+    internal GhostRenderPipelineSettings Settings => _settings;
 
     public GhostRenderPipeline(RenderEngine renderEngine, AssetManager assetManager, JobScheduler jobScheduler, GhostRenderPipelineSettings settings)
     {
@@ -552,7 +553,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
                     };
 
                     var vsmResource = viewContext.GetOrCreateResource<VsmViewResource, VsmViewResource.Desc>(in vsmDesc);
-                    AddVsmPasses(renderGraph, ctx, in request, ghostPayload, vsmResource, depthTexture, pcssJitterFrameIndex);
+                    AddVsmPasses(renderGraph, ctx, in request, ghostPayload, vsmResource, depthTexture, shadowSettings, pcssJitterFrameIndex);
                 }
 
                 screenSpaceDirectionalShadow = AddScreenSpaceDirectionalShadowPass(renderGraph, ghostPayload, depthTexture, hzbContext, request.viewId, enableColoredShadow);

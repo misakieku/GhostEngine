@@ -484,7 +484,9 @@ internal unsafe partial class GhostRenderPipeline
         }
 
         ref readonly var gbufferData = ref renderGraph.Blackboard.Get<GBufferPassData>();
+        ref readonly var shadowSettings = ref payload.GetViewVolumeData<ShadowSettings>(viewId);
         ref readonly var contactShadowSettings = ref payload.GetViewVolumeData<ContactShadowSettings>(viewId);
+        var shadowDefaults = ShadowSettings.Default;
 
         var useColored = hasShadowMap && enableColoredShadow && shadowMap.coloredShadowCascadeCount > 0u && shadowMap.directionalTransmittanceAtlas.IsValid && shadowMap.directionalTransmittanceDepthAtlas.IsValid;
         var maskFormat = useColored ? TextureFormat.R8G8B8A8_UNorm : TextureFormat.R8_UNorm;
@@ -552,8 +554,8 @@ internal unsafe partial class GhostRenderPipeline
             vsmClipmapCount = hasVsmDirectional ? vsmData.clipmapCount : 0u,
             vsmFirstLevelExtent = hasVsmDirectional ? vsmData.firstLevelExtent : 0.0f,
             vsmLodBias = hasVsmDirectional ? vsmData.lodBias : 0.0f,
-            vsmNormalBiasScale = _settings.VsmNormalBiasScale,
-            vsmScreenRayLength = _settings.VsmScreenRayLength
+            vsmNormalBiasScale = math.clamp(shadowSettings.vsmNormalBiasScale.GetValueOrDefault(shadowDefaults.vsmNormalBiasScale!.Value), 0.0f, 8.0f),
+            vsmScreenRayLength = math.clamp(shadowSettings.vsmScreenRayLength.GetValueOrDefault(shadowDefaults.vsmScreenRayLength!.Value), 0.0f, 0.25f)
         });
 
         builder.SetRenderFunc<ScreenSpaceDirectionalShadowPassData>(static (ref readonly passData, computeCtx) =>

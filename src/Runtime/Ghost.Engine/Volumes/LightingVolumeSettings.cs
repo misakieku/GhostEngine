@@ -62,6 +62,37 @@ public partial struct ShadowSettings
     [Hardcut]
     public int? coloredShadowMaxCascades;
 
+    /// <summary>
+    /// Resolution LOD bias applied during Virtual Shadow Map page marking.
+    /// </summary>
+    [Slider(-4.0, 4.0)]
+    public float? vsmResolutionLodBias;
+
+    /// <summary>
+    /// CLOD geometric error multiplier for Virtual Shadow Map meshlet selection. Values below 1.0 force finer shadow LODs to prevent main-camera vs. VSM LOD mismatch self-shadowing.
+    /// </summary>
+    [Slider(0.1, 4.0)]
+    public float? vsmLodErrorScale;
+
+    /// <summary>
+    /// Camera-pixel-scaled receiver normal bias multiplier for Virtual Shadow Maps.
+    /// </summary>
+    [Slider(0.0, 8.0)]
+    public float? vsmNormalBiasScale;
+
+    /// <summary>
+    /// Length of the screen-space smart shadow bias ray (as a fraction of view depth) traced away from the normal-biased receiver before VSM lookup. Set 0 to disable.
+    /// </summary>
+    [Slider(0.0, 0.25)]
+    public float? vsmScreenRayLength;
+
+    /// <summary>
+    /// Highest directional VSM clipmap level that tracks per-frame dynamic/animated casters. Coarser clipmaps treat dynamic/skinned casters as static and skip VSM skinning.
+    /// </summary>
+    [Hardcut]
+    [Slider(0, 22)]
+    public uint? vsmMaxDynamicClipmapLevel;
+
     public static ShadowSettings Default => new ShadowSettings
     {
         shadowMode = ShadowMode.ShadowMap,
@@ -70,7 +101,12 @@ public partial struct ShadowSettings
         splits = new float3(0.1f, 0.3f, 0.6f),
         blends = new float4(0.1f, 0.2f, 0.3f, 0.4f),
         enableColoredShadows = true,
-        coloredShadowMaxCascades = 2
+        coloredShadowMaxCascades = 2,
+        vsmResolutionLodBias = 0.0f,
+        vsmLodErrorScale = 0.5f,
+        vsmNormalBiasScale = 1.5f,
+        vsmScreenRayLength = 0.015f,
+        vsmMaxDynamicClipmapLevel = 5u
     };
 }
 
