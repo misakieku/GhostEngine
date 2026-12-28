@@ -331,7 +331,6 @@ internal partial class GhostRenderPipeline
         var initialEV100 = math.clamp((minEV100 + maxEV100) * 0.5f, minEV100, maxEV100);
 
         using var builder = renderGraph.AddComputeRenderPass<PrepareExposurePassData>("PrepareExposure");
-        builder.AllowPassCulling(false);
         builder.UseBuffer(persistentViewStateBuffer, AccessFlags.ReadWrite);
 
         builder.SetPassData(new PrepareExposurePassData
@@ -464,7 +463,6 @@ internal partial class GhostRenderPipeline
 
         using (var builder = renderGraph.AddComputeRenderPass<AutoExposureAdaptPassData>("AutoExposureAdapt"))
         {
-            builder.AllowPassCulling(false);
             builder.UseBuffer(histogramBuffer, AccessFlags.Read);
             builder.UseBuffer(persistentViewStateBuffer, AccessFlags.ReadWrite);
 
@@ -1309,16 +1307,17 @@ internal partial class GhostRenderPipeline
         };
 
         var hash = XxHash64.HashToUInt64(MemoryMarshal.AsBytes(new ReadOnlySpan<ResolvedGradingLutParams>(in resolved)));
-        var lutTex = renderGraph.ImportTexture(ppResource.ColorGradingLut, ResourceBarrierData.Common, ResourceBarrierData.Common);
+        var isDirty = !ppResource.HasValidLut || ppResource.LastLutHash != hash;
+        // Mark dirty LUT rebuilds as side effects so culling cannot leave HasValidLut/LastLutHash pointing at stale GPU contents.
+        var lutTex = renderGraph.ImportTexture(ppResource.ColorGradingLut, ResourceBarrierData.Common, ResourceBarrierData.Common, hasSideEffects: isDirty);
 
-        if (ppResource.HasValidLut && ppResource.LastLutHash == hash)
+        if (!isDirty)
         {
             return lutTex;
         }
 
         using (var builder = renderGraph.AddComputeRenderPass<ColorGradingLutPassData>("ColorGradingLut3D"))
         {
-            builder.AllowPassCulling(false);
             builder.UseTexture(lutTex, AccessFlags.WriteAll);
 
             builder.SetPassData(new ColorGradingLutPassData

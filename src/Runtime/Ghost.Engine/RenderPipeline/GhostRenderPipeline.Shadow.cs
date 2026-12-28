@@ -809,7 +809,6 @@ internal unsafe partial class GhostRenderPipeline
                 Usage = BufferUsage.Structured | BufferUsage.UnorderedAccess | BufferUsage.ShaderResource
             }, "ShadowUnbinnedMeshlets");
 
-            builder.AllowPassCulling(false);
             builder.UseBuffer(unbinnedMeshlets, AccessFlags.Write);
             builder.UseBuffer(counterBuffer, AccessFlags.Write);
 
@@ -1731,7 +1730,6 @@ internal unsafe partial class GhostRenderPipeline
                 Usage = BufferUsage.Structured | BufferUsage.UnorderedAccess | BufferUsage.ShaderResource
             }, "DirectionalShadowUnbinnedMeshlets");
 
-            builder.AllowPassCulling(false);
             builder.UseBuffer(unbinnedMeshlets, AccessFlags.Write);
             builder.UseBuffer(counterBuffer, AccessFlags.Write);
             builder.UseBuffer(streamingRequests, AccessFlags.ReadWrite);

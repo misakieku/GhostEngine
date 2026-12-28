@@ -93,7 +93,7 @@ internal static unsafe class RenderGraphHasher
             foreach (var resourceId in pass.resourceWrites[resourceType])
             {
                 ref readonly var resource = ref resources.GetResource(resourceId);
-                if (resource.isImported || resource.isExtracted)
+                if (resource.hasSideEffects)
                 {
                     return true;
                 }
@@ -184,6 +184,7 @@ internal static unsafe class RenderGraphHasher
         writer.Write(resource.isImported);
         writer.Write(resource.isAllocated);
         writer.Write(resource.isExtracted);
+        writer.Write(resource.hasSideEffects);
 
         if (resource.isExtracted)
         {

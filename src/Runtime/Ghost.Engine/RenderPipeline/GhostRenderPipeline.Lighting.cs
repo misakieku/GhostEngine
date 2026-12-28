@@ -239,7 +239,6 @@ internal unsafe partial class GhostRenderPipeline
 
         var tileLightList = builder.CreateBuffer(in tileBufferDesc, "TileLightList");
 
-        builder.AllowPassCulling(false);
         builder.UseTexture(depthTexture, AccessFlags.Read);
         builder.UseBuffer(tileLightList, AccessFlags.Write);
 

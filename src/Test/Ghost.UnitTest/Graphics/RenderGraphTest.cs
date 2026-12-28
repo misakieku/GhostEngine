@@ -442,7 +442,7 @@ public partial class RenderGraphTest
     public void TestRenderGraphMemoryAliasing()
     {
         var backBufferDesc = new TextureDesc();
-        var backBuffer = _renderGraph.ImportTexture(_resourceAllocator.CreateTexture(in backBufferDesc));
+        var backBuffer = _renderGraph.ImportTexture(_resourceAllocator.CreateTexture(in backBufferDesc), hasSideEffects: true);
 
         Identifier<RGTexture> texA;
         using (var builder = _renderGraph.AddRasterRenderPass<VBufferPassData>("PassA"))
@@ -669,7 +669,7 @@ public partial class RenderGraphTest
     public void TestRenderGraphBarrierGeneration()
     {
         var backBufferDesc = new TextureDesc();
-        var backBuffer = _renderGraph.ImportTexture(_resourceAllocator.CreateTexture(in backBufferDesc));
+        var backBuffer = _renderGraph.ImportTexture(_resourceAllocator.CreateTexture(in backBufferDesc), hasSideEffects: true);
 
         Identifier<RGTexture> renderTexture;
 
@@ -784,7 +784,7 @@ public partial class RenderGraphTest
     public void TestSplitBarrierGeneration_EmitsSplitBeginAndSplitEndPair()
     {
         var backBufferDesc = new TextureDesc();
-        var backBuffer = _renderGraph.ImportTexture(_resourceAllocator.CreateTexture(in backBufferDesc));
+        var backBuffer = _renderGraph.ImportTexture(_resourceAllocator.CreateTexture(in backBufferDesc), hasSideEffects: true);
 
         Identifier<RGTexture> renderTexture;
 
@@ -847,7 +847,7 @@ public partial class RenderGraphTest
     public void TestSplitBarrierDisabledWithFlag_EmitsAtomicBarrierOnly()
     {
         var backBufferDesc = new TextureDesc();
-        var backBuffer = _renderGraph.ImportTexture(_resourceAllocator.CreateTexture(in backBufferDesc));
+        var backBuffer = _renderGraph.ImportTexture(_resourceAllocator.CreateTexture(in backBufferDesc), hasSideEffects: true);
 
         Identifier<RGTexture> renderTexture;
 
@@ -893,7 +893,7 @@ public partial class RenderGraphTest
     public void TestAdjacentPasses_DoNotEmitSplitBarriers()
     {
         var backBufferDesc = new TextureDesc();
-        var backBuffer = _renderGraph.ImportTexture(_resourceAllocator.CreateTexture(in backBufferDesc));
+        var backBuffer = _renderGraph.ImportTexture(_resourceAllocator.CreateTexture(in backBufferDesc), hasSideEffects: true);
 
         Identifier<RGTexture> renderTexture;
 
@@ -1402,7 +1402,7 @@ public partial class RenderGraphTest
         Assert.IsFalse(unsafeDump.GetCommandString().Any(line => line.Contains("CommandBufferSyncPoint")));
 
         _renderGraph.BeginRecord();
-        var importedOutput = _renderGraph.ImportBuffer(_resourceAllocator.CreateBuffer(new BufferDesc { Size = 1024 }));
+        var importedOutput = _renderGraph.ImportBuffer(_resourceAllocator.CreateBuffer(new BufferDesc { Size = 1024 }), hasSideEffects: true);
         producerOutput = AddPlannerGraphicsProducer("SideEffectProducer");
         using (var builder = _renderGraph.AddComputeRenderPass<AsyncPlannerPassData>("SideEffectCompute"))
         {
@@ -1645,5 +1645,35 @@ public partial class RenderGraphTest
 
         namedGraph.Dispose();
         Assert.IsFalse(RenderGraph.ActiveGraphs.Contains(namedGraph));
+    }
+
+    [TestMethod]
+    public void TestOptInSideEffects_CullsUnmarkedImportedWrite()
+    {
+        var historyDesc = new TextureDesc { Width = 64, Height = 64, Format = TextureFormat.R8G8B8A8_UNorm, Usage = TextureUsage.UnorderedAccess | TextureUsage.ShaderResource };
+        var historyHandle = _resourceAllocator.CreateTexture(in historyDesc);
+        var backBufferHandle = _resourceAllocator.CreateTexture(in historyDesc);
+
+        _renderGraph.BeginRecord();
+        var unmarkedHistory = _renderGraph.ImportTexture(historyHandle);
+        var outputTarget = _renderGraph.ImportTexture(backBufferHandle, hasSideEffects: true);
+
+        using (var builder = _renderGraph.AddComputeRenderPass<DepthPassData>("UnmarkedHistoryPass"))
+        {
+            builder.UseTexture(unmarkedHistory, AccessFlags.Write);
+            builder.SetPassData(new DepthPassData { target = unmarkedHistory });
+            builder.SetRenderFunc<DepthPassData>(static (ref readonly data, ctx) => { });
+        }
+
+        using (var builder = _renderGraph.AddComputeRenderPass<DepthPassData>("OutputPass"))
+        {
+            builder.UseTexture(outputTarget, AccessFlags.Write);
+            builder.SetPassData(new DepthPassData { target = outputTarget });
+            builder.SetRenderFunc<DepthPassData>(static (ref readonly data, ctx) => { });
+        }
+
+        var exec = CompileAndExecute(new ViewportState(64, 64, 64, 64), RGFlags.GenerateDump).GetValueOrThrow();
+        Assert.IsTrue(exec.Dump!.Passes.Single(p => p.Name == "UnmarkedHistoryPass").IsCulled);
+        Assert.IsFalse(exec.Dump.Passes.Single(p => p.Name == "OutputPass").IsCulled);
     }
 }

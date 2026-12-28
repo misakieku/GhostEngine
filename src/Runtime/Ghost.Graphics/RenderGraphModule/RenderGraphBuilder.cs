@@ -50,6 +50,10 @@ public enum ResourceExtractionFlags : byte
     /// Releases the old resource after extraction.
     /// </summary>
     ReleaseAfterExtract = 1 << 0,
+    /// <summary>
+    /// Marks the extracted resource as having observable side effects so passes writing to it are not culled.
+    /// </summary>
+    HasSideEffects = 1 << 1,
 }
 
 public interface IRenderGraphBuilder : IDisposable
@@ -427,6 +431,7 @@ internal class RenderGraphBuilder : IRasterRenderGraphBuilder, IComputeRenderGra
     {
         ref var resource = ref _resourceRegistry.GetResource(src);
         resource.isExtracted = true;
+        resource.hasSideEffects |= flags.HasFlag(ResourceExtractionFlags.HasSideEffects);
         resource.extractionTarget = dst.AsResource();
         resource.extractionFlags = flags;
 
@@ -437,6 +442,7 @@ internal class RenderGraphBuilder : IRasterRenderGraphBuilder, IComputeRenderGra
     {
         ref var resource = ref _resourceRegistry.GetResource(src);
         resource.isExtracted = true;
+        resource.hasSideEffects |= flags.HasFlag(ResourceExtractionFlags.HasSideEffects);
         resource.extractionTarget = dst.AsResource();
         resource.extractionFlags = flags;
 

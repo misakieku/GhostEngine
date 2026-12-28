@@ -84,6 +84,7 @@ internal record struct RenderGraphResource
 
     public bool isImported;
     public bool isAllocated;
+    public bool hasSideEffects;
     public bool hasInitialBarrierState;
     public bool hasFinalBarrierState;
     public ResourceBarrierData initialBarrierState;
@@ -238,7 +239,8 @@ internal sealed class RenderGraphResourceRegistry : IDisposable
     public Identifier<RGTexture> ImportTexture(scoped in TextureDesc desc, Handle<GPUTexture> texture, string? name,
         Color128 clearColor = default, float clearDepth = 1.0f, byte clearStencil = 0,
         bool clearAtFirstUse = false, bool discardAtLastUse = false,
-        ResourceBarrierData? initialBarrierState = null, ResourceBarrierData? finalBarrierState = null)
+        ResourceBarrierData? initialBarrierState = null, ResourceBarrierData? finalBarrierState = null,
+        bool hasSideEffects = false)
     {
         var resource = new RenderGraphResource
         {
@@ -262,6 +264,7 @@ internal sealed class RenderGraphResourceRegistry : IDisposable
             },
             isImported = true,
             isAllocated = _database.IsAllocated(texture.AsResource()),
+            hasSideEffects = hasSideEffects,
             hasInitialBarrierState = initialBarrierState.HasValue,
             initialBarrierState = initialBarrierState ?? default,
             hasFinalBarrierState = finalBarrierState.HasValue,
@@ -291,7 +294,7 @@ internal sealed class RenderGraphResourceRegistry : IDisposable
         return new Identifier<RGTexture>(resource.index);
     }
 
-    public Identifier<RGBuffer> ImportBuffer(scoped in BufferDesc desc, Handle<GPUBuffer> buffer, string? name, ResourceBarrierData? initialBarrierState = null, ResourceBarrierData? finalBarrierState = null)
+    public Identifier<RGBuffer> ImportBuffer(scoped in BufferDesc desc, Handle<GPUBuffer> buffer, string? name, ResourceBarrierData? initialBarrierState = null, ResourceBarrierData? finalBarrierState = null, bool hasSideEffects = false)
     {
         var resource = new RenderGraphResource
         {
@@ -300,6 +303,7 @@ internal sealed class RenderGraphResourceRegistry : IDisposable
             bufferDesc = desc,
             isImported = true,
             isAllocated = _database.IsAllocated(buffer.AsResource()),
+            hasSideEffects = hasSideEffects,
             hasInitialBarrierState = initialBarrierState.HasValue,
             initialBarrierState = initialBarrierState ?? default,
             hasFinalBarrierState = finalBarrierState.HasValue,

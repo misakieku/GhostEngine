@@ -286,7 +286,7 @@ internal unsafe partial class RenderGraphCompiler : IDisposable
                 foreach (var writeHandle in writeList)
                 {
                     ref readonly var resource = ref _resourceRegistry.GetResource(writeHandle);
-                    if (resource.isImported || resource.isExtracted)
+                    if (resource.hasSideEffects)
                     {
                         pass.hasSideEffects = true;
                         break;

@@ -15,7 +15,7 @@ public partial class RenderGraphTest
             Height = 1080,
             Format = TextureFormat.R8G8B8A8_UNorm,
             Usage = TextureUsage.RenderTarget
-        }));
+        }), hasSideEffects: true);
 
         Identifier<RGTexture> texA;
         using (var builder = _renderGraph.AddRasterRenderPass<VBufferPassData>("ReadAliasPassA"))
@@ -80,7 +80,7 @@ public partial class RenderGraphTest
             Height = 1080,
             Format = TextureFormat.R8G8B8A8_UNorm,
             Usage = TextureUsage.RenderTarget
-        }));
+        }), hasSideEffects: true);
 
         Identifier<RGTexture> texA;
         Identifier<RGBuffer> chainBuf0;
@@ -175,7 +175,7 @@ public partial class RenderGraphTest
             Height = 1080,
             Format = TextureFormat.R8G8B8A8_UNorm,
             Usage = TextureUsage.RenderTarget
-        }));
+        }), hasSideEffects: true);
 
         Identifier<RGTexture> earlyTex;
         Identifier<RGBuffer> chain;
