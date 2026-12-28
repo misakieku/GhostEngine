@@ -104,7 +104,7 @@ public struct AudioPlayDesc
     {
         bus = bus,
         spatialMode = AudioSpatialMode.Spatial3D,
-        rolloffMode = AudioRolloffMode.Inverse,
+        rolloffMode = AudioRolloffMode.LinearSquare,
         volume = 1.0f,
         pitch = 1.0f,
         minDistance = minDistance,

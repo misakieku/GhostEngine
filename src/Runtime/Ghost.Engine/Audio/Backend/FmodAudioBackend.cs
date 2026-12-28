@@ -983,7 +983,7 @@ internal sealed unsafe class FmodAudioBackend : IDisposable
         }
 
         var loadMode = data.header.loadMode;
-        var mode = MODE.DEFAULT | MODE.NONBLOCKING;
+        var mode = MODE._3D | MODE.NONBLOCKING;
         var isStream = loadMode == AudioLoadMode.Stream;
 
         mode |= loadMode switch
@@ -1176,7 +1176,11 @@ internal sealed unsafe class FmodAudioBackend : IDisposable
             };
         }
 
-        channel.setMode(mode);
+        var modeRes = channel.setMode(mode);
+        if (modeRes != RESULT.OK)
+        {
+            Logger.Warning($"FMOD channel.setMode({mode}) failed for asset {record.assetId}: {FmodError.String(modeRes)}");
+        }
         channel.setLoopCount(slot.desc.loop ? -1 : 0);
         channel.setPriority(Math.Clamp(slot.desc.priority, MIN_PRIORITY, MAX_PRIORITY));
         channel.setPitch(Math.Clamp(slot.desc.pitch, MIN_PITCH, MAX_PITCH));
@@ -1185,10 +1189,18 @@ internal sealed unsafe class FmodAudioBackend : IDisposable
         {
             var minD = Math.Max(MIN_DISTANCE, slot.desc.minDistance);
             var maxD = Math.Max(minD + MIN_DISTANCE, slot.desc.maxDistance);
-            channel.set3DMinMaxDistance(minD, maxD);
+            var distRes = channel.set3DMinMaxDistance(minD, maxD);
+            if (distRes != RESULT.OK)
+            {
+                Logger.Warning($"FMOD channel.set3DMinMaxDistance failed for asset {record.assetId}: {FmodError.String(distRes)}");
+            }
             var pos = ToVector(slot.desc.position);
             var vel = ToVector(slot.desc.velocity);
-            channel.set3DAttributes(ref pos, ref vel);
+            var attrRes = channel.set3DAttributes(ref pos, ref vel);
+            if (attrRes != RESULT.OK)
+            {
+                Logger.Warning($"FMOD channel.set3DAttributes failed for asset {record.assetId}: {FmodError.String(attrRes)}");
+            }
         }
 
         if (slot.desc.startTimeSeconds > 0.0f)
