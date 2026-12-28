@@ -1,0 +1,475 @@
+compute "Utilities/DebugVisualize"
+{
+    properties
+    {
+        uint targetUav;
+        uint debugMode;
+        uint visBufferSrv;
+        uint visibleMeshlets0Srv;
+        uint visibleMeshlets1Srv;
+        uint binOffsets0Srv;
+        uint indirectArg0Srv;
+        uint swArgsOffset;
+        uint depthTextureSrv;
+        uint tileShadingModelMaskSrv;
+        uint tileLightListSrv;
+        uint clusterLightGridSrv;
+        uint gbuffer0Srv;
+        uint gbuffer1Srv;
+        uint gbuffer2Srv;
+        uint gbuffer3Srv;
+        uint gbuffer4Srv;
+        uint motionVectorSrv;
+        uint ssaoTextureSrv;
+        uint ssrTextureSrv;
+        uint tilesX;
+        uint sliceCount;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Mesh.hlsl";
+        "EngineResources/Shaders/Utilities/CullCommon.hlsl";
+        "EngineResources/Shaders/Utilities/SpaceTransforms.hlsl";
+        "EngineResources/Shaders/Utilities/Color.hlsl";
+        "EngineResources/Shaders/MaterialPipeline/VisibilityBufferEncoding.hlsl";
+        "EngineResources/Shaders/MaterialPipeline/MaterialEncoding.hlsl";
+        "EngineResources/Shaders/MaterialPipeline/ClassificationCommon.hlsl";
+        "EngineResources/Shaders/MaterialPipeline/GBufferPacking.hlsl";
+        "EngineResources/Shaders/Lighting/LightGridCommon.hlsl";
+        "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl";
+        "EngineResources/Shaders/S2H/s2h.hlsl";
+    }
+
+    hlsl
+    {
+        #define COL_EZ_HW   float3(0.16f, 0.55f, 1.00f)
+        #define COL_EZ_SW   float3(1.00f, 0.32f, 0.10f)
+        #define COL_EZ_AC   float3(0.16f, 0.88f, 0.45f)
+        #define COL_LZ_HW   float3(0.95f, 0.25f, 0.92f)
+        #define COL_EARLYZ  float3(0.14f, 0.82f, 0.56f)
+        #define COL_LATEZ   float3(1.00f, 0.52f, 0.10f)
+
+        uint WangHash(uint seed)
+        {
+            seed = (seed ^ 61u) ^ (seed >> 16u);
+            seed *= 9u;
+            seed = seed ^ (seed >> 4u);
+            seed *= 0x27d4eb2du;
+            seed = seed ^ (seed >> 15u);
+            return seed;
+        }
+
+        float3 HashColor(uint id)
+        {
+            uint h = WangHash(id + 1u);
+            float hue = (float)(h & 0xFFFFu) / 65535.0f;
+            float sat = 0.68f + 0.28f * ((float)((h >> 16u) & 0xFFu) / 255.0f);
+            float val = 0.72f + 0.26f * ((float)((h >> 24u) & 0xFFu) / 255.0f);
+            float3 rgb = saturate(abs(fmod(hue * 6.0f + float3(0.0f, 4.0f, 2.0f), 6.0f) - 3.0f) - 1.0f);
+            return lerp(float3(1.0f, 1.0f, 1.0f), rgb, sat) * val;
+        }
+
+        float3 GetLodColor(uint lodLevel)
+        {
+            if (lodLevel == 0u) return float3(0.18f, 0.90f, 0.30f);
+            if (lodLevel == 1u) return float3(0.15f, 0.82f, 0.92f);
+            if (lodLevel == 2u) return float3(0.98f, 0.90f, 0.18f);
+            if (lodLevel == 3u) return float3(1.00f, 0.52f, 0.10f);
+            if (lodLevel == 4u) return float3(0.96f, 0.20f, 0.20f);
+            if (lodLevel == 5u) return float3(0.90f, 0.22f, 0.88f);
+            return float3(0.55f, 0.32f, 1.00f);
+        }
+
+        float3 GetHeatmapColor(float t)
+        {
+            t = saturate(t);
+            if (t <= 0.0f)
+            {
+                return float3(0.05f, 0.06f, 0.14f);
+            }
+            if (t < 0.25f)
+            {
+                return lerp(float3(0.0f, 0.30f, 0.95f), float3(0.0f, 0.92f, 0.92f), t / 0.25f);
+            }
+            if (t < 0.50f)
+            {
+                return lerp(float3(0.0f, 0.92f, 0.92f), float3(0.15f, 0.92f, 0.18f), (t - 0.25f) / 0.25f);
+            }
+            if (t < 0.75f)
+            {
+                return lerp(float3(0.15f, 0.92f, 0.18f), float3(1.0f, 0.85f, 0.05f), (t - 0.50f) / 0.25f);
+            }
+            return lerp(float3(1.0f, 0.85f, 0.05f), float3(1.0f, 0.08f, 0.08f), (t - 0.75f) / 0.25f);
+        }
+
+        float3 VisualizeMotionVector(float2 mv)
+        {
+            float2 pixelVel = mv * g_ViewData.screenSize.xy;
+            float speed = length(pixelVel);
+            if (speed < 1e-4f)
+            {
+                return float3(0.03f, 0.03f, 0.05f);
+            }
+            float angle = atan2(pixelVel.y, pixelVel.x);
+            float hue = frac(angle * 0.15915494f + 0.5f);
+            float3 rgb = saturate(abs(fmod(hue * 6.0f + float3(0.0f, 4.0f, 2.0f), 6.0f) - 3.0f) - 1.0f);
+            return rgb * saturate(speed * 0.12f);
+        }
+
+        void DrawHudLabel(inout ContextGather ui, uint mode)
+        {
+            if (mode == RENDER_PIPELINE_DEBUG_MODE_MESHLET)
+            { s2h_printTxt(ui, 77, 69, 83, 72, 76, 69); s2h_printTxt(ui, 84); }
+            else if (mode == RENDER_PIPELINE_DEBUG_MODE_MESHLETLOD)
+            { s2h_printTxt(ui, 77, 69, 83, 72, 76, 69); s2h_printTxt(ui, 84, 32, 76, 79, 68); }
+            else if (mode == RENDER_PIPELINE_DEBUG_MODE_PRIMITIVE)
+            { s2h_printTxt(ui, 80, 82, 73, 77, 73, 84); s2h_printTxt(ui, 73, 86, 69); }
+            else if (mode == RENDER_PIPELINE_DEBUG_MODE_INSTANCEID)
+            { s2h_printTxt(ui, 73, 78, 83, 84, 65, 78); s2h_printTxt(ui, 67, 69, 32, 73, 68); }
+            else if (mode == RENDER_PIPELINE_DEBUG_MODE_HWVSSWRASTER)
+            { s2h_printTxt(ui, 72, 87, 32, 86, 83, 32); s2h_printTxt(ui, 83, 87, 32, 82, 65, 83); s2h_printTxt(ui, 84, 69, 82); }
+            else if (mode == RENDER_PIPELINE_DEBUG_MODE_EARLYZVSLATEZ)
+            { s2h_printTxt(ui, 69, 65, 82, 76, 89, 45); s2h_printTxt(ui, 90, 32, 86, 83, 32, 76); s2h_printTxt(ui, 65, 84, 69, 45, 90); }
+            else if (mode == RENDER_PIPELINE_DEBUG_MODE_DEPTH)
+            { s2h_printTxt(ui, 68, 69, 80, 84, 72); }
+            else if (mode == RENDER_PIPELINE_DEBUG_MODE_TILECLASSIFICATION)
+            { s2h_printTxt(ui, 84, 73, 76, 69, 32, 67); s2h_printTxt(ui, 76, 65, 83, 83, 73, 70); s2h_printTxt(ui, 89); }
+            else if (mode == RENDER_PIPELINE_DEBUG_MODE_TILELIGHTHEATMAP)
+            { s2h_printTxt(ui, 70, 80, 84, 76, 32, 76); s2h_printTxt(ui, 73, 71, 72, 84, 83); }
+            else if (mode == RENDER_PIPELINE_DEBUG_MODE_CLUSTERLIGHTHEATMAP)
+            { s2h_printTxt(ui, 67, 76, 85, 83, 84, 69); s2h_printTxt(ui, 82, 32, 76, 73, 71, 72); s2h_printTxt(ui, 84, 83); }
+            else if (mode == RENDER_PIPELINE_DEBUG_MODE_ALBEDO)
+            { s2h_printTxt(ui, 65, 76, 66, 69, 68, 79); }
+            else if (mode == RENDER_PIPELINE_DEBUG_MODE_WORLDNORMAL)
+            { s2h_printTxt(ui, 87, 79, 82, 76, 68, 32); s2h_printTxt(ui, 78, 79, 82, 77, 65, 76); }
+            else if (mode == RENDER_PIPELINE_DEBUG_MODE_ROUGHNESS)
+            { s2h_printTxt(ui, 82, 79, 85, 71, 72, 78); s2h_printTxt(ui, 69, 83, 83); }
+            else if (mode == RENDER_PIPELINE_DEBUG_MODE_METALLIC)
+            { s2h_printTxt(ui, 77, 69, 84, 65, 76, 76); s2h_printTxt(ui, 73, 67); }
+            else if (mode == RENDER_PIPELINE_DEBUG_MODE_MATERIALAO)
+            { s2h_printTxt(ui, 77, 65, 84, 69, 82, 73); s2h_printTxt(ui, 65, 76, 32, 65, 79); }
+            else if (mode == RENDER_PIPELINE_DEBUG_MODE_EMISSIVE)
+            { s2h_printTxt(ui, 69, 77, 73, 83, 83, 73); s2h_printTxt(ui, 86, 69); }
+            else if (mode == RENDER_PIPELINE_DEBUG_MODE_SHADINGMODEL)
+            { s2h_printTxt(ui, 83, 72, 65, 68, 73, 78); s2h_printTxt(ui, 71, 32, 77, 79, 68, 69); s2h_printTxt(ui, 76); }
+            else if (mode == RENDER_PIPELINE_DEBUG_MODE_MOTIONVECTORS)
+            { s2h_printTxt(ui, 77, 79, 84, 73, 79, 78); s2h_printTxt(ui, 32, 86, 69, 67, 84); }
+            else if (mode == RENDER_PIPELINE_DEBUG_MODE_SCREENSPACEAO)
+            { s2h_printTxt(ui, 83, 83, 65, 79, 32, 40); s2h_printTxt(ui, 71, 84, 65, 79, 41); }
+            else if (mode == RENDER_PIPELINE_DEBUG_MODE_SSR)
+            { s2h_printTxt(ui, 83, 83, 82); }
+        }
+
+        [numthreads(8, 8, 1)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint2 pixelCoord = dispatchThreadId.xy;
+            uint2 screenSize = uint2(g_ViewData.screenSize.xy);
+            if (pixelCoord.x >= screenSize.x || pixelCoord.y >= screenSize.y)
+            {
+                return;
+            }
+
+            RWTexture2D<float4> target = GET_TEXTURE2D(g_Properties.targetUav);
+            uint mode = g_Properties.debugMode;
+            float3 color = float3(0.03f, 0.03f, 0.05f);
+
+            bool needsVis = mode <= RENDER_PIPELINE_DEBUG_MODE_DEPTH || mode == RENDER_PIPELINE_DEBUG_MODE_TILECLASSIFICATION;
+            float depth = 0.0f;
+            if (IS_VALID_TEXTURE(g_Properties.depthTextureSrv))
+            {
+                Texture2D<float> depthTex = GET_TEXTURE2D(g_Properties.depthTextureSrv);
+                depth = depthTex[pixelCoord];
+            }
+
+            if (needsVis && IS_VALID_TEXTURE(g_Properties.visBufferSrv))
+            {
+                Texture2D<uint2> visBuffer = GET_TEXTURE2D(g_Properties.visBufferSrv);
+                uint2 raw = visBuffer[pixelCoord];
+
+                float visDepth;
+                uint visibleMeshletIndex;
+                uint primitiveID;
+                UnpackVisibility2(raw, visDepth, visibleMeshletIndex, primitiveID);
+
+                if (visDepth > 0.0f)
+                {
+                    uint passBit = (visibleMeshletIndex >> 23u) & 1u;
+                    uint rawSlot = visibleMeshletIndex & 0x7FFFFFu;
+                    uint visibleBufferSrv = (passBit == 0u) ? g_Properties.visibleMeshlets0Srv : g_Properties.visibleMeshlets1Srv;
+
+                    if (mode == RENDER_PIPELINE_DEBUG_MODE_PRIMITIVE)
+                    {
+                        color = HashColor((rawSlot << 8u) ^ (passBit << 24u) ^ primitiveID);
+                    }
+                    else if (mode == RENDER_PIPELINE_DEBUG_MODE_EARLYZVSLATEZ)
+                    {
+                        color = (passBit == 0u) ? COL_EARLYZ : COL_LATEZ;
+                    }
+                    else if (mode == RENDER_PIPELINE_DEBUG_MODE_HWVSSWRASTER)
+                    {
+                        if (passBit != 0u)
+                        {
+                            color = COL_LZ_HW;
+                        }
+                        else if (IS_VALID_BUFFER(g_Properties.binOffsets0Srv) && IS_VALID_BUFFER(g_Properties.indirectArg0Srv))
+                        {
+                            ByteAddressBuffer binOffsets0 = GET_BUFFER(g_Properties.binOffsets0Srv);
+                            ByteAddressBuffer indirectArg0 = GET_BUFFER(g_Properties.indirectArg0Srv);
+                            uint swStart = binOffsets0.Load(32u * 4u);
+                            uint swCount = indirectArg0.Load(g_Properties.swArgsOffset);
+                            uint swEnd = swStart + swCount;
+                            uint alphaStart = binOffsets0.Load(64u * 4u);
+
+                            if (rawSlot >= swStart && rawSlot < swEnd)
+                            {
+                                color = COL_EZ_SW;
+                            }
+                            else if (rawSlot >= alphaStart)
+                            {
+                                color = COL_EZ_AC;
+                            }
+                            else
+                            {
+                                color = COL_EZ_HW;
+                            }
+                        }
+                        else
+                        {
+                            color = COL_EZ_HW;
+                        }
+                    }
+                    else if (mode == RENDER_PIPELINE_DEBUG_MODE_DEPTH)
+                    {
+                        float zView;
+                        ReconstructPositionRWS(pixelCoord, visDepth, zView);
+                        float d = 1.0f - saturate(log2(max(zView, 0.1f) * 10.0f) / log2(max(g_ViewData.farClip, 10.0f) * 10.0f));
+                        color = lerp(float3(0.04f, 0.06f, 0.14f), float3(0.96f, 0.98f, 1.0f), d * d);
+                    }
+                    else if (IS_VALID_BUFFER(visibleBufferSrv))
+                    {
+                        StructuredBuffer<VisibleMeshletEntry> visibleMeshlets = GET_BUFFER(visibleBufferSrv);
+                        VisibleMeshletEntry visible = visibleMeshlets[rawSlot];
+
+                        if (mode == RENDER_PIPELINE_DEBUG_MODE_MESHLET)
+                        {
+                            color = HashColor(visible.instanceIndex * 73856093u ^ visible.meshletIndex * 19349663u);
+                        }
+                        else if (mode == RENDER_PIPELINE_DEBUG_MODE_INSTANCEID)
+                        {
+                            color = HashColor(visible.instanceIndex);
+                        }
+                        else if (mode == RENDER_PIPELINE_DEBUG_MODE_MESHLETLOD || mode == RENDER_PIPELINE_DEBUG_MODE_TILECLASSIFICATION)
+                        {
+                            InstanceData instanceData = LoadData<InstanceData>(g_FrameData.sceneBuffer, visible.instanceIndex);
+                            MeshData meshData = LoadData<MeshData>(instanceData.meshBuffer, 0);
+                            Meshlet meshlet = LoadMeshlet(visible.meshletIndex, meshData);
+
+                            if (mode == RENDER_PIPELINE_DEBUG_MODE_MESHLETLOD)
+                            {
+                                uint lodLevel = (meshlet.packedCounts >> 24u) & 0xFFu;
+                                color = GetLodColor(lodLevel);
+                            }
+                            else
+                            {
+                                uint localMaterialIndex = (meshlet.packedCounts >> 16u) & 0xFFu;
+                                uint packedMaterial = LoadMaterialBindlessIndex(g_FrameData.paletteOffsetBuffer, g_FrameData.materialIndexBuffer, instanceData.materialPaletteIndex, localMaterialIndex);
+                                uint variantIndex = UnpackMaterialVariantIndex(packedMaterial);
+                                color = s2h_indexToColor(variantIndex + 1u);
+                            }
+                        }
+                    }
+                }
+
+                if (mode == RENDER_PIPELINE_DEBUG_MODE_TILECLASSIFICATION)
+                {
+                    uint2 tileCoord = pixelCoord / CLASSIFICATION_TILE_SIZE;
+                    uint2 inTile = pixelCoord & (CLASSIFICATION_TILE_SIZE - 1u);
+                    bool isBorder = (inTile.x == 0u || inTile.y == 0u);
+                    uint shadingModelCount = 0u;
+                    if (IS_VALID_BUFFER(g_Properties.tileShadingModelMaskSrv))
+                    {
+                        uint tileIndex = tileCoord.y * g_Properties.tilesX + tileCoord.x;
+                        ByteAddressBuffer maskBuf = GET_BUFFER(g_Properties.tileShadingModelMaskSrv);
+                        shadingModelCount = countbits(maskBuf.Load(tileIndex * 4u));
+                    }
+                    if (isBorder)
+                    {
+                        color = (shadingModelCount > 1u) ? float3(1.0f, 0.35f, 0.1f) : color * 0.45f;
+                    }
+                }
+            }
+            else if (mode == RENDER_PIPELINE_DEBUG_MODE_TILELIGHTHEATMAP)
+            {
+                if (IS_VALID_BUFFER(g_Properties.tileLightListSrv))
+                {
+                    uint2 tileCoord = pixelCoord / (uint)FPTL_TILE_SIZE;
+                    uint tileIndex = tileCoord.y * g_Properties.tilesX + tileCoord.x;
+                    ByteAddressBuffer tileLightList = GET_BUFFER(g_Properties.tileLightListSrv);
+                    uint count = GetTileLightCount<DWORDS_PER_TILE>(tileLightList, tileIndex);
+                    color = GetHeatmapColor((float)count / (float)MAX_LIGHTS_PER_TILE);
+                    if (depth <= 0.0f)
+                    {
+                        color *= 0.28f;
+                    }
+                    if ((pixelCoord.x % (uint)FPTL_TILE_SIZE == 0u) || (pixelCoord.y % (uint)FPTL_TILE_SIZE == 0u))
+                    {
+                        color *= 0.45f;
+                    }
+                }
+            }
+            else if (mode == RENDER_PIPELINE_DEBUG_MODE_CLUSTERLIGHTHEATMAP)
+            {
+                if (IS_VALID_BUFFER(g_Properties.clusterLightGridSrv) && g_Properties.sliceCount > 0u)
+                {
+                    if (depth > 0.0f)
+                    {
+                        float zView;
+                        ReconstructPositionRWS(pixelCoord, depth, zView);
+                        uint sliceZ = DepthToClusterSlice(zView, g_ViewData.nearClip, g_ViewData.farClip, g_Properties.sliceCount);
+                        uint2 tileCoord = pixelCoord / CLUSTER_TILE_SIZE;
+                        uint clusterIndex = GetClusterIndex(tileCoord, sliceZ, g_Properties.tilesX, g_Properties.sliceCount);
+                        ByteAddressBuffer clusterGrid = GET_BUFFER(g_Properties.clusterLightGridSrv);
+                        ClusterLightGridEntry entry = GetClusterLightGridEntry(clusterGrid, clusterIndex);
+                        color = GetHeatmapColor((float)entry.count / 32.0f);
+                    }
+                    else
+                    {
+                        color = float3(0.03f, 0.04f, 0.08f);
+                    }
+                    if ((pixelCoord.x % CLUSTER_TILE_SIZE == 0u) || (pixelCoord.y % CLUSTER_TILE_SIZE == 0u))
+                    {
+                        color *= 0.55f;
+                    }
+                }
+            }
+            else if (mode >= RENDER_PIPELINE_DEBUG_MODE_ALBEDO && mode <= RENDER_PIPELINE_DEBUG_MODE_MOTIONVECTORS)
+            {
+                if (depth > 0.0f && IS_VALID_TEXTURE(g_Properties.gbuffer0Srv))
+                {
+                    if (mode == RENDER_PIPELINE_DEBUG_MODE_MOTIONVECTORS)
+                    {
+                        if (IS_VALID_TEXTURE(g_Properties.motionVectorSrv))
+                        {
+                            Texture2D<float2> mvTex = GET_TEXTURE2D(g_Properties.motionVectorSrv);
+                            color = VisualizeMotionVector(mvTex[pixelCoord]);
+                        }
+                    }
+                    else
+                    {
+                        GBufferOutputs gb = ReadGBuffer(pixelCoord, g_Properties.gbuffer0Srv, g_Properties.gbuffer1Srv, g_Properties.gbuffer2Srv, g_Properties.gbuffer3Srv, g_Properties.gbuffer4Srv);
+                        if (mode == RENDER_PIPELINE_DEBUG_MODE_ALBEDO)
+                        {
+                            color = LinearToSRGB(saturate(gb.GetBaseColor()));
+                        }
+                        else if (mode == RENDER_PIPELINE_DEBUG_MODE_WORLDNORMAL)
+                        {
+                            color = gb.GetNormal() * 0.5f + 0.5f;
+                        }
+                        else if (mode == RENDER_PIPELINE_DEBUG_MODE_ROUGHNESS)
+                        {
+                            float r = gb.GetRoughness();
+                            color = float3(r, r, r);
+                        }
+                        else if (mode == RENDER_PIPELINE_DEBUG_MODE_METALLIC)
+                        {
+                            float m = gb.GetMetallic();
+                            color = float3(m, m, m);
+                        }
+                        else if (mode == RENDER_PIPELINE_DEBUG_MODE_MATERIALAO)
+                        {
+                            float ao = gb.GetOcclusion();
+                            color = float3(ao, ao, ao);
+                        }
+                        else if (mode == RENDER_PIPELINE_DEBUG_MODE_EMISSIVE)
+                        {
+                            float3 e = max(gb.GetEmissive(), 0.0f);
+                            color = LinearToSRGB(e / (1.0f + e));
+                        }
+                        else if (mode == RENDER_PIPELINE_DEBUG_MODE_SHADINGMODEL)
+                        {
+                            color = s2h_indexToColor(gb.GetShadingModel() + 1u);
+                        }
+                    }
+                }
+            }
+            else if (mode == RENDER_PIPELINE_DEBUG_MODE_SCREENSPACEAO)
+            {
+                if (IS_VALID_TEXTURE(g_Properties.ssaoTextureSrv))
+                {
+                    Texture2D<float4> aoTex = GET_TEXTURE2D(g_Properties.ssaoTextureSrv);
+                    uint aoW, aoH;
+                    aoTex.GetDimensions(aoW, aoH);
+                    uint2 aoCoord = min(uint2((float2(pixelCoord) + 0.5f) * g_ViewData.screenSize.zw * float2(aoW, aoH)), uint2(max(aoW, 1u) - 1u, max(aoH, 1u) - 1u));
+                    float ao = aoTex.Load(int3(aoCoord, 0)).r;
+                    color = float3(ao, ao, ao);
+                }
+            }
+            else if (mode == RENDER_PIPELINE_DEBUG_MODE_SSR)
+            {
+                if (IS_VALID_TEXTURE(g_Properties.ssrTextureSrv))
+                {
+                    Texture2D<float4> ssrTex = GET_TEXTURE2D(g_Properties.ssrTextureSrv);
+                    uint ssrW, ssrH;
+                    ssrTex.GetDimensions(ssrW, ssrH);
+                    uint2 ssrCoord = min(uint2((float2(pixelCoord) + 0.5f) * g_ViewData.screenSize.zw * float2(ssrW, ssrH)), uint2(max(ssrW, 1u) - 1u, max(ssrH, 1u) - 1u));
+                    float4 ssr = ssrTex.Load(int3(ssrCoord, 0));
+                    color = LinearToSRGB(max(ssr.rgb, 0.0f) / (1.0f + max(ssr.rgb, 0.0f)));
+                }
+            }
+
+            // Minimal HUD badge and color legend for showcase clarity
+            float2 pxPos = float2(pixelCoord) + 0.5f;
+            float panelW = (mode == RENDER_PIPELINE_DEBUG_MODE_HWVSSWRASTER) ? 460.0f : 340.0f;
+            float panelH = (mode == RENDER_PIPELINE_DEBUG_MODE_HWVSSWRASTER || mode == RENDER_PIPELINE_DEBUG_MODE_EARLYZVSLATEZ || mode == RENDER_PIPELINE_DEBUG_MODE_TILELIGHTHEATMAP || mode == RENDER_PIPELINE_DEBUG_MODE_CLUSTERLIGHTHEATMAP) ? 74.0f : 44.0f;
+            if (pxPos.x < panelW + 8.0f && pxPos.y < panelH + 8.0f)
+            {
+                ContextGather ui;
+                s2h_init(ui, pxPos);
+                s2h_drawRectangle(ui, float2(8.0f, 8.0f), float2(panelW, panelH), float4(0.02f, 0.02f, 0.04f, 0.78f));
+
+                s2h_setScale(ui, 2.0f);
+                ui.textColor = float4(0.96f, 0.96f, 0.96f, 1.0f);
+                s2h_setCursor(ui, float2(16.0f, 16.0f));
+                DrawHudLabel(ui, mode);
+
+                if (mode == RENDER_PIPELINE_DEBUG_MODE_HWVSSWRASTER)
+                {
+                    s2h_printLF(ui);
+                    s2h_printBox(ui, float4(COL_EZ_HW, 1.0f)); s2h_printTxt(ui, 72, 87, 32);
+                    s2h_printBox(ui, float4(COL_EZ_SW, 1.0f)); s2h_printTxt(ui, 83, 87, 32);
+                    s2h_printBox(ui, float4(COL_EZ_AC, 1.0f)); s2h_printTxt(ui, 65, 67, 32);
+                    s2h_printBox(ui, float4(COL_LZ_HW, 1.0f)); s2h_printTxt(ui, 76, 90);
+                }
+                else if (mode == RENDER_PIPELINE_DEBUG_MODE_EARLYZVSLATEZ)
+                {
+                    s2h_printLF(ui);
+                    s2h_printBox(ui, float4(COL_EARLYZ, 1.0f)); s2h_printTxt(ui, 69, 65, 82, 76, 89, 32);
+                    s2h_printBox(ui, float4(COL_LATEZ, 1.0f)); s2h_printTxt(ui, 76, 65, 84, 69);
+                }
+                else if (mode == RENDER_PIPELINE_DEBUG_MODE_TILELIGHTHEATMAP || mode == RENDER_PIPELINE_DEBUG_MODE_CLUSTERLIGHTHEATMAP)
+                {
+                    s2h_printLF(ui);
+                    s2h_printTxt(ui, 48, 32);
+                    for (uint s = 0u; s < 10u; s++)
+                    {
+                        s2h_printBox(ui, float4(GetHeatmapColor((float)(s + 1u) / 10.0f), 1.0f));
+                    }
+                    if (mode == RENDER_PIPELINE_DEBUG_MODE_TILELIGHTHEATMAP)
+                    { s2h_printTxt(ui, 32, 54, 51); }
+                    else
+                    { s2h_printTxt(ui, 32, 51, 50); }
+                }
+
+                color = color * (1.0f - ui.dstColor.a) + ui.dstColor.rgb;
+            }
+
+            target[pixelCoord] = float4(saturate(color), 1.0f);
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

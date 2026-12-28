@@ -349,7 +349,10 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         {
             visBuffer = currentVisBuffer,
             visibleMeshlets0 = visibleMeshlets0,
-            visibleMeshlets1 = visibleMeshlets1
+            visibleMeshlets1 = visibleMeshlets1,
+            binOffsets0 = binOffsets0,
+            indirectArg0 = indirectArg0,
+            swArgsOffset = CullCommon.GetPass1SwIndirectOffset(GetMaxCullVariants())
         };
 
         rg.Blackboard.Add(ref visData);
@@ -457,7 +460,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
                 _vsmPipelineResource.EnsureWorkGraphProgram(_renderEngine, _assetManager, viewKeywords);
             }
 
-            var colorTarget = renderGraph.ImportTexture(renderView.ColorTexture, renderView.Barrier, renderView.Barrier);
+            var colorTarget = renderGraph.ImportTexture(renderView.ColorTexture, renderView.Barrier, renderView.Barrier, hasSideEffects: true);
             var hzbHistory = viewContext.GetOrCreateResource<HzbViewResource, HzbViewResource.Desc>(new HzbViewResource.Desc
             {
                 renderSize = viewPort.ActualSize

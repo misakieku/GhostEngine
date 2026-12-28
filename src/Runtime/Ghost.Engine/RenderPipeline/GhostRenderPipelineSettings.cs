@@ -1,4 +1,5 @@
 using Ghost.Core;
+using Ghost.Core.Graphics;
 using Ghost.Engine.Streaming;
 using Ghost.Engine.Systems;
 using Ghost.Entities;
@@ -9,11 +10,36 @@ using System.Numerics;
 
 namespace Ghost.Engine.RenderPipeline;
 
+[GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl")]
 public enum RenderPipelineDebugMode : uint
 {
     None,
+    // Visibility & Geometry stage
     Meshlet,
+    MeshletLod,
+    Primitive,
+    InstanceId,
+    HwVsSwRaster,
+    EarlyZVsLateZ,
+    Depth,
+    // Classification stage
+    TileClassification,
+    // Light grid stage
     TileLightHeatmap,
+    ClusterLightHeatmap,
+    // GBuffer stage
+    Albedo,
+    WorldNormal,
+    Roughness,
+    Metallic,
+    MaterialAO,
+    Emissive,
+    ShadingModel,
+    MotionVectors,
+    // Screen-space stage
+    ScreenSpaceAO,
+    Ssr,
+    // VSM post-process overlays
     VsmPageStateHeatmap,
     VsmClipmapLevels,
     VsmStaticDynamicLayer,

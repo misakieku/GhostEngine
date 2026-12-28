@@ -42,6 +42,9 @@ internal partial class MeshPipelineResource : IPipelineResource
     [ResolveAsset("EngineResources/Shaders/Utilities/ClearBuffer")]
     public Handle<ComputeShader> clearBufferShader;
 
+    [ResolveAsset("EngineResources/Shaders/Utilities/DebugVisualize")]
+    public Handle<ComputeShader> debugVisualizeShader;
+
     public IWorkGraphProgram? cullWorkGraphProgram;
     public IWorkGraphProgram? shadowCullWorkGraphProgram;
     public IWorkGraphProgram? directionalShadowCullWorkGraphProgram;

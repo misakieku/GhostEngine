@@ -11,6 +11,9 @@ internal partial class GhostRenderPipeline
         public Identifier<RGTexture> visBuffer;
         public Identifier<RGBuffer> visibleMeshlets0;
         public Identifier<RGBuffer> visibleMeshlets1;
+        public Identifier<RGBuffer> binOffsets0;
+        public Identifier<RGBuffer> indirectArg0;
+        public uint swArgsOffset;
     }
 
     private struct TransparentVisibilityData
