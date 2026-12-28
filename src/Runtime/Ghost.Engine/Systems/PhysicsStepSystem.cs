@@ -11,6 +11,7 @@ namespace Ghost.Engine.Systems;
 /// updates virtual characters, and writes active body poses back to ECS.
 /// </summary>
 [UpdateAfter<PhysicsBuildSystem>]
+[SyncPoint]
 public sealed class PhysicsStepSystem : SystemBase
 {
     private const float POSITION_EPSILON_SQ = 1e-6f;
@@ -20,6 +21,8 @@ public sealed class PhysicsStepSystem : SystemBase
     private PhysicsService _physicsService = null!;
     private Identifier<EntityQuery> _syncBodiesQueryID;
     private Identifier<EntityQuery> _charactersQueryID;
+    private ComponentLookupRW<LocalTransform> _localTransformLookupRW;
+    private ComponentLookupRW<PhysicsVelocity> _physicsVelocityLookupRW;
     private float _accumulator;
 
     protected override void OnInitialize(scoped in SystemAPI systemAPI)
@@ -28,12 +31,18 @@ public sealed class PhysicsStepSystem : SystemBase
 
         _syncBodiesQueryID = QueryBuilder.New()
             .WithAll<PhysicsBodyRef, PhysicsBody, LocalTransform>()
+            .WithOptional<PhysicsVelocity>()
             .WithAbsent<Hierarchy>()
             .Build(systemAPI.World);
 
         _charactersQueryID = QueryBuilder.New()
-            .WithAll<PhysicsCharacterRef, CharacterController, LocalTransform>()
+            .WithAll<PhysicsCharacterRef, CharacterController>()
+            .WithAllRW<LocalTransform>()
+            .WithOptionalRW<CharacterControllerState>()
             .Build(systemAPI.World);
+
+        _localTransformLookupRW = systemAPI.GetComponentLookupRW<LocalTransform>();
+        _physicsVelocityLookupRW = systemAPI.GetComponentLookupRW<PhysicsVelocity>();
     }
 
     protected override void OnUpdate(scoped in SystemUpdateAPI systemAPI)
@@ -82,7 +91,7 @@ public sealed class PhysicsStepSystem : SystemBase
             _accumulator = 0.0f;
         }
 
-        SyncPhysicsToEcs(backend, em);
+        SyncPhysicsToEcs(backend);
         worldState.InterpolationAlpha = _accumulator / fixedDt;
     }
 
@@ -189,7 +198,7 @@ public sealed class PhysicsStepSystem : SystemBase
         }
     }
 
-    private static void SyncPhysicsToEcs(Ghost.Engine.Physics.Backend.JoltPhysicsBackend backend, EntityManager em)
+    private void SyncPhysicsToEcs(Ghost.Engine.Physics.Backend.JoltPhysicsBackend backend)
     {
         var activeIds = backend.GetActiveDynamicBodies();
 
@@ -197,27 +206,25 @@ public sealed class PhysicsStepSystem : SystemBase
         {
             var bodyId = activeIds[i];
             var entity = backend.ResolveEntity(bodyId, out _);
-            if (!entity.IsValid || !em.HasComponent<LocalTransform>(entity))
+            if (!entity.IsValid || !_localTransformLookupRW.Has(entity))
             {
                 continue;
             }
 
             backend.GetBodyTransform(bodyId, out var pos, out var rot);
-            ref var transform = ref em.GetComponent<LocalTransform>(entity);
+            ref var transform = ref _localTransformLookupRW.GetRef(entity);
             if (!ApproximatelyEqual(transform.position, transform.rotation, pos, rot))
             {
                 transform.position = pos;
                 transform.rotation = rot;
-                em.MarkChanged<LocalTransform>(entity);
             }
 
-            if (em.HasComponent<PhysicsVelocity>(entity))
+            if (_physicsVelocityLookupRW.Has(entity))
             {
                 backend.GetBodyVelocity(bodyId, out var lin, out var ang);
-                ref var velocity = ref em.GetComponent<PhysicsVelocity>(entity);
+                ref var velocity = ref _physicsVelocityLookupRW.GetRef(entity);
                 velocity.linear = lin;
                 velocity.angular = ang;
-                em.MarkChanged<PhysicsVelocity>(entity);
             }
         }
     }

@@ -113,5 +113,27 @@ public ref partial struct QueryBuilder
         return ref WithPresentRW(<#= InlineFor(0, i, "ComponentTypeID<T{0}>.Value") #>);
     }
 
+    /// <summary>
+    /// Declares optional read-only access for component type(s) inspected via <c>ChunkView.HasComponent&lt;T&gt;()</c> without adding a structural archetype requirement.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [UnscopedRef]
+    public ref QueryBuilder WithOptional<<#= generics #>>()
+<#= restrictions #>
+    {
+        return ref WithOptional(<#= InlineFor(0, i, "ComponentTypeID<T{0}>.Value") #>);
+    }
+
+    /// <summary>
+    /// Declares optional read-write access for component type(s) inspected via <c>ChunkView.HasComponent&lt;T&gt;()</c> without adding a structural archetype requirement.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [UnscopedRef]
+    public ref QueryBuilder WithOptionalRW<<#= generics #>>()
+<#= restrictions #>
+    {
+        return ref WithOptionalRW(<#= InlineFor(0, i, "ComponentTypeID<T{0}>.Value") #>);
+    }
+
 <# } #>
 }

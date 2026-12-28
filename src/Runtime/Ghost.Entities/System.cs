@@ -7,7 +7,7 @@ using System.Runtime.InteropServices;
 
 namespace Ghost.Entities;
 
-public readonly ref struct SystemAPI
+public readonly unsafe ref struct SystemAPI
 {
     /// <summary>
     /// Gets the world current system is running on.
@@ -15,6 +15,54 @@ public readonly ref struct SystemAPI
     public required World World
     {
         get; init;
+    }
+
+    internal ComponentAccess* Access
+    {
+        get; init;
+    }
+
+    /// <summary>
+    /// Obtains a read-only random-access lookup for component <typeparamref name="T"/> and records a Read dependency with the owning <see cref="SystemGroup"/>.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ComponentLookup<T> GetComponentLookup<T>()
+        where T : unmanaged, IComponentData
+    {
+        if (Access != null)
+        {
+            Access->RecordRead(ComponentTypeID<T>.Value);
+        }
+
+        return new ComponentLookup<T>(World.EntityManager);
+    }
+
+    /// <summary>
+    /// Obtains a read-write random-access lookup for component <typeparamref name="T"/> and records a Write dependency with the owning <see cref="SystemGroup"/>.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ComponentLookupRW<T> GetComponentLookupRW<T>()
+        where T : unmanaged, IComponentData
+    {
+        if (Access != null)
+        {
+            Access->RecordWrite(ComponentTypeID<T>.Value);
+        }
+
+        return new ComponentLookupRW<T>(World.EntityManager);
+    }
+
+    /// <summary>
+    /// Registers an existing query's Read/Write component access mask with the owning <see cref="SystemGroup"/>.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void RegisterQuery(Identifier<EntityQuery> queryID)
+    {
+        if (Access != null && queryID.IsValid)
+        {
+            ref readonly var query = ref World.ComponentManager.GetEntityQueryReference(queryID);
+            Access->MergeQueryMask(in query._mask);
+        }
     }
 }
 
@@ -244,13 +292,14 @@ internal static partial class SystemGroupRegistry
 }
 #endif
 
-public class SystemGroup : ISystem
+public unsafe class SystemGroup : ISystem
 {
     private struct SystemNode
     {
         public ISystem system;
         public string name;
         public int[] dependencyIndices;
+        public bool mainThreadOnly;
     }
 
     private readonly List<ISystem> _systems = new List<ISystem>();
@@ -258,6 +307,8 @@ public class SystemGroup : ISystem
     private SystemNode[]? _compiledNodes;
     private int[]? _leafNodeIndices;
     private int _maxDependencyCount;
+    private UnsafeArray<ComponentAccess> _nodeAccesses;
+    private bool _initialized;
 
     private uint _version = 0;
     private uint _sortedVersion = 0;
@@ -385,8 +436,23 @@ public class SystemGroup : ISystem
         _version++;
     }
 
+    private static void DisposeAccessArray(ref UnsafeArray<ComponentAccess> accesses)
+    {
+        if (!accesses.IsCreated)
+        {
+            return;
+        }
+
+        for (var i = 0; i < accesses.Length; i++)
+        {
+            accesses[i].Dispose();
+        }
+
+        accesses.Dispose();
+        accesses = default;
+    }
+
     // TODO: Use Source Generators to generate group registrations and system sorting at compile time.
-    // TODO: Also analyze resource read/write dependencies to determine if systems can run in parallel or need barriers.
     public void SortSystems()
     {
         if (_sortedVersion == _version)
@@ -413,44 +479,141 @@ public class SystemGroup : ISystem
             indexMap[_sortedSystems[i].GetType()] = i;
         }
 
+        var originalIndexMap = new Dictionary<ISystem, int>(ReferenceEqualityComparer.Instance);
+        for (var i = 0; i < _systems.Count; i++)
+        {
+            originalIndexMap[_systems[i]] = i;
+        }
+
+        // Build adjacency matrix (rows = predecessor j, cols = successor i, with j < i in canonical topological order).
+        using var scope = AllocationManager.CreateStackScope();
+        using var adj = new UnsafeArray<byte>(nodeCount * nodeCount, scope.AllocationHandle, AllocationOption.Clear);
+
+        for (var i = 0; i < nodeCount; i++)
+        {
+            var type = _sortedSystems[i].GetType();
+            if (dependencies.TryGetValue(type, out var deps) && deps.Count > 0)
+            {
+                foreach (var depType in deps)
+                {
+                    if (indexMap.TryGetValue(depType, out var depIndex) && depIndex < i)
+                    {
+                        adj[depIndex * nodeCount + i] = 1;
+                    }
+                }
+            }
+        }
+
+        var hasAccesses = _initialized && _nodeAccesses.IsCreated && _nodeAccesses.Length == _systems.Count;
+        if (hasAccesses)
+        {
+            for (var i = 0; i < nodeCount; i++)
+            {
+                var origI = originalIndexMap[_sortedSystems[i]];
+                ref readonly var accessI = ref _nodeAccesses[origI];
+
+                for (var j = 0; j < i; j++)
+                {
+                    if (adj[j * nodeCount + i] != 0)
+                    {
+                        continue;
+                    }
+
+                    var origJ = originalIndexMap[_sortedSystems[j]];
+                    ref readonly var accessJ = ref _nodeAccesses[origJ];
+
+                    if (accessJ.ConflictsWith(in accessI))
+                    {
+                        adj[j * nodeCount + i] = 1;
+                    }
+                }
+            }
+        }
+
+        // Transitive reduction: drop direct edge j -> i when an indirect path j -> k -> i exists.
+        // Because edges only go from smaller index to larger index, compute reachability first.
+        using var reach = new UnsafeArray<byte>(nodeCount * nodeCount, scope.AllocationHandle, AllocationOption.Clear);
+        for (var j = 0; j < nodeCount; j++)
+        {
+            for (var i = j + 1; i < nodeCount; i++)
+            {
+                if (adj[j * nodeCount + i] != 0)
+                {
+                    reach[j * nodeCount + i] = 1;
+                }
+            }
+        }
+
+        for (var k = 0; k < nodeCount; k++)
+        {
+            for (var j = 0; j < k; j++)
+            {
+                if (reach[j * nodeCount + k] == 0)
+                {
+                    continue;
+                }
+
+                for (var i = k + 1; i < nodeCount; i++)
+                {
+                    if (reach[k * nodeCount + i] != 0)
+                    {
+                        reach[j * nodeCount + i] = 1;
+                    }
+                }
+            }
+        }
+
         var compiledNodes = new SystemNode[nodeCount];
         var hasDependents = new bool[nodeCount];
         var maxDepCount = 0;
+        var depList = new List<int>(nodeCount);
 
         for (var i = 0; i < nodeCount; i++)
         {
             var sys = _sortedSystems[i];
             var type = sys.GetType();
 
-            int[] depIndices;
-            if (dependencies.TryGetValue(type, out var deps) && deps.Count > 0)
+            depList.Clear();
+            for (var j = 0; j < i; j++)
             {
-                var depList = new List<int>(deps.Count);
-                foreach (var depType in deps)
+                if (adj[j * nodeCount + i] == 0)
                 {
-                    if (indexMap.TryGetValue(depType, out var depIndex))
+                    continue;
+                }
+
+                var redundant = false;
+                for (var k = j + 1; k < i; k++)
+                {
+                    if (adj[j * nodeCount + k] != 0 && reach[k * nodeCount + i] != 0)
                     {
-                        depList.Add(depIndex);
-                        hasDependents[depIndex] = true;
+                        redundant = true;
+                        break;
                     }
                 }
-                depIndices = depList.ToArray();
-            }
-            else
-            {
-                depIndices = Array.Empty<int>();
+
+                if (!redundant)
+                {
+                    depList.Add(j);
+                    hasDependents[j] = true;
+                }
             }
 
+            var depIndices = depList.Count > 0 ? depList.ToArray() : Array.Empty<int>();
             if (depIndices.Length > maxDepCount)
             {
                 maxDepCount = depIndices.Length;
             }
 
+            var mainThreadOnly = hasAccesses
+                ? _nodeAccesses[originalIndexMap[sys]].mainThreadOnly
+                : type.IsDefined(typeof(MainThreadOnlyAttribute), inherit: true);
+
             compiledNodes[i] = new SystemNode
             {
                 system = sys,
                 name = type.Name,
-                dependencyIndices = depIndices
+                dependencyIndices = depIndices,
+                mainThreadOnly = mainThreadOnly,
             };
         }
 
@@ -477,6 +640,21 @@ public class SystemGroup : ISystem
         }
     }
 
+    internal int[] GetCompiledDependencyIndices(Type systemType)
+    {
+        ThrowIfNotSorted();
+        var nodes = _compiledNodes!;
+        for (var i = 0; i < nodes.Length; i++)
+        {
+            if (nodes[i].system.GetType() == systemType)
+            {
+                return nodes[i].dependencyIndices;
+            }
+        }
+
+        throw new InvalidOperationException($"System {systemType.Name} not found in group.");
+    }
+
     public void Initialize(scoped in SystemAPI systemAPI)
     {
         if (_systems.Count == 0)
@@ -484,12 +662,47 @@ public class SystemGroup : ISystem
             return;
         }
 
-        ThrowIfNotSorted();
+        DisposeAccessArray(ref _nodeAccesses);
+        _nodeAccesses = new UnsafeArray<ComponentAccess>(_systems.Count, AllocationHandle.Persistent, AllocationOption.Clear);
 
-        var nodes = _compiledNodes!;
-        for (var i = 0; i < nodes.Length; i++)
+        var prevWorldAccess = systemAPI.World.ActiveSystemAccess;
+        try
         {
-            nodes[i].system.Initialize(in systemAPI);
+            for (var i = 0; i < _systems.Count; i++)
+            {
+                var sys = _systems[i];
+                var type = sys.GetType();
+                ref var access = ref _nodeAccesses[i];
+                access.mainThreadOnly = type.IsDefined(typeof(MainThreadOnlyAttribute), inherit: true);
+                access.isSyncPoint = type.IsDefined(typeof(SyncPointAttribute), inherit: true);
+
+                var pAccess = (ComponentAccess*)Unsafe.AsPointer(ref access);
+                systemAPI.World.ActiveSystemAccess = pAccess;
+
+                var nodeAPI = new SystemAPI
+                {
+                    World = systemAPI.World,
+                    Access = pAccess,
+                };
+
+                sys.Initialize(in nodeAPI);
+            }
+        }
+        finally
+        {
+            systemAPI.World.ActiveSystemAccess = prevWorldAccess;
+        }
+
+        _initialized = true;
+        _sortedVersion = uint.MaxValue;
+        SortSystems();
+
+        if (systemAPI.Access != null)
+        {
+            for (var i = 0; i < _nodeAccesses.Length; i++)
+            {
+                systemAPI.Access->Merge(in _nodeAccesses[i]);
+            }
         }
     }
 
@@ -540,6 +753,25 @@ public class SystemGroup : ISystem
 
             var depHandles = depHandlesBuffer.AsSpan().Slice(0, validDepCount);
 
+            if (node.mainThreadOnly)
+            {
+                if (validDepCount > 0)
+                {
+                    using (EngineProfiler.Scope("SystemGroup.WaitMainThread"))
+                    {
+                        scheduler.WaitAll(true, depHandles);
+                    }
+                }
+
+                using (EngineProfiler.Scope(node.name))
+                {
+                    node.system.Update(in systemAPI);
+                }
+
+                handles[i] = JobHandle.Invalid;
+                continue;
+            }
+
             var job = new DynamicSystemJob
             {
                 system = node.system,
@@ -588,6 +820,9 @@ public class SystemGroup : ISystem
         {
             nodes[i].system.Cleanup(in systemAPI);
         }
+
+        DisposeAccessArray(ref _nodeAccesses);
+        _initialized = false;
     }
 }
 
@@ -650,14 +885,6 @@ public sealed class SystemManager : IDisposable
         {
             World = _world
         };
-
-        for (var i = 0; i < _systems.Count; i++)
-        {
-            if (_systems[i] is SystemGroup group)
-            {
-                group.SortSystems();
-            }
-        }
 
         foreach (var system in _systems)
         {

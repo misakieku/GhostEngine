@@ -25,7 +25,8 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
         public AnimationNotifyCollector? notifyCollector;
         public AnimationAssetStore animationAssets;
         public GhostRenderPayload? payload;
-        public UnsafeHashMap<Entity, float3> lookAtTargetPositions;
+        public ComponentLookup<LocalToWorld> localToWorldLookup;
+        public ComponentLookup<LocalTransform> localTransformLookup;
         public float3 cameraPosition;
         public float3 cameraForward;
         public float cameraProjY;
@@ -535,9 +536,16 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
             }
 
             var targetWorld = lookAt.worldTarget;
-            if (lookAt.targetEntity.IsValid && lookAtTargetPositions.IsCreated && lookAtTargetPositions.TryGetValue(lookAt.targetEntity, out var resolvedPos))
+            if (lookAt.targetEntity.IsValid)
             {
-                targetWorld = resolvedPos;
+                if (localToWorldLookup.TryGet(lookAt.targetEntity, out var ltw))
+                {
+                    targetWorld = ltw.matrix.c3.xyz;
+                }
+                else if (localTransformLookup.TryGet(lookAt.targetEntity, out var lt))
+                {
+                    targetWorld = lt.position;
+                }
             }
             targetWorld += lookAt.targetOffset;
 
@@ -606,10 +614,9 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
     private PhysicsService? _physicsService;
     private AnimationAssetStore? _animationAssets;
     private Identifier<EntityQuery> _evalQueryID;
-    private Identifier<EntityQuery> _lookAtQueryID;
     private Identifier<EntityQuery> _cameraQueryID;
-    // TODO: Replace with ComponentLookup<LocalToWorld> / ComponentLookup<LocalTransform> once ECS auto-parallel RW tracking lands (see docs/specs/ecs_auto_parallel_scheduler_spec.md).
-    private UnsafeHashMap<Entity, float3> _lookAtTargetPositions;
+    private ComponentLookup<LocalToWorld> _localToWorldLookup;
+    private ComponentLookup<LocalTransform> _localTransformLookup;
 
     protected override void OnInitialize(scoped in SystemAPI systemAPI)
     {
@@ -634,28 +641,19 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
         }
 
         _evalQueryID = QueryBuilder.New()
-            .WithAll<Animator, AnimatorRef>()
-            .Build(systemAPI.World);
-
-        _lookAtQueryID = QueryBuilder.New()
-            .WithAll<Animator, AnimatorRef, AnimLookAt>()
+            .WithAllRW<Animator, AnimatorRef>()
+            .WithOptionalRW<AnimFootIK, AnimLookAt, AnimSignificance>()
+            .WithOptional<LocalTransform, LocalToWorld, Hierarchy>()
             .Build(systemAPI.World);
 
         _cameraQueryID = QueryBuilder.New()
             .WithAll<Camera, LocalToWorld>()
             .Build(systemAPI.World);
 
-        _lookAtTargetPositions = new UnsafeHashMap<Entity, float3>(16, AllocationHandle.Persistent);
+        _localToWorldLookup = systemAPI.GetComponentLookup<LocalToWorld>();
+        _localTransformLookup = systemAPI.GetComponentLookup<LocalTransform>();
 
         RequireQueryForUpdate(_evalQueryID);
-    }
-
-    protected override void OnCleanup(scoped in SystemAPI systemAPI)
-    {
-        if (_lookAtTargetPositions.IsCreated)
-        {
-            _lookAtTargetPositions.Dispose();
-        }
     }
 
     protected override void OnUpdate(scoped in SystemUpdateAPI systemAPI)
@@ -691,32 +689,6 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
                     bestIsSwapChain = isSwapChain;
                     bestPriority = cam.priority;
                     hasCamera = 1;
-                }
-            }
-        }
-
-        // Pre-resolve AnimLookAt.targetEntity world positions on the main thread so worker jobs never touch EntityManager.
-        _lookAtTargetPositions.Clear();
-        var em = systemAPI.World.EntityManager;
-        ref var lookAtQuery = ref systemAPI.World.ComponentManager.GetEntityQueryReference(_lookAtQueryID);
-        foreach (var chunk in lookAtQuery.GetChunkIterator())
-        {
-            var lookAts = chunk.GetComponentData<AnimLookAt>();
-            for (var i = 0; i < chunk.EntityCount; i++)
-            {
-                var target = lookAts.GetElementUnsafe(i).targetEntity;
-                if (!target.IsValid || _lookAtTargetPositions.ContainsKey(target) || !em.Exists(target))
-                {
-                    continue;
-                }
-
-                if (em.HasComponent<LocalToWorld>(target))
-                {
-                    _lookAtTargetPositions[target] = em.GetComponent<LocalToWorld>(target).matrix.c3.xyz;
-                }
-                else if (em.HasComponent<LocalTransform>(target))
-                {
-                    _lookAtTargetPositions[target] = em.GetComponent<LocalTransform>(target).position;
                 }
             }
         }
@@ -762,7 +734,8 @@ internal sealed unsafe class AnimationEvaluateSystem : SystemBase
             notifyCollector = _animationService?.GetOrCreateNotifyCollector(systemAPI.World),
             animationAssets = _animationAssets,
             payload = payload,
-            lookAtTargetPositions = _lookAtTargetPositions,
+            localToWorldLookup = _localToWorldLookup,
+            localTransformLookup = _localTransformLookup,
             cameraPosition = camPos,
             cameraForward = camFwd,
             cameraProjY = camProjY,

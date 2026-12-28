@@ -18,7 +18,8 @@ public class InputEvaluationSystem : SystemBase
         _profiles = systemAPI.World.GetService<InputProfileDatabase>();
 
         _queryID = QueryBuilder.New()
-            .WithAll<InputReceiver, ActionState>()
+            .WithAll<InputReceiver>()
+            .WithAllRW<ActionState>()
             .Build(systemAPI.World);
 
         RequireQueryForUpdate(_queryID);

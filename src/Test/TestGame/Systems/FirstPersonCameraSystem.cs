@@ -19,7 +19,8 @@ public class FirstPersonCameraSystem : SystemBase
         _rawInput = systemAPI.World.GetService<RawInputManager>();
 
         _queryID = QueryBuilder.New()
-            .WithAll<FirstPersonCamera, ActionState, LocalToWorld>()
+            .WithAllRW<FirstPersonCamera, LocalToWorld>()
+            .WithAll<ActionState>()
             .Build(systemAPI.World);
 
         RequireQueryForUpdate(_queryID);

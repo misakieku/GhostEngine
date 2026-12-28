@@ -19,6 +19,7 @@ internal class AddGPUInstanceSystem : SystemBase
         public ResourceManager resourceManager;
         public IResourceDatabase resourceDatabase;
         public GhostRenderPayload payload;
+        public ComponentLookup<AnimatorRef> animatorRefLookup;
 
         public void Execute(ChunkView chunk, ref readonly JobExecutionContext ctx)
         {
@@ -79,9 +80,8 @@ internal class AddGPUInstanceSystem : SystemBase
                 else if (hasSkinnedMesh)
                 {
                     var animatorEntity = skinnedMeshes.GetElementUnsafe(i).animatorEntity;
-                    if (animatorEntity.IsValid && world.EntityManager.Exists(animatorEntity) && world.EntityManager.HasComponent<AnimatorRef>(animatorEntity))
+                    if (animatorEntity.IsValid && animatorRefLookup.TryGet(animatorEntity, out var animRef))
                     {
-                        ref readonly var animRef = ref world.EntityManager.GetComponent<AnimatorRef>(animatorEntity);
                         skinInstanceIndex = animRef.skinInstanceIndex;
                         if (animRef.initialized != 0)
                         {
@@ -104,6 +104,7 @@ internal class AddGPUInstanceSystem : SystemBase
     private RenderEngine _renderEngine = null!;
 
     private Identifier<EntityQuery> _meshInstanceQueryID;
+    private ComponentLookup<AnimatorRef> _animatorRefLookup;
 
     protected override void OnInitialize(scoped in SystemAPI systemAPI)
     {
@@ -111,8 +112,11 @@ internal class AddGPUInstanceSystem : SystemBase
 
         _meshInstanceQueryID = QueryBuilder.New()
             .WithAll<MeshInstance, LocalToWorld>()
+            .WithOptional<AnimatorRef, SkinnedMesh>()
             .WithAbsent<GPUInstanceRef>()
             .Build(systemAPI.World);
+
+        _animatorRefLookup = systemAPI.GetComponentLookup<AnimatorRef>();
 
         RequireQueryForUpdate(_meshInstanceQueryID);
     }
@@ -127,7 +131,8 @@ internal class AddGPUInstanceSystem : SystemBase
             world = systemAPI.World,
             resourceManager = _renderEngine.ResourceManager,
             resourceDatabase = _renderEngine.GraphicsEngine.ResourceDatabase,
-            payload = payload
+            payload = payload,
+            animatorRefLookup = _animatorRefLookup,
         };
 
         meshInstanceQuery.ScheduleChunkParallel(job, 1, parentJob: systemAPI.SelfJobHandle);

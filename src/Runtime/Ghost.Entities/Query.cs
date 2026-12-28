@@ -16,6 +16,7 @@ internal struct EntityQueryMask : IDisposable, IEquatable<EntityQueryMask>
     public UnsafeBitSet requireDisabled;
     public UnsafeBitSet rejectIfEnabled;
 
+    public UnsafeBitSet readAccess;
     public UnsafeBitSet writeAccess;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -60,6 +61,11 @@ internal struct EntityQueryMask : IDisposable, IEquatable<EntityQueryMask>
             hash = hash * 23 + rejectIfEnabled.GetHashCode();
         }
 
+        if (readAccess.IsCreated)
+        {
+            hash = hash * 23 + readAccess.GetHashCode();
+        }
+
         if (writeAccess.IsCreated)
         {
             hash = hash * 23 + writeAccess.GetHashCode();
@@ -76,6 +82,7 @@ internal struct EntityQueryMask : IDisposable, IEquatable<EntityQueryMask>
             && requireEnabled.Equals(other.requireEnabled)
             && requireDisabled.Equals(other.requireDisabled)
             && rejectIfEnabled.Equals(other.rejectIfEnabled)
+            && readAccess.Equals(other.readAccess)
             && writeAccess.Equals(other.writeAccess);
     }
 
@@ -104,6 +111,7 @@ internal struct EntityQueryMask : IDisposable, IEquatable<EntityQueryMask>
         requireDisabled.Dispose();
         rejectIfEnabled.Dispose();
 
+        readAccess.Dispose();
         writeAccess.Dispose();
     }
 }
@@ -127,10 +135,13 @@ public readonly unsafe ref struct ChunkView
     private readonly int _entityCount;
     private readonly uint _structuralVersion;
     private readonly uint _currentVersion;
+#if GHOST_SAFETY_CHECKS
+    private readonly UnsafeBitSet _writeAccess;
+#endif
 
     public readonly int EntityCount => _entityCount;
 
-    internal ChunkView(scoped in Archetype archetype, ref readonly Chunk chunk)
+    internal ChunkView(scoped in Archetype archetype, ref readonly Chunk chunk, UnsafeBitSet writeAccess = default)
     {
         _layouts = archetype._layouts.AsReadOnly();
         _layoutIndexLookup = archetype._componentIDToLayoutIndex.AsReadOnly();
@@ -145,6 +156,9 @@ public readonly unsafe ref struct ChunkView
 
         _structuralVersion = chunk._structuralVersion;
         _currentVersion = World.GetWorldUncheck(archetype.WorldID).Version;
+#if GHOST_SAFETY_CHECKS
+        _writeAccess = writeAccess;
+#endif
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -266,6 +280,24 @@ public readonly unsafe ref struct ChunkView
         where T : unmanaged, IComponentData
     {
         var compId = ComponentTypeID<T>.Value;
+#if GHOST_SAFETY_CHECKS
+        if (_writeAccess.IsCreated)
+        {
+            var writeAccess = _writeAccess;
+            var hasWrite = false;
+            var it = writeAccess.GetIterator();
+            while (it.Next(out var id))
+            {
+                if (id == compId.Value)
+                {
+                    hasWrite = true;
+                    break;
+                }
+            }
+
+            Logger.DebugAssert(hasWrite, $"GetComponentDataRW<{typeof(T).Name}>() requires write access declared via WithAllRW<{typeof(T).Name}>(), WithPresentRW<{typeof(T).Name}>(), or WithOptionalRW<{typeof(T).Name}>().");
+        }
+#endif
         var layout = GetLayout(compId);
 
         _pVersion[layout.versionIndex] = _currentVersion;
@@ -370,7 +402,7 @@ public unsafe partial struct EntityQuery : IDisposable
                 {
                     ref var archetype = ref _iterator._world.ComponentManager.GetArchetypeReference(_iterator._matchingArchetypes[_archetypeIndex]);
                     ref var chunk = ref archetype.GetChunkReference(_chunkIndex);
-                    return new ChunkView(in archetype, in chunk);
+                    return new ChunkView(in archetype, in chunk, _iterator._writeAccess);
                 }
             }
 
@@ -408,11 +440,13 @@ public unsafe partial struct EntityQuery : IDisposable
 
         private readonly ReadOnlyView<Identifier<Archetype>> _matchingArchetypes;
         private readonly World _world;
+        private readonly UnsafeBitSet _writeAccess;
 
-        internal ChunkIterator(ReadOnlyView<Identifier<Archetype>> matchingArchetypes, World world)
+        internal ChunkIterator(ReadOnlyView<Identifier<Archetype>> matchingArchetypes, World world, UnsafeBitSet writeAccess = default)
         {
             _matchingArchetypes = matchingArchetypes;
             _world = world;
+            _writeAccess = writeAccess;
         }
 
         public readonly Enumerator GetEnumerator()
@@ -572,7 +606,7 @@ public unsafe partial struct EntityQuery : IDisposable
             return default;
         }
 
-        return new ChunkIterator(_matchingArchetypes.AsReadOnly(), world);
+        return new ChunkIterator(_matchingArchetypes.AsReadOnly(), world, _mask.writeAccess);
     }
 
     /// <summary>
@@ -739,6 +773,8 @@ public ref partial struct QueryBuilder : IDisposable
     private UnsafeList<Identifier<IComponent>> _none;
     private UnsafeList<Identifier<IComponent>> _disabled;
     private UnsafeList<Identifier<IComponent>> _present;
+    private UnsafeList<Identifier<IComponent>> _optionalRead;
+    private UnsafeList<Identifier<IComponent>> _optionalWrite;
 
     private UnsafeList<Identifier<IComponent>> _rw;
 
@@ -752,6 +788,8 @@ public ref partial struct QueryBuilder : IDisposable
         _none = new UnsafeList<Identifier<IComponent>>(4, _scope.AllocationHandle);
         _disabled = new UnsafeList<Identifier<IComponent>>(4, _scope.AllocationHandle);
         _present = new UnsafeList<Identifier<IComponent>>(4, _scope.AllocationHandle);
+        _optionalRead = new UnsafeList<Identifier<IComponent>>(4, _scope.AllocationHandle);
+        _optionalWrite = new UnsafeList<Identifier<IComponent>>(4, _scope.AllocationHandle);
 
         _rw = new UnsafeList<Identifier<IComponent>>(4, _scope.AllocationHandle);
     }
@@ -876,6 +914,29 @@ public ref partial struct QueryBuilder : IDisposable
         return ref this;
     }
 
+    /// <summary>
+    /// Declares optional read-only access for components inspected via <c>ChunkView.HasComponent&lt;T&gt;()</c> without adding a structural archetype requirement.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [UnscopedRef]
+    public ref QueryBuilder WithOptional(params Span<Identifier<IComponent>> componentIDs)
+    {
+        _optionalRead.AddRange(componentIDs);
+        return ref this;
+    }
+
+    /// <summary>
+    /// Declares optional read-write access for components inspected via <c>ChunkView.HasComponent&lt;T&gt;()</c> without adding a structural archetype requirement.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [UnscopedRef]
+    public ref QueryBuilder WithOptionalRW(params Span<Identifier<IComponent>> componentIDs)
+    {
+        _optionalWrite.AddRange(componentIDs);
+        _rw.AddRange(componentIDs);
+        return ref this;
+    }
+
     private void BuildQueryMask(AllocationHandle allocationHandle, out EntityQueryMask mask)
     {
         // Calculate max component ID to size the BitSets
@@ -886,6 +947,9 @@ public ref partial struct QueryBuilder : IDisposable
         FindMax(_none, ref maxID);
         FindMax(_disabled, ref maxID);
         FindMax(_present, ref maxID);
+        FindMax(_optionalRead, ref maxID);
+        FindMax(_optionalWrite, ref maxID);
+        FindMax(_rw, ref maxID);
 
         // Create the Mask
         mask = new EntityQueryMask
@@ -897,6 +961,7 @@ public ref partial struct QueryBuilder : IDisposable
             requireDisabled = new UnsafeBitSet(maxID + 1, allocationHandle, AllocationOption.Clear),
             rejectIfEnabled = new UnsafeBitSet(maxID + 1, allocationHandle, AllocationOption.Clear),
 
+            readAccess = new UnsafeBitSet(maxID + 1, allocationHandle, AllocationOption.Clear),
             writeAccess = new UnsafeBitSet(maxID + 1, allocationHandle, AllocationOption.Clear),
         };
 
@@ -906,6 +971,7 @@ public ref partial struct QueryBuilder : IDisposable
             var id = _all[i];
             mask.structuralAll.SetBit(id);  // Structure: Must Exist
             mask.requireEnabled.SetBit(id); // Filter: Must be Enabled
+            mask.readAccess.SetBit(id);
         }
 
         for (var i = 0; i < _disabled.Count; i++)
@@ -930,7 +996,14 @@ public ref partial struct QueryBuilder : IDisposable
 
         for (var i = 0; i < _present.Count; i++)
         {
-            mask.structuralAll.SetBit(_present[i]);
+            var id = _present[i];
+            mask.structuralAll.SetBit(id);
+            mask.readAccess.SetBit(id);
+        }
+
+        for (var i = 0; i < _optionalRead.Count; i++)
+        {
+            mask.readAccess.SetBit(_optionalRead[i]);
         }
 
         for (var i = 0; i < _absent.Count; i++)
@@ -967,7 +1040,7 @@ public ref partial struct QueryBuilder : IDisposable
         return query;
     }
 
-    public Identifier<EntityQuery> Build(World world, bool dispose = true)
+    public unsafe Identifier<EntityQuery> Build(World world, bool dispose = true)
     {
         BuildQueryMask(AllocationHandle.Persistent, out var mask);
 
@@ -988,6 +1061,12 @@ public ref partial struct QueryBuilder : IDisposable
         queryID = world.ComponentManager.CreateEntityQuery(in mask, maskHash);
 
     Return:
+        if (world.ActiveSystemAccess != null && queryID.IsValid)
+        {
+            ref readonly var resolvedQuery = ref world.ComponentManager.GetEntityQueryReference(queryID);
+            world.ActiveSystemAccess->MergeQueryMask(in resolvedQuery._mask);
+        }
+
         if (dispose)
         {
             Dispose();
@@ -1004,6 +1083,8 @@ public ref partial struct QueryBuilder : IDisposable
         _none.Clear();
         _disabled.Clear();
         _present.Clear();
+        _optionalRead.Clear();
+        _optionalWrite.Clear();
         _rw.Clear();
     }
 
@@ -1015,6 +1096,8 @@ public ref partial struct QueryBuilder : IDisposable
         _none.Dispose();
         _disabled.Dispose();
         _present.Dispose();
+        _optionalRead.Dispose();
+        _optionalWrite.Dispose();
         _rw.Dispose();
 
         _scope.Dispose();

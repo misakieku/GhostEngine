@@ -22,11 +22,12 @@ internal unsafe struct JobChunkBatch<TJob> : IJobParallelFor
 {
     public TJob userJob;
     public ReadOnlyView<ChunkInfo> chunkInfos;
+    public UnsafeBitSet writeAccess;
 
     public void Execute(int loopIndex, ref readonly JobExecutionContext ctx)
     {
         var info = chunkInfos[loopIndex];
-        var chunk = new ChunkView(in *info.pArchetype, in *info.pChunk);
+        var chunk = new ChunkView(in *info.pArchetype, in *info.pChunk, writeAccess);
 
         userJob.Execute(chunk, in ctx);
     }
@@ -75,7 +76,8 @@ public unsafe partial struct EntityQuery
         var batchJob = new JobChunkBatch<TJob>
         {
             userJob = job,
-            chunkInfos = chunkInfos.AsReadOnly()
+            chunkInfos = chunkInfos.AsReadOnly(),
+            writeAccess = _mask.writeAccess
         };
 
         if (forceSchedule || chunkInfos.Count > batchSize)

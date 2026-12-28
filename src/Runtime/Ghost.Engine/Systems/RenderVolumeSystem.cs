@@ -48,6 +48,7 @@ public unsafe class RenderVolumeSystem : SystemBase
 
         _volumeQueryID = QueryBuilder.New()
             .WithAll<RenderVolume, RenderVolumeDataContainer>()
+            .WithOptional<LocalToWorld>()
             .Build(systemAPI.World);
 
         RequireQueryForUpdate(_cameraQueryID);

@@ -132,6 +132,8 @@ public partial class World : IDisposable, IEquatable<World>
     private uint _version = 1;
     private bool _disposed = false;
 
+    internal unsafe ComponentAccess* ActiveSystemAccess { get; set; }
+
     /// <summary>
     /// Gets the unique identifier of this world.
     /// </summary>

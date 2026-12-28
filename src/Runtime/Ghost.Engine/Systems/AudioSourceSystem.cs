@@ -26,11 +26,14 @@ public sealed class AudioSourceSystem : SystemBase
 
         _newSourcesQueryID = QueryBuilder.New()
             .WithAll<AudioSource>()
+            .WithOptional<LocalToWorld>()
             .WithAbsent<AudioSourceRef>()
             .Build(systemAPI.World);
 
         _activeSourcesQueryID = QueryBuilder.New()
-            .WithAll<AudioSource, AudioSourceRef>()
+            .WithAll<AudioSource>()
+            .WithAllRW<AudioSourceRef>()
+            .WithOptional<LocalToWorld>()
             .Build(systemAPI.World);
     }
 

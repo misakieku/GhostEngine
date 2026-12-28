@@ -257,6 +257,350 @@ public class SystemDAGTests
         Assert.IsNotNull(group);
     }
 
+    private struct OtherData : IComponentData
+    {
+    }
+
+    private sealed class ConcurrentReaderA : SystemBase
+    {
+        public Barrier? SyncBarrier;
+        public bool MetPartner;
+
+        protected override void OnInitialize(scoped in SystemAPI systemAPI)
+        {
+            QueryBuilder.New().WithAll<TestData>().Build(systemAPI.World);
+        }
+
+        protected override void OnUpdate(scoped in SystemUpdateAPI systemAPI)
+        {
+            MetPartner = SyncBarrier!.SignalAndWait(TimeSpan.FromSeconds(2));
+        }
+    }
+
+    private sealed class ConcurrentReaderB : SystemBase
+    {
+        public Barrier? SyncBarrier;
+        public bool MetPartner;
+
+        protected override void OnInitialize(scoped in SystemAPI systemAPI)
+        {
+            QueryBuilder.New().WithAll<TestData>().Build(systemAPI.World);
+        }
+
+        protected override void OnUpdate(scoped in SystemUpdateAPI systemAPI)
+        {
+            MetPartner = SyncBarrier!.SignalAndWait(TimeSpan.FromSeconds(2));
+        }
+    }
+
+    [TestMethod]
+    public void TestSystemGroup_ReadReadRunsConcurrently()
+    {
+        using var barrier = new Barrier(2);
+        var readerA = new ConcurrentReaderA { SyncBarrier = barrier };
+        var readerB = new ConcurrentReaderB { SyncBarrier = barrier };
+
+        var group = new SystemGroup();
+        group.AddSystem(readerA);
+        group.AddSystem(readerB);
+
+        var api = new SystemAPI { World = _world };
+        var updateApi = new SystemUpdateAPI { World = _world };
+
+        group.Initialize(in api);
+        group.Update(in updateApi);
+        group.Cleanup(in api);
+
+        Assert.IsTrue(readerA.MetPartner);
+        Assert.IsTrue(readerB.MetPartner);
+        Assert.IsEmpty(group.GetCompiledDependencyIndices(typeof(ConcurrentReaderA)));
+        Assert.IsEmpty(group.GetCompiledDependencyIndices(typeof(ConcurrentReaderB)));
+    }
+
+    private sealed class HazardWriter1 : SystemBase
+    {
+        public List<string> Log = null!;
+
+        protected override void OnInitialize(scoped in SystemAPI systemAPI)
+        {
+            QueryBuilder.New().WithAllRW<TestData>().Build(systemAPI.World);
+        }
+
+        protected override void OnUpdate(scoped in SystemUpdateAPI systemAPI)
+        {
+            Log.Add("W1");
+        }
+    }
+
+    private sealed class HazardReader : SystemBase
+    {
+        public List<string> Log = null!;
+
+        protected override void OnInitialize(scoped in SystemAPI systemAPI)
+        {
+            QueryBuilder.New().WithAll<TestData>().Build(systemAPI.World);
+        }
+
+        protected override void OnUpdate(scoped in SystemUpdateAPI systemAPI)
+        {
+            Log.Add("R");
+        }
+    }
+
+    private sealed class HazardWriter2 : SystemBase
+    {
+        public List<string> Log = null!;
+
+        protected override void OnInitialize(scoped in SystemAPI systemAPI)
+        {
+            QueryBuilder.New().WithAllRW<TestData>().Build(systemAPI.World);
+        }
+
+        protected override void OnUpdate(scoped in SystemUpdateAPI systemAPI)
+        {
+            Log.Add("W2");
+        }
+    }
+
+    [TestMethod]
+    public void TestSystemGroup_AutoSerializesHazardsAndTransitivelyReduces()
+    {
+        var log = new List<string>();
+        var group = new SystemGroup();
+        group.AddSystem(new HazardWriter1 { Log = log });
+        group.AddSystem(new HazardReader { Log = log });
+        group.AddSystem(new HazardWriter2 { Log = log });
+
+        var api = new SystemAPI { World = _world };
+        var updateApi = new SystemUpdateAPI { World = _world };
+
+        group.Initialize(in api);
+        group.Update(in updateApi);
+        group.Cleanup(in api);
+
+        CollectionAssert.AreEqual(new[] { "W1", "R", "W2" }, log);
+        CollectionAssert.AreEqual(Array.Empty<int>(), group.GetCompiledDependencyIndices(typeof(HazardWriter1)));
+        CollectionAssert.AreEqual(new[] { 0 }, group.GetCompiledDependencyIndices(typeof(HazardReader)));
+        // W2 must only depend on R (index 1); the redundant edge W1 -> W2 (index 0) must be reduced away.
+        CollectionAssert.AreEqual(new[] { 1 }, group.GetCompiledDependencyIndices(typeof(HazardWriter2)));
+    }
+
+    private sealed class LookupReaderA : SystemBase
+    {
+        public ComponentLookup<TestData> Lookup;
+        public Entity Target;
+        public int Observed;
+
+        protected override void OnInitialize(scoped in SystemAPI systemAPI)
+        {
+            Lookup = systemAPI.GetComponentLookup<TestData>();
+        }
+
+        protected override void OnUpdate(scoped in SystemUpdateAPI systemAPI)
+        {
+            Observed = Lookup.TryGet(Target, out var data) ? data.Value : -1;
+        }
+    }
+
+    private sealed class LookupReaderB : SystemBase
+    {
+        public ComponentLookup<TestData> Lookup;
+
+        protected override void OnInitialize(scoped in SystemAPI systemAPI)
+        {
+            Lookup = systemAPI.GetComponentLookup<TestData>();
+        }
+    }
+
+    private sealed class LookupWriter : SystemBase
+    {
+        public ComponentLookupRW<TestData> Lookup;
+        public Entity Target;
+
+        protected override void OnInitialize(scoped in SystemAPI systemAPI)
+        {
+            Lookup = systemAPI.GetComponentLookupRW<TestData>();
+        }
+
+        protected override void OnUpdate(scoped in SystemUpdateAPI systemAPI)
+        {
+            Lookup.GetRef(Target).Value = 42;
+        }
+    }
+
+    [TestMethod]
+    public void TestSystemGroup_ComponentLookupConflictsWithWriterAndParallelizesWithReader()
+    {
+        var entity = _world.EntityManager.CreateEntity(new TestData { Value = 1 });
+        var writer = new LookupWriter { Target = entity };
+        var readerA = new LookupReaderA { Target = entity };
+        var readerB = new LookupReaderB();
+
+        var group = new SystemGroup();
+        group.AddSystem(writer);
+        group.AddSystem(readerA);
+        group.AddSystem(readerB);
+
+        var api = new SystemAPI { World = _world };
+        var updateApi = new SystemUpdateAPI { World = _world };
+
+        group.Initialize(in api);
+        group.Update(in updateApi);
+        group.Cleanup(in api);
+
+        Assert.AreEqual(42, readerA.Observed);
+        CollectionAssert.AreEqual(new[] { 0 }, group.GetCompiledDependencyIndices(typeof(LookupReaderA)));
+        CollectionAssert.AreEqual(new[] { 0 }, group.GetCompiledDependencyIndices(typeof(LookupReaderB)));
+    }
+
+    private sealed class OptionalWriter : SystemBase
+    {
+        protected override void OnInitialize(scoped in SystemAPI systemAPI)
+        {
+            QueryBuilder.New().WithAll<OtherData>().WithOptionalRW<TestData>().Build(systemAPI.World);
+        }
+    }
+
+    private sealed class OptionalReader : SystemBase
+    {
+        protected override void OnInitialize(scoped in SystemAPI systemAPI)
+        {
+            QueryBuilder.New().WithAll<OtherData>().WithOptional<TestData>().Build(systemAPI.World);
+        }
+    }
+
+    [TestMethod]
+    public void TestSystemGroup_OptionalAccessTriggersHazard()
+    {
+        var group = new SystemGroup();
+        group.AddSystem(new OptionalWriter());
+        group.AddSystem(new OptionalReader());
+
+        var api = new SystemAPI { World = _world };
+        group.Initialize(in api);
+        group.Cleanup(in api);
+
+        CollectionAssert.AreEqual(new[] { 0 }, group.GetCompiledDependencyIndices(typeof(OptionalReader)));
+    }
+
+    private sealed class UnrelatedSystemA : SystemBase
+    {
+        protected override void OnInitialize(scoped in SystemAPI systemAPI)
+        {
+            QueryBuilder.New().WithAllRW<TestData>().Build(systemAPI.World);
+        }
+    }
+
+    [SyncPoint]
+    private sealed class BarrierSystem : SystemBase
+    {
+    }
+
+    private sealed class UnrelatedSystemB : SystemBase
+    {
+        protected override void OnInitialize(scoped in SystemAPI systemAPI)
+        {
+            QueryBuilder.New().WithAllRW<OtherData>().Build(systemAPI.World);
+        }
+    }
+
+    [TestMethod]
+    public void TestSystemGroup_SyncPointActsAsFullBarrier()
+    {
+        var group = new SystemGroup();
+        group.AddSystem(new UnrelatedSystemA());
+        group.AddSystem(new BarrierSystem());
+        group.AddSystem(new UnrelatedSystemB());
+
+        var api = new SystemAPI { World = _world };
+        group.Initialize(in api);
+        group.Cleanup(in api);
+
+        CollectionAssert.AreEqual(Array.Empty<int>(), group.GetCompiledDependencyIndices(typeof(UnrelatedSystemA)));
+        CollectionAssert.AreEqual(new[] { 0 }, group.GetCompiledDependencyIndices(typeof(BarrierSystem)));
+        CollectionAssert.AreEqual(new[] { 1 }, group.GetCompiledDependencyIndices(typeof(UnrelatedSystemB)));
+    }
+
+    [MainThreadOnly]
+    private sealed class MainThreadSystem : SystemBase
+    {
+        public int ExecutedThreadId;
+        public int Flag;
+
+        protected override void OnInitialize(scoped in SystemAPI systemAPI)
+        {
+            QueryBuilder.New().WithAllRW<TestData>().Build(systemAPI.World);
+        }
+
+        protected override void OnUpdate(scoped in SystemUpdateAPI systemAPI)
+        {
+            ExecutedThreadId = Environment.CurrentManagedThreadId;
+            Flag = 99;
+        }
+    }
+
+    private sealed class AfterMainThreadReader : SystemBase
+    {
+        public MainThreadSystem Source = null!;
+        public int ObservedFlag;
+
+        protected override void OnInitialize(scoped in SystemAPI systemAPI)
+        {
+            QueryBuilder.New().WithAll<TestData>().Build(systemAPI.World);
+        }
+
+        protected override void OnUpdate(scoped in SystemUpdateAPI systemAPI)
+        {
+            ObservedFlag = Source.Flag;
+        }
+    }
+
+    [TestMethod]
+    public void TestSystemGroup_MainThreadOnlyRunsOnCallingThread()
+    {
+        var mainSys = new MainThreadSystem();
+        var reader = new AfterMainThreadReader { Source = mainSys };
+
+        var group = new SystemGroup();
+        group.AddSystem(mainSys);
+        group.AddSystem(reader);
+
+        var api = new SystemAPI { World = _world };
+        var updateApi = new SystemUpdateAPI { World = _world };
+
+        group.Initialize(in api);
+        group.Update(in updateApi);
+        group.Cleanup(in api);
+
+        Assert.AreEqual(Environment.CurrentManagedThreadId, mainSys.ExecutedThreadId);
+        Assert.AreEqual(99, reader.ObservedFlag);
+    }
+
+    private sealed class NestedWriterGroup : SystemGroup
+    {
+        public NestedWriterGroup()
+        {
+            AddSystem(new OptionalWriter());
+        }
+    }
+
+    [TestMethod]
+    public void TestSystemGroup_NestedGroupPropagatesAccess()
+    {
+        var nested = new NestedWriterGroup();
+        var outerReader = new OptionalReader();
+
+        var root = new SystemGroup();
+        root.AddSystem(nested);
+        root.AddSystem(outerReader);
+
+        var api = new SystemAPI { World = _world };
+        root.Initialize(in api);
+        root.Cleanup(in api);
+
+        CollectionAssert.AreEqual(new[] { 0 }, root.GetCompiledDependencyIndices(typeof(OptionalReader)));
+    }
+
 #if GHOST_ECS_SYSTEM_DAG_TEST // This test took a long time to run in CI, so it's disabled by default. You can enable it for stress testing.
     [TestMethod]
     public void TestSystemGroup_StressLoop()

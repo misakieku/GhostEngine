@@ -25,11 +25,13 @@ public sealed class PhysicsBuildSystem : SystemBase
 
         _newBodiesQueryID = QueryBuilder.New()
             .WithAll<PhysicsCollider, LocalTransform>()
+            .WithOptional<PhysicsBody, StaticTransform>()
             .WithAbsent<PhysicsBodyRef, CharacterController>()
             .Build(systemAPI.World);
 
         _newCharactersQueryID = QueryBuilder.New()
             .WithAll<CharacterController, LocalTransform>()
+            .WithOptional<CharacterControllerState>()
             .WithAbsent<PhysicsCharacterRef>()
             .Build(systemAPI.World);
     }

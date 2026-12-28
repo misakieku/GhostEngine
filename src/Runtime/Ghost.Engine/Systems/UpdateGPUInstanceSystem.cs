@@ -13,6 +13,7 @@ internal class UpdateGPUInstanceSystem : SystemBase
 {
     private RenderEngine _renderEngine = null!;
     private Identifier<EntityQuery> _gpuInstanceQueryID;
+    private ComponentLookup<AnimatorRef> _animatorRefLookup;
 
     public bool IncludeStatic { get; set; }
 
@@ -31,7 +32,9 @@ internal class UpdateGPUInstanceSystem : SystemBase
         _renderEngine = systemAPI.World.GetService<RenderEngine>();
 
         var builder = QueryBuilder.New();
-        ref var queryBuilder = ref builder.WithAll<LocalToWorld, MeshInstance, GPUInstanceRef>();
+        ref var queryBuilder = ref builder
+            .WithAll<LocalToWorld, MeshInstance, GPUInstanceRef>()
+            .WithOptional<AnimatorRef, SkinnedMesh>();
 
         if (!IncludeStatic)
         {
@@ -39,6 +42,7 @@ internal class UpdateGPUInstanceSystem : SystemBase
         }
 
         _gpuInstanceQueryID = queryBuilder.Build(systemAPI.World);
+        _animatorRefLookup = systemAPI.GetComponentLookup<AnimatorRef>();
 
         RequireQueryForUpdate(_gpuInstanceQueryID);
     }
@@ -93,9 +97,8 @@ internal class UpdateGPUInstanceSystem : SystemBase
                 else if (hasSkinnedMesh)
                 {
                     var animatorEntity = skinnedMeshes.GetElementUnsafe(i).animatorEntity;
-                    if (animatorEntity.IsValid && entityManager.Exists(animatorEntity) && entityManager.HasComponent<AnimatorRef>(animatorEntity))
+                    if (animatorEntity.IsValid && _animatorRefLookup.TryGet(animatorEntity, out var animRef))
                     {
-                        ref readonly var animRef = ref entityManager.GetComponent<AnimatorRef>(animatorEntity);
                         skinInstanceIndex = animRef.skinInstanceIndex;
                         if (animRef.initialized != 0)
                         {

@@ -19,6 +19,10 @@ internal sealed unsafe class AnimationPostSystem : SystemBase
     private AnimationService? _animationService;
     private Identifier<EntityQuery> _animatorQueryID;
     private Identifier<EntityQuery> _attachmentQueryID;
+    private ComponentLookupRW<RootMotionDelta> _rootMotionDeltaLookupRW;
+    private ComponentLookup<Hierarchy> _hierarchyLookup;
+    private ComponentLookup<LocalTransform> _localTransformLookup;
+    private ComponentLookup<LocalToWorld> _localToWorldLookup;
 
     protected override void OnInitialize(scoped in SystemAPI systemAPI)
     {
@@ -32,8 +36,13 @@ internal sealed unsafe class AnimationPostSystem : SystemBase
             .Build(systemAPI.World);
 
         _attachmentQueryID = QueryBuilder.New()
-            .WithAll<BoneAttachment, LocalTransform>()
+            .WithAllRW<BoneAttachment, LocalTransform>()
             .Build(systemAPI.World);
+
+        _rootMotionDeltaLookupRW = systemAPI.GetComponentLookupRW<RootMotionDelta>();
+        _hierarchyLookup = systemAPI.GetComponentLookup<Hierarchy>();
+        _localTransformLookup = systemAPI.GetComponentLookup<LocalTransform>();
+        _localToWorldLookup = systemAPI.GetComponentLookup<LocalToWorld>();
     }
 
     protected override void OnUpdate(scoped in SystemUpdateAPI systemAPI)
@@ -73,7 +82,7 @@ internal sealed unsafe class AnimationPostSystem : SystemBase
                 }
 
                 var entity = entities.GetElementUnsafe(i);
-                var hasComp = entityMgr.HasComponent<RootMotionDelta>(entity);
+                var hasComp = _rootMotionDeltaLookupRW.Has(entity);
 
                 if (slot->hasRootMotion != 0)
                 {
@@ -86,7 +95,7 @@ internal sealed unsafe class AnimationPostSystem : SystemBase
 
                     if (hasComp)
                     {
-                        entityMgr.GetComponent<RootMotionDelta>(entity) = delta;
+                        _rootMotionDeltaLookupRW.GetRef(entity) = delta;
                     }
                     else
                     {
@@ -95,7 +104,7 @@ internal sealed unsafe class AnimationPostSystem : SystemBase
                 }
                 else if (hasComp)
                 {
-                    entityMgr.GetComponent<RootMotionDelta>(entity) = RootMotionDelta.Identity;
+                    _rootMotionDeltaLookupRW.GetRef(entity) = RootMotionDelta.Identity;
                 }
             }
         }
@@ -130,7 +139,7 @@ internal sealed unsafe class AnimationPostSystem : SystemBase
                 var combinedMat4 = AffineMatrix3x4.ToFloat4x4(in combinedModel);
 
                 var entity = entities.GetElementUnsafe(i);
-                var isDirectChildOfTarget = entityMgr.HasComponent<Hierarchy>(entity) && entityMgr.GetComponent<Hierarchy>(entity).parent == att.target;
+                var isDirectChildOfTarget = _hierarchyLookup.TryGet(entity, out var entityHierarchy) && entityHierarchy.parent == att.target;
 
                 float4x4 finalLocalMat;
                 if (isDirectChildOfTarget)
@@ -140,7 +149,7 @@ internal sealed unsafe class AnimationPostSystem : SystemBase
                 }
                 else
                 {
-                    var targetWorld = ResolveTargetWorldMatrix(entityMgr, att.target);
+                    var targetWorld = ResolveTargetWorldMatrix(att.target);
                     finalLocalMat = math.mul(targetWorld, combinedMat4);
                 }
 
@@ -153,20 +162,20 @@ internal sealed unsafe class AnimationPostSystem : SystemBase
         }
     }
 
-    private static float4x4 ResolveTargetWorldMatrix(EntityManager entityMgr, Entity target)
+    private float4x4 ResolveTargetWorldMatrix(Entity target)
     {
-        var isRoot = !entityMgr.HasComponent<Hierarchy>(target) || !entityMgr.GetComponent<Hierarchy>(target).parent.IsValid;
-        if (isRoot && entityMgr.HasComponent<LocalTransform>(target))
+        var isRoot = !_hierarchyLookup.TryGet(target, out var hierarchy) || !hierarchy.parent.IsValid;
+        if (isRoot && _localTransformLookup.TryGet(target, out var rootLt))
         {
-            return entityMgr.GetComponent<LocalTransform>(target).ToMatrix();
+            return rootLt.ToMatrix();
         }
-        if (entityMgr.HasComponent<LocalToWorld>(target))
+        if (_localToWorldLookup.TryGet(target, out var ltw))
         {
-            return entityMgr.GetComponent<LocalToWorld>(target).matrix;
+            return ltw.matrix;
         }
-        if (entityMgr.HasComponent<LocalTransform>(target))
+        if (_localTransformLookup.TryGet(target, out var lt))
         {
-            return entityMgr.GetComponent<LocalTransform>(target).ToMatrix();
+            return lt.ToMatrix();
         }
         return float4x4.identity;
     }

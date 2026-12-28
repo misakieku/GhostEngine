@@ -1,4 +1,3 @@
-
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
@@ -103,6 +102,28 @@ public ref partial struct QueryBuilder
     }
 
     /// <summary>
+    /// Declares optional read-only access for component type(s) inspected via <c>ChunkView.HasComponent&lt;T&gt;()</c> without adding a structural archetype requirement.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [UnscopedRef]
+    public ref QueryBuilder WithOptional<T0>()
+        where T0 : unmanaged, IComponent
+    {
+        return ref WithOptional(ComponentTypeID<T0>.Value);
+    }
+
+    /// <summary>
+    /// Declares optional read-write access for component type(s) inspected via <c>ChunkView.HasComponent&lt;T&gt;()</c> without adding a structural archetype requirement.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [UnscopedRef]
+    public ref QueryBuilder WithOptionalRW<T0>()
+        where T0 : unmanaged, IComponent
+    {
+        return ref WithOptionalRW(ComponentTypeID<T0>.Value);
+    }
+
+    /// <summary>
     /// Adds the specified component type(s) to the 'All' filter of the query.
     /// Targets entities that have all of the specified component types and those component(s) must be enabled.
     /// </summary>
@@ -204,6 +225,30 @@ public ref partial struct QueryBuilder
         where T1 : unmanaged, IComponent
     {
         return ref WithPresentRW(ComponentTypeID<T0>.Value, ComponentTypeID<T1>.Value);
+    }
+
+    /// <summary>
+    /// Declares optional read-only access for component type(s) inspected via <c>ChunkView.HasComponent&lt;T&gt;()</c> without adding a structural archetype requirement.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [UnscopedRef]
+    public ref QueryBuilder WithOptional<T0, T1>()
+        where T0 : unmanaged, IComponent
+        where T1 : unmanaged, IComponent
+    {
+        return ref WithOptional(ComponentTypeID<T0>.Value, ComponentTypeID<T1>.Value);
+    }
+
+    /// <summary>
+    /// Declares optional read-write access for component type(s) inspected via <c>ChunkView.HasComponent&lt;T&gt;()</c> without adding a structural archetype requirement.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [UnscopedRef]
+    public ref QueryBuilder WithOptionalRW<T0, T1>()
+        where T0 : unmanaged, IComponent
+        where T1 : unmanaged, IComponent
+    {
+        return ref WithOptionalRW(ComponentTypeID<T0>.Value, ComponentTypeID<T1>.Value);
     }
 
     /// <summary>
@@ -316,6 +361,32 @@ public ref partial struct QueryBuilder
         where T2 : unmanaged, IComponent
     {
         return ref WithPresentRW(ComponentTypeID<T0>.Value, ComponentTypeID<T1>.Value, ComponentTypeID<T2>.Value);
+    }
+
+    /// <summary>
+    /// Declares optional read-only access for component type(s) inspected via <c>ChunkView.HasComponent&lt;T&gt;()</c> without adding a structural archetype requirement.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [UnscopedRef]
+    public ref QueryBuilder WithOptional<T0, T1, T2>()
+        where T0 : unmanaged, IComponent
+        where T1 : unmanaged, IComponent
+        where T2 : unmanaged, IComponent
+    {
+        return ref WithOptional(ComponentTypeID<T0>.Value, ComponentTypeID<T1>.Value, ComponentTypeID<T2>.Value);
+    }
+
+    /// <summary>
+    /// Declares optional read-write access for component type(s) inspected via <c>ChunkView.HasComponent&lt;T&gt;()</c> without adding a structural archetype requirement.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [UnscopedRef]
+    public ref QueryBuilder WithOptionalRW<T0, T1, T2>()
+        where T0 : unmanaged, IComponent
+        where T1 : unmanaged, IComponent
+        where T2 : unmanaged, IComponent
+    {
+        return ref WithOptionalRW(ComponentTypeID<T0>.Value, ComponentTypeID<T1>.Value, ComponentTypeID<T2>.Value);
     }
 
     /// <summary>
@@ -436,6 +507,34 @@ public ref partial struct QueryBuilder
         where T3 : unmanaged, IComponent
     {
         return ref WithPresentRW(ComponentTypeID<T0>.Value, ComponentTypeID<T1>.Value, ComponentTypeID<T2>.Value, ComponentTypeID<T3>.Value);
+    }
+
+    /// <summary>
+    /// Declares optional read-only access for component type(s) inspected via <c>ChunkView.HasComponent&lt;T&gt;()</c> without adding a structural archetype requirement.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [UnscopedRef]
+    public ref QueryBuilder WithOptional<T0, T1, T2, T3>()
+        where T0 : unmanaged, IComponent
+        where T1 : unmanaged, IComponent
+        where T2 : unmanaged, IComponent
+        where T3 : unmanaged, IComponent
+    {
+        return ref WithOptional(ComponentTypeID<T0>.Value, ComponentTypeID<T1>.Value, ComponentTypeID<T2>.Value, ComponentTypeID<T3>.Value);
+    }
+
+    /// <summary>
+    /// Declares optional read-write access for component type(s) inspected via <c>ChunkView.HasComponent&lt;T&gt;()</c> without adding a structural archetype requirement.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [UnscopedRef]
+    public ref QueryBuilder WithOptionalRW<T0, T1, T2, T3>()
+        where T0 : unmanaged, IComponent
+        where T1 : unmanaged, IComponent
+        where T2 : unmanaged, IComponent
+        where T3 : unmanaged, IComponent
+    {
+        return ref WithOptionalRW(ComponentTypeID<T0>.Value, ComponentTypeID<T1>.Value, ComponentTypeID<T2>.Value, ComponentTypeID<T3>.Value);
     }
 
     /// <summary>
@@ -564,6 +663,36 @@ public ref partial struct QueryBuilder
         where T4 : unmanaged, IComponent
     {
         return ref WithPresentRW(ComponentTypeID<T0>.Value, ComponentTypeID<T1>.Value, ComponentTypeID<T2>.Value, ComponentTypeID<T3>.Value, ComponentTypeID<T4>.Value);
+    }
+
+    /// <summary>
+    /// Declares optional read-only access for component type(s) inspected via <c>ChunkView.HasComponent&lt;T&gt;()</c> without adding a structural archetype requirement.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [UnscopedRef]
+    public ref QueryBuilder WithOptional<T0, T1, T2, T3, T4>()
+        where T0 : unmanaged, IComponent
+        where T1 : unmanaged, IComponent
+        where T2 : unmanaged, IComponent
+        where T3 : unmanaged, IComponent
+        where T4 : unmanaged, IComponent
+    {
+        return ref WithOptional(ComponentTypeID<T0>.Value, ComponentTypeID<T1>.Value, ComponentTypeID<T2>.Value, ComponentTypeID<T3>.Value, ComponentTypeID<T4>.Value);
+    }
+
+    /// <summary>
+    /// Declares optional read-write access for component type(s) inspected via <c>ChunkView.HasComponent&lt;T&gt;()</c> without adding a structural archetype requirement.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [UnscopedRef]
+    public ref QueryBuilder WithOptionalRW<T0, T1, T2, T3, T4>()
+        where T0 : unmanaged, IComponent
+        where T1 : unmanaged, IComponent
+        where T2 : unmanaged, IComponent
+        where T3 : unmanaged, IComponent
+        where T4 : unmanaged, IComponent
+    {
+        return ref WithOptionalRW(ComponentTypeID<T0>.Value, ComponentTypeID<T1>.Value, ComponentTypeID<T2>.Value, ComponentTypeID<T3>.Value, ComponentTypeID<T4>.Value);
     }
 
 }
