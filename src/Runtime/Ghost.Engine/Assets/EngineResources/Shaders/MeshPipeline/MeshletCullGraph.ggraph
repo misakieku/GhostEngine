@@ -316,6 +316,8 @@ compute "Internal/MeshletCullGraph"
 
             float3 worldCenter = mul(localToRWS, float4(node.bounds.xyz, 1.0f)).xyz;
             float worldRadius = node.bounds.w * maxScale;
+            float3 lodWorldCenter = worldCenter;
+            float lodWorldRadius = worldRadius;
 
             bool isSkinned = (instance.skinInstanceIndex != INVALID_SKIN_INSTANCE)
                 && ((mesh.meshFlags & MESH_FLAG_SKINNED) != 0u)
@@ -335,6 +337,10 @@ compute "Internal/MeshletCullGraph"
                 }
                 worldCenter = nodeBox.centerWorld;
                 worldRadius = WorldBoxRadius(nodeBox);
+                float3 fbCenter = 0.5f * (skinInst.dynamicBoundsMin + skinInst.dynamicBoundsMax);
+                float3 fbExtent = 0.5f * (skinInst.dynamicBoundsMax - skinInst.dynamicBoundsMin);
+                lodWorldCenter = mul(localToRWS, float4(fbCenter, 1.0f)).xyz;
+                lodWorldRadius = length(fbExtent) * maxScale;
             }
             else if (!SphereIntersectFrustum(worldCenter, worldRadius, g_ViewData.frustum))
             {
@@ -349,8 +355,8 @@ compute "Internal/MeshletCullGraph"
             {
                 bool isParentDetailSufficient = (node.error < 3.4e38f) && EvaluateLODDetailSufficient(
                     node.error * maxScale,
-                    worldCenter,
-                    worldRadius,
+                    lodWorldCenter,
+                    lodWorldRadius,
                     GetCameraPositionWS(),
                     g_ViewData.projectionMatrix[1][1],
                     g_ViewData.screenSize.y,
@@ -568,6 +574,8 @@ compute "Internal/MeshletCullGraph"
                 WorldBox worldBox;
                 float3 meshletWorldCenter;
                 float meshletWorldRadius;
+                float3 lodClusterCenter;
+                float lodClusterRadius;
                 float3 meshletParentWorldCenter;
                 float meshletParentWorldRadius;
 
@@ -577,18 +585,21 @@ compute "Internal/MeshletCullGraph"
                     meshletWorldCenter = worldBox.centerWorld;
                     meshletWorldRadius = WorldBoxRadius(worldBox);
 
-                    // Use group-uniform hierarchy node bones for parentBoundingSphere so sibling meshlets in a DAG group make identical LOD cut decisions.
-                    float3 parentMin = meshlet.parentBoundingSphere.xyz - meshlet.parentBoundingSphere.w;
-                    float3 parentMax = meshlet.parentBoundingSphere.xyz + meshlet.parentBoundingSphere.w;
-                    WorldBox parentBox = ComputeSkinnedWorldBox(parentMin, parentMax, groupBones, currBonePaletteOffset, boundsInflation, dynamicBoundsMin, dynamicBoundsMax, localToRWS);
-                    meshletParentWorldCenter = parentBox.centerWorld;
-                    meshletParentWorldRadius = WorldBoxRadius(parentBox);
+                    // Use one instance-shared skinned sphere for parent and cluster LOD cuts so parent and child never overlap or crack.
+                    float3 fbCenter = 0.5f * (dynamicBoundsMin + dynamicBoundsMax);
+                    float3 fbExtent = 0.5f * (dynamicBoundsMax - dynamicBoundsMin);
+                    lodClusterCenter = mul(localToRWS, float4(fbCenter, 1.0f)).xyz;
+                    lodClusterRadius = length(fbExtent) * maxScale;
+                    meshletParentWorldCenter = lodClusterCenter;
+                    meshletParentWorldRadius = lodClusterRadius;
                 }
                 else
                 {
                     worldBox = ComputeWorldBox(meshlet.boundingBoxMin, meshlet.boundingBoxMax, localToRWS);
                     meshletWorldCenter = mul(localToRWS, float4(meshlet.boundingSphere.xyz, 1.0f)).xyz;
                     meshletWorldRadius = meshlet.boundingSphere.w * maxScale;
+                    lodClusterCenter = meshletWorldCenter;
+                    lodClusterRadius = meshletWorldRadius;
                     meshletParentWorldCenter = mul(localToRWS, float4(meshlet.parentBoundingSphere.xyz, 1.0f)).xyz;
                     meshletParentWorldRadius = meshlet.parentBoundingSphere.w * maxScale;
                 }
@@ -619,8 +630,8 @@ compute "Internal/MeshletCullGraph"
                     {
                         isClusterDetailSufficient = EvaluateLODDetailSufficient(
                             meshlet.clusterError * maxScale,
-                            meshletWorldCenter,
-                            meshletWorldRadius,
+                            lodClusterCenter,
+                            lodClusterRadius,
                             GetCameraPositionWS(),
                             g_ViewData.projectionMatrix[1][1],
                             g_ViewData.screenSize.y,

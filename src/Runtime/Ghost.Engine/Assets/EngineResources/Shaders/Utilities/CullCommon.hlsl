@@ -484,7 +484,7 @@ bool EvaluateOrthoLODDetailSufficient(float objectError, float proj11, float scr
     return pixelError <= errorThreshold;
 }
 
-#define SW_MAX_EDGE_PIXELS 32.0f
+#define SW_MAX_EDGE_PIXELS 16.0f
 
 // Evaluates whether a meshlet should be rasterized via software rasterizer using worst-case projected edge length
 // (Matches UE5 Nanite GetProjectedEdgeScales + EdgeLength check, falling back to HW near the near plane)
