@@ -1,4 +1,3 @@
-using Ghost.Entities;
 using System.Runtime.CompilerServices;
 
 namespace Ghost.Engine.Volumes;
@@ -13,12 +12,12 @@ internal static unsafe class VolumeBlenderTrampoline<T>
     public static readonly T CachedDefault = T.Default;
     public static readonly delegate*<void*, void*, float, void> pBlendFunc = &RawBlend;
     public static readonly delegate*<void*, void> pResetFunc = &RawReset;
-    public static readonly ushort TypeId = (ushort)ComponentTypeID<T>.Value.Value;
     public static readonly int Size = sizeof(T);
+    public static readonly ushort TypeId;
 
     static VolumeBlenderTrampoline()
     {
-        VolumeRegistry.Register<T>();
+        TypeId = VolumeRegistry.Register<T>();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

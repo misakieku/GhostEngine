@@ -1,5 +1,4 @@
 using Ghost.Core;
-using Ghost.Entities;
 using Misaki.HighPerformance.LowLevel.Utilities;
 using System.Runtime.CompilerServices;
 
@@ -24,7 +23,15 @@ public unsafe struct VolumeBlenderRegistration
 /// </summary>
 public static unsafe class VolumeRegistry
 {
+    private static class VolumeTypeID<T>
+        where T : unmanaged, IVolumeComponent<T>
+    {
+        public static ushort Value = ushort.MaxValue;
+    }
+
     private static VolumeBlenderRegistration[] s_blenders = new VolumeBlenderRegistration[64];
+    private static readonly Dictionary<string, ushort> s_nameToId = new(StringComparer.Ordinal);
+    private static ushort s_nextTypeId = 0;
     private static int s_bytesPerView = 0;
     private static readonly object s_lock = new();
 
@@ -37,18 +44,14 @@ public static unsafe class VolumeRegistry
     /// Registers a volume component type into the central registry alongside optional AOT serialization callbacks.
     /// </summary>
     /// <typeparam name="T">The volume component type.</typeparam>
-    public static void Register<T>(delegate*<void*, uint, in SceneFieldReader, void> pApplyFieldFunc = null, delegate*<ref UnmanagedTypeMap, void*> pGetOrAddDefaultFunc = null)
+    /// <returns>The dense volume-component type ID assigned to <typeparamref name="T"/>.</returns>
+    public static ushort Register<T>(delegate*<void*, uint, in SceneFieldReader, void> pApplyFieldFunc = null, delegate*<ref UnmanagedTypeMap, void*> pGetOrAddDefaultFunc = null)
         where T : unmanaged, IVolumeComponent<T>
     {
-        var id = ComponentTypeID<T>.Value.Value;
         lock (s_lock)
         {
-            if (id >= s_blenders.Length)
-            {
-                Array.Resize(ref s_blenders, Math.Max(id + 1, s_blenders.Length * 2));
-            }
-
-            if (s_blenders[id].pBlendFunc != null)
+            var id = VolumeTypeID<T>.Value;
+            if (id != ushort.MaxValue)
             {
                 if (pApplyFieldFunc != null)
                 {
@@ -60,8 +63,19 @@ public static unsafe class VolumeRegistry
                     s_blenders[id].pGetOrAddDefaultFunc = pGetOrAddDefaultFunc;
                 }
 
-                return;
+                return id;
             }
+
+            id = s_nextTypeId++;
+            VolumeTypeID<T>.Value = id;
+
+            if (id >= s_blenders.Length)
+            {
+                Array.Resize(ref s_blenders, Math.Max(id + 1, s_blenders.Length * 2));
+            }
+
+            var stableName = typeof(T).FullName ?? typeof(T).Name;
+            s_nameToId[stableName] = id;
 
             var align = MemoryUtility.AlignOf<T>();
             var offset = (int)MemoryUtility.AlignUp((nuint)s_bytesPerView, align);
@@ -69,7 +83,7 @@ public static unsafe class VolumeRegistry
 
             s_blenders[id] = new VolumeBlenderRegistration
             {
-                typeId = (ushort)id,
+                typeId = id,
                 size = sizeof(T),
                 offset = offset,
                 pBlendFunc = VolumeBlenderTrampoline<T>.pBlendFunc,
@@ -77,7 +91,19 @@ public static unsafe class VolumeRegistry
                 pApplyFieldFunc = pApplyFieldFunc,
                 pGetOrAddDefaultFunc = pGetOrAddDefaultFunc
             };
+
+            return id;
         }
+    }
+
+    /// <summary>
+    /// Gets the dense volume-component type ID assigned to <typeparamref name="T"/>, registering it if needed.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ushort GetTypeId<T>()
+        where T : unmanaged, IVolumeComponent<T>
+    {
+        return VolumeBlenderTrampoline<T>.TypeId;
     }
 
     /// <summary>
@@ -124,14 +150,17 @@ public static unsafe class VolumeRegistry
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool TryGetBlenderByName(string fullName, out VolumeBlenderRegistration registration)
     {
-        var compId = ComponentRegistry.GetComponentIDByName(fullName);
-        if (compId.IsInvalid)
+        ushort id;
+        lock (s_lock)
         {
-            registration = default;
-            return false;
+            if (!s_nameToId.TryGetValue(fullName, out id))
+            {
+                registration = default;
+                return false;
+            }
         }
 
-        return TryGetBlender((ushort)compId.Value, out registration);
+        return TryGetBlender(id, out registration);
     }
 
     /// <summary>

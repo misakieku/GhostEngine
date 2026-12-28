@@ -31,7 +31,7 @@ public static class VolumeTypeRegistry
     {
         public Type SettingsType => typeof(T);
 
-        public ushort TypeId => (ushort)ComponentTypeID<T>.Value.Value;
+        public ushort TypeId => VolumeRegistry.GetTypeId<T>();
 
         public string DisplayName { get; } = PrettifyVolumeName(typeof(T).Name);
 

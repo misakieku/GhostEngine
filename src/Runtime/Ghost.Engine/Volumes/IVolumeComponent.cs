@@ -1,12 +1,10 @@
-using Ghost.Entities;
-
 namespace Ghost.Engine.Volumes;
 
 /// <summary>
 /// Defines the contract for an unmanaged volume component capable of being blended across volumes.
 /// </summary>
 /// <typeparam name="T">The unmanaged volume component struct type.</typeparam>
-public interface IVolumeComponent<T> : IComponent
+public interface IVolumeComponent<T>
     where T : unmanaged, IVolumeComponent<T>
 {
     /// <summary>
