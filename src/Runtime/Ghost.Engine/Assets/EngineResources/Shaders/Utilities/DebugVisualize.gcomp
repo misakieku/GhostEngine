@@ -404,7 +404,7 @@ compute "Utilities/DebugVisualize"
                     uint aoW, aoH;
                     aoTex.GetDimensions(aoW, aoH);
                     uint2 aoCoord = min(uint2((float2(pixelCoord) + 0.5f) * g_ViewData.screenSize.zw * float2(aoW, aoH)), uint2(max(aoW, 1u) - 1u, max(aoH, 1u) - 1u));
-                    float ao = aoTex.Load(int3(aoCoord, 0)).r;
+                    float ao = aoTex.Load(int3(aoCoord, 0)).a;
                     color = float3(ao, ao, ao);
                 }
             }

@@ -104,7 +104,8 @@ compute "Lighting/VisibilityBitmaskGTAO"
                 planeNormal *= rsqrt(planeNormalLenSq);
 
                 float3 tangentVS = cross(viewDirVS, planeNormal);
-                float3 projNormal = normalVS - planeNormal * dot(normalVS, planeNormal);
+                float normalPlaneDot = dot(normalVS, planeNormal);
+                float3 projNormal = normalVS - planeNormal * normalPlaneDot;
                 float projNormalLen = length(projNormal);
                 if (projNormalLen < 1e-4f)
                 {
@@ -172,7 +173,8 @@ compute "Lighting/VisibilityBitmaskGTAO"
                 IntegrateVisibilityBitmask(occluderMask, projNormalN, sliceTangentN, sliceVis, sliceBentVS);
 
                 visibilitySum += sliceVis * projNormalLen;
-                bentNormalVS += sliceBentVS * projNormalLen;
+                // Restore the unobserved out-of-plane component scaled by visibility so unoccluded bent normals stay unbiased toward viewDirVS
+                bentNormalVS += sliceBentVS * projNormalLen + planeNormal * (sliceVis * normalPlaneDot);
                 weightSum += projNormalLen;
             }
 

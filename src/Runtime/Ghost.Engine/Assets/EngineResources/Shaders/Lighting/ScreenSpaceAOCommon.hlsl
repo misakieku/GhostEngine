@@ -8,6 +8,9 @@
 // Exact discrete sum of cos((bit + 0.5) * PI / 32 - PI / 2) for bit in [0..31]
 static const float GTAO_BITMASK_COS_NORM = 1.0f / 20.38001625f;
 
+// Exact discrete sum of cos^2((bit + 0.5) * PI / 32 - PI / 2) for bit in [0..31]
+static const float GTAO_BITMASK_BENT_NORM = 1.0f / 16.0f;
+
 // Symmetric sector weights (cos, cos^2, cos*sin) for bits b=0..15 paired with 31-b
 static const float3 kGtaoSectorWeights[16] =
 {
@@ -95,8 +98,7 @@ uint UpdateVisibilityBitmask(uint bitmask, float3 deltaFrontVS, float3 viewDirVS
     float frontAngle = FastAtan2(frontProjT, frontProjV);
 
     float backProjV = dot(deltaBackVS, viewDirVS);
-    float backProjT = dot(deltaBackVS, tangentVS);
-    float backAngle = FastAtan2(backProjT, backProjV);
+    float backAngle = FastAtan2(frontProjT, backProjV);
 
     float minAngle = min(frontAngle, backAngle);
     float maxAngle = max(frontAngle, backAngle);
@@ -165,7 +167,7 @@ void IntegrateVisibilityBitmask(uint occluderMask, float3 projNormalN, float3 sl
     }
 
     sliceVisibility = saturate(visSum * GTAO_BITMASK_COS_NORM);
-    sliceBentNormalVS = projNormalN * weightN + sliceTangentN * weightT;
+    sliceBentNormalVS = (projNormalN * weightN + sliceTangentN * weightT) * GTAO_BITMASK_BENT_NORM;
 }
 
 #endif // GHOST_SCREENSPACE_AO_COMMON_HLSL
