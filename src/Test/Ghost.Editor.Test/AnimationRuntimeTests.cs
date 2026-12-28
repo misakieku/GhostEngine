@@ -17,6 +17,29 @@ namespace Ghost.Editor.Test;
 [DoNotParallelize]
 public unsafe class AnimationRuntimeTests
 {
+    private static void AddAnimationSystems(World world, bool includeTransform = false)
+    {
+        var group = new PostSimulationSystemGroup();
+        group.AddSystem<AnimationCleanupSystem>();
+        group.AddSystem<AnimationBuildSystem>();
+        group.AddSystem<AnimationEvaluateSystem>();
+        group.AddSystem<AnimationPostSystem>();
+        if (includeTransform)
+        {
+            group.AddSystem<TransformSystem>();
+        }
+        world.SystemManager.AddSystem(group);
+    }
+
+    private static void AddPhysicsSystems(World world)
+    {
+        var group = new SystemGroup(parallelize: false);
+        group.AddSystem<PhysicsCleanupSystem>();
+        group.AddSystem<PhysicsBuildSystem>();
+        group.AddSystem<PhysicsStepSystem>();
+        world.SystemManager.AddSystem(group);
+    }
+
     private static Skeleton CreateThreeBoneSkeleton(bool withSocket = false)
     {
         var boneNodes = new Ghost.Ufbx.ufbx_node*[3];
@@ -439,8 +462,7 @@ public unsafe class AnimationRuntimeTests
         using var animService = new AnimationService(assets, AnimationConfig.Default, scheduler.WorkerCount);
 
         world.AddService(animService);
-        world.SystemManager.AddSystem(new AnimationSystemGroup());
-        world.SystemManager.AddSystem(new TransformSystemGroup());
+        AddAnimationSystems(world, includeTransform: true);
         world.SystemManager.InitializeAll();
 
         var skel = CreateThreeBoneSkeleton(withSocket: true);
@@ -723,7 +745,7 @@ public unsafe class AnimationRuntimeTests
         using var animService = new AnimationService(assets, AnimationConfig.Default, scheduler.WorkerCount);
 
         world.AddService(animService);
-        world.SystemManager.AddSystem(new AnimationSystemGroup());
+        AddAnimationSystems(world);
         world.SystemManager.InitializeAll();
 
         var skel = CreateThreeBoneSkeleton();
@@ -772,8 +794,8 @@ public unsafe class AnimationRuntimeTests
 
         world.AddService(animService);
         world.AddService(physicsService);
-        world.SystemManager.AddSystem(new PhysicsSystemGroup());
-        world.SystemManager.AddSystem(new AnimationSystemGroup());
+        AddPhysicsSystems(world);
+        AddAnimationSystems(world);
         world.SystemManager.InitializeAll();
 
         // Build a 7-bone biped leg skeleton: Pelvis(0) -> LThigh(1)->LKnee(2)->LFoot(3), RThigh(4)->RKnee(5)->RFoot(6).
@@ -1126,7 +1148,7 @@ public unsafe class AnimationRuntimeTests
         using var animService = new AnimationService(assets, in cfg, scheduler.WorkerCount);
 
         world.AddService(animService);
-        world.SystemManager.AddSystem(new AnimationSystemGroup());
+        AddAnimationSystems(world);
         world.SystemManager.InitializeAll();
 
         var skel = BuildSimpleChainSkeleton(2);
@@ -1196,7 +1218,7 @@ public unsafe class AnimationRuntimeTests
         using var animService = new AnimationService(assets, AnimationConfig.Default, scheduler.WorkerCount);
 
         world.AddService(animService);
-        world.SystemManager.AddSystem(new AnimationSystemGroup());
+        AddAnimationSystems(world);
         world.SystemManager.InitializeAll();
 
         var skel = BuildSimpleChainSkeleton(2);
@@ -1244,8 +1266,8 @@ public unsafe class AnimationRuntimeTests
 
         world.AddService(animService);
         world.AddService(physicsService);
-        world.SystemManager.AddSystem(new PhysicsSystemGroup());
-        world.SystemManager.AddSystem(new AnimationSystemGroup());
+        AddPhysicsSystems(world);
+        AddAnimationSystems(world);
         world.SystemManager.InitializeAll();
 
         // Leg chain with intermediate twist bones: Hips(0) -> LThigh(1)->LThighTwist(2)->LKnee(3)->LKneeTwist(4)->LFoot(5), RThigh(6)->RKnee(7)->RFoot(8).

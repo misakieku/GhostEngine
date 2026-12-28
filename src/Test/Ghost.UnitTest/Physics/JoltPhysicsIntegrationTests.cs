@@ -29,8 +29,17 @@ public class JoltPhysicsIntegrationTests
         _physics = new PhysicsService(_scheduler);
         _physics.RegisterWorld(_world, PhysicsConfig.Default);
         _world.AddService(_physics);
-        _world.SystemManager.AddSystem(new PhysicsSystemGroup());
+        AddPhysicsSystems(_world);
         _world.SystemManager.InitializeAll();
+    }
+
+    private static void AddPhysicsSystems(World world)
+    {
+        var group = new SystemGroup(parallelize: false);
+        group.AddSystem<PhysicsCleanupSystem>();
+        group.AddSystem<PhysicsBuildSystem>();
+        group.AddSystem<PhysicsStepSystem>();
+        world.SystemManager.AddSystem(group);
     }
 
     [TestCleanup]
@@ -254,7 +263,7 @@ public class JoltPhysicsIntegrationTests
 
             pw.RegisterWorld(w, in cfg);
             w.AddService(pw);
-            w.SystemManager.AddSystem(new PhysicsSystemGroup());
+            AddPhysicsSystems(w);
             w.SystemManager.InitializeAll();
 
             w.EntityManager.CreateEntity(

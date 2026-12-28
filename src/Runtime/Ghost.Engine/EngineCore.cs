@@ -153,20 +153,17 @@ public sealed partial class EngineCore : IDisposable
     }
 
     /// <summary>
-    /// Registers the standard ordered frame-phase system groups on <paramref name="world"/> and populates them with essential engine and render pipeline systems.
+    /// Registers the 4 parallel DAG frame-phase system groups (<see cref="PreSimulationSystemGroup"/>, <see cref="SimulationSystemGroup"/>,
+    /// <see cref="PostSimulationSystemGroup"/>, <see cref="RenderSystemGroup"/>) on <paramref name="world"/> and populates them with essential engine and render pipeline systems.
     /// Pass a non-null <paramref name="physicsConfig"/> to enable physics (e.g., <see cref="PhysicsConfig.Default"/>)
     /// and a non-null <paramref name="audioConfig"/> to enable audio (e.g., <see cref="AudioConfig.Default"/>).
     /// </summary>
-    // TODO: Collapse into 4 parallel DAG groups (PreSimulation, Simulation, PostSimulation, Render) once SystemGroup supports automatic query component Read/Write dependency analysis to prevent data races.
     public void SetupDefaultSystemGroups(World world, bool includeStaticTransforms = false, PhysicsConfig? physicsConfig = null, AudioConfig? audioConfig = null)
     {
         var preSim = new PreSimulationSystemGroup();
         var sim = new SimulationSystemGroup();
-        var transform = new TransformSystemGroup(includeStaticTransforms);
+        var postSim = new PostSimulationSystemGroup();
         var render = new RenderSystemGroup();
-        _renderPipelineSettings.AddSystemsToGroup(render);
-
-        world.SystemManager.AddSystem(preSim);
 
         if (physicsConfig is { } resolvedPhysicsConfig)
         {
@@ -176,7 +173,9 @@ public sealed partial class EngineCore : IDisposable
                 world.AddService(_physicsService);
             }
 
-            world.SystemManager.AddSystem(new PhysicsSystemGroup());
+            preSim.AddSystem<PhysicsCleanupSystem>();
+            preSim.AddSystem<PhysicsBuildSystem>();
+            preSim.AddSystem<PhysicsStepSystem>();
         }
 
         if (!world.HasService<AnimationService>())
@@ -184,9 +183,12 @@ public sealed partial class EngineCore : IDisposable
             world.AddService(_animationService);
         }
 
-        world.SystemManager.AddSystem(sim);
-        world.SystemManager.AddSystem(new AnimationSystemGroup());
-        world.SystemManager.AddSystem(transform);
+        postSim.AddSystem<AnimationCleanupSystem>();
+        postSim.AddSystem<AnimationBuildSystem>();
+        postSim.AddSystem<AnimationEvaluateSystem>();
+        postSim.AddSystem<AnimationPostSystem>();
+        postSim.AddSystem(new TransformSystem(includeStaticTransforms));
+
         if (audioConfig is { } resolvedAudioConfig)
         {
             if (!_audioService.IsInitialized)
@@ -199,9 +201,17 @@ public sealed partial class EngineCore : IDisposable
                 world.AddService(_audioService);
             }
 
-            world.SystemManager.AddSystem(new AudioSystemGroup());
+            postSim.AddSystem<AudioCleanupSystem>();
+            postSim.AddSystem<AudioSourceSystem>();
+            postSim.AddSystem<AudioListenerSystem>();
+            postSim.AddSystem<AudioUpdateSystem>();
         }
 
+        _renderPipelineSettings.AddSystemsToGroup(render);
+
+        world.SystemManager.AddSystem(preSim);
+        world.SystemManager.AddSystem(sim);
+        world.SystemManager.AddSystem(postSim);
         world.SystemManager.AddSystem(render);
     }
 

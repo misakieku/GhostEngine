@@ -6,6 +6,8 @@ namespace Ghost.Engine.Systems;
 /// <summary>
 /// Advances pending asynchronous scene loads within per-frame entity and time budgets.
 /// </summary>
+[SyncPoint]
+[MainThreadOnly]
 public class SceneStreamingSystem : SystemBase
 {
     /// <summary>

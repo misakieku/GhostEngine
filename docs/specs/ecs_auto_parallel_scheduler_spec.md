@@ -85,5 +85,4 @@ internal struct ComponentAccess : IDisposable
   - `EntityQueryMask.readAccess`, `WithOptional` / `WithOptionalRW` (plus T4 generic overloads), `ChunkView.GetComponentDataRW<T>()` safety assert, `World.ActiveSystemAccess` auto-registration in `QueryBuilder.Build(World)`.
   - Post-`Initialize` `SystemGroup` DAG compilation with transitive reduction, `[MainThreadOnly]`, `[SyncPoint]`, and nested group propagation.
   - Migration of `Ghost.Engine` systems (including removing `_lookAtTargetPositions` and `_lookAtQueryID` from `AnimationEvaluateSystem`).
-- **Follow-up**:
-  - Collapse the 7 frame-phase groups in [EngineCore.cs](file:///f:/csharp/GhostEngine/src/Runtime/Ghost.Engine/EngineCore.cs) once hazards across groups are verified.
+  - Collapsed `EngineCore.SetupDefaultSystemGroups` into 4 parallel DAG groups (`PreSimulationSystemGroup`, `SimulationSystemGroup`, `PostSimulationSystemGroup`, `RenderSystemGroup`) and removed the obsolete `AnimationSystemGroup`, `PhysicsSystemGroup`, `TransformSystemGroup`, and `AudioSystemGroup` classes.

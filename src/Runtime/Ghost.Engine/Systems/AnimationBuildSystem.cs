@@ -9,6 +9,7 @@ using Misaki.HighPerformance.Utilities;
 
 namespace Ghost.Engine.Systems;
 
+[UpdateAfter<AnimationCleanupSystem>]
 internal sealed class AnimationBuildSystem : SystemBase
 {
     private RenderEngine? _renderEngine;

@@ -7,7 +7,7 @@ namespace Ghost.Engine.Components;
 
 /// <summary>
 /// Attaches an entity's <see cref="LocalTransform"/> to a named socket or bone on an animated <see cref="target"/> entity.
-/// Updated every frame by <c>AnimationPostSystem</c> right before <c>TransformSystemGroup</c>.
+/// Updated every frame by <c>AnimationPostSystem</c> right before <c>TransformSystem</c>.
 /// </summary>
 [StructLayout(LayoutKind.Sequential, Pack = 4)]
 public struct BoneAttachment : IComponentData

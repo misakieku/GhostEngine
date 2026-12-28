@@ -15,6 +15,7 @@ using System.Runtime.CompilerServices;
 
 namespace Ghost.Engine.Systems;
 
+[UpdateAfter<AnimationBuildSystem>]
 internal sealed unsafe class AnimationEvaluateSystem : SystemBase
 {
     private struct EvaluateChunkJob : IJobChunk

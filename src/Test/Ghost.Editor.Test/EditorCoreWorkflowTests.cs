@@ -285,7 +285,8 @@ public class EditorCoreWorkflowTests
         bridge.SetEntities(new[] { realEntityNode });
 
         var posProp = ltComp.FindProperty(nameof(LocalTransform.position))!;
-        var transformGroup = new TransformSystemGroup();
+        var transformGroup = new SystemGroup();
+        transformGroup.AddSystem<TransformSystem>();
         var sysApi = new SystemAPI { World = world };
         var updateApi = new SystemUpdateAPI { World = world };
         transformGroup.Initialize(in sysApi);

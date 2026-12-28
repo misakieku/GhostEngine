@@ -7,8 +7,8 @@ if (Test-Path $publishDir) {
     Remove-Item -Recurse -Force $publishDir
 }
 echo "Publishing Ghost.AssetForge.CLI"
-dotnet publish src/Tools/Ghost.AssetForge.CLI/Ghost.AssetForge.CLI.csproj -p:PublishProfile=FolderProfile
+dotnet publish src/Tools/Ghost.AssetForge.CLI/Ghost.AssetForge.CLI.csproj -p:PublishProfile=FolderProfile q --nologo
 echo "Cleaning old asset caches"
-dotnet clean src/Test/TestGame/TestGame.csproj $args
+dotnet clean src/Test/TestGame/TestGame.csproj q --nologo $args
 echo "Building TestGame"
-dotnet build src/Test/TestGame/TestGame.csproj $args
+dotnet build src/Test/TestGame/TestGame.csproj q --nologo $args

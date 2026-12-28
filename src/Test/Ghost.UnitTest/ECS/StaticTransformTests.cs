@@ -50,7 +50,8 @@ public class StaticTransformTests
         var sysApi = new SystemAPI { World = _world };
         var updateApi = new SystemUpdateAPI { World = _world };
 
-        var runtimeGroup = new TransformSystemGroup(includeStatic: false);
+        var runtimeGroup = new SystemGroup();
+        runtimeGroup.AddSystem(new TransformSystem(includeStatic: false));
         runtimeGroup.Initialize(in sysApi);
         try
         {
@@ -64,7 +65,8 @@ public class StaticTransformTests
         Assert.AreEqual(float3.zero, em.GetComponent<LocalToWorld>(staticEntity).matrix.c3.xyz);
         Assert.AreEqual(new float3(0, 3, 0), em.GetComponent<LocalToWorld>(dynamicEntity).matrix.c3.xyz);
 
-        var editorGroup = new TransformSystemGroup(includeStatic: true);
+        var editorGroup = new SystemGroup();
+        editorGroup.AddSystem(new TransformSystem(includeStatic: true));
         editorGroup.Initialize(in sysApi);
         try
         {
@@ -98,7 +100,8 @@ public class StaticTransformTests
 
         var sysApi = new SystemAPI { World = _world };
         var updateApi = new SystemUpdateAPI { World = _world };
-        var group = new TransformSystemGroup(includeStatic: false);
+        var group = new SystemGroup();
+        group.AddSystem(new TransformSystem(includeStatic: false));
         group.Initialize(in sysApi);
         try
         {

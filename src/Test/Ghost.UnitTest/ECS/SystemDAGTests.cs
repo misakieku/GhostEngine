@@ -601,6 +601,51 @@ public class SystemDAGTests
         CollectionAssert.AreEqual(new[] { 0 }, root.GetCompiledDependencyIndices(typeof(OptionalReader)));
     }
 
+    [TestMethod]
+    public void TestPreSimulationSystemGroup_CollapsedWithPhysicsDAG()
+    {
+        using var physics = new Ghost.Engine.Physics.PhysicsService(_scheduler);
+        _world.AddService(physics);
+
+        var preSim = new PreSimulationSystemGroup();
+        preSim.AddSystem<PhysicsCleanupSystem>();
+        preSim.AddSystem<PhysicsBuildSystem>();
+        preSim.AddSystem<PhysicsStepSystem>();
+
+        var api = new SystemAPI { World = _world };
+        preSim.Initialize(in api);
+
+        CollectionAssert.AreEqual(Array.Empty<int>(), preSim.GetCompiledDependencyIndices(typeof(SceneStreamingSystem)));
+        CollectionAssert.AreEqual(new[] { 0 }, preSim.GetCompiledDependencyIndices(typeof(RenderVolumeCleanupSystem)));
+        CollectionAssert.AreEqual(new[] { 0 }, preSim.GetCompiledDependencyIndices(typeof(PhysicsCleanupSystem)));
+        CollectionAssert.AreEqual(new[] { 2 }, preSim.GetCompiledDependencyIndices(typeof(PhysicsBuildSystem)));
+        CollectionAssert.AreEqual(new[] { 1, 3 }, preSim.GetCompiledDependencyIndices(typeof(PhysicsStepSystem)));
+
+        preSim.Cleanup(in api);
+    }
+
+    [TestMethod]
+    public void TestPostSimulationSystemGroup_CollapsedAnimationAndTransformDAG()
+    {
+        var postSim = new PostSimulationSystemGroup();
+        postSim.AddSystem<AnimationCleanupSystem>();
+        postSim.AddSystem<AnimationBuildSystem>();
+        postSim.AddSystem<AnimationEvaluateSystem>();
+        postSim.AddSystem<AnimationPostSystem>();
+        postSim.AddSystem(new TransformSystem());
+
+        var api = new SystemAPI { World = _world };
+        postSim.Initialize(in api);
+
+        CollectionAssert.AreEqual(Array.Empty<int>(), postSim.GetCompiledDependencyIndices(typeof(AnimationCleanupSystem)));
+        CollectionAssert.AreEqual(new[] { 0 }, postSim.GetCompiledDependencyIndices(typeof(AnimationBuildSystem)));
+        CollectionAssert.AreEqual(new[] { 1 }, postSim.GetCompiledDependencyIndices(typeof(AnimationEvaluateSystem)));
+        CollectionAssert.AreEqual(new[] { 2 }, postSim.GetCompiledDependencyIndices(typeof(AnimationPostSystem)));
+        CollectionAssert.AreEqual(new[] { 3 }, postSim.GetCompiledDependencyIndices(typeof(TransformSystem)));
+
+        postSim.Cleanup(in api);
+    }
+
 #if GHOST_ECS_SYSTEM_DAG_TEST // This test took a long time to run in CI, so it's disabled by default. You can enable it for stress testing.
     [TestMethod]
     public void TestSystemGroup_StressLoop()

@@ -12,6 +12,7 @@ namespace Ghost.Engine.Systems;
 /// </summary>
 [UpdateAfter<PhysicsBuildSystem>]
 [SyncPoint]
+[MainThreadOnly]
 public sealed class PhysicsStepSystem : SystemBase
 {
     private const float POSITION_EPSILON_SQ = 1e-6f;

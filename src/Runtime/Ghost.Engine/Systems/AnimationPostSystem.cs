@@ -11,7 +11,7 @@ namespace Ghost.Engine.Systems;
 
 /// <summary>
 /// Post-evaluation animation synchronization pass: merges parallel notify buckets, publishes per-frame
-/// <see cref="RootMotionDelta"/> components, and updates <see cref="BoneAttachment"/> transforms before <see cref="TransformSystemGroup"/>.
+/// <see cref="RootMotionDelta"/> components, and updates <see cref="BoneAttachment"/> transforms before <see cref="TransformSystem"/>.
 /// </summary>
 [UpdateAfter<AnimationEvaluateSystem>]
 internal sealed unsafe class AnimationPostSystem : SystemBase
@@ -144,7 +144,7 @@ internal sealed unsafe class AnimationPostSystem : SystemBase
                 float4x4 finalLocalMat;
                 if (isDirectChildOfTarget)
                 {
-                    // TransformSystemGroup will multiply by target's LocalToWorld right after AnimationSystemGroup.
+                    // TransformSystem will multiply by target's LocalToWorld right after AnimationPostSystem.
                     finalLocalMat = combinedMat4;
                 }
                 else
