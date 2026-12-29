@@ -1,4 +1,10 @@
 using Ghost.Core;
+#if GHOST_ENABLE_PROFILING
+using Ghost.Core.Profiling;
+using Ghost.Profiler.Core;
+using Misaki.HighPerformance.LowLevel.Buffer;
+using Misaki.HighPerformance.LowLevel.Collections;
+#endif
 using Misaki.HighPerformance.Jobs;
 
 namespace Ghost.UnitTest.Profiling;
