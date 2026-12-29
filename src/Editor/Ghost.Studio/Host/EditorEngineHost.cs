@@ -36,7 +36,7 @@ public sealed class EditorEngineHost : IDisposable
 {
     private const uint FRAME_BUFFER_COUNT = 3;
 
-    private readonly IRenderPipelineSettings _renderPipelineSettings;
+    private IRenderPipelineSettings _renderPipelineSettings;
 
     private readonly EditorContentProvider _contentProvider;
     private readonly Action<IReadOnlyList<Guid>> _assetsBakedHandler;
@@ -380,6 +380,31 @@ public sealed class EditorEngineHost : IDisposable
         Engine.Dispose();
         _contentProvider.Dispose();
         AllocationManager.Dispose();
+    }
+
+    /// <summary>
+    /// Hot-swaps the active render pipeline in place (same <see cref="IRenderPipelineSettings"/> type)
+    /// without closing the project or destroying open scenes.
+    /// </summary>
+    public void SwapRenderPipeline(Ghost.AssetForge.Core.Models.Project project, IReadOnlyList<Assembly>? loadedAssemblies = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        var nextSettings = CreatePipelineSettingsInstance(project.Graphics?.RenderPipelineSettingsType, loadedAssemblies);
+        if (nextSettings is GhostRenderPipelineSettings ghostPipeline)
+        {
+            ghostPipeline.DebugMode = RenderPipelineDebugMode.None;
+            typeof(GhostRenderPipelineSettings).GetProperty(nameof(GhostRenderPipelineSettings.IncludeStaticTransforms))?.SetValue(ghostPipeline, true);
+        }
+
+        SettingsReflectionUtility.ApplyOverrides(nextSettings, SettingsReflectionUtility.GetOverrides(project.Settings, nextSettings.GetType()));
+
+        Engine.SwapRenderPipeline(nextSettings);
+        _renderPipelineSettings = nextSettings;
+
+        var em = EditorWorld.EntityManager;
+        ref var editorCam = ref em.GetOrCreateSingleton(EditorCamera.Default);
+        editorCam.viewId = uint.MaxValue;
     }
 
     private static IRenderPipelineSettings CreatePipelineSettingsInstance(string? typeFullName, IReadOnlyList<Assembly>? loadedAssemblies)

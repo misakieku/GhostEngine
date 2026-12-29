@@ -1,6 +1,7 @@
 using Ghost.Core;
 using Ghost.Engine.Animation;
 using Ghost.Engine.Audio;
+using Ghost.Engine.Components;
 using Ghost.Engine.Core;
 using Ghost.Engine.Input;
 using Ghost.Engine.Physics;
@@ -85,7 +86,7 @@ public struct GraphicsDesc
 public sealed partial class EngineCore : IDisposable
 {
     private readonly IContentProvider _contentProvider;
-    private readonly IRenderPipelineSettings _renderPipelineSettings;
+    private IRenderPipelineSettings _renderPipelineSettings;
 
     private readonly JobScheduler _jobScheduler;
     private readonly ResourceStreamingProcessor _streamingProcessor;
@@ -102,6 +103,8 @@ public sealed partial class EngineCore : IDisposable
 
     public JobScheduler JobScheduler => _jobScheduler;
     public RenderEngine RenderEngine => _renderEngine;
+    public IRenderPipelineSettings RenderPipelineSettings => _renderPipelineSettings;
+
     public AssetManager AssetManager => _assetManager;
     public RawInputManager InputManager => _inputManager;
     public AnimationService AnimationService => _animationService;
@@ -338,6 +341,91 @@ public sealed partial class EngineCore : IDisposable
         {
             AllocationManager.ResetTempAllocator();
             TempJobAllocatorManager.AdvanceFrame();
+        }
+    }
+
+    /// <summary>
+    /// Waits for the GPU to go idle, disposes the current render pipeline and per-frame payloads,
+    /// swaps in a new pipeline created from <paramref name="newSettings"/>, and resets ECS GPU handles
+    /// on all loaded worlds so existing entities re-register automatically on the next frame.
+    /// Does NOT destroy scenes or call <see cref="Stop"/>.
+    /// </summary>
+    public void SwapRenderPipeline(IRenderPipelineSettings newSettings)
+    {
+        ArgumentNullException.ThrowIfNull(newSettings);
+
+        var newPipeline = newSettings.CreatePipeline(_renderEngine, _assetManager, _jobScheduler);
+        _renderEngine.SetRenderPipeline(newPipeline);
+        _renderPipelineSettings = newSettings;
+
+        var instanceEntities = new List<Entity>();
+        var viewEntities = new List<Entity>();
+        var animatorEntities = new List<(Entity Entity, Handle<AnimatorRuntimeSlot> Slot)>();
+
+        foreach (var world in World.GetWorldEnumerator())
+        {
+            instanceEntities.Clear();
+            viewEntities.Clear();
+            animatorEntities.Clear();
+
+            var em = world.EntityManager;
+            var cm = world.ComponentManager;
+
+            var instQueryId = QueryBuilder.New().WithAll<GPUInstanceRef>().Build(world);
+            ref var instQuery = ref cm.GetEntityQueryReference(instQueryId);
+            foreach (var chunk in instQuery.GetChunkIterator())
+            {
+                var refs = chunk.GetComponentData<GPUInstanceRef>();
+                var entities = chunk.GetEntities();
+                for (var i = 0; i < chunk.EntityCount; i++)
+                {
+                    _renderEngine.ResourceManager.ReleaseMaterialPalette(refs[i].materialPalette);
+                    instanceEntities.Add(entities[i]);
+                }
+            }
+
+            var viewQueryId = QueryBuilder.New().WithAll<GPUViewRef>().Build(world);
+            ref var viewQuery = ref cm.GetEntityQueryReference(viewQueryId);
+            foreach (var chunk in viewQuery.GetChunkIterator())
+            {
+                var entities = chunk.GetEntities();
+                for (var i = 0; i < chunk.EntityCount; i++)
+                {
+                    viewEntities.Add(entities[i]);
+                }
+            }
+
+            var animQueryId = QueryBuilder.New().WithAll<AnimatorRef>().Build(world);
+            ref var animQuery = ref cm.GetEntityQueryReference(animQueryId);
+            foreach (var chunk in animQuery.GetChunkIterator())
+            {
+                var refs = chunk.GetComponentData<AnimatorRef>();
+                var entities = chunk.GetEntities();
+                for (var i = 0; i < chunk.EntityCount; i++)
+                {
+                    var slotHandle = refs[i].runtimeSlotGeneration != 0
+                        ? new Handle<AnimatorRuntimeSlot>(refs[i].runtimeSlotId, refs[i].runtimeSlotGeneration)
+                        : Handle<AnimatorRuntimeSlot>.Invalid;
+                    animatorEntities.Add((entities[i], slotHandle));
+                }
+            }
+
+            for (var i = 0; i < instanceEntities.Count; i++)
+            {
+                em.RemoveComponent<GPUInstanceRef>(instanceEntities[i]);
+            }
+
+            for (var i = 0; i < viewEntities.Count; i++)
+            {
+                em.RemoveComponent<GPUViewRef>(viewEntities[i]);
+            }
+
+            for (var i = 0; i < animatorEntities.Count; i++)
+            {
+                var (entity, slotHandle) = animatorEntities[i];
+                _animationService.ReleaseEntitySlot(world, entity, slotHandle);
+                em.RemoveComponent<AnimatorRef>(entity);
+            }
         }
     }
 

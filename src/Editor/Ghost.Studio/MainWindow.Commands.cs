@@ -534,7 +534,79 @@ public partial class MainWindow : ArcWindow
         }
 
         TextureCompressorLoader.Configure(updated.TextureCompressor);
-        Logger.Info($"Updated Project Settings: Pipeline={(string.IsNullOrEmpty(updated.Graphics.RenderPipelineSettingsType) ? nameof(Ghost.Engine.RenderPipeline.GhostRenderPipelineSettings) : updated.Graphics.RenderPipelineSettingsType)}, AudioBackend={updated.AudioBackend}, TextureCompressor={updated.TextureCompressor}.");
+
+        var oldPipelineTypeName = project.Graphics?.RenderPipelineSettingsType ?? string.Empty;
+        var newPipelineTypeName = updated.Graphics?.RenderPipelineSettingsType ?? string.Empty;
+        var pipelineTypeChanged = !string.Equals(oldPipelineTypeName, newPipelineTypeName, StringComparison.Ordinal);
+
+        var restartSettingsChanged = pipelineTypeChanged
+            || !SettingsSectionEquals(project.Settings, updated.Settings, typeof(Ghost.Engine.Streaming.StreamingSettings))
+            || !SettingsSectionEquals(project.Settings, updated.Settings, typeof(Ghost.Engine.Audio.AudioConfig))
+            || !SettingsSectionEquals(project.Settings, updated.Settings, typeof(Ghost.Engine.Animation.AnimationConfig));
+
+        var activePipelineKey = string.IsNullOrEmpty(newPipelineTypeName)
+            ? typeof(Ghost.Engine.RenderPipeline.GhostRenderPipelineSettings).FullName!
+            : newPipelineTypeName;
+        var pipelineValuesChanged = !pipelineTypeChanged && !SettingsSectionEquals(project.Settings, updated.Settings, activePipelineKey);
+
+        if (restartSettingsChanged)
+        {
+            var reason = pipelineTypeChanged
+                ? "Switching the active render pipeline type requires restarting GhostEngine Studio to rebuild render systems."
+                : "Changes to Streaming, Audio, or Animation settings require restarting GhostEngine Studio to take effect in the editor.";
+
+            var shouldReload = await StudioDialogs.ShowConfirmActionAsync(this, "Restart Required", reason + " Restart now?", "Restart Now", "Later");
+            if (shouldReload && await ConfirmDirtyScenesAsync())
+            {
+                var targetPath = !string.IsNullOrWhiteSpace(updated.ProjectFilePath) ? updated.ProjectFilePath : updated.RootPath;
+                await RelaunchStudioAsync(targetPath, $"Applying settings to {updated.Name}", "Restarting GhostEngine Studio...");
+                return;
+            }
+        }
+        else if (pipelineValuesChanged && _host != null)
+        {
+            _host.SwapRenderPipeline(updated, _assemblyLoader.LoadedAssemblies);
+            Logger.Info("Hot-swapped render pipeline with updated settings.");
+        }
+
+        Logger.Info($"Updated Project Settings: Pipeline={(string.IsNullOrEmpty(newPipelineTypeName) ? nameof(Ghost.Engine.RenderPipeline.GhostRenderPipelineSettings) : newPipelineTypeName)}, AudioBackend={updated.AudioBackend}, TextureCompressor={updated.TextureCompressor}.");
+    }
+
+    private static bool SettingsSectionEquals(IReadOnlyDictionary<string, Dictionary<string, System.Text.Json.JsonElement>>? a, IReadOnlyDictionary<string, Dictionary<string, System.Text.Json.JsonElement>>? b, Type type)
+    {
+        return SettingsSectionEquals(a, b, type.FullName ?? type.Name);
+    }
+
+    private static bool SettingsSectionEquals(IReadOnlyDictionary<string, Dictionary<string, System.Text.Json.JsonElement>>? a, IReadOnlyDictionary<string, Dictionary<string, System.Text.Json.JsonElement>>? b, string key)
+    {
+        var hasA = a != null && a.TryGetValue(key, out var dictA) && dictA.Count > 0;
+        var hasB = b != null && b.TryGetValue(key, out var dictB) && dictB.Count > 0;
+        if (!hasA && !hasB)
+        {
+            return true;
+        }
+
+        if (hasA != hasB)
+        {
+            return false;
+        }
+
+        var mapA = a![key];
+        var mapB = b![key];
+        if (mapA.Count != mapB.Count)
+        {
+            return false;
+        }
+
+        foreach (var kvp in mapA)
+        {
+            if (!mapB.TryGetValue(kvp.Key, out var other) || !string.Equals(kvp.Value.GetRawText(), other.GetRawText(), StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private List<Type> DiscoverRenderPipelineSettingsTypes()

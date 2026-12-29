@@ -463,6 +463,55 @@ public static class StudioDialogs
         return await tcs.Task;
     }
 
+    public static async Task<bool> ShowConfirmActionAsync(Window owner, string title, string message, string confirmText = "Reload Now", string cancelText = "Later")
+    {
+        var tcs = new TaskCompletionSource<bool>();
+        var dialog = new ArcWindow
+        {
+            Title = title,
+            Width = 440,
+            MinWidth = 360,
+            SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            CanResize = false,
+            UnavailableCaptionButtons = UnavailableCaptionButtonMode.Hide,
+        };
+
+        var root = new StackPanel { Spacing = 14, Margin = new Thickness(18) };
+        root.Children.Add(new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, FontSize = 13 });
+
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+
+        var cancelBtn = new ArcButton { Content = cancelText, Variant = ButtonVariant.Ghost, Size = ControlSize.Small, IsCancel = true };
+        cancelBtn.Click += (_, _) =>
+        {
+            tcs.TrySetResult(false);
+            dialog.Close();
+        };
+
+        var confirmBtn = new ArcButton { Content = confirmText, Variant = ButtonVariant.Primary, Size = ControlSize.Small, IsDefault = true };
+        confirmBtn.Click += (_, _) =>
+        {
+            tcs.TrySetResult(true);
+            dialog.Close();
+        };
+
+        buttons.Children.Add(cancelBtn);
+        buttons.Children.Add(confirmBtn);
+        root.Children.Add(buttons);
+
+        dialog.Content = root;
+        dialog.Closed += (_, _) => tcs.TrySetResult(false);
+
+        await dialog.ShowDialog(owner);
+        return await tcs.Task;
+    }
+
     public static Task<Project?> ShowProjectSettingsDialogAsync(Window owner, Project project, IReadOnlyList<string>? availableLaunchProfiles = null, IReadOnlyList<Type>? availablePipelineSettingsTypes = null)
     {
         return ProjectSettingsWindow.ShowAsync(owner, project, availableLaunchProfiles, availablePipelineSettingsTypes);

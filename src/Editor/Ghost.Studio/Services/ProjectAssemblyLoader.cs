@@ -133,6 +133,89 @@ public sealed class ProjectAssemblyLoader
     }
 
     /// <summary>
+    /// Asynchronously builds and shadow-copies the project's assemblies on a background thread so the UI
+    /// splash stays responsive, then loads and registers them on the caller's thread.
+    /// </summary>
+    public async Task<bool> LoadProjectAssembliesAsync(Project? project, Action<string>? onStatus = null, bool build = true, string? engineRoot = null)
+    {
+        LastBuildError = null;
+        if (project == null || string.IsNullOrWhiteSpace(project.RootPath))
+        {
+            return true;
+        }
+
+        var runtimeCsproj = ResolveExistingProjectFile(project.RootPath, project.RuntimeCsprojPath);
+        var editorCsproj = ResolveExistingProjectFile(project.RootPath, project.EditorCsprojPath);
+        var targetCsproj = editorCsproj ?? runtimeCsproj;
+        if (string.IsNullOrEmpty(targetCsproj))
+        {
+            return true;
+        }
+
+        var configuration = SupportsDebugEditorConfig(targetCsproj) ? "Debug_Editor" : "Debug";
+        var targetAssemblyName = Path.GetFileNameWithoutExtension(targetCsproj);
+        var runtimeAssemblyName = !string.IsNullOrEmpty(runtimeCsproj) ? Path.GetFileNameWithoutExtension(runtimeCsproj) : null;
+        var projectRoot = project.RootPath;
+        var resolvedEngineRoot = engineRoot ?? TryFindGhostEngineRoot();
+
+        string? preparedShadowDll = null;
+        string? error = null;
+
+        await Task.Run(() =>
+        {
+            if (build)
+            {
+                onStatus?.Invoke($"Building {targetAssemblyName} ({configuration})...");
+                if (!BuildProject(targetCsproj, projectRoot, configuration, resolvedEngineRoot, out var buildError))
+                {
+                    error = buildError;
+                    return;
+                }
+            }
+
+            var targetDll = FindBuiltAssembly(targetCsproj, configuration, targetAssemblyName);
+            if (string.IsNullOrEmpty(targetDll))
+            {
+                error = $"Built assembly '{targetAssemblyName}.dll' was not found under '{Path.GetDirectoryName(targetCsproj)}'.";
+                return;
+            }
+
+            onStatus?.Invoke("Shadow-copying project assemblies...");
+            var sourceDir = Path.GetDirectoryName(Path.GetFullPath(targetDll)) ?? string.Empty;
+            var shadowRoot = Path.Combine(projectRoot, "obj", SHADOW_ROOT_DIR);
+            CleanupStaleShadowDirs(shadowRoot);
+
+            var shadowDir = Path.Combine(shadowRoot, Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(shadowDir);
+            ShadowCopyOutputs(sourceDir, shadowDir);
+
+            var shadowTargetDll = Path.Combine(shadowDir, Path.GetFileName(targetDll));
+            if (!File.Exists(shadowTargetDll))
+            {
+                error = $"Failed to shadow-copy '{Path.GetFileName(targetDll)}' to '{shadowDir}'.";
+                return;
+            }
+
+            preparedShadowDll = shadowTargetDll;
+        });
+
+        if (error != null)
+        {
+            LastBuildError = error;
+            Logger.Error($"[ProjectLoader] {error}");
+            return false;
+        }
+
+        if (string.IsNullOrEmpty(preparedShadowDll))
+        {
+            return true;
+        }
+
+        onStatus?.Invoke("Loading and registering project assemblies...");
+        return LoadFromShadowedAssembly(projectRoot, preparedShadowDll, runtimeAssemblyName);
+    }
+
+    /// <summary>
     /// Shadow-copies <paramref name="targetDllPath"/> (and its non-host sibling assemblies) into
     /// <c>&lt;projectRoot&gt;/obj/StudioShadow/&lt;guid&gt;/</c>, loads them into a non-collectible ALC sharing
     /// host assemblies with <see cref="AssemblyLoadContext.Default"/>, invokes module initializers, and registers
@@ -165,6 +248,14 @@ public sealed class ProjectAssemblyLoader
             Logger.Error($"[ProjectLoader] {LastBuildError}");
             return false;
         }
+
+        return LoadFromShadowedAssembly(projectRoot, shadowTargetDll, runtimeAssemblyName);
+    }
+
+    private bool LoadFromShadowedAssembly(string projectRoot, string shadowTargetDll, string? runtimeAssemblyName)
+    {
+        var shadowDir = Path.GetDirectoryName(shadowTargetDll) ?? string.Empty;
+        var targetFileName = Path.GetFileName(shadowTargetDll);
 
         try
         {

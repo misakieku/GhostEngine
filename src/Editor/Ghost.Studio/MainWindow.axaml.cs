@@ -313,7 +313,7 @@ public partial class MainWindow : ArcWindow
         ProjectNameText.Text = string.IsNullOrWhiteSpace(projectName) ? "No Project" : projectName;
     }
 
-    private void HandleInteropReady(ulong? preferredAdapterLuid)
+    private async void HandleInteropReady(ulong? preferredAdapterLuid)
     {
         try
         {
@@ -321,8 +321,14 @@ public partial class MainWindow : ArcWindow
             TextureCompressorLoader.Configure(_projectService.CurrentProject?.TextureCompressor);
             if (!(_launchOptions.AutoCreateTempSmokeProject && IsSmokeRun))
             {
-                _startupSplash?.UpdateStatus("Building and loading project assemblies...");
-                _assemblyLoader.LoadProjectAssemblies(_projectService.CurrentProject);
+                await _assemblyLoader.LoadProjectAssembliesAsync(
+                    _projectService.CurrentProject,
+                    status => Dispatcher.UIThread.Post(() => _startupSplash?.UpdateStatus(status)));
+            }
+
+            if (_shutdownStarted)
+            {
+                return;
             }
 
             _startupSplash?.UpdateStatus("Initializing D3D12 viewport...");
