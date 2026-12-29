@@ -517,8 +517,10 @@ public sealed class PlayModeService : IDisposable
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir != null)
         {
-            if (File.Exists(Path.Combine(dir.FullName, "GhostEngine.slnx"))
+            if ((File.Exists(Path.Combine(dir.FullName, "GhostEngine.slnx"))
                 && File.Exists(Path.Combine(dir.FullName, "src", "GhostEngine.targets")))
+                || (File.Exists(Path.Combine(dir.FullName, "engine.json"))
+                && Directory.Exists(Path.Combine(dir.FullName, "SDK"))))
             {
                 return dir.FullName;
             }

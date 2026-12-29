@@ -6,7 +6,18 @@
     <Nullable Condition="'$(Nullable)' == ''">enable</Nullable>
     <AllowUnsafeBlocks Condition="'$(AllowUnsafeBlocks)' == ''">true</AllowUnsafeBlocks>
     <Configurations Condition="'$(Configurations)' == ''">Debug;Release;Debug_Editor;Release_Editor</Configurations>
+
+    <GhostEngineMode Condition="'$(GhostEngineMode)' == '' and '$(GhostEngineRoot)' != '' and Exists('$(GhostEngineRoot)\src\Runtime\Ghost.Engine\Ghost.Engine.csproj')">Source</GhostEngineMode>
+    <GhostEngineMode Condition="'$(GhostEngineMode)' == '' and '$(GhostEngineRoot)' != '' and Exists('$(GhostEngineRoot)\SDK\Runtime')">Binary</GhostEngineMode>
     <GhostEngineMode Condition="'$(GhostEngineMode)' == ''">Source</GhostEngineMode>
+
+    <GhostAudioBackend Condition="'$(GhostAudioBackend)' == ''">Miniaudio</GhostAudioBackend>
+    <GhostTextureCompressor Condition="'$(GhostTextureCompressor)' == ''">BCnEncoder</GhostTextureCompressor>
+
+    <FmodSdkDir Condition="'$(FmodSdkDir)' == '' and '$(FMOD_SDK_DIR)' != ''">$(FMOD_SDK_DIR)</FmodSdkDir>
+    <FmodSdkDir Condition="'$(FmodSdkDir)' == '' and Exists('$(MSBuildProgramFiles32)\FMOD SoundSystem\FMOD Studio API Windows')">$(MSBuildProgramFiles32)\FMOD SoundSystem\FMOD Studio API Windows</FmodSdkDir>
+    <NvttSdkDir Condition="'$(NvttSdkDir)' == '' and '$(NVTT_SDK_DIR)' != ''">$(NVTT_SDK_DIR)</NvttSdkDir>
+    <NvttSdkDir Condition="'$(NvttSdkDir)' == '' and Exists('$(ProgramW6432)\NVIDIA Corporation\NVIDIA Texture Tools')">$(ProgramW6432)\NVIDIA Corporation\NVIDIA Texture Tools</NvttSdkDir>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)' == 'Debug_Editor'">

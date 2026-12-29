@@ -1,11 +1,17 @@
 <Project>
 
   <PropertyGroup>
-    <GhostEngineAssetDir>$(MSBuildThisFileDirectory)Runtime/Ghost.Engine/Assets</GhostEngineAssetDir>
+    <GhostEngineAssetDir Condition="'$(GhostEngineAssetDir)' == '' and Exists('$(MSBuildThisFileDirectory)Runtime\Ghost.Engine\Assets')">$(MSBuildThisFileDirectory)Runtime\Ghost.Engine\Assets</GhostEngineAssetDir>
+    <GhostEngineAssetDir Condition="'$(GhostEngineAssetDir)' == '' and Exists('$(MSBuildThisFileDirectory)Assets')">$(MSBuildThisFileDirectory)Assets</GhostEngineAssetDir>
     <GhostAssetDir Condition="'$(GhostAssetDir)' == '' and Exists('$(MSBuildProjectDirectory)\Assets')">$(MSBuildProjectDirectory)\Assets</GhostAssetDir>
     <GhostAssetDir Condition="'$(GhostAssetDir)' == ''">$(MSBuildProjectDirectory)\Assets</GhostAssetDir>
-    <LocalAssetForgeCli>$(MSBuildThisFileDirectory)Tools\Ghost.AssetForge.CLI\bin\Release\Publish\Ghost.AssetForge.CLI.exe</LocalAssetForgeCli>
-    <LocalAssetForgeCliInput Condition="Exists('$(LocalAssetForgeCli)')">;$(LocalAssetForgeCli)</LocalAssetForgeCliInput>
+
+    <_LocalAssetForgeCli>$(MSBuildThisFileDirectory)Tools\Ghost.AssetForge.CLI\bin\Release\Publish\Ghost.AssetForge.CLI.exe</_LocalAssetForgeCli>
+    <_BinaryAssetForgeCli>$(MSBuildThisFileDirectory)..\Tools\Ghost.AssetForge.CLI.exe</_BinaryAssetForgeCli>
+    <_LocalAssetForgeCliInput Condition="Exists('$(_LocalAssetForgeCli)')">;$(_LocalAssetForgeCli)</_LocalAssetForgeCliInput>
+    <_LocalAssetForgeCliInput Condition="'$(_LocalAssetForgeCliInput)' == '' and Exists('$(_BinaryAssetForgeCli)')">;$(_BinaryAssetForgeCli)</_LocalAssetForgeCliInput>
+
+    <_BinaryShaderTool>$(MSBuildThisFileDirectory)..\Tools\Ghost.ShaderTool.exe</_BinaryShaderTool>
   </PropertyGroup>
 
   <ItemGroup Condition="'$(IsGameProject)' == 'true'">
@@ -29,11 +35,16 @@
           Inputs="@(Compile)" 
           Outputs="$(GhostIntermediateOutputPath)hlsl_generated.stamp">
 
+    <PropertyGroup>
+      <ShaderToolCmd Condition="Exists('$(_BinaryShaderTool)')">&quot;$(_BinaryShaderTool)&quot;</ShaderToolCmd>
+      <ShaderToolCmd Condition="!Exists('$(_BinaryShaderTool)')">Ghost.ShaderTool</ShaderToolCmd>
+    </PropertyGroup>
+
     <Message Importance="High" Text="Extracting Shader HLSL Types..." />
 
     <WriteLinesToFile File="$(GhostIntermediateOutputPath)compile_files.txt" Lines="@(Compile)" Overwrite="true" />
 
-    <Exec Command="Ghost.ShaderTool &quot;$(GhostIntermediateOutputPath)compile_files.txt&quot; &quot;$(GhostAssetDir)&quot;" />
+    <Exec Command="$(ShaderToolCmd) &quot;$(GhostIntermediateOutputPath)compile_files.txt&quot; &quot;$(GhostAssetDir)&quot;" />
 
     <Touch Files="$(GhostIntermediateOutputPath)hlsl_generated.stamp" AlwaysCreate="true" />
   </Target>
@@ -43,17 +54,20 @@
           DependsOnTargets="ComputeGhostPaths"
           AfterTargets="Build"
           Condition="'$(IsGameProject)' == 'true'"
-          Inputs="$(GhostAssetDir)\**\*.*;$(GhostEngineAssetDir)\**\*.*$(LocalAssetForgeCliInput)"
+          Inputs="$(GhostAssetDir)\**\*.*;$(GhostEngineAssetDir)\**\*.*$(_LocalAssetForgeCliInput)"
           Outputs="$(GhostAssetBuildDir)\manifest.json">
 
     <PropertyGroup>
-      <AssetForgeCliCmd Condition="Exists('$(LocalAssetForgeCli)')">&quot;$(LocalAssetForgeCli)&quot;</AssetForgeCliCmd>
-      <AssetForgeCliCmd Condition="!Exists('$(LocalAssetForgeCli)')">Ghost.AssetForge.CLI</AssetForgeCliCmd>
+      <AssetForgeCliCmd Condition="Exists('$(_BinaryAssetForgeCli)')">&quot;$(_BinaryAssetForgeCli)&quot;</AssetForgeCliCmd>
+      <AssetForgeCliCmd Condition="!Exists('$(_BinaryAssetForgeCli)') and Exists('$(_LocalAssetForgeCli)')">&quot;$(_LocalAssetForgeCli)&quot;</AssetForgeCliCmd>
+      <AssetForgeCliCmd Condition="'$(AssetForgeCliCmd)' == ''">Ghost.AssetForge.CLI</AssetForgeCliCmd>
+      <_CompressorArgs Condition="'$(GhostTextureCompressor)' != ''"> --compressor $(GhostTextureCompressor)</_CompressorArgs>
+      <_NvttSdkArgs Condition="'$(GhostTextureCompressor)' == 'Nvtt' and '$(NvttSdkDir)' != ''"> --nvtt-sdk &quot;$(NvttSdkDir)&quot;</_NvttSdkArgs>
     </PropertyGroup>
 
     <Message Importance="High" Text="Baking and Packing Assets..." />
 
-    <Exec Command="$(AssetForgeCliCmd) bake --force-shader-debug true --asset-dir &quot;$(GhostEngineAssetDir);$(GhostAssetDir)&quot; --cache-dir &quot;$(GhostAssetCacheDir)&quot; --build-dir &quot;$(GhostAssetBuildDir)&quot;" />
+    <Exec Command="$(AssetForgeCliCmd) bake --force-shader-debug true --asset-dir &quot;$(GhostEngineAssetDir);$(GhostAssetDir)&quot; --cache-dir &quot;$(GhostAssetCacheDir)&quot; --build-dir &quot;$(GhostAssetBuildDir)&quot;$(_CompressorArgs)$(_NvttSdkArgs)" />
   </Target>
 
   <!-- Clean asset cache on Clean -->

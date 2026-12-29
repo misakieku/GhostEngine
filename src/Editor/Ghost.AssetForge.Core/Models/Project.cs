@@ -18,6 +18,12 @@ public record Project
 
     public string LaunchProfileType { get; init; } = string.Empty;
 
+    public string EngineVersion { get; init; } = "0.1.0";
+
+    public string AudioBackend { get; init; } = "Miniaudio";
+
+    public string TextureCompressor { get; init; } = "BCnEncoder";
+
     public string[] AssetDirectories { get; init; } = new[] { "Assets" };
 
     public string CacheDirectory { get; init; } = "obj/AssetCache";

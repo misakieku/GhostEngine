@@ -4,6 +4,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Styling;
 using Ghost.AssetForge.Core.Models;
+using Ghost.AssetForge.Core.Services;
 using Ghost.Core;
 using Ghost.Editor.Core.Commands;
 using Ghost.Editor.Core.Menus;
@@ -486,6 +487,54 @@ public partial class MainWindow : ArcWindow
         RelaunchStudio(targetPath);
     }
 
+    private async void OnProjectSettingsClicked(object? sender, RoutedEventArgs e)
+    {
+        var project = _projectService.CurrentProject;
+        if (project == null)
+        {
+            return;
+        }
+
+        var updated = await StudioDialogs.ShowProjectSettingsDialogAsync(this, project);
+        if (updated is not { } result)
+        {
+            return;
+        }
+
+        _projectService.SetBackendSettings(result.AudioBackend, result.TextureCompressor);
+        _projectService.SaveProject();
+
+        var engineRoot = _projectService.CurrentProject?.RootPath;
+        if (!string.IsNullOrEmpty(engineRoot))
+        {
+            var resolvedEngine = ResolveEngineRootForLocalProps();
+            if (!string.IsNullOrEmpty(resolvedEngine))
+            {
+                Ghost.AssetForge.Core.Services.ProjectService.WriteLocalEngineProps(engineRoot, resolvedEngine);
+            }
+        }
+
+        TextureCompressorLoader.Configure(result.TextureCompressor);
+        Logger.Info($"Updated Project Settings: AudioBackend={result.AudioBackend}, TextureCompressor={result.TextureCompressor}.");
+    }
+
+    private static string? ResolveEngineRootForLocalProps()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "src", "GhostEngine.targets"))
+                || (File.Exists(Path.Combine(dir.FullName, "engine.json")) && Directory.Exists(Path.Combine(dir.FullName, "SDK"))))
+            {
+                return dir.FullName;
+            }
+
+            dir = dir.Parent;
+        }
+
+        return null;
+    }
+
     private void RelaunchStudio(string projectPath)
     {
         var exePath = Environment.ProcessPath;
@@ -634,6 +683,7 @@ public partial class MainWindow : ArcWindow
         var hasProject = _projectService.CurrentProject != null;
         _saveProjectMenuItem.IsEnabled = hasProject;
         _reloadAssembliesMenuItem.IsEnabled = hasProject;
+        _projectSettingsMenuItem.IsEnabled = hasProject;
     }
 
     private void RefreshEditMenuState()

@@ -315,6 +315,7 @@ public partial class MainWindow : ArcWindow
     {
         try
         {
+            TextureCompressorLoader.Configure(_projectService.CurrentProject?.TextureCompressor);
             if (!(_launchOptions.AutoCreateTempSmokeProject && IsSmokeRun))
             {
                 _assemblyLoader.LoadProjectAssemblies(_projectService.CurrentProject);
@@ -378,6 +379,7 @@ public partial class MainWindow : ArcWindow
             }
 
             UpdateWindowTitle();
+            TextureCompressorLoader.Configure(_projectService.CurrentProject?.TextureCompressor);
             var rootAssetDir = _projectService.AssetDirectories.FirstOrDefault();
             _projectPanel.SetRootDirectory(rootAssetDir);
             _workspace.AssetCatalog?.MarkDirty();

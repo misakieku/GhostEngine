@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using Avalonia.Media;
+using Ghost.AssetForge.Core.Models;
 using Ghost.AssetForge.Core.Services;
 using TKCode.Arc;
 using TKCode.Arc.DesignTokens;
@@ -29,6 +30,7 @@ public partial class App : Application
 
         _bakerRegistry = new BakerRegistry();
         var projectService = new ProjectService(_bakerRegistry);
+        RegisterCurrentEngineInstall();
 
         if (!string.IsNullOrEmpty(LaunchOptions.ProjectPath))
         {
@@ -62,6 +64,23 @@ public partial class App : Application
         }
 
         base.OnFrameworkInitializationCompleted();
+    }
+
+    private static void RegisterCurrentEngineInstall()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null)
+        {
+            var isSource = File.Exists(Path.Combine(dir.FullName, "src", "GhostEngine.targets"));
+            var isBinary = File.Exists(Path.Combine(dir.FullName, "engine.json")) && Directory.Exists(Path.Combine(dir.FullName, "SDK"));
+            if (isSource || isBinary)
+            {
+                GhostEngineSettings.RegisterEngine(isSource ? "dev" : "0.1.0", dir.FullName);
+                return;
+            }
+
+            dir = dir.Parent;
+        }
     }
 
     private void SyncStudioBrushesFromArc()

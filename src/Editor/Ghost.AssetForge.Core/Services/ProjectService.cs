@@ -41,6 +41,20 @@ public partial class ProjectService
         CurrentProject = CurrentProject with { DefaultScene = defaultScene ?? string.Empty };
     }
 
+    public void SetBackendSettings(string audioBackend, string textureCompressor)
+    {
+        if (CurrentProject == null)
+        {
+            return;
+        }
+
+        CurrentProject = CurrentProject with
+        {
+            AudioBackend = string.IsNullOrWhiteSpace(audioBackend) ? "Miniaudio" : audioBackend,
+            TextureCompressor = string.IsNullOrWhiteSpace(textureCompressor) ? "BCnEncoder" : textureCompressor,
+        };
+    }
+
     public void InitializeFromArgs(IEnumerable<string> assetDirs, string cacheDir, string buildDir)
     {
         AssetDirectories = assetDirs.ToArray();
@@ -319,7 +333,8 @@ public partial class ProjectService
             var dir = start;
             while (!string.IsNullOrEmpty(dir))
             {
-                if (File.Exists(Path.Combine(dir, "src", "GhostEngine.targets")))
+                if (File.Exists(Path.Combine(dir, "src", "GhostEngine.targets"))
+                    || (File.Exists(Path.Combine(dir, "engine.json")) && Directory.Exists(Path.Combine(dir, "SDK"))))
                 {
                     return Path.GetFullPath(dir);
                 }
@@ -341,10 +356,20 @@ public partial class ProjectService
     {
         var propsPath = Path.Combine(folderPath, LOCAL_ENGINE_PROPS_FILE);
         var escapedRoot = System.Security.SecurityElement.Escape(Path.GetFullPath(engineRoot)) ?? string.Empty;
+        var settings = GhostEngineSettings.Load();
+        var fmodDir = settings.ResolveFmodSdkPath();
+        var nvttDir = settings.ResolveNvttSdkPath();
+        var fmodLine = !string.IsNullOrEmpty(fmodDir)
+            ? $"\n    <FmodSdkDir Condition=\"'$(FmodSdkDir)' == ''\">{System.Security.SecurityElement.Escape(fmodDir)}</FmodSdkDir>"
+            : string.Empty;
+        var nvttLine = !string.IsNullOrEmpty(nvttDir)
+            ? $"\n    <NvttSdkDir Condition=\"'$(NvttSdkDir)' == ''\">{System.Security.SecurityElement.Escape(nvttDir)}</NvttSdkDir>"
+            : string.Empty;
+
         var content = $"""
 <Project>
   <PropertyGroup>
-    <GhostEngineRoot Condition="'$(GhostEngineRoot)' == ''">{escapedRoot}</GhostEngineRoot>
+    <GhostEngineRoot Condition="'$(GhostEngineRoot)' == ''">{escapedRoot}</GhostEngineRoot>{fmodLine}{nvttLine}
   </PropertyGroup>
 </Project>
 """;
@@ -379,8 +404,9 @@ public partial class ProjectService
   </PropertyGroup>
 
   <Import Project="$(GhostEngineRoot)\src\Ghost.Sdk.props" Condition="'$(GhostEngineRoot)' != '' and Exists('$(GhostEngineRoot)\src\Ghost.Sdk.props')" />
+  <Import Project="$(GhostEngineRoot)\SDK\Ghost.Sdk.props" Condition="'$(GhostEngineRoot)' != '' and !Exists('$(GhostEngineRoot)\src\Ghost.Sdk.props') and Exists('$(GhostEngineRoot)\SDK\Ghost.Sdk.props')" />
 
-  <PropertyGroup Condition="'$(GhostEngineRoot)' == '' or !Exists('$(GhostEngineRoot)\src\Ghost.Sdk.props')">
+  <PropertyGroup Condition="'$(GhostEngineRoot)' == '' or (!Exists('$(GhostEngineRoot)\src\Ghost.Sdk.props') and !Exists('$(GhostEngineRoot)\SDK\Ghost.Sdk.props'))">
     <TargetFramework Condition="'$(TargetFramework)' == ''">net11.0</TargetFramework>
     <ImplicitUsings Condition="'$(ImplicitUsings)' == ''">enable</ImplicitUsings>
     <Nullable Condition="'$(Nullable)' == ''">enable</Nullable>
@@ -400,6 +426,7 @@ public partial class ProjectService
 <Project>
 
   <Import Project="$(GhostEngineRoot)\src\Ghost.Sdk.targets" Condition="'$(GhostEngineRoot)' != '' and Exists('$(GhostEngineRoot)\src\Ghost.Sdk.targets')" />
+  <Import Project="$(GhostEngineRoot)\SDK\Ghost.Sdk.targets" Condition="'$(GhostEngineRoot)' != '' and !Exists('$(GhostEngineRoot)\src\Ghost.Sdk.targets') and Exists('$(GhostEngineRoot)\SDK\Ghost.Sdk.targets')" />
 
 </Project>
 """;

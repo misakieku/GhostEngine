@@ -49,6 +49,10 @@
                                     Click="OnReloadProjectAssembliesClicked"
                                     Header="Reload Project Assemblies" />
                                 <arc:MenuEntry
+                                    x:Name="_projectSettingsMenuItem"
+                                    Click="OnProjectSettingsClicked"
+                                    Header="Project Settings..." />
+                                <arc:MenuEntry
                                     Click="OnResetLayoutClicked"
                                     HasSeparatorBefore="True"
                                     Header="Reset Default Layout" />

@@ -1,5 +1,14 @@
 <Project>
 
+  <PropertyGroup>
+    <_GhostRuntimeConfig Condition="'$(Configuration)' == 'Release' or '$(Configuration)' == 'Release_Editor'">Release</_GhostRuntimeConfig>
+    <_GhostRuntimeConfig Condition="'$(_GhostRuntimeConfig)' == ''">Debug</_GhostRuntimeConfig>
+    <_GhostBinaryRuntimeDir>$(GhostEngineRoot)\SDK\Runtime\$(_GhostRuntimeConfig)</_GhostBinaryRuntimeDir>
+    <_GhostBinaryStudioDir>$(GhostEngineRoot)\Studio</_GhostBinaryStudioDir>
+    <_GhostBinaryOptionalDir>$(GhostEngineRoot)\SDK\Optional</_GhostBinaryOptionalDir>
+    <_GhostBinaryAnalyzersDir>$(GhostEngineRoot)\SDK\Analyzers</_GhostBinaryAnalyzersDir>
+  </PropertyGroup>
+
   <!-- Source mode references engine projects directly using $(GhostEngineRoot). -->
   <ItemGroup Condition="'$(GhostEngineMode)' == 'Source' and '$(GhostEngineRoot)' != '' and '$(GhostProjectRole)' == 'Runtime' and Exists('$(GhostEngineRoot)\src\Runtime\Ghost.Engine\Ghost.Engine.csproj')">
     <ProjectReference Include="$(GhostEngineRoot)\src\Runtime\Ghost.Engine\Ghost.Engine.csproj" />
@@ -16,6 +25,61 @@
     <ProjectReference Include="$(GhostEngineRoot)\src\Runtime\Ghost.Generator\Ghost.Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
-  <Import Project="$(GhostEngineRoot)\src\GhostEngine.targets" Condition="'$(GhostProjectRole)' == 'Game' and '$(GhostEngineRoot)' != '' and Exists('$(GhostEngineRoot)\src\GhostEngine.targets')" />
+  <ItemGroup Condition="'$(GhostEngineMode)' == 'Source' and '$(GhostEngineRoot)' != '' and '$(GhostAudioBackend)' == 'Fmod' and ('$(GhostProjectRole)' == 'Game' or '$(GhostProjectRole)' == 'Runtime') and Exists('$(GhostEngineRoot)\src\Runtime\Ghost.Engine.Audio.Fmod\Ghost.Engine.Audio.Fmod.csproj')">
+    <ProjectReference Include="$(GhostEngineRoot)\src\Runtime\Ghost.Engine.Audio.Fmod\Ghost.Engine.Audio.Fmod.csproj" />
+  </ItemGroup>
+
+  <!-- Binary mode references bundled SDK assemblies (offline, version-locked). -->
+  <ItemGroup Condition="'$(GhostEngineMode)' == 'Binary' and '$(GhostEngineRoot)' != '' and ('$(GhostProjectRole)' == 'Runtime' or '$(GhostProjectRole)' == 'Game') and Exists('$(_GhostBinaryRuntimeDir)')">
+    <Reference Include="$(_GhostBinaryRuntimeDir)\*.dll" Exclude="$(_GhostBinaryRuntimeDir)\runtimes\**\*.dll;$(_GhostBinaryRuntimeDir)\SDL3.dll;$(_GhostBinaryRuntimeDir)\av_libglesv2.dll;$(_GhostBinaryRuntimeDir)\libHarfBuzzSharp.dll;$(_GhostBinaryRuntimeDir)\libSkiaSharp.dll">
+      <Private>true</Private>
+    </Reference>
+    <Analyzer Include="$(_GhostBinaryAnalyzersDir)\*.dll" Condition="Exists('$(_GhostBinaryAnalyzersDir)')" />
+    <None Include="$(_GhostBinaryRuntimeDir)\runtimes\win-x64\native\*.dll" Condition="Exists('$(_GhostBinaryRuntimeDir)\runtimes\win-x64\native')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>runtimes\win-x64\native\%(Filename)%(Extension)</Link>
+    </None>
+    <None Include="$(_GhostBinaryRuntimeDir)\SDL3.dll" Condition="Exists('$(_GhostBinaryRuntimeDir)\SDL3.dll')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(GhostEngineMode)' == 'Binary' and '$(GhostEngineRoot)' != '' and '$(GhostProjectRole)' == 'Editor' and Exists('$(_GhostBinaryStudioDir)')">
+    <Reference Include="$(_GhostBinaryStudioDir)\*.dll" Exclude="$(_GhostBinaryStudioDir)\runtimes\**\*.dll;$(_GhostBinaryStudioDir)\Ghost.Studio.dll;$(_GhostBinaryStudioDir)\SDL3.dll;$(_GhostBinaryStudioDir)\av_libglesv2.dll;$(_GhostBinaryStudioDir)\libHarfBuzzSharp.dll;$(_GhostBinaryStudioDir)\libSkiaSharp.dll">
+      <Private>false</Private>
+    </Reference>
+    <Analyzer Include="$(_GhostBinaryAnalyzersDir)\*.dll" Condition="Exists('$(_GhostBinaryAnalyzersDir)')" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(GhostEngineMode)' == 'Binary' and '$(GhostEngineRoot)' != '' and '$(GhostAudioBackend)' == 'Fmod' and ('$(GhostProjectRole)' == 'Game' or '$(GhostProjectRole)' == 'Runtime') and Exists('$(_GhostBinaryOptionalDir)\Ghost.Engine.Audio.Fmod.dll')">
+    <Reference Include="$(_GhostBinaryOptionalDir)\Ghost.Engine.Audio.Fmod.dll">
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="$(_GhostBinaryOptionalDir)\Ghost.FMOD.dll" Condition="Exists('$(_GhostBinaryOptionalDir)\Ghost.FMOD.dll')">
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+
+  <!-- Copy user-supplied FMOD native DLLs automatically when Fmod backend is selected. -->
+  <ItemGroup Condition="'$(GhostAudioBackend)' == 'Fmod' and '$(GhostProjectRole)' == 'Game' and '$(FmodSdkDir)' != '' and Exists('$(FmodSdkDir)\api\core\lib\x64\fmod.dll')">
+    <None Include="$(FmodSdkDir)\api\core\lib\x64\fmod.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>runtimes\win-x64\native\fmod.dll</Link>
+    </None>
+    <None Include="$(FmodSdkDir)\api\studio\lib\x64\fmodstudio.dll" Condition="Exists('$(FmodSdkDir)\api\studio\lib\x64\fmodstudio.dll')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>runtimes\win-x64\native\fmodstudio.dll</Link>
+    </None>
+  </ItemGroup>
+
+  <PropertyGroup Condition="'$(GhostEngineMode)' == 'Binary' and '$(GhostAudioBackend)' == 'Fmod' and '$(GhostProjectRole)' == 'Game'">
+    <DefineConstants>$(DefineConstants);GHOST_AUDIO_FMOD</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(GhostEngineMode)' == 'Source' and '$(GhostAudioBackend)' == 'Fmod' and '$(GhostProjectRole)' == 'Game'">
+    <DefineConstants>$(DefineConstants);GHOST_AUDIO_FMOD</DefineConstants>
+  </PropertyGroup>
+
+  <Import Project="$(GhostEngineRoot)\src\GhostEngine.targets" Condition="'$(GhostProjectRole)' == 'Game' and '$(GhostEngineMode)' == 'Source' and '$(GhostEngineRoot)' != '' and Exists('$(GhostEngineRoot)\src\GhostEngine.targets')" />
+  <Import Project="$(GhostEngineRoot)\SDK\GhostEngine.targets" Condition="'$(GhostProjectRole)' == 'Game' and '$(GhostEngineMode)' == 'Binary' and '$(GhostEngineRoot)' != '' and Exists('$(GhostEngineRoot)\SDK\GhostEngine.targets')" />
 
 </Project>

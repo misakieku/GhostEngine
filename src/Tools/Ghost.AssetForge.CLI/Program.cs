@@ -25,6 +25,12 @@ internal partial class BakeOptions
 
     [Option("target-graphics-api", Description = "The target graphics API for the baked assets. Default is 'DirectX'.", IsRequired = false)]
     public string TargetGraphicsAPI { get; set; } = "DirectX";
+
+    [Option("compressor", Description = "Texture compressor backend ('BCnEncoder' or 'Nvtt'). Default is 'BCnEncoder'.", IsRequired = false)]
+    public string Compressor { get; set; } = TextureCompressorLoader.BACKEND_BCN_ENCODER;
+
+    [Option("nvtt-sdk", Description = "Optional path to NVIDIA Texture Tools 3 SDK directory when using --compressor Nvtt.", IsRequired = false)]
+    public string NvttSdkDir { get; set; } = string.Empty;
 }
 
 internal enum MetdataCommandMode
@@ -164,6 +170,7 @@ public class Program
     {
         var opts = context.Bind<BakeOptions>();
         var assetDirs = opts.AssetDirs.Split(';');
+        TextureCompressorLoader.Configure(opts.Compressor, opts.NvttSdkDir);
 
         using var registry = new BakerRegistry();
 

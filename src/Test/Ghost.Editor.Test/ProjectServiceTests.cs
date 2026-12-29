@@ -140,7 +140,20 @@ public class ProjectServiceTests
         Assert.AreEqual(string.Empty, reopened.CurrentProject.CsprojPath);
         Assert.AreEqual("Runtime/ScaffoldedGame.Runtime.csproj", reopened.CurrentProject.RuntimeCsprojPath);
         Assert.AreEqual("Editor/ScaffoldedGame.Editor.csproj", reopened.CurrentProject.EditorCsprojPath);
+        Assert.AreEqual("Miniaudio", reopened.CurrentProject.AudioBackend);
+        Assert.AreEqual("BCnEncoder", reopened.CurrentProject.TextureCompressor);
         Assert.AreEqual(assetsDir, reopened.AssetDirectories[0]);
+
+        reopened.SetBackendSettings("Fmod", "Nvtt");
+        reopened.SaveProject();
+
+        var reloaded = new ProjectService(registry);
+        reloaded.OpenProject(ghostProjPath);
+        Assert.AreEqual("Fmod", reloaded.CurrentProject!.AudioBackend);
+        Assert.AreEqual("Nvtt", reloaded.CurrentProject!.TextureCompressor);
+
+        Assert.IsFalse(TextureCompressorLoader.Configure("Nvtt", Path.Combine(_tempDir, "nonexistent_nvtt")));
+        Assert.IsInstanceOfType<Ghost.AssetForge.Core.Bakers.BcEncoderTextureCompressor>(Ghost.AssetForge.Core.Bakers.TextureCompressorRegistry.Default);
     }
 
     [TestMethod]

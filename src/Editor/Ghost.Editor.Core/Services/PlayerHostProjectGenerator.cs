@@ -48,7 +48,7 @@ public static class PlayerHostProjectGenerator
             ? projectService.CacheDirectory
             : Path.Combine(project.RootPath, "obj", "AssetCache");
 
-        var csprojContent = BuildPlayerCsproj(safeName, runtimeCsprojPath, assetDir, cacheDir);
+        var csprojContent = BuildPlayerCsproj(project, safeName, runtimeCsprojPath, assetDir, cacheDir);
         var programContent = BuildProgramCs(project, safeName);
 
         WriteIfChanged(playerCsprojPath, csprojContent);
@@ -57,17 +57,21 @@ public static class PlayerHostProjectGenerator
         return playerCsprojPath;
     }
 
-    private static string BuildPlayerCsproj(string safeName, string runtimeCsprojPath, string assetDir, string cacheDir)
+    private static string BuildPlayerCsproj(Project project, string safeName, string runtimeCsprojPath, string assetDir, string cacheDir)
     {
         var escapedRuntime = SecurityElement.Escape(runtimeCsprojPath) ?? string.Empty;
         var escapedAssetDir = SecurityElement.Escape(Path.GetFullPath(assetDir)) ?? string.Empty;
         var escapedCacheDir = SecurityElement.Escape(Path.GetFullPath(cacheDir)) ?? string.Empty;
+        var audioBackend = string.IsNullOrWhiteSpace(project.AudioBackend) ? "Miniaudio" : project.AudioBackend;
+        var textureCompressor = string.IsNullOrWhiteSpace(project.TextureCompressor) ? "BCnEncoder" : project.TextureCompressor;
 
         return $"""
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <GhostProjectRole>Game</GhostProjectRole>
+    <GhostAudioBackend>{SecurityElement.Escape(audioBackend)}</GhostAudioBackend>
+    <GhostTextureCompressor>{SecurityElement.Escape(textureCompressor)}</GhostTextureCompressor>
     <OutputType>WinExe</OutputType>
     <PublishAot>true</PublishAot>
     <InvariantGlobalization>true</InvariantGlobalization>
@@ -213,7 +217,11 @@ internal sealed class DefaultLaunchProfile : IEngineLaunchProfile
         _world = World.Create(engine.JobScheduler, 1024);
         _world.AddService(engine.RenderEngine);
         _world.AddService(engine.AssetManager);
-        engine.SetupDefaultSystemGroups(_world);{{loadSceneBlock}}
+        var audioConfig = Ghost.Engine.Audio.AudioConfig.Default;
+#if GHOST_AUDIO_FMOD
+        audioConfig.backendFactory = global::Ghost.Engine.Audio.Fmod.FmodAudio.CreateBackend;
+#endif
+        engine.SetupDefaultSystemGroups(_world, audioConfig: audioConfig);{{loadSceneBlock}}
     }
 
     public void OnEngineShutdown(EngineCore engine)

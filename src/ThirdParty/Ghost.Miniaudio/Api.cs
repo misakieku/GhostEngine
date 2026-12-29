@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -35,6 +36,23 @@ public struct GmBusEq
 public static unsafe partial class MiniaudioApi
 {
     private const string LIB_NAME = "miniaudio";
+
+    static MiniaudioApi()
+    {
+        NativeLibrary.SetDllImportResolver(Assembly.GetExecutingAssembly(), static (libraryName, _, _) =>
+        {
+            var platform = OperatingSystem.IsWindows() ? "win" :
+                            OperatingSystem.IsLinux() ? "linux" :
+                            OperatingSystem.IsMacOS() ? "osx" : "unknown";
+            var ext = OperatingSystem.IsWindows() ? ".dll" :
+                        OperatingSystem.IsLinux() ? ".so" :
+                        OperatingSystem.IsMacOS() ? ".dylib" : "";
+
+            var arch = Environment.Is64BitProcess ? "x64" : "x86";
+            var nativeDllPath = Path.Combine(AppContext.BaseDirectory, "runtimes", platform + "-" + arch, "native", libraryName + ext);
+            return File.Exists(nativeDllPath) ? NativeLibrary.Load(nativeDllPath) : nint.Zero;
+        });
+    }
 
     [LibraryImport(LIB_NAME)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
