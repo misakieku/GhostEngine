@@ -32,7 +32,7 @@ public sealed class AudioService : IDisposable
 
     private AudioConfig _config;
     private readonly AssetManager _assetManager;
-    private FmodAudioBackend _backend;
+    private IAudioBackend _backend;
 
     private readonly Lock _cacheLock = new();
     private readonly Dictionary<Guid, CachedClipEntry> _clipCache = new();
@@ -49,8 +49,18 @@ public sealed class AudioService : IDisposable
     {
         _config = config;
         _assetManager = assetManager;
-        _backend = new FmodAudioBackend(in config, assetManager.AudioAssets, assetManager.ContentProvider.PageReader, OnLazyVoiceFinished);
+        _backend = CreateBackend(in config);
         assetManager.AudioAssets.ClipReleased += HandleAssetStoreClipReleased;
+    }
+
+    private IAudioBackend CreateBackend(in AudioConfig config)
+    {
+        if (config.backendFactory != null)
+        {
+            return config.backendFactory(in config, _assetManager.AudioAssets, _assetManager.ContentProvider.PageReader, OnLazyVoiceFinished);
+        }
+
+        return new FmodAudioBackend(in config, _assetManager.AudioAssets, _assetManager.ContentProvider.PageReader, OnLazyVoiceFinished);
     }
 
     private void HandleAssetStoreClipReleased(Handle<AudioClip> clipHandle)
@@ -69,7 +79,8 @@ public sealed class AudioService : IDisposable
         }
 
         _config = config;
-        _backend = new FmodAudioBackend(in config, _assetManager.AudioAssets, _assetManager.ContentProvider.PageReader, OnLazyVoiceFinished);
+        _backend.Dispose();
+        _backend = CreateBackend(in config);
         return Initialize();
     }
 
@@ -78,7 +89,7 @@ public sealed class AudioService : IDisposable
         var result = _backend.Initialize();
         if (result.IsFailure)
         {
-            Logger.Warning($"AudioService failed to initialize FMOD backend (audio disabled): {result.Message}");
+            Logger.Warning($"AudioService failed to initialize audio backend (audio disabled): {result.Message}");
         }
 
         return result;

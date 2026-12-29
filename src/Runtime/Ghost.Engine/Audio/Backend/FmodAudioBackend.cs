@@ -12,7 +12,7 @@ namespace Ghost.Engine.Audio.Backend;
 /// Internal FMOD Core backend owning the native <see cref="FmodSystem"/>, bus hierarchy, DSPs, voice slot pool,
 /// non-blocking sound table, and deferred release queue. Sole type referencing <c>Ghost.FMOD</c> directly.
 /// </summary>
-internal sealed unsafe class FmodAudioBackend : IDisposable
+internal sealed unsafe class FmodAudioBackend : IAudioBackend
 {
     private const int MIN_VIRTUAL_CHANNELS = 32;
     private const int MIN_REAL_CHANNELS = 16;

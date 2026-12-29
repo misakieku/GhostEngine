@@ -1,3 +1,5 @@
+using Ghost.Engine.Audio.Backend;
+
 namespace Ghost.Engine.Audio;
 
 /// <summary>
@@ -17,6 +19,7 @@ public struct AudioConfig
     public float rolloffScale;
     public bool enableMasterLimiter;
     public bool enableLiveUpdate;
+    public AudioBackendFactory? backendFactory;
 
     /// <summary>
     /// Default configuration matching GhostEngine's left-handed coordinate basis (+X right, +Y up, +Z forward).

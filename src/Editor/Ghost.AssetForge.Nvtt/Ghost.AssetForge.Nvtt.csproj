@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\ThirdParty\Ghost.Nvtt\Ghost.Nvtt.csproj" />
+    <ProjectReference Include="..\Ghost.AssetForge.Core\Ghost.AssetForge.Core.csproj" />
+  </ItemGroup>
+
+</Project>
