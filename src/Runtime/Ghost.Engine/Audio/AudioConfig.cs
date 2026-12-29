@@ -1,3 +1,4 @@
+using Ghost.Core;
 using Ghost.Engine.Audio.Backend;
 
 namespace Ghost.Engine.Audio;
@@ -19,6 +20,7 @@ public struct AudioConfig
     public float rolloffScale;
     public bool enableMasterLimiter;
     public bool enableLiveUpdate;
+    [HideInInspector]
     public AudioBackendFactory? backendFactory;
 
     /// <summary>

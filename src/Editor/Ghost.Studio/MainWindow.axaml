@@ -35,9 +35,10 @@
                                     InputGestureText="Ctrl+S" />
                                 <arc:MenuEntry Click="OnSaveSceneAsClicked" Header="Save Scene As..." />
                                 <arc:MenuEntry
-                                    Click="OnNewProjectClicked"
+                                    Click="OnOpenProjectHubClicked"
                                     HasSeparatorBefore="True"
-                                    Header="New Project..." />
+                                    Header="Project Hub..." />
+                                <arc:MenuEntry Click="OnNewProjectClicked" Header="New Project..." />
                                 <arc:MenuEntry Click="OnOpenProjectClicked" Header="Open Project..." />
                                 <arc:MenuEntry
                                     x:Name="_saveProjectMenuItem"

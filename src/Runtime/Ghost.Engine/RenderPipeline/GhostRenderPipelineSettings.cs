@@ -86,6 +86,7 @@ public enum ShadowFilteringQuality : uint
 
 public class GhostRenderPipelineSettings : IRenderPipelineSettings
 {
+    [HideInInspector]
     public RenderPipelineDebugMode DebugMode { get; set; } = RenderPipelineDebugMode.None;
 
     /// <summary>
@@ -95,6 +96,10 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     /// This value controls the maximum number of meshlets that can be visible on screen at any given time. Adjust this value based on performance and visual quality requirements.
     /// If the number of visible meshlets exceeds this limit, some meshlets may be culled or not rendered and cause visual artifacts. It is recommended to set this value based on the expected scene complexity and the capabilities of the target hardware.
     /// </remarks>
+    [InspectorGroup("Virtual Geometry")]
+    [Min(1024)]
+    [Max(8_388_608)]
+    [Tooltip("Maximum number of visible meshlets on screen (1,024 to 8,388,608).")]
     public uint MaxVisibleMeshletsOnScreen
     {
         get;
@@ -105,6 +110,8 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     /// Enables or disables ray tracing support in the render pipeline. Default is false.
     /// Automatically selects hardware DXR when supported and falls back to software BVH ray tracing otherwise.
     /// </summary>
+    [InspectorGroup("Ray Tracing")]
+    [Tooltip("Enables ray tracing (hardware DXR with software BVH fallback).")]
     public bool EnableRayTracing
     {
         get;
@@ -114,6 +121,8 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     /// <summary>
     /// Forces the software BVH ray tracing backend even when hardware DXR is supported. Intended for parity testing and profiling.
     /// </summary>
+    [InspectorGroup("Ray Tracing")]
+    [Tooltip("Forces the software BVH ray tracing backend even when hardware DXR is supported.")]
     public bool ForceSoftwareRayTracing
     {
         get;
@@ -123,6 +132,8 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     /// <summary>
     /// Enables or disables HDR output support in the render pipeline. Default is false.
     /// </summary>
+    [InspectorGroup("Output")]
+    [Tooltip("Enables HDR output support (WIP).")]
     public bool EnableHDROutput // TODO: Currently do nothing.
     {
         get;
@@ -132,6 +143,10 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     /// <summary>
     /// Resolution of the shadow atlas for punctual lights (point and spot lights). Default is 4096. Acceptable range is 512 to 8192.
     /// </summary>
+    [InspectorGroup("Lighting & Shadows")]
+    [Min(512)]
+    [Max(8192)]
+    [Tooltip("Shadow atlas resolution for point and spot lights (rounded up to power of two, 512 to 8192).")]
     public uint ShadowAtlasResolution
     {
         get;
@@ -144,6 +159,9 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     /// <remarks>
     /// This value controls the level of detail for meshlet rendering. A lower value results in higher detail (more meshlets), while a higher value results in lower detail (fewer meshlets). Adjust this value based on performance and visual quality requirements.
     /// </remarks>
+    [InspectorGroup("Virtual Geometry")]
+    [Slider(0.5, 10.0)]
+    [Tooltip("Target screen-space pixel error threshold for meshlet DAG LOD refinement.")]
     public float MeshletLodErrorThreshold
     {
         get;
@@ -158,6 +176,9 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     /// </remarks>
     
     // TODO: Maybe we can replace the culled instance with voxel or billboard rather than dissapearing them completely.
+    [InspectorGroup("Virtual Geometry")]
+    [Slider(0.1, 10.0)]
+    [Tooltip("Screen percentage threshold for culling small instances.")]
     public float InstanceCullingThreshold
     {
         get;
@@ -167,6 +188,8 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     /// <summary>
     /// The direct lighting mode to use for rendering. Default is Standard.
     /// </summary>
+    [InspectorGroup("Lighting & Shadows")]
+    [Tooltip("Direct lighting evaluation mode (Stochastic requires Ray Tracing).")]
     public DirectLightingMode DirectLightingMode
     {
         get;
@@ -187,6 +210,8 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     /// <summary>
     /// Shadow filtering quality for directional shadow maps. Default is Low (PCF 5x5).
     /// </summary>
+    [InspectorGroup("Lighting & Shadows")]
+    [Tooltip("Filtering quality for directional shadow maps (Low = PCF 5x5, High = PCSS).")]
     public ShadowFilteringQuality DirectionalShadowFilteringQuality
     {
         get;
@@ -196,6 +221,8 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     /// <summary>
     /// Enable Adaptive Volumetric Blended Order-Independent Transparency (AVBOIT).
     /// </summary>
+    [InspectorGroup("Transparency (OIT)")]
+    [Tooltip("Enables Adaptive Volumetric Blended Order-Independent Transparency (AVBOIT).")]
     public bool EnableOit
     {
         get;
@@ -205,6 +232,9 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     /// <summary>
     /// Physical depth slice count for the OIT 3D extinction and transmittance LUT volumes. Default is 64. Acceptable range is 16 to 256.
     /// </summary>
+    [InspectorGroup("Transparency (OIT)")]
+    [Slider(16, 256)]
+    [Tooltip("Physical depth slice count for the OIT 3D extinction and transmittance LUT volumes.")]
     public uint OitPhysicalSliceCount
     {
         get;
@@ -214,6 +244,10 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     /// <summary>
     /// Maximum virtual depth slices used before adaptive compaction. Default is 2048. Acceptable range is 512 to 8192.
     /// </summary>
+    [InspectorGroup("Transparency (OIT)")]
+    [Min(512)]
+    [Max(8192)]
+    [Tooltip("Maximum virtual depth slices used before adaptive compaction (512 to 8192).")]
     public uint OitMaxVirtualSliceCount
     {
         get;
@@ -223,6 +257,9 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     /// <summary>
     /// Screen-space pixel size of each volumetric fog froxel cell in X and Y. Default is 8. Acceptable range is 4 to 16.
     /// </summary>
+    [InspectorGroup("Volumetric Fog")]
+    [Slider(4, 16)]
+    [Tooltip("Screen-space pixel size of each volumetric fog froxel cell in X and Y.")]
     public uint VolumetricFogTileSize
     {
         get;
@@ -232,6 +269,9 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     /// <summary>
     /// Number of depth slices in the volumetric fog froxel grid. Default is 64. Acceptable range is 32 to 128.
     /// </summary>
+    [InspectorGroup("Volumetric Fog")]
+    [Slider(32, 128)]
+    [Tooltip("Number of depth slices in the volumetric fog froxel grid.")]
     public uint VolumetricFogSliceCount
     {
         get;
@@ -241,6 +281,9 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     /// <summary>
     /// The screen percentage threshold for animation and skinning culling. Default is 2.0f. Acceptable range is 0.0f to 10.0f (0 disables culling).
     /// </summary>
+    [InspectorGroup("Virtual Geometry")]
+    [Slider(0.0, 10.0)]
+    [Tooltip("Screen percentage threshold for animation and skinning culling (0 disables culling).")]
     public float AnimationCullingThreshold
     {
         get;
@@ -250,6 +293,10 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     /// <summary>
     /// Maximum number of physical 128x128 pages allocated for Virtual Shadow Maps. Default is 4096 (256 MB per R32 layer). Acceptable range is 1024 to 8192.
     /// </summary>
+    [InspectorGroup("Virtual Shadow Maps")]
+    [Min(1024)]
+    [Max(8192)]
+    [Tooltip("Maximum physical 128x128 pages allocated for Virtual Shadow Maps (1024 to 8192).")]
     public uint VsmMaxPhysicalPages
     {
         get;
@@ -259,6 +306,9 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     /// <summary>
     /// Number of directional clipmap levels for Virtual Shadow Maps. Default is 16. Acceptable range is 8 to 22.
     /// </summary>
+    [InspectorGroup("Virtual Shadow Maps")]
+    [Slider(8, 22)]
+    [Tooltip("Number of directional clipmap levels for Virtual Shadow Maps.")]
     public uint VsmClipmapLevelCount
     {
         get;
@@ -268,6 +318,9 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     /// <summary>
     /// World-space extent (in meters) covered by the finest directional clipmap level. Default is 16.0f.
     /// </summary>
+    [InspectorGroup("Virtual Shadow Maps")]
+    [Slider(1.0, 64.0)]
+    [Tooltip("World-space extent (in meters) covered by the finest directional clipmap level.")]
     public float VsmClipmapFirstLevelExtent
     {
         get;
@@ -277,6 +330,8 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     /// <summary>
     /// Separates static and dynamic geometry into distinct Virtual Shadow Map caching layers. Default is true.
     /// </summary>
+    [InspectorGroup("Virtual Shadow Maps")]
+    [Tooltip("Separates static and dynamic geometry into distinct VSM caching layers.")]
     public bool VsmEnableSeparateStaticDynamic
     {
         get;
@@ -286,6 +341,8 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     /// <summary>
     /// Tracks per-page camera receiver masks to skip unreceived Virtual Shadow Map invalidations and rasterization. Default is true.
     /// </summary>
+    [InspectorGroup("Virtual Shadow Maps")]
+    [Tooltip("Tracks per-page camera receiver masks to skip unreceived VSM invalidations and rasterization.")]
     public bool VsmEnableReceiverMask
     {
         get;
@@ -295,6 +352,7 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
     /// <summary>
     /// Includes entities tagged with <see cref="Components.StaticTransform"/> in GPU instance update sync (intended for editor mode). Default is false.
     /// </summary>
+    [HideInInspector]
     public bool IncludeStaticTransforms { get; init; } = false;
 
     public IRenderPipeline CreatePipeline(RenderEngine renderEngine, AssetManager assetManager, JobScheduler jobScheduler)

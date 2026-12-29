@@ -403,6 +403,16 @@ public partial class MainWindow : ArcWindow
         await SaveSceneWithFallbackAsync(EditorSyncBridge.Instance.ActiveSceneId, true);
     }
 
+    private async void OnOpenProjectHubClicked(object? sender, RoutedEventArgs e)
+    {
+        if (!await ConfirmDirtyScenesAsync())
+        {
+            return;
+        }
+
+        await RelaunchStudioAsync(null, "Returning to Project Hub", "Restarting GhostEngine Studio to unload project assemblies...");
+    }
+
     private async void OnNewProjectClicked(object? sender, RoutedEventArgs e)
     {
         if (!await ConfirmDirtyScenesAsync())
@@ -415,9 +425,15 @@ public partial class MainWindow : ArcWindow
         {
             var projectDir = Path.Combine(created.ParentDirectory, created.ProjectName);
             _projectService.CreateProject(projectDir, created.ProjectName);
+            if (_projectService.CurrentProject != null)
+            {
+                GhostEngineSettings.RecordRecentProject(_projectService.CurrentProject);
+            }
+
             if (_assemblyLoader.HasLoadedProjectAssemblies)
             {
-                RelaunchStudio(_projectService.CurrentProject?.ProjectFilePath ?? projectDir);
+                var target = _projectService.CurrentProject?.ProjectFilePath ?? projectDir;
+                await RelaunchStudioAsync(target, $"Opening {created.ProjectName}", "Restarting GhostEngine Studio to load the new project...");
             }
         }
     }
@@ -434,7 +450,8 @@ public partial class MainWindow : ArcWindow
         {
             if (_assemblyLoader.HasLoadedProjectAssemblies || ShouldRelaunchForProject(path))
             {
-                RelaunchStudio(path);
+                var projName = Path.GetFileNameWithoutExtension(path);
+                await RelaunchStudioAsync(path, $"Switching to {projName}", "Restarting GhostEngine Studio to load project assemblies cleanly...");
                 return;
             }
 
@@ -484,7 +501,7 @@ public partial class MainWindow : ArcWindow
         }
 
         var targetPath = !string.IsNullOrWhiteSpace(project.ProjectFilePath) ? project.ProjectFilePath : project.RootPath;
-        RelaunchStudio(targetPath);
+        await RelaunchStudioAsync(targetPath, $"Reloading {project.Name}", "Restarting GhostEngine Studio to rebuild and load project assemblies...");
     }
 
     private async void OnProjectSettingsClicked(object? sender, RoutedEventArgs e)
@@ -495,27 +512,66 @@ public partial class MainWindow : ArcWindow
             return;
         }
 
-        var updated = await StudioDialogs.ShowProjectSettingsDialogAsync(this, project);
-        if (updated is not { } result)
+        var launchProfiles = DiscoverLaunchProfileTypes();
+        var pipelineTypes = DiscoverRenderPipelineSettingsTypes();
+        var updated = await StudioDialogs.ShowProjectSettingsDialogAsync(this, project, launchProfiles, pipelineTypes);
+        if (updated == null)
         {
             return;
         }
 
-        _projectService.SetBackendSettings(result.AudioBackend, result.TextureCompressor);
+        _projectService.UpdateProject(updated);
         _projectService.SaveProject();
 
-        var engineRoot = _projectService.CurrentProject?.RootPath;
-        if (!string.IsNullOrEmpty(engineRoot))
+        var projectRoot = _projectService.CurrentProject?.RootPath;
+        if (!string.IsNullOrEmpty(projectRoot))
         {
             var resolvedEngine = ResolveEngineRootForLocalProps();
             if (!string.IsNullOrEmpty(resolvedEngine))
             {
-                Ghost.AssetForge.Core.Services.ProjectService.WriteLocalEngineProps(engineRoot, resolvedEngine);
+                ProjectService.WriteLocalEngineProps(projectRoot, resolvedEngine);
             }
         }
 
-        TextureCompressorLoader.Configure(result.TextureCompressor);
-        Logger.Info($"Updated Project Settings: AudioBackend={result.AudioBackend}, TextureCompressor={result.TextureCompressor}.");
+        TextureCompressorLoader.Configure(updated.TextureCompressor);
+        Logger.Info($"Updated Project Settings: Pipeline={(string.IsNullOrEmpty(updated.Graphics.RenderPipelineSettingsType) ? nameof(Ghost.Engine.RenderPipeline.GhostRenderPipelineSettings) : updated.Graphics.RenderPipelineSettingsType)}, AudioBackend={updated.AudioBackend}, TextureCompressor={updated.TextureCompressor}.");
+    }
+
+    private List<Type> DiscoverRenderPipelineSettingsTypes()
+    {
+        var search = _assemblyLoader.LoadedAssemblies.Append(typeof(Ghost.Engine.RenderPipeline.GhostRenderPipelineSettings).Assembly);
+        var types = SettingsReflectionUtility.DiscoverTypesImplementing<Ghost.Engine.RenderPipeline.IRenderPipelineSettings>(search);
+        return types.Count > 0 ? new List<Type>(types) : new List<Type> { typeof(Ghost.Engine.RenderPipeline.GhostRenderPipelineSettings) };
+    }
+
+    private List<string> DiscoverLaunchProfileTypes()
+    {
+        var results = new List<string>();
+        var loaded = _assemblyLoader.LoadedAssemblies;
+        for (var i = 0; i < loaded.Count; i++)
+        {
+            Type[] types;
+            try
+            {
+                types = loaded[i].GetTypes();
+            }
+            catch (System.Reflection.ReflectionTypeLoadException ex)
+            {
+                types = Array.FindAll(ex.Types, static t => t != null)!;
+            }
+
+            for (var j = 0; j < types.Length; j++)
+            {
+                var t = types[j];
+                if (t.IsClass && !t.IsAbstract && t.IsPublic && typeof(IEngineLaunchProfile).IsAssignableFrom(t) && t.GetConstructor(Type.EmptyTypes) != null && !string.IsNullOrEmpty(t.FullName))
+                {
+                    results.Add(t.FullName);
+                }
+            }
+        }
+
+        results.Sort(StringComparer.Ordinal);
+        return results;
     }
 
     private static string? ResolveEngineRootForLocalProps()
@@ -535,7 +591,7 @@ public partial class MainWindow : ArcWindow
         return null;
     }
 
-    private void RelaunchStudio(string projectPath)
+    private async Task RelaunchStudioAsync(string? projectPath, string title, string message)
     {
         var exePath = Environment.ProcessPath;
         if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
@@ -544,20 +600,35 @@ public partial class MainWindow : ArcWindow
             return;
         }
 
+        var splash = new Ghost.Studio.Dialogs.StudioSplashWindow(title, message);
+        splash.Show();
+        IsEnabled = false;
+        await Task.Yield();
+
         try
         {
             var psi = new ProcessStartInfo(exePath)
             {
                 UseShellExecute = false,
             };
-            psi.ArgumentList.Add("--project");
-            psi.ArgumentList.Add(projectPath);
+            if (!string.IsNullOrWhiteSpace(projectPath))
+            {
+                psi.ArgumentList.Add("--project");
+                psi.ArgumentList.Add(projectPath);
+            }
+
             Process.Start(psi);
+            await Task.Delay(350);
             Close();
         }
         catch (Exception ex)
         {
+            IsEnabled = true;
             Logger.Error($"Failed to relaunch Ghost.Studio: {ex.Message}");
+        }
+        finally
+        {
+            splash.Close();
         }
     }
 
@@ -749,20 +820,18 @@ public partial class MainWindow : ArcWindow
 
     private void OnDarkThemeClicked(object? sender, RoutedEventArgs e)
     {
-        ArcTheme.Apply(t => t.Appearance(ArcAppearance.Dark));
-        if (Application.Current != null)
-        {
-            Application.Current.RequestedThemeVariant = ThemeVariant.Dark;
-        }
+        Ghost.Studio.Dialogs.ProjectHubWindow.ApplyThemePreference("Dark");
+        var settings = GhostEngineSettings.Load();
+        settings.ThemePreference = "Dark";
+        settings.Save();
     }
 
     private void OnLightThemeClicked(object? sender, RoutedEventArgs e)
     {
-        ArcTheme.Apply(t => t.Appearance(ArcAppearance.Light));
-        if (Application.Current != null)
-        {
-            Application.Current.RequestedThemeVariant = ThemeVariant.Light;
-        }
+        Ghost.Studio.Dialogs.ProjectHubWindow.ApplyThemePreference("Light");
+        var settings = GhostEngineSettings.Load();
+        settings.ThemePreference = "Light";
+        settings.Save();
     }
 
     private void OnFocusSceneClicked(object? sender, RoutedEventArgs e)

@@ -82,7 +82,7 @@ public static class EngineRunner
 
         try
         {
-            using var engineCore = new EngineCore(engineDesc.JobSchedulerDesc, profile.GetGraphicsDesc(), profile.GetContentProvider());
+            using var engineCore = new EngineCore(engineDesc.JobSchedulerDesc, profile.GetGraphicsDesc(), profile.GetContentProvider(), engineDesc.AnimationConfig);
 
             profile.OnEngineInitialized(engineCore);
 

@@ -11,6 +11,7 @@ using Ghost.Editor.Core.Services;
 using Ghost.Editor.Core.Sync;
 using Ghost.Editor.Core.Systems;
 using Ghost.Engine;
+using Ghost.Engine.Animation;
 using Ghost.Engine.Audio;
 using Ghost.Engine.Components;
 using Ghost.Engine.RenderPipeline;
@@ -23,6 +24,7 @@ using Ghost.Studio.Rendering;
 using Misaki.HighPerformance.Jobs;
 using Misaki.HighPerformance.LowLevel.Buffer;
 using Misaki.HighPerformance.Mathematics;
+using System.Reflection;
 
 namespace Ghost.Studio.Host;
 
@@ -34,15 +36,7 @@ public sealed class EditorEngineHost : IDisposable
 {
     private const uint FRAME_BUFFER_COUNT = 3;
 
-    private readonly GhostRenderPipelineSettings _renderPipelineSettings = new GhostRenderPipelineSettings
-    {
-        EnableRayTracing = false,
-        MaxVisibleMeshletsOnScreen = 524_288,
-        MeshletLodErrorThreshold = 1.0f,
-        InstanceCullingThreshold = 2.0f,
-        DebugMode = RenderPipelineDebugMode.None,
-        IncludeStaticTransforms = true,
-    };
+    private readonly IRenderPipelineSettings _renderPipelineSettings;
 
     private readonly EditorContentProvider _contentProvider;
     private readonly Action<IReadOnlyList<Guid>> _assetsBakedHandler;
@@ -118,7 +112,7 @@ public sealed class EditorEngineHost : IDisposable
     /// <summary>
     /// Initializes a new <see cref="EditorEngineHost"/> targeting the specified adapter LUID and shared viewport target.
     /// </summary>
-    public EditorEngineHost(ProjectService projectService, SharedSceneViewportTarget viewportTarget, EditorViewportInputState viewportInputState, ulong? preferredAdapterLuid)
+    public EditorEngineHost(ProjectService projectService, SharedSceneViewportTarget viewportTarget, EditorViewportInputState viewportInputState, ulong? preferredAdapterLuid, IReadOnlyList<Assembly>? loadedAssemblies = null)
     {
         ProjectService = projectService;
         ViewportTarget = viewportTarget;
@@ -148,18 +142,32 @@ public sealed class EditorEngineHost : IDisposable
             DependencyChainCapacity = 16384,
         };
 
+        var projSettings = projectService.CurrentProject?.Settings;
+        var configuredPipelineTypeName = projectService.CurrentProject?.Graphics?.RenderPipelineSettingsType;
+        _renderPipelineSettings = CreatePipelineSettingsInstance(configuredPipelineTypeName, loadedAssemblies);
+        if (_renderPipelineSettings is GhostRenderPipelineSettings ghostPipeline)
+        {
+            ghostPipeline.DebugMode = RenderPipelineDebugMode.None;
+            typeof(GhostRenderPipelineSettings).GetProperty(nameof(GhostRenderPipelineSettings.IncludeStaticTransforms))?.SetValue(ghostPipeline, true);
+        }
+
+        SettingsReflectionUtility.ApplyOverrides(_renderPipelineSettings, SettingsReflectionUtility.GetOverrides(projSettings, _renderPipelineSettings.GetType()));
+
+        var streamingSettings = new StreamingSettings();
+        SettingsReflectionUtility.ApplyOverrides(streamingSettings, SettingsReflectionUtility.GetOverrides(projSettings, typeof(StreamingSettings)));
+
+        object boxedAnimationConfig = AnimationConfig.Default;
+        SettingsReflectionUtility.ApplyOverrides(boxedAnimationConfig, SettingsReflectionUtility.GetOverrides(projSettings, typeof(AnimationConfig)));
+
         var graphicsDesc = new GraphicsDesc
         {
             FrameBufferCount = FRAME_BUFFER_COUNT,
             GraphicsEngine = graphicsEngine,
             RenderPipelineSettings = _renderPipelineSettings,
-            StreamingSettings = new Ghost.Engine.Streaming.StreamingSettings
-            {
-                VirtualTexturePoolSizeMB = 1024u,
-            },
+            StreamingSettings = streamingSettings,
         };
 
-        Engine = new EngineCore(in jobSchedulerDesc, in graphicsDesc, _contentProvider);
+        Engine = new EngineCore(in jobSchedulerDesc, in graphicsDesc, _contentProvider, (AnimationConfig)boxedAnimationConfig);
         Engine.InputManager.RelativeMouseMode = false;
 
         EditorWorld = World.Create(Engine.JobScheduler, 1024);
@@ -195,7 +203,9 @@ public sealed class EditorEngineHost : IDisposable
             EditorSyncBridge.Instance.RegisterScene(0, null);
         }
 
-        Engine.SetupDefaultSystemGroups(EditorWorld, includeStaticTransforms: true, audioConfig: AudioConfig.Default);
+        object boxedAudioConfig = AudioConfig.Default;
+        SettingsReflectionUtility.ApplyOverrides(boxedAudioConfig, SettingsReflectionUtility.GetOverrides(projSettings, typeof(AudioConfig)));
+        Engine.SetupDefaultSystemGroups(EditorWorld, includeStaticTransforms: true, audioConfig: (AudioConfig)boxedAudioConfig);
         AudioPreviewService = new EditorAudioPreviewService(Engine.AudioService, Engine.AssetManager, AssetCatalog);
         EditorWorld.SystemManager.GetSystem<SimulationSystemGroup>().AddSystem(new EditorCameraControllerSystem(ViewportInputState));
         EditorWorld.SystemManager.GetSystem<RenderSystemGroup>().AddSystem(new EditorCameraRenderSystem(ViewportTarget));
@@ -370,6 +380,31 @@ public sealed class EditorEngineHost : IDisposable
         Engine.Dispose();
         _contentProvider.Dispose();
         AllocationManager.Dispose();
+    }
+
+    private static IRenderPipelineSettings CreatePipelineSettingsInstance(string? typeFullName, IReadOnlyList<Assembly>? loadedAssemblies)
+    {
+        if (!string.IsNullOrWhiteSpace(typeFullName) && !string.Equals(typeFullName, typeof(GhostRenderPipelineSettings).FullName, StringComparison.Ordinal))
+        {
+            var search = loadedAssemblies != null
+                ? loadedAssemblies.Append(typeof(GhostRenderPipelineSettings).Assembly)
+                : AppDomain.CurrentDomain.GetAssemblies();
+            var candidates = SettingsReflectionUtility.DiscoverTypesImplementing<IRenderPipelineSettings>(search);
+            for (var i = 0; i < candidates.Count; i++)
+            {
+                if (string.Equals(candidates[i].FullName, typeFullName, StringComparison.Ordinal))
+                {
+                    if (Activator.CreateInstance(candidates[i]) is IRenderPipelineSettings custom)
+                    {
+                        return custom;
+                    }
+                }
+            }
+
+            Logger.Warning($"Configured render pipeline settings type '{typeFullName}' was not found; falling back to GhostRenderPipelineSettings.");
+        }
+
+        return new GhostRenderPipelineSettings();
     }
 
     private Guid FindBuiltInAssetGuid(AssetType assetType, string virtualPrefix)

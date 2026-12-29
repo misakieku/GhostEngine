@@ -15,10 +15,12 @@ public sealed class GhostEngineSettings
 
     public string FmodSdkPath { get; set; } = string.Empty;
     public string NvttSdkPath { get; set; } = string.Empty;
+    public string ThemePreference { get; set; } = "System";
 
     public static string SettingsDirectory => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GhostEngine");
     public static string SettingsFilePath => Path.Combine(SettingsDirectory, "settings.json");
     public static string EnginesFilePath => Path.Combine(SettingsDirectory, "engines.json");
+    public static string RecentProjectsFilePath => Path.Combine(SettingsDirectory, "recent_projects.json");
 
     public static GhostEngineSettings Load()
     {
@@ -158,4 +160,89 @@ public sealed class GhostEngineSettings
         {
         }
     }
+
+    public static List<RecentProjectEntry> LoadRecentProjects()
+    {
+        try
+        {
+            if (File.Exists(RecentProjectsFilePath))
+            {
+                var list = JsonSerializer.Deserialize<List<RecentProjectEntry>>(File.ReadAllText(RecentProjectsFilePath), s_jsonOptions);
+                if (list != null)
+                {
+                    list.Sort(static (a, b) => b.LastOpenedUtc.CompareTo(a.LastOpenedUtc));
+                    return list;
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        return new List<RecentProjectEntry>();
+    }
+
+    public static void RecordRecentProject(Project project)
+    {
+        var path = !string.IsNullOrWhiteSpace(project.ProjectFilePath) ? project.ProjectFilePath : project.RootPath;
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return;
+        }
+
+        try
+        {
+            var fullPath = Path.GetFullPath(path);
+            var list = LoadRecentProjects();
+            list.RemoveAll(e => string.Equals(e.Path, fullPath, StringComparison.OrdinalIgnoreCase));
+            list.Insert(0, new RecentProjectEntry
+            {
+                Name = string.IsNullOrWhiteSpace(project.Name) ? Path.GetFileNameWithoutExtension(fullPath) : project.Name,
+                Path = fullPath,
+                EngineVersion = project.EngineVersion ?? "0.1.0",
+                LastOpenedUtc = DateTime.UtcNow,
+            });
+
+            if (list.Count > 30)
+            {
+                list.RemoveRange(30, list.Count - 30);
+            }
+
+            Directory.CreateDirectory(SettingsDirectory);
+            File.WriteAllText(RecentProjectsFilePath, JsonSerializer.Serialize(list, s_jsonOptions));
+        }
+        catch
+        {
+        }
+    }
+
+    public static void RemoveRecentProject(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return;
+        }
+
+        try
+        {
+            var fullPath = Path.GetFullPath(path);
+            var list = LoadRecentProjects();
+            if (list.RemoveAll(e => string.Equals(e.Path, fullPath, StringComparison.OrdinalIgnoreCase)) > 0)
+            {
+                Directory.CreateDirectory(SettingsDirectory);
+                File.WriteAllText(RecentProjectsFilePath, JsonSerializer.Serialize(list, s_jsonOptions));
+            }
+        }
+        catch
+        {
+        }
+    }
+}
+
+public sealed record RecentProjectEntry
+{
+    public string Name { get; init; } = string.Empty;
+    public string Path { get; init; } = string.Empty;
+    public string EngineVersion { get; init; } = "0.1.0";
+    public DateTime LastOpenedUtc { get; init; }
 }

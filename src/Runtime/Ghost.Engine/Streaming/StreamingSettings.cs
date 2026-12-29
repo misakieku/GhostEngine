@@ -1,3 +1,4 @@
+using Ghost.Core;
 using Ghost.Core.Graphics;
 
 namespace Ghost.Engine.Streaming;
@@ -18,6 +19,9 @@ public class StreamingSettings
     /// <summary>
     /// Size of the GPU meshlet page pool in megabytes. Default is 512 MB. Acceptable range is 128 MB to 2048 MB.
     /// </summary>
+    [InspectorGroup("Meshlet Streaming")]
+    [Slider(128, 2048)]
+    [Tooltip("Size of the GPU meshlet page pool in megabytes.")]
     public uint MeshletStreamingPoolSizeMB
     {
         get;
@@ -27,6 +31,10 @@ public class StreamingSettings
     /// <summary>
     /// Maximum number of meshlet page streaming requests emitted by the GPU per frame. Default is 16,384. Acceptable range is 1,024 to 65,536.
     /// </summary>
+    [InspectorGroup("Meshlet Streaming")]
+    [Min(1024)]
+    [Max(65_536)]
+    [Tooltip("Maximum meshlet page streaming requests emitted by the GPU per frame.")]
     public virtual uint MaxStreamingRequestsPerFrame
     {
         get;
@@ -36,6 +44,9 @@ public class StreamingSettings
     /// <summary>
     /// Maximum number of 128 KB meshlet pages uploaded per frame. Default is 64 (8 MB/frame). Acceptable range is 8 to 128.
     /// </summary>
+    [InspectorGroup("Meshlet Streaming")]
+    [Slider(8, 128)]
+    [Tooltip("Maximum 128 KB meshlet pages uploaded per frame.")]
     public virtual int MaxStreamingPagesPerFrame
     {
         get;
@@ -45,6 +56,9 @@ public class StreamingSettings
     /// <summary>
     /// Total memory size in megabytes for the GPU virtual texture physical tile pool (64 KB tiles). Default is 1024 MB. Acceptable range is 64 MB to 4096 MB.
     /// </summary>
+    [InspectorGroup("Virtual Texturing")]
+    [Slider(64, 4096)]
+    [Tooltip("Size of the GPU virtual texture physical tile pool in megabytes.")]
     public uint VirtualTexturePoolSizeMB
     {
         get;
@@ -54,6 +68,9 @@ public class StreamingSettings
     /// <summary>
     /// Maximum number of 64 KB virtual texture tiles uploaded per frame. Default is 64 (4 MB/frame). Acceptable range is 8 to 128.
     /// </summary>
+    [InspectorGroup("Virtual Texturing")]
+    [Slider(8, 128)]
+    [Tooltip("Maximum 64 KB virtual texture tiles uploaded per frame.")]
     public virtual int MaxVirtualTextureTilesPerFrame
     {
         get;
@@ -63,6 +80,9 @@ public class StreamingSettings
     /// <summary>
     /// Maximum number of sampler feedback textures resolved and read back per frame. Default is 64. Acceptable range is 8 to 256.
     /// </summary>
+    [InspectorGroup("Virtual Texturing")]
+    [Slider(8, 256)]
+    [Tooltip("Maximum sampler feedback textures resolved and read back per frame.")]
     public virtual int MaxVirtualTextureResolvesPerFrame
     {
         get;
@@ -72,6 +92,9 @@ public class StreamingSettings
     /// <summary>
     /// Maximum system RAM budget in megabytes for the CPU page/tile read cache. Default is 128 MB. Set to 0 to disable caching.
     /// </summary>
+    [InspectorGroup("CPU Cache")]
+    [Slider(0, 4096)]
+    [Tooltip("Maximum system RAM budget in MB for the CPU page/tile read cache (0 disables).")]
     public uint PageCacheBudgetMB
     {
         get;

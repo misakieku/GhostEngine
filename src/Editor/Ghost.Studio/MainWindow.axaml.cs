@@ -33,6 +33,7 @@ public partial class MainWindow : ArcWindow
     private readonly ProjectAssemblyLoader _assemblyLoader = new ProjectAssemblyLoader();
 
     private EditorEngineHost? _host;
+    private StudioSplashWindow? _startupSplash;
     private DispatcherTimer? _smokeTimer;
     private string? _loadedProjectRootPath;
     private bool _isStartingPlayMode;
@@ -47,11 +48,12 @@ public partial class MainWindow : ArcWindow
     {
     }
 
-    public MainWindow(ProjectService projectService, StudioLaunchOptions launchOptions)
+    public MainWindow(ProjectService projectService, StudioLaunchOptions launchOptions, StudioSplashWindow? startupSplash = null)
     {
         InitializeComponent();
         _projectService = projectService;
         _launchOptions = launchOptions;
+        _startupSplash = startupSplash;
 
         _viewport = new SceneViewportControl();
         _workspace = new StudioWorkspaceContext(_projectService, _viewport.InputState, this);
@@ -315,13 +317,16 @@ public partial class MainWindow : ArcWindow
     {
         try
         {
+            _startupSplash?.UpdateStatus("Configuring texture compressor...");
             TextureCompressorLoader.Configure(_projectService.CurrentProject?.TextureCompressor);
             if (!(_launchOptions.AutoCreateTempSmokeProject && IsSmokeRun))
             {
+                _startupSplash?.UpdateStatus("Building and loading project assemblies...");
                 _assemblyLoader.LoadProjectAssemblies(_projectService.CurrentProject);
             }
 
-            _host = new EditorEngineHost(_projectService, _viewport.ViewportTarget, _viewport.InputState, preferredAdapterLuid);
+            _startupSplash?.UpdateStatus("Initializing D3D12 viewport...");
+            _host = new EditorEngineHost(_projectService, _viewport.ViewportTarget, _viewport.InputState, preferredAdapterLuid, _assemblyLoader.LoadedAssemblies);
             _host.AssetImportService.ProjectAssetsBaked += HandleProjectAssetsBaked;
             _host.NewExternalAssetsDetected += HandleNewExternalAssetsDetected;
             _host.Start();
@@ -358,12 +363,22 @@ public partial class MainWindow : ArcWindow
             _smokeTimer?.Stop();
             Close();
         }
+        finally
+        {
+            _startupSplash?.Close();
+            _startupSplash = null;
+        }
     }
 
     private void HandleProjectLoaded()
     {
         Dispatcher.UIThread.Post(() =>
         {
+            if (!IsSmokeRun && _projectService.CurrentProject != null)
+            {
+                GhostEngineSettings.RecordRecentProject(_projectService.CurrentProject);
+            }
+
             var nextProjectRoot = _projectService.CurrentProject?.RootPath;
             if (!IsSmokeRun && !string.IsNullOrEmpty(_loadedProjectRootPath) && !string.Equals(_loadedProjectRootPath, nextProjectRoot, StringComparison.OrdinalIgnoreCase))
             {
@@ -488,6 +503,8 @@ public partial class MainWindow : ArcWindow
         }
         finally
         {
+            _startupSplash?.Close();
+            _startupSplash = null;
             _shutdownCompleted = true;
             Close();
         }

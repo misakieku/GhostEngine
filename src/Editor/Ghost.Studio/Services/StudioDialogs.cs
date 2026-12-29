@@ -5,6 +5,7 @@ using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Ghost.AssetForge.Core.Models;
 using Ghost.AssetForge.Core.Services;
+using Ghost.Studio.Dialogs;
 using TKCode.Arc;
 using TKCode.Arc.DesignTokens;
 
@@ -462,138 +463,8 @@ public static class StudioDialogs
         return await tcs.Task;
     }
 
-    public static async Task<(string AudioBackend, string TextureCompressor)?> ShowProjectSettingsDialogAsync(Window owner, Project project)
+    public static Task<Project?> ShowProjectSettingsDialogAsync(Window owner, Project project, IReadOnlyList<string>? availableLaunchProfiles = null, IReadOnlyList<Type>? availablePipelineSettingsTypes = null)
     {
-        var tcs = new TaskCompletionSource<(string AudioBackend, string TextureCompressor)?>();
-        var settings = GhostEngineSettings.Load();
-
-        var dialog = new ArcWindow
-        {
-            Title = $"Project Settings - {project.Name}",
-            Width = 520,
-            MinWidth = 420,
-            SizeToContent = SizeToContent.Height,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            CanResize = false,
-            UnavailableCaptionButtons = UnavailableCaptionButtonMode.Hide,
-        };
-
-        var audioBox = new ComboBox
-        {
-            ItemsSource = new[] { "Miniaudio", "Fmod" },
-            SelectedItem = string.Equals(project.AudioBackend, "Fmod", StringComparison.OrdinalIgnoreCase) ? "Fmod" : "Miniaudio",
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-        };
-
-        var compressorBox = new ComboBox
-        {
-            ItemsSource = new[] { TextureCompressorLoader.BACKEND_BCN_ENCODER, TextureCompressorLoader.BACKEND_NVTT },
-            SelectedItem = string.Equals(project.TextureCompressor, TextureCompressorLoader.BACKEND_NVTT, StringComparison.OrdinalIgnoreCase)
-                ? TextureCompressorLoader.BACKEND_NVTT
-                : TextureCompressorLoader.BACKEND_BCN_ENCODER,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-        };
-
-        var fmodStatus = new TextBlock { FontSize = 11, TextWrapping = TextWrapping.Wrap };
-        var fmodLocateBtn = new ArcButton { Content = "Locate FMOD SDK...", Variant = ButtonVariant.Secondary, Size = ControlSize.Small };
-        var fmodRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
-        Grid.SetColumn(fmodStatus, 0);
-        Grid.SetColumn(fmodLocateBtn, 1);
-        fmodRow.Children.Add(fmodStatus);
-        fmodRow.Children.Add(fmodLocateBtn);
-
-        var nvttStatus = new TextBlock { FontSize = 11, TextWrapping = TextWrapping.Wrap };
-        var nvttLocateBtn = new ArcButton { Content = "Locate NVTT3 SDK...", Variant = ButtonVariant.Secondary, Size = ControlSize.Small };
-        var nvttRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
-        Grid.SetColumn(nvttStatus, 0);
-        Grid.SetColumn(nvttLocateBtn, 1);
-        nvttRow.Children.Add(nvttStatus);
-        nvttRow.Children.Add(nvttLocateBtn);
-
-        void RefreshSdkStatuses()
-        {
-            var isFmod = string.Equals(audioBox.SelectedItem as string, "Fmod", StringComparison.OrdinalIgnoreCase);
-            var fmodDir = settings.ResolveFmodSdkPath();
-            fmodRow.IsVisible = isFmod;
-            fmodStatus.Text = !string.IsNullOrEmpty(fmodDir)
-                ? $"FMOD SDK found: {fmodDir}"
-                : "FMOD SDK not configured. Select your FMOD Engine API folder.";
-            ArcTokens.Bind(fmodStatus, TextBlock.ForegroundProperty, !string.IsNullOrEmpty(fmodDir) ? ArcDesignTokenKind.Success : ArcDesignTokenKind.Warning);
-
-            var isNvtt = string.Equals(compressorBox.SelectedItem as string, TextureCompressorLoader.BACKEND_NVTT, StringComparison.OrdinalIgnoreCase);
-            var nvttDir = settings.ResolveNvttSdkPath();
-            nvttRow.IsVisible = isNvtt;
-            nvttStatus.Text = !string.IsNullOrEmpty(nvttDir)
-                ? $"NVTT3 SDK found: {nvttDir}"
-                : "NVTT3 SDK not configured. Select your NVIDIA Texture Tools 3 folder.";
-            ArcTokens.Bind(nvttStatus, TextBlock.ForegroundProperty, !string.IsNullOrEmpty(nvttDir) ? ArcDesignTokenKind.Success : ArcDesignTokenKind.Warning);
-        }
-
-        audioBox.SelectionChanged += (_, _) => RefreshSdkStatuses();
-        compressorBox.SelectionChanged += (_, _) => RefreshSdkStatuses();
-
-        fmodLocateBtn.Click += async (_, _) =>
-        {
-            var picked = await ShowPickFolderDialogAsync(dialog, "Select FMOD Engine API Windows Folder", settings.FmodSdkPath);
-            if (!string.IsNullOrWhiteSpace(picked))
-            {
-                settings.FmodSdkPath = picked;
-                settings.Save();
-                RefreshSdkStatuses();
-            }
-        };
-
-        nvttLocateBtn.Click += async (_, _) =>
-        {
-            var picked = await ShowPickFolderDialogAsync(dialog, "Select NVIDIA Texture Tools 3 Folder", settings.NvttSdkPath);
-            if (!string.IsNullOrWhiteSpace(picked))
-            {
-                settings.NvttSdkPath = picked;
-                settings.Save();
-                RefreshSdkStatuses();
-            }
-        };
-
-        RefreshSdkStatuses();
-
-        var saveBtn = new ArcButton { Content = "Save", Variant = ButtonVariant.Primary, Size = ControlSize.Small, IsDefault = true };
-        saveBtn.Click += (_, _) =>
-        {
-            var selectedAudio = audioBox.SelectedItem as string ?? "Miniaudio";
-            var selectedCompressor = compressorBox.SelectedItem as string ?? TextureCompressorLoader.BACKEND_BCN_ENCODER;
-            tcs.TrySetResult((selectedAudio, selectedCompressor));
-            dialog.Close();
-        };
-
-        var cancelBtn = new ArcButton { Content = "Cancel", Variant = ButtonVariant.Ghost, Size = ControlSize.Small, IsCancel = true };
-        cancelBtn.Click += (_, _) =>
-        {
-            tcs.TrySetResult(null);
-            dialog.Close();
-        };
-
-        var buttons = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            HorizontalAlignment = HorizontalAlignment.Right,
-        };
-        buttons.Children.Add(cancelBtn);
-        buttons.Children.Add(saveBtn);
-
-        var root = new StackPanel { Spacing = 10, Margin = new Thickness(18) };
-        root.Children.Add(new TextBlock { Text = "Audio Backend (Game Build)", FontSize = 12, FontWeight = FontWeight.Medium });
-        root.Children.Add(audioBox);
-        root.Children.Add(fmodRow);
-        root.Children.Add(new TextBlock { Text = "Texture Compressor (Offline Bake)", FontSize = 12, FontWeight = FontWeight.Medium, Margin = new Thickness(0, 6, 0, 0) });
-        root.Children.Add(compressorBox);
-        root.Children.Add(nvttRow);
-        root.Children.Add(buttons);
-
-        dialog.Content = root;
-        dialog.Closed += (_, _) => tcs.TrySetResult(null);
-
-        await dialog.ShowDialog(owner);
-        return await tcs.Task;
+        return ProjectSettingsWindow.ShowAsync(owner, project, availableLaunchProfiles, availablePipelineSettingsTypes);
     }
 }

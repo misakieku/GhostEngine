@@ -32,6 +32,11 @@ public struct EngineDesc
     {
         get; set;
     }
+
+    public AnimationConfig? AnimationConfig
+    {
+        get; set;
+    }
 }
 
 public struct GraphicsDesc
@@ -105,7 +110,7 @@ public sealed partial class EngineCore : IDisposable
 
     public int FrameIndex => _frameIndex;
 
-    public EngineCore(in JobSchedulerDesc jobSchedulerDesc, in GraphicsDesc renderDesc, IContentProvider contentProvider)
+    public EngineCore(in JobSchedulerDesc jobSchedulerDesc, in GraphicsDesc renderDesc, IContentProvider contentProvider, AnimationConfig? animationConfig = null)
     {
         _contentProvider = contentProvider;
         _renderPipelineSettings = renderDesc.RenderPipelineSettings;
@@ -133,7 +138,7 @@ public sealed partial class EngineCore : IDisposable
         _renderEngine.SetRenderPipeline(pipeline);
 
         _inputManager = new RawInputManager();
-        _animationService = new AnimationService(_assetManager.AnimationAssets, AnimationConfig.Default, _jobScheduler.WorkerCount);
+        _animationService = new AnimationService(_assetManager.AnimationAssets, animationConfig ?? AnimationConfig.Default, _jobScheduler.WorkerCount);
         _physicsService = new PhysicsService(_jobScheduler);
         _audioService = new AudioService(AudioConfig.Default, _assetManager);
         _stopwatch = new Stopwatch();

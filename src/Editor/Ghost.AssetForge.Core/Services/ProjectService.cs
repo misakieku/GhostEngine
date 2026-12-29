@@ -55,6 +55,18 @@ public partial class ProjectService
         };
     }
 
+    public void UpdateProject(Project updated)
+    {
+        if (CurrentProject == null)
+        {
+            return;
+        }
+
+        updated.RootPath = CurrentProject.RootPath;
+        updated.ProjectFilePath = CurrentProject.ProjectFilePath;
+        CurrentProject = updated;
+    }
+
     public void InitializeFromArgs(IEnumerable<string> assetDirs, string cacheDir, string buildDir)
     {
         AssetDirectories = assetDirs.ToArray();
@@ -473,6 +485,25 @@ public partial class ProjectService
 </Project>
 """;
             File.WriteAllText(editorCsprojPath, editorCsprojContent);
+        }
+
+        var slnxPath = Path.Combine(folderPath, $"{projectName}.slnx");
+        if (!File.Exists(slnxPath))
+        {
+            var slnxContent = $"""
+<Solution>
+  <Configurations>
+    <BuildType Name="Debug" />
+    <BuildType Name="Release" />
+    <BuildType Name="Debug_Editor" />
+    <BuildType Name="Release_Editor" />
+    <Platform Name="x64" />
+  </Configurations>
+  <Project Path="Runtime/{runtimeCsprojName}" />
+  <Project Path="Editor/{projectName}.Editor.csproj" />
+</Solution>
+""";
+            File.WriteAllText(slnxPath, slnxContent);
         }
 
         var gitignorePath = Path.Combine(folderPath, ".gitignore");

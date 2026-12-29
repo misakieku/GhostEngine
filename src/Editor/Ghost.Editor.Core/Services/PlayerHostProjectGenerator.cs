@@ -1,5 +1,12 @@
 using Ghost.AssetForge.Core.Models;
 using Ghost.AssetForge.Core.Services;
+using Ghost.Engine.Animation;
+using Ghost.Engine.Audio;
+using Ghost.Engine.Physics;
+using Ghost.Engine.RenderPipeline;
+using Ghost.Engine.Streaming;
+using System.Globalization;
+using System.Reflection;
 using System.Security;
 
 namespace Ghost.Editor.Core.Services;
@@ -17,7 +24,7 @@ public static class PlayerHostProjectGenerator
     /// Generates or incrementally updates the player host <c>.csproj</c> and <c>Program.cs</c>
     /// for <paramref name="projectService"/> and returns the full path to the generated <c>.csproj</c>.
     /// </summary>
-    public static string Generate(ProjectService projectService, string? engineRoot = null)
+    public static string Generate(ProjectService projectService, string? engineRoot = null, IReadOnlyList<Assembly>? loadedAssemblies = null)
     {
         var project = projectService.CurrentProject ?? throw new InvalidOperationException("No active project loaded.");
         if (string.IsNullOrWhiteSpace(project.RuntimeCsprojPath))
@@ -49,7 +56,7 @@ public static class PlayerHostProjectGenerator
             : Path.Combine(project.RootPath, "obj", "AssetCache");
 
         var csprojContent = BuildPlayerCsproj(project, safeName, runtimeCsprojPath, assetDir, cacheDir);
-        var programContent = BuildProgramCs(project, safeName);
+        var programContent = BuildProgramCs(project, safeName, loadedAssemblies);
 
         WriteIfChanged(playerCsprojPath, csprojContent);
         WriteIfChanged(programCsPath, programContent);
@@ -90,7 +97,7 @@ public static class PlayerHostProjectGenerator
 """;
     }
 
-    private static string BuildProgramCs(Project project, string safeName)
+    private static string BuildProgramCs(Project project, string safeName, IReadOnlyList<Assembly>? loadedAssemblies)
     {
         if (!string.IsNullOrWhiteSpace(project.LaunchProfileType))
         {
@@ -116,7 +123,52 @@ internal static class Program
 """;
         }
 
-        var escapedTitle = EscapeCSharpString(project.Name);
+        var window = project.Window ?? new ProjectWindowSettings();
+        var graphics = project.Graphics ?? new ProjectGraphicsSettings();
+        var runtime = project.Runtime ?? new ProjectRuntimeSettings();
+
+        var title = string.IsNullOrWhiteSpace(window.Title) ? project.Name : window.Title;
+        var escapedTitle = EscapeCSharpString(title);
+        var width = Math.Max(64, window.Width);
+        var height = Math.Max(64, window.Height);
+        var frameBufferCount = Math.Clamp(graphics.FrameBufferCount, 2u, 4u);
+        var threadCountExpr = runtime.WorkerThreadCount > 0 ? runtime.WorkerThreadCount.ToString(CultureInfo.InvariantCulture) : "Math.Max(2, Environment.ProcessorCount - 2)";
+        var worldCapacity = Math.Max(64, runtime.InitialWorldCapacity);
+
+        var defaultPipelineType = typeof(GhostRenderPipelineSettings);
+        var configuredPipelineName = string.IsNullOrWhiteSpace(graphics.RenderPipelineSettingsType)
+            ? defaultPipelineType.FullName!
+            : graphics.RenderPipelineSettingsType.Trim();
+
+        var resolvedPipelineType = ResolvePipelineSettingsType(configuredPipelineName, loadedAssemblies) ?? defaultPipelineType;
+        var pipelineTypeLiteral = "global::" + (resolvedPipelineType.FullName ?? configuredPipelineName);
+        var pipelineOverrides = SettingsReflectionUtility.GetOverrides(project.Settings, resolvedPipelineType);
+        var pipelineLines = SettingsReflectionUtility.FormatCSharpInitializerLines(resolvedPipelineType, pipelineOverrides, "        ");
+        var streamingLines = SettingsReflectionUtility.FormatCSharpInitializerLines(typeof(StreamingSettings), SettingsReflectionUtility.GetOverrides(project.Settings, typeof(StreamingSettings)), "                ");
+        var animationLines = SettingsReflectionUtility.FormatCSharpInitializerLines(typeof(AnimationConfig), SettingsReflectionUtility.GetOverrides(project.Settings, typeof(AnimationConfig)), "                ");
+        var physicsLines = SettingsReflectionUtility.FormatCSharpInitializerLines(typeof(PhysicsConfig), SettingsReflectionUtility.GetOverrides(project.Settings, typeof(PhysicsConfig)), "            ");
+        var audioLines = SettingsReflectionUtility.FormatCSharpInitializerLines(typeof(AudioConfig), SettingsReflectionUtility.GetOverrides(project.Settings, typeof(AudioConfig)), "            ");
+
+        var pipelineInitBlock = pipelineLines.Count == 0
+            ? $"new {pipelineTypeLiteral}();"
+            : $"new {pipelineTypeLiteral}\n    {{\n" + string.Join("\n", pipelineLines) + "\n    };";
+
+        var streamingInitBlock = streamingLines.Count == 0
+            ? "new StreamingSettings(),"
+            : "new StreamingSettings\n            {\n" + string.Join("\n", streamingLines) + "\n            },";
+
+        var animationDescLine = animationLines.Count == 0
+            ? string.Empty
+            : "\n            AnimationConfig = Ghost.Engine.Animation.AnimationConfig.Default with\n            {\n" + string.Join("\n", animationLines) + "\n            },";
+
+        var physicsDeclBlock = physicsLines.Count == 0
+            ? "var physicsConfig = Ghost.Engine.Physics.PhysicsConfig.Default;"
+            : "var physicsConfig = Ghost.Engine.Physics.PhysicsConfig.Default with\n        {\n" + string.Join("\n", physicsLines) + "\n        };";
+
+        var audioDeclBlock = audioLines.Count == 0
+            ? "var audioConfig = Ghost.Engine.Audio.AudioConfig.Default;"
+            : "var audioConfig = Ghost.Engine.Audio.AudioConfig.Default with\n        {\n" + string.Join("\n", audioLines) + "\n        };";
+
         var defaultScene = (project.DefaultScene ?? string.Empty).Replace('\\', '/').TrimStart('/');
         var loadSceneBlock = string.IsNullOrWhiteSpace(defaultScene)
             ? string.Empty
@@ -156,14 +208,7 @@ internal sealed class DefaultLaunchProfile : IEngineLaunchProfile
 {
     private World? _world;
 
-    private readonly GhostRenderPipelineSettings _renderPipelineSettings = new GhostRenderPipelineSettings
-    {
-        EnableRayTracing = false,
-        MaxVisibleMeshletsOnScreen = 524_288,
-        MeshletLodErrorThreshold = 1.0f,
-        InstanceCullingThreshold = 2.0f,
-        DebugMode = RenderPipelineDebugMode.None,
-    };
+    private readonly IRenderPipelineSettings _renderPipelineSettings = {{pipelineInitBlock}}
 
     public EngineDesc GetEngineDesc()
     {
@@ -172,16 +217,16 @@ internal sealed class DefaultLaunchProfile : IEngineLaunchProfile
             AllocationManagerDesc = AllocationManagerDesc.Default,
             WindowDesc = new WindowDesc
             {
-                Width = 1280,
-                Height = 720,
+                Width = {{width}},
+                Height = {{height}},
                 Title = "{{escapedTitle}}",
             },
             JobSchedulerDesc = new JobSchedulerDesc
             {
-                ThreadCount = Math.Max(2, Environment.ProcessorCount - 2),
+                ThreadCount = {{threadCountExpr}},
                 ThreadPriority = ThreadPriority.Normal,
                 DependencyChainCapacity = 16384,
-            },
+            },{{animationDescLine}}
         };
     }
 
@@ -201,9 +246,10 @@ internal sealed class DefaultLaunchProfile : IEngineLaunchProfile
         var graphicsEngine = D3D12GraphicsEngineFactory.Create(new GraphicsEngineDesc(), enableDebugLayer);
         return new GraphicsDesc
         {
-            FrameBufferCount = 2,
+            FrameBufferCount = {{frameBufferCount}},
             GraphicsEngine = graphicsEngine,
             RenderPipelineSettings = _renderPipelineSettings,
+            StreamingSettings = {{streamingInitBlock}}
         };
     }
 
@@ -214,14 +260,15 @@ internal sealed class DefaultLaunchProfile : IEngineLaunchProfile
 
     public void OnEngineInitialized(EngineCore engine)
     {
-        _world = World.Create(engine.JobScheduler, 1024);
+        _world = World.Create(engine.JobScheduler, {{worldCapacity}});
         _world.AddService(engine.RenderEngine);
         _world.AddService(engine.AssetManager);
-        var audioConfig = Ghost.Engine.Audio.AudioConfig.Default;
+        {{physicsDeclBlock}}
+        {{audioDeclBlock}}
 #if GHOST_AUDIO_FMOD
         audioConfig.backendFactory = global::Ghost.Engine.Audio.Fmod.FmodAudio.CreateBackend;
 #endif
-        engine.SetupDefaultSystemGroups(_world, audioConfig: audioConfig);{{loadSceneBlock}}
+        engine.SetupDefaultSystemGroups(_world, physicsConfig: physicsConfig, audioConfig: audioConfig);{{loadSceneBlock}}
     }
 
     public void OnEngineShutdown(EngineCore engine)
@@ -234,6 +281,28 @@ internal sealed class DefaultLaunchProfile : IEngineLaunchProfile
     }
 }
 """;
+    }
+
+    private static Type? ResolvePipelineSettingsType(string typeFullName, IReadOnlyList<Assembly>? loadedAssemblies)
+    {
+        if (string.Equals(typeFullName, typeof(GhostRenderPipelineSettings).FullName, StringComparison.Ordinal))
+        {
+            return typeof(GhostRenderPipelineSettings);
+        }
+
+        var search = loadedAssemblies != null
+            ? loadedAssemblies.Append(typeof(GhostRenderPipelineSettings).Assembly)
+            : AppDomain.CurrentDomain.GetAssemblies();
+        var discovered = SettingsReflectionUtility.DiscoverTypesImplementing<IRenderPipelineSettings>(search);
+        for (var i = 0; i < discovered.Count; i++)
+        {
+            if (string.Equals(discovered[i].FullName, typeFullName, StringComparison.Ordinal))
+            {
+                return discovered[i];
+            }
+        }
+
+        return null;
     }
 
     private static string ResolveProjectPath(string rootPath, string relativeOrAbsolute)

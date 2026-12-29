@@ -3,8 +3,10 @@ using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using Avalonia.Media;
+using Avalonia.Threading;
 using Ghost.AssetForge.Core.Models;
 using Ghost.AssetForge.Core.Services;
+using Ghost.Studio.Dialogs;
 using TKCode.Arc;
 using TKCode.Arc.DesignTokens;
 
@@ -25,6 +27,12 @@ public partial class App : Application
 
     public override void OnFrameworkInitializationCompleted()
     {
+        var userSettings = GhostEngineSettings.Load();
+        if (!string.IsNullOrWhiteSpace(userSettings.ThemePreference) && !string.Equals(userSettings.ThemePreference, "System", StringComparison.OrdinalIgnoreCase))
+        {
+            ProjectHubWindow.ApplyThemePreference(userSettings.ThemePreference);
+        }
+
         SyncStudioBrushesFromArc();
         ArcTheme.Manager.StateChanged += (_, _) => SyncStudioBrushesFromArc();
 
@@ -32,19 +40,8 @@ public partial class App : Application
         var projectService = new ProjectService(_bakerRegistry);
         RegisterCurrentEngineInstall();
 
-        if (!string.IsNullOrEmpty(LaunchOptions.ProjectPath))
-        {
-            projectService.OpenProject(LaunchOptions.ProjectPath);
-        }
-        else if (LaunchOptions.AutoCreateTempSmokeProject)
-        {
-            _tempSmokeProjectDir = Path.Combine(Path.GetTempPath(), "GhostStudioSmoke_" + Guid.NewGuid().ToString("N"));
-            projectService.CreateProject(_tempSmokeProjectDir, "SmokeProject");
-        }
-
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            desktop.MainWindow = new MainWindow(projectService, LaunchOptions);
             desktop.Exit += (_, _) =>
             {
                 _bakerRegistry?.Dispose();
@@ -61,6 +58,48 @@ public partial class App : Application
                     }
                 }
             };
+
+            if (!string.IsNullOrEmpty(LaunchOptions.ProjectPath))
+            {
+                var projName = Path.GetFileNameWithoutExtension(LaunchOptions.ProjectPath);
+                var splash = LaunchOptions.SmokeFrames.HasValue
+                    ? null
+                    : new StudioSplashWindow($"Opening {projName}", "Loading project configuration...");
+                splash?.Show();
+
+                projectService.OpenProject(LaunchOptions.ProjectPath);
+                if (!LaunchOptions.SmokeFrames.HasValue && projectService.CurrentProject != null)
+                {
+                    GhostEngineSettings.RecordRecentProject(projectService.CurrentProject);
+                }
+
+                desktop.MainWindow = new MainWindow(projectService, LaunchOptions, splash);
+            }
+            else if (LaunchOptions.AutoCreateTempSmokeProject)
+            {
+                _tempSmokeProjectDir = Path.Combine(Path.GetTempPath(), "GhostStudioSmoke_" + Guid.NewGuid().ToString("N"));
+                projectService.CreateProject(_tempSmokeProjectDir, "SmokeProject");
+                desktop.MainWindow = new MainWindow(projectService, LaunchOptions);
+            }
+            else
+            {
+                var hub = new ProjectHubWindow(projectService);
+                hub.ProjectReady += _ =>
+                {
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        var projName = projectService.CurrentProject?.Name ?? "Project";
+                        var splash = new StudioSplashWindow($"Opening {projName}", "Preparing Studio workspace...");
+                        splash.Show();
+
+                        var mainWindow = new MainWindow(projectService, LaunchOptions, splash);
+                        desktop.MainWindow = mainWindow;
+                        mainWindow.Show();
+                        hub.Close();
+                    });
+                };
+                desktop.MainWindow = hub;
+            }
         }
 
         base.OnFrameworkInitializationCompleted();

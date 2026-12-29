@@ -102,6 +102,7 @@ public class ProjectServiceTests
         service.CreateProject(projectDir, "ScaffoldedGame");
 
         var ghostProjPath = Path.Combine(projectDir, "ScaffoldedGame.ghostproj");
+        var slnxPath = Path.Combine(projectDir, "ScaffoldedGame.slnx");
         var runtimeCsprojPath = Path.Combine(projectDir, "Runtime", "ScaffoldedGame.Runtime.csproj");
         var editorCsprojPath = Path.Combine(projectDir, "Editor", "ScaffoldedGame.Editor.csproj");
         var dirBuildPropsPath = Path.Combine(projectDir, "Directory.Build.props");
@@ -114,7 +115,11 @@ public class ProjectServiceTests
         var gitignorePath = Path.Combine(projectDir, ".gitignore");
 
         Assert.IsTrue(File.Exists(ghostProjPath));
+        Assert.IsTrue(File.Exists(slnxPath));
         Assert.IsTrue(File.Exists(runtimeCsprojPath));
+        var slnxText = File.ReadAllText(slnxPath);
+        StringAssert.Contains(slnxText, "Runtime/ScaffoldedGame.Runtime.csproj");
+        StringAssert.Contains(slnxText, "Editor/ScaffoldedGame.Editor.csproj");
         Assert.IsTrue(File.Exists(editorCsprojPath));
         Assert.IsTrue(File.Exists(dirBuildPropsPath));
         Assert.IsTrue(File.Exists(dirBuildTargetsPath));
@@ -212,5 +217,79 @@ public class ProjectServiceTests
 
         Assert.IsTrue(origSettings.Basic.IsSRGB);
         Assert.IsFalse(cloneSettings.Basic.IsSRGB);
+    }
+
+    [TestMethod]
+    public void SettingsReflectionUtility_RoundTripsAndFormatsPipelineOverrides()
+    {
+        var defaults = new Ghost.Engine.RenderPipeline.GhostRenderPipelineSettings();
+        var modified = new Ghost.Engine.RenderPipeline.GhostRenderPipelineSettings
+        {
+            EnableRayTracing = true,
+            MeshletLodErrorThreshold = 1.5f,
+            DirectionalShadowFilteringQuality = Ghost.Engine.RenderPipeline.ShadowFilteringQuality.High,
+            MaxVisibleMeshletsOnScreen = 524_288u,
+        };
+#pragma warning disable Ghsot501
+        modified.DirectLightingMode = Ghost.Engine.RenderPipeline.DirectLightingMode.Stochastic;
+#pragma warning restore Ghsot501
+
+        var overrides = Ghost.Editor.Core.Services.SettingsReflectionUtility.ComputeOverrides(modified, defaults);
+        Assert.IsTrue(overrides.ContainsKey(nameof(Ghost.Engine.RenderPipeline.GhostRenderPipelineSettings.EnableRayTracing)));
+        Assert.IsTrue(overrides.ContainsKey(nameof(Ghost.Engine.RenderPipeline.GhostRenderPipelineSettings.DirectLightingMode)));
+        Assert.IsFalse(overrides.ContainsKey(nameof(Ghost.Engine.RenderPipeline.GhostRenderPipelineSettings.EnableOit)));
+
+        var applied = new Ghost.Engine.RenderPipeline.GhostRenderPipelineSettings();
+        Ghost.Editor.Core.Services.SettingsReflectionUtility.ApplyOverrides(applied, overrides);
+        Assert.IsTrue(applied.EnableRayTracing);
+        Assert.AreEqual(1.5f, applied.MeshletLodErrorThreshold);
+        Assert.AreEqual(Ghost.Engine.RenderPipeline.ShadowFilteringQuality.High, applied.DirectionalShadowFilteringQuality);
+#pragma warning disable Ghsot501
+        Assert.AreEqual(Ghost.Engine.RenderPipeline.DirectLightingMode.Stochastic, applied.DirectLightingMode);
+#pragma warning restore Ghsot501
+
+        var lines = Ghost.Editor.Core.Services.SettingsReflectionUtility.FormatCSharpInitializerLines(
+            typeof(Ghost.Engine.RenderPipeline.GhostRenderPipelineSettings), overrides, "        ");
+        var code = string.Join("\n", lines);
+        StringAssert.Contains(code, "EnableRayTracing = true,");
+        StringAssert.Contains(code, "MeshletLodErrorThreshold = 1.5f,");
+        StringAssert.Contains(code, "MaxVisibleMeshletsOnScreen = 524288u,");
+        Assert.IsLessThan(code.IndexOf("DirectLightingMode", StringComparison.Ordinal), code.IndexOf("EnableRayTracing", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public void SettingsReflectionUtility_HandlesStructsVectorsAndDefaultStaticMember()
+    {
+        var physDefault = Ghost.Editor.Core.Services.SettingsReflectionUtility.CreateDefaultInstance<Ghost.Engine.Physics.PhysicsConfig>();
+        Assert.AreEqual(-9.81f, physDefault.gravity.y);
+
+        object physModified = physDefault;
+        var modifiedStruct = physDefault;
+        modifiedStruct.gravity = new Misaki.HighPerformance.Mathematics.float3(0.0f, -15.5f, 0.0f);
+        modifiedStruct.useJobScheduler = false;
+        physModified = modifiedStruct;
+
+        var physOverrides = Ghost.Editor.Core.Services.SettingsReflectionUtility.ComputeOverrides(physModified, physDefault);
+        Assert.IsTrue(physOverrides.ContainsKey(nameof(Ghost.Engine.Physics.PhysicsConfig.gravity)));
+        Assert.IsTrue(physOverrides.ContainsKey(nameof(Ghost.Engine.Physics.PhysicsConfig.useJobScheduler)));
+        Assert.IsFalse(physOverrides.ContainsKey(nameof(Ghost.Engine.Physics.PhysicsConfig.maxBodies)));
+
+        object appliedPhys = physDefault;
+        Ghost.Editor.Core.Services.SettingsReflectionUtility.ApplyOverrides(appliedPhys, physOverrides);
+        var typedPhys = (Ghost.Engine.Physics.PhysicsConfig)appliedPhys;
+        Assert.AreEqual(-15.5f, typedPhys.gravity.y);
+        Assert.IsFalse(typedPhys.useJobScheduler);
+
+        var physLines = Ghost.Editor.Core.Services.SettingsReflectionUtility.FormatCSharpInitializerLines(
+            typeof(Ghost.Engine.Physics.PhysicsConfig), physOverrides, "            ");
+        var physCode = string.Join("\n", physLines);
+        StringAssert.Contains(physCode, "gravity = new global::Misaki.HighPerformance.Mathematics.float3(0f, -15.5f, 0f),");
+
+        var audioMembers = Ghost.Editor.Core.Services.SettingsReflectionUtility.GetEditableMembers(typeof(Ghost.Engine.Audio.AudioConfig));
+        Assert.IsFalse(audioMembers.Any(m => m.Name == nameof(Ghost.Engine.Audio.AudioConfig.backendFactory)));
+
+        var discovered = Ghost.Editor.Core.Services.SettingsReflectionUtility.DiscoverTypesImplementing<Ghost.Engine.RenderPipeline.IRenderPipelineSettings>(
+            new[] { typeof(Ghost.Engine.RenderPipeline.GhostRenderPipelineSettings).Assembly });
+        Assert.IsTrue(discovered.Contains(typeof(Ghost.Engine.RenderPipeline.GhostRenderPipelineSettings)));
     }
 }
