@@ -60,7 +60,7 @@ public sealed class AudioService : IDisposable
             return config.backendFactory(in config, _assetManager.AudioAssets, _assetManager.ContentProvider.PageReader, OnLazyVoiceFinished);
         }
 
-        return new FmodAudioBackend(in config, _assetManager.AudioAssets, _assetManager.ContentProvider.PageReader, OnLazyVoiceFinished);
+        return new MiniaudioBackend(in config, _assetManager.AudioAssets, _assetManager.ContentProvider.PageReader, OnLazyVoiceFinished);
     }
 
     private void HandleAssetStoreClipReleased(Handle<AudioClip> clipHandle)

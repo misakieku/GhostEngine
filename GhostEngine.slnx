@@ -19,6 +19,7 @@
   <Folder Name="/Runtime/">
     <Project Path="src/Runtime/Ghost.Core/Ghost.Core.csproj" />
     <Project Path="src/Runtime/Ghost.Engine/Ghost.Engine.csproj" />
+    <Project Path="src/Runtime/Ghost.Engine.Audio.Fmod/Ghost.Engine.Audio.Fmod.csproj" />
     <Project Path="src/Runtime/Ghost.Entities/Ghost.Entities.csproj" />
     <Project Path="src/Runtime/Ghost.Generator/Ghost.Generator.csproj" />
     <Project Path="src/Runtime/Ghost.Graphics.D3D12/Ghost.Graphics.D3D12.csproj" Id="e56a0674-beab-414f-8b42-01191a0238fc" />
@@ -44,6 +45,7 @@
     <Project Path="src/ThirdParty/Ghost.FMOD/Ghost.FMOD.csproj" />
     <Project Path="src/ThirdParty/Ghost.Jolt/Ghost.Jolt.csproj" />
     <Project Path="src/ThirdParty/Ghost.MeshOptimizer/Ghost.MeshOptimizer.csproj" />
+    <Project Path="src/ThirdParty/Ghost.Miniaudio/Ghost.Miniaudio.csproj" />
     <Project Path="src/ThirdParty/Ghost.Nvtt/Ghost.Nvtt.csproj" />
     <Project Path="src/ThirdParty/Ghost.StbI/Ghost.StbI.csproj" Id="969a1d70-31ee-49e9-9449-ab96a47cb925" />
     <Project Path="src/ThirdParty/Ghost.Ufbx/Ghost.Ufbx.csproj" Id="c4bd647c-6d77-49d8-ba81-6ed4946474d1" />

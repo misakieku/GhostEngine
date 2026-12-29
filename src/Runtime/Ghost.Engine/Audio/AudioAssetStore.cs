@@ -14,7 +14,7 @@ public struct AudioClipData : IDisposable
     public Guid assetId;
     public AudioContentHeader header;
     public int contentVersion;
-    internal AssetPayload payload;
+    public AssetPayload payload;
 
     public readonly bool IsLoaded => payload.IsValid && header.magic == AudioContentHeader.MAGIC;
     public readonly long DataByteSize => header.dataSize > 0 ? header.dataSize : payload.Size;
