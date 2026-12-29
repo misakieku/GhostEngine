@@ -71,6 +71,17 @@ public static class VolumeTypeRegistry
     private static readonly Dictionary<string, IVolumeOverrideAccessor> s_byFullName = new(StringComparer.Ordinal);
 
     /// <summary>
+    /// Invalidates the cached volume type list so newly loaded assemblies are discovered on the next query.
+    /// </summary>
+    public static void InvalidateCache()
+    {
+        lock (s_lock)
+        {
+            s_cachedAssemblyCount = -1;
+        }
+    }
+
+    /// <summary>
     /// Discovers and caches all editor-visible <see cref="IVolumeComponent{T}"/> settings structs.
     /// </summary>
     public static IReadOnlyList<IVolumeOverrideAccessor> DiscoverVolumeTypes()

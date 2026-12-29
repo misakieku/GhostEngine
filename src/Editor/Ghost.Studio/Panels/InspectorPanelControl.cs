@@ -46,8 +46,6 @@ public sealed partial class InspectorPanelControl : UserControl, IInspectorContr
 
     public InspectorPanelControl()
     {
-        InitializeCustomDrawers();
-
         _rootContent = new StackPanel
         {
             Spacing = 0,

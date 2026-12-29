@@ -70,9 +70,32 @@ public sealed class PlayModeService : IDisposable
             return false;
         }
 
-        var csprojPath = !string.IsNullOrWhiteSpace(project.CsprojPath)
-            ? Path.Combine(project.RootPath, project.CsprojPath)
-            : Directory.EnumerateFiles(project.RootPath, "*.csproj").FirstOrDefault();
+        var engineRoot = TryFindGhostEngineRoot();
+        string? csprojPath;
+        string expectedAssemblyName;
+        var isGeneratedPlayer = false;
+
+        if (!string.IsNullOrWhiteSpace(project.RuntimeCsprojPath))
+        {
+            try
+            {
+                csprojPath = PlayerHostProjectGenerator.Generate(projectService, engineRoot);
+                expectedAssemblyName = SanitizeAssemblyName(project.Name);
+                isGeneratedPlayer = true;
+            }
+            catch (Exception ex)
+            {
+                Logger.Error($"[PlayMode] Failed to generate player host project: {ex.Message}");
+                return false;
+            }
+        }
+        else
+        {
+            csprojPath = !string.IsNullOrWhiteSpace(project.CsprojPath)
+                ? Path.Combine(project.RootPath, project.CsprojPath)
+                : Directory.EnumerateFiles(project.RootPath, "*.csproj").FirstOrDefault();
+            expectedAssemblyName = !string.IsNullOrEmpty(csprojPath) ? Path.GetFileNameWithoutExtension(csprojPath) : project.Name;
+        }
 
         if (string.IsNullOrEmpty(csprojPath) || !File.Exists(csprojPath))
         {
@@ -80,7 +103,6 @@ public sealed class PlayModeService : IDisposable
             return false;
         }
 
-        var engineRoot = TryFindGhostEngineRoot();
         SetState(PlayModeState.Building, "Building...");
 
         _cts?.Dispose();
@@ -176,10 +198,11 @@ public sealed class PlayModeService : IDisposable
             return false;
         }
 
-        var gameExe = FindBuiltGameExecutable(project.RootPath, Path.GetFileNameWithoutExtension(csprojPath));
+        var csprojDir = Path.GetDirectoryName(csprojPath) ?? project.RootPath;
+        var gameExe = FindBuiltGameExecutable(isGeneratedPlayer ? csprojDir : project.RootPath, expectedAssemblyName, fallbackRoot: project.RootPath);
         if (string.IsNullOrEmpty(gameExe))
         {
-            Logger.Error($"[PlayMode] Built game executable not found under '{Path.Combine(project.RootPath, "bin")}'.");
+            Logger.Error($"[PlayMode] Built game executable not found under '{Path.Combine(csprojDir, "bin")}'.");
             SetState(PlayModeState.Stopped, "Executable not found");
             return false;
         }
@@ -506,9 +529,24 @@ public sealed class PlayModeService : IDisposable
         return null;
     }
 
-    private static string? FindBuiltGameExecutable(string projectRoot, string assemblyName)
+    private static string? FindBuiltGameExecutable(string searchRoot, string assemblyName, string? fallbackRoot = null)
     {
-        var binDir = Path.Combine(projectRoot, "bin");
+        var result = FindBuiltGameExecutableInDir(Path.Combine(searchRoot, "bin"), assemblyName);
+        if (result != null)
+        {
+            return result;
+        }
+
+        if (!string.IsNullOrEmpty(fallbackRoot) && !string.Equals(fallbackRoot, searchRoot, StringComparison.OrdinalIgnoreCase))
+        {
+            return FindBuiltGameExecutableInDir(Path.Combine(fallbackRoot, "bin"), assemblyName);
+        }
+
+        return null;
+    }
+
+    private static string? FindBuiltGameExecutableInDir(string binDir, string assemblyName)
+    {
         if (!Directory.Exists(binDir))
         {
             return null;
@@ -528,5 +566,36 @@ public sealed class PlayModeService : IDisposable
         return Directory.EnumerateFiles(binDir, exeName, SearchOption.AllDirectories)
             .OrderByDescending(File.GetLastWriteTimeUtc)
             .FirstOrDefault();
+    }
+
+    private static string SanitizeAssemblyName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return "GhostGame";
+        }
+
+        Span<char> buffer = stackalloc char[name.Length];
+        var len = 0;
+        for (var i = 0; i < name.Length; i++)
+        {
+            var c = name[i];
+            if (char.IsLetterOrDigit(c) || c == '_')
+            {
+                buffer[len++] = c;
+            }
+            else if (len == 0 || buffer[len - 1] != '_')
+            {
+                buffer[len++] = '_';
+            }
+        }
+
+        var result = new string(buffer[..len]).Trim('_');
+        if (string.IsNullOrEmpty(result))
+        {
+            return "GhostGame";
+        }
+
+        return char.IsDigit(result[0]) ? "_" + result : result;
     }
 }

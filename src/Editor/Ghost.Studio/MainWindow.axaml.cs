@@ -30,6 +30,7 @@ public partial class MainWindow : ArcWindow
     private readonly ConsolePanelControl _consolePanel;
     private readonly StudioDockFactory _dockFactory;
     private readonly PlayModeService _playModeService = new PlayModeService();
+    private readonly ProjectAssemblyLoader _assemblyLoader = new ProjectAssemblyLoader();
 
     private EditorEngineHost? _host;
     private DispatcherTimer? _smokeTimer;
@@ -314,6 +315,11 @@ public partial class MainWindow : ArcWindow
     {
         try
         {
+            if (!(_launchOptions.AutoCreateTempSmokeProject && IsSmokeRun))
+            {
+                _assemblyLoader.LoadProjectAssemblies(_projectService.CurrentProject);
+            }
+
             _host = new EditorEngineHost(_projectService, _viewport.ViewportTarget, _viewport.InputState, preferredAdapterLuid);
             _host.AssetImportService.ProjectAssetsBaked += HandleProjectAssetsBaked;
             _host.NewExternalAssetsDetected += HandleNewExternalAssetsDetected;

@@ -21,37 +21,13 @@ public sealed partial class InspectorPanelControl
 {
     private const int MAX_RECURSIVE_DEPTH = 4;
 
-    private delegate Control CustomPropertyDrawerDelegate(Func<object?> getter, Action<object?> applyLive, Action<object?, object?> commitChange, List<Action> liveRefreshers);
-
-    private readonly Dictionary<Type, CustomPropertyDrawerDelegate> _customDrawers = new Dictionary<Type, CustomPropertyDrawerDelegate>();
-
-    private void InitializeCustomDrawers()
-    {
-        var types = Assembly.GetExecutingAssembly().GetTypes()
-            .Where(t => t.IsClass && !t.IsAbstract && typeof(PropertyDrawer).IsAssignableFrom(t))
-            .Select(t => (drawerType: t, attr: t.GetCustomAttribute<CustomPropertyDrawerAttribute>()))
-            .Where(x => x.attr != null);
-
-        foreach (var (drawerType, attr) in types)
-        {
-            var ctor = drawerType.GetConstructor(Type.EmptyTypes);
-            if (ctor == null)
-            {
-                Logger.Warning($"Custom property drawer {drawerType.FullName} does not have a parameterless constructor.");
-                continue;
-            }
-
-            var drawerInstance = (PropertyDrawer)ctor.Invoke(null);
-            _customDrawers[attr!.TargetType] = drawerInstance.Draw;
-        }
-    }
-
     internal Control BuildTypedValueEditor(Type valueType, string fieldName, Func<object?> getter, Action<object?> applyLive, Action<object?, object?> commitChange, PropertyNode? cacheKey = null, int depth = 0, HashSet<Type>? visitedTypes = null, InspectorPropertyMetadata? metadata = null)
     {
         var meta = metadata ?? InspectorPropertyMetadata.Empty;
-        if (_customDrawers.TryGetValue(valueType, out var customDrawer))
+        var customDrawer = PropertyDrawerRegistry.Default.GetDrawer(valueType);
+        if (customDrawer != null)
         {
-            return customDrawer(getter, applyLive, commitChange, _liveRefreshers);
+            return customDrawer.Draw(getter, applyLive, commitChange, _liveRefreshers);
         }
 
         if (valueType == typeof(Color32))

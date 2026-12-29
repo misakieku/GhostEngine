@@ -13,6 +13,7 @@ using Ghost.Editor.Core.Sync;
 using Ghost.Engine;
 using Ghost.Studio.Docking;
 using Ghost.Studio.Services;
+using System.Diagnostics;
 using TKCode.Arc;
 
 namespace Ghost.Studio;
@@ -413,6 +414,10 @@ public partial class MainWindow : ArcWindow
         {
             var projectDir = Path.Combine(created.ParentDirectory, created.ProjectName);
             _projectService.CreateProject(projectDir, created.ProjectName);
+            if (_assemblyLoader.HasLoadedProjectAssemblies)
+            {
+                RelaunchStudio(_projectService.CurrentProject?.ProjectFilePath ?? projectDir);
+            }
         }
     }
 
@@ -426,7 +431,84 @@ public partial class MainWindow : ArcWindow
         var path = await StudioDialogs.ShowOpenProjectDialogAsync(this);
         if (!string.IsNullOrWhiteSpace(path))
         {
+            if (_assemblyLoader.HasLoadedProjectAssemblies || ShouldRelaunchForProject(path))
+            {
+                RelaunchStudio(path);
+                return;
+            }
+
             _projectService.OpenProject(path);
+        }
+    }
+
+    private static bool ShouldRelaunchForProject(string path)
+    {
+        try
+        {
+            string? ghostProjPath = null;
+            if (File.Exists(path) && path.EndsWith(Project.EXTENSION, StringComparison.OrdinalIgnoreCase))
+            {
+                ghostProjPath = path;
+            }
+            else if (Directory.Exists(path))
+            {
+                ghostProjPath = Directory.GetFiles(path, $"*{Project.EXTENSION}").FirstOrDefault();
+            }
+
+            if (string.IsNullOrEmpty(ghostProjPath))
+            {
+                return false;
+            }
+
+            var json = File.ReadAllText(ghostProjPath);
+            return json.Contains("\"RuntimeCsprojPath\"", StringComparison.Ordinal) || json.Contains("\"EditorCsprojPath\"", StringComparison.Ordinal);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private async void OnReloadProjectAssembliesClicked(object? sender, RoutedEventArgs e)
+    {
+        var project = _projectService.CurrentProject;
+        if (project == null)
+        {
+            return;
+        }
+
+        if (!await ConfirmDirtyScenesAsync())
+        {
+            return;
+        }
+
+        var targetPath = !string.IsNullOrWhiteSpace(project.ProjectFilePath) ? project.ProjectFilePath : project.RootPath;
+        RelaunchStudio(targetPath);
+    }
+
+    private void RelaunchStudio(string projectPath)
+    {
+        var exePath = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+        {
+            Logger.Warning("Unable to relaunch Ghost.Studio automatically because Environment.ProcessPath could not be resolved.");
+            return;
+        }
+
+        try
+        {
+            var psi = new ProcessStartInfo(exePath)
+            {
+                UseShellExecute = false,
+            };
+            psi.ArgumentList.Add("--project");
+            psi.ArgumentList.Add(projectPath);
+            Process.Start(psi);
+            Close();
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"Failed to relaunch Ghost.Studio: {ex.Message}");
         }
     }
 
@@ -549,7 +631,9 @@ public partial class MainWindow : ArcWindow
 
     private void RefreshFileMenuState()
     {
-        _saveProjectMenuItem.IsEnabled = _projectService.CurrentProject != null;
+        var hasProject = _projectService.CurrentProject != null;
+        _saveProjectMenuItem.IsEnabled = hasProject;
+        _reloadAssembliesMenuItem.IsEnabled = hasProject;
     }
 
     private void RefreshEditMenuState()

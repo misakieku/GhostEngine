@@ -72,13 +72,16 @@ public partial class ProjectService
         var cacheRelDir = Path.Combine("obj", "AssetCache");
         var buildRelDir = Path.Combine("bin", "Assets");
         var ghostProjPath = Path.Combine(folderPath, $"{projectName}{Project.EXTENSION}");
-        var csprojFileName = $"{projectName}.csproj";
+        var runtimeCsprojRel = $"Runtime/{projectName}.Runtime.csproj";
+        var editorCsprojRel = $"Editor/{projectName}.Editor.csproj";
 
         var project = new Project
         {
             SchemaVersion = 1,
             Name = projectName,
-            CsprojPath = csprojFileName,
+            CsprojPath = string.Empty,
+            RuntimeCsprojPath = runtimeCsprojRel,
+            EditorCsprojPath = editorCsprojRel,
             AssetDirectories = new[] { "Assets" },
             CacheDirectory = cacheRelDir.Replace('\\', '/'),
             BuildDirectory = buildRelDir.Replace('\\', '/'),
@@ -96,8 +99,9 @@ public partial class ProjectService
         Directory.CreateDirectory(CacheDirectory);
         Directory.CreateDirectory(BuildDirectory);
 
+        var resolvedEngineRoot = ResolveEngineRoot(engineRoot);
         SaveProject();
-        ScaffoldGameProjectFiles(folderPath, projectName, csprojFileName, ResolveEngineRoot(engineRoot));
+        ScaffoldGameProjectFiles(folderPath, projectName, resolvedEngineRoot);
 
         OnProjectLoaded?.Invoke();
     }
@@ -146,13 +150,13 @@ public partial class ProjectService
         {
             Name = Path.GetFileNameWithoutExtension(csprojPath),
             CsprojPath = Path.GetFileName(csprojPath),
-            AssetDirectories = new[] { "Asset" },
+            AssetDirectories = new[] { "Assets" },
             RootPath = folderPath
         };
 
         CurrentProject = project;
 
-        var defaultAssetDir = Path.Combine(folderPath, "Asset");
+        var defaultAssetDir = Path.Combine(folderPath, "Assets");
         CacheDirectory = Path.Combine(folderPath, "obj", "AssetCache");
         BuildDirectory = Path.Combine(folderPath, "bin", "Assets");
 
@@ -196,6 +200,15 @@ public partial class ProjectService
         Directory.CreateDirectory(defaultAssetDir);
         Directory.CreateDirectory(CacheDirectory);
         Directory.CreateDirectory(BuildDirectory);
+
+        if (!string.IsNullOrWhiteSpace(project.RuntimeCsprojPath) || !string.IsNullOrWhiteSpace(project.EditorCsprojPath))
+        {
+            var engineRoot = ResolveEngineRoot(null);
+            if (!string.IsNullOrEmpty(engineRoot))
+            {
+                WriteLocalEngineProps(folderPath, engineRoot);
+            }
+        }
 
         OnProjectLoaded?.Invoke();
     }
@@ -263,6 +276,15 @@ public partial class ProjectService
         Directory.CreateDirectory(CacheDirectory);
         Directory.CreateDirectory(BuildDirectory);
 
+        if (!string.IsNullOrWhiteSpace(project.RuntimeCsprojPath) || !string.IsNullOrWhiteSpace(project.EditorCsprojPath))
+        {
+            var engineRoot = ResolveEngineRoot(null);
+            if (!string.IsNullOrEmpty(engineRoot))
+            {
+                WriteLocalEngineProps(folderPath, engineRoot);
+            }
+        }
+
         OnProjectLoaded?.Invoke();
     }
 
@@ -309,173 +331,127 @@ public partial class ProjectService
         return string.Empty;
     }
 
-    private static void ScaffoldGameProjectFiles(string folderPath, string projectName, string csprojFileName, string engineRoot)
-    {
-        var rootNamespace = SanitizeIdentifier(projectName);
-        var csprojPath = Path.Combine(folderPath, csprojFileName);
-        if (!File.Exists(csprojPath))
-        {
-            var escapedRoot = System.Security.SecurityElement.Escape(engineRoot) ?? string.Empty;
-            var csprojContent = $"""
-<Project Sdk="Microsoft.NET.Sdk">
+    public const string LOCAL_ENGINE_PROPS_FILE = ".ghostengine.local.props";
 
+    /// <summary>
+    /// Writes or updates the gitignored machine-local <c>.ghostengine.local.props</c> pointer
+    /// so CLI <c>dotnet build</c> and IDEs resolve <c>GhostEngineRoot</c> without hardcoded paths in git.
+    /// </summary>
+    public static void WriteLocalEngineProps(string folderPath, string engineRoot)
+    {
+        var propsPath = Path.Combine(folderPath, LOCAL_ENGINE_PROPS_FILE);
+        var escapedRoot = System.Security.SecurityElement.Escape(Path.GetFullPath(engineRoot)) ?? string.Empty;
+        var content = $"""
+<Project>
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Configurations>Debug;Release;Debug_Editor;Release_Editor</Configurations>
-    <OutputType>WinExe</OutputType>
-    <PublishAot>true</PublishAot>
-    <InvariantGlobalization>true</InvariantGlobalization>
-    <RootNamespace>{rootNamespace}</RootNamespace>
-    <IsGameProject>true</IsGameProject>
-    <GhostAssetDir>$(MSBuildProjectDirectory)\Assets</GhostAssetDir>
     <GhostEngineRoot Condition="'$(GhostEngineRoot)' == ''">{escapedRoot}</GhostEngineRoot>
   </PropertyGroup>
+</Project>
+""";
+        if (File.Exists(propsPath) && string.Equals(File.ReadAllText(propsPath), content, StringComparison.Ordinal))
+        {
+            return;
+        }
 
-  <ItemGroup>
-    <AdditionalFiles Include="**\*.gshdr" />
-    <AdditionalFiles Include="**\*.gcomp" />
-    <AdditionalFiles Include="**\*.ggraph" />
-  </ItemGroup>
+        File.WriteAllText(propsPath, content);
+    }
 
-  <ItemGroup Condition="'$(GhostEngineRoot)' != '' and Exists('$(GhostEngineRoot)\src\Runtime\Ghost.Engine\Ghost.Engine.csproj')">
-    <ProjectReference Include="$(GhostEngineRoot)\src\Runtime\Ghost.Engine\Ghost.Engine.csproj" />
-    <ProjectReference Include="$(GhostEngineRoot)\src\Runtime\Ghost.Graphics.D3D12\Ghost.Graphics.D3D12.csproj" />
-    <ProjectReference Include="$(GhostEngineRoot)\src\Runtime\Ghost.Generator\Ghost.Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
-  </ItemGroup>
+    private static void ScaffoldGameProjectFiles(string folderPath, string projectName, string engineRoot)
+    {
+        var rootNamespace = SanitizeIdentifier(projectName);
 
-  <Import Project="$(GhostEngineRoot)\src\GhostEngine.targets" Condition="'$(GhostEngineRoot)' != '' and Exists('$(GhostEngineRoot)\src\GhostEngine.targets')" />
+        var runtimeDir = Path.Combine(folderPath, "Runtime");
+        var editorDir = Path.Combine(folderPath, "Editor");
+        Directory.CreateDirectory(runtimeDir);
+        Directory.CreateDirectory(editorDir);
+
+        var directoryBuildPropsPath = Path.Combine(folderPath, "Directory.Build.props");
+        if (!File.Exists(directoryBuildPropsPath))
+        {
+            var directoryBuildPropsContent = $"""
+<Project>
+
+  <!-- Machine-local engine root written by Ghost.Studio (gitignored). -->
+  <Import Project="$(MSBuildThisFileDirectory){LOCAL_ENGINE_PROPS_FILE}" Condition="'$(GhostEngineRoot)' == '' and Exists('$(MSBuildThisFileDirectory){LOCAL_ENGINE_PROPS_FILE}')" />
+
+  <PropertyGroup>
+    <GhostEngineRoot Condition="'$(GhostEngineRoot)' == '' and '$(GHOST_ENGINE_ROOT)' != ''">$(GHOST_ENGINE_ROOT)</GhostEngineRoot>
+  </PropertyGroup>
+
+  <Import Project="$(GhostEngineRoot)\src\Ghost.Sdk.props" Condition="'$(GhostEngineRoot)' != '' and Exists('$(GhostEngineRoot)\src\Ghost.Sdk.props')" />
+
+  <PropertyGroup Condition="'$(GhostEngineRoot)' == '' or !Exists('$(GhostEngineRoot)\src\Ghost.Sdk.props')">
+    <TargetFramework Condition="'$(TargetFramework)' == ''">net11.0</TargetFramework>
+    <ImplicitUsings Condition="'$(ImplicitUsings)' == ''">enable</ImplicitUsings>
+    <Nullable Condition="'$(Nullable)' == ''">enable</Nullable>
+    <AllowUnsafeBlocks Condition="'$(AllowUnsafeBlocks)' == ''">true</AllowUnsafeBlocks>
+    <Configurations Condition="'$(Configurations)' == ''">Debug;Release;Debug_Editor;Release_Editor</Configurations>
+  </PropertyGroup>
 
 </Project>
 """;
-            File.WriteAllText(csprojPath, csprojContent);
+            File.WriteAllText(directoryBuildPropsPath, directoryBuildPropsContent);
         }
 
-        var programPath = Path.Combine(folderPath, "Program.cs");
-        if (!File.Exists(programPath))
+        var directoryBuildTargetsPath = Path.Combine(folderPath, "Directory.Build.targets");
+        if (!File.Exists(directoryBuildTargetsPath))
         {
-            var programContent = $$"""
-using Ghost.Engine;
+            const string directoryBuildTargetsContent = """
+<Project>
 
-namespace {{rootNamespace}};
+  <Import Project="$(GhostEngineRoot)\src\Ghost.Sdk.targets" Condition="'$(GhostEngineRoot)' != '' and Exists('$(GhostEngineRoot)\src\Ghost.Sdk.targets')" />
 
-internal static class Program
-{
-    private static void Main()
-    {
-        EngineRunner.Run<LaunchProfile>();
-    }
-}
+</Project>
 """;
-            File.WriteAllText(programPath, programContent);
+            File.WriteAllText(directoryBuildTargetsPath, directoryBuildTargetsContent);
         }
 
-        var launchProfilePath = Path.Combine(folderPath, "LaunchProfile.cs");
-        if (!File.Exists(launchProfilePath))
+        if (!string.IsNullOrEmpty(engineRoot))
         {
-            var escapedTitle = projectName.Replace("\\", "\\\\").Replace("\"", "\\\"");
-            var launchProfileContent = $$"""
-using Ghost.Engine;
-using Ghost.Engine.RenderPipeline;
-using Ghost.Engine.Streaming;
-using Ghost.Entities;
-using Ghost.Graphics.Core;
-using Ghost.Graphics.D3D12;
-using Ghost.Graphics.RHI;
-using Misaki.HighPerformance.Jobs;
-using Misaki.HighPerformance.LowLevel.Buffer;
-using SDL;
-
-namespace {{rootNamespace}};
-
-internal sealed class LaunchProfile : IEngineLaunchProfile
-{
-    private World? _world;
-
-    private readonly GhostRenderPipelineSettings _renderPipelineSettings = new GhostRenderPipelineSettings
-    {
-        EnableRayTracing = false,
-        MaxVisibleMeshletsOnScreen = 524_288,
-        MeshletLodErrorThreshold = 1.0f,
-        InstanceCullingThreshold = 2.0f,
-        DebugMode = RenderPipelineDebugMode.None,
-    };
-
-    public EngineDesc GetEngineDesc()
-    {
-        return new EngineDesc
-        {
-            AllocationManagerDesc = AllocationManagerDesc.Default,
-            WindowDesc = new WindowDesc
-            {
-                Width = 1280,
-                Height = 720,
-                Title = "{{escapedTitle}}",
-            },
-            JobSchedulerDesc = new JobSchedulerDesc
-            {
-                ThreadCount = Math.Max(2, Environment.ProcessorCount - 2),
-                ThreadPriority = ThreadPriority.Normal,
-                DependencyChainCapacity = 16384,
-            },
-        };
-    }
-
-    public GraphicsDesc GetGraphicsDesc()
-    {
-        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041, 0))
-        {
-            throw new PlatformNotSupportedException("Direct3D 12 requires Windows 10 version 19041 or later.");
+            WriteLocalEngineProps(folderPath, engineRoot);
         }
 
-#if DEBUG
-        const bool enableDebugLayer = true;
-#else
-        const bool enableDebugLayer = false;
-#endif
-
-        var graphicsEngine = D3D12GraphicsEngineFactory.Create(new GraphicsEngineDesc(), enableDebugLayer);
-        return new GraphicsDesc
+        var runtimeCsprojName = $"{projectName}.Runtime.csproj";
+        var runtimeCsprojPath = Path.Combine(runtimeDir, runtimeCsprojName);
+        if (!File.Exists(runtimeCsprojPath))
         {
-            FrameBufferCount = 2,
-            GraphicsEngine = graphicsEngine,
-            RenderPipelineSettings = _renderPipelineSettings,
-        };
-    }
+            var runtimeCsprojContent = $"""
+<Project Sdk="Microsoft.NET.Sdk">
 
-    public IContentProvider GetContentProvider()
-    {
-        return new RuntimeContentProvider("Assets/manifest.json");
-    }
+  <PropertyGroup>
+    <GhostProjectRole>Runtime</GhostProjectRole>
+    <RootNamespace>{rootNamespace}</RootNamespace>
+  </PropertyGroup>
 
-    public void OnEngineInitialized(EngineCore engine)
-    {
-        _world = World.Create(engine.JobScheduler, 1024);
-    }
-
-    public void ProcessEvent(SDL_Event e)
-    {
-    }
-
-    public void OnEngineShutdown(EngineCore engine)
-    {
-        if (_world != null)
-        {
-            World.Destroy(_world);
-            _world = null;
-        }
-    }
-}
+</Project>
 """;
-            File.WriteAllText(launchProfilePath, launchProfileContent);
+            File.WriteAllText(runtimeCsprojPath, runtimeCsprojContent);
+        }
+
+        var editorCsprojPath = Path.Combine(editorDir, $"{projectName}.Editor.csproj");
+        if (!File.Exists(editorCsprojPath))
+        {
+            var editorCsprojContent = $"""
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <GhostProjectRole>Editor</GhostProjectRole>
+    <RootNamespace>{rootNamespace}.Editor</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Runtime\{runtimeCsprojName}" />
+  </ItemGroup>
+
+</Project>
+""";
+            File.WriteAllText(editorCsprojPath, editorCsprojContent);
         }
 
         var gitignorePath = Path.Combine(folderPath, ".gitignore");
         if (!File.Exists(gitignorePath))
         {
-            File.WriteAllText(gitignorePath, "bin/\nobj/\n.vs/\n.ghoststudio/\n");
+            File.WriteAllText(gitignorePath, $"bin/\nobj/\n.vs/\n.ghoststudio/\n{LOCAL_ENGINE_PROPS_FILE}\n");
         }
     }
 

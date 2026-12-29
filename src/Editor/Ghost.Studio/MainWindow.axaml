@@ -45,6 +45,10 @@
                                     Header="Save Project"
                                     InputGestureText="Ctrl+Shift+S" />
                                 <arc:MenuEntry
+                                    x:Name="_reloadAssembliesMenuItem"
+                                    Click="OnReloadProjectAssembliesClicked"
+                                    Header="Reload Project Assemblies" />
+                                <arc:MenuEntry
                                     Click="OnResetLayoutClicked"
                                     HasSeparatorBefore="True"
                                     Header="Reset Default Layout" />

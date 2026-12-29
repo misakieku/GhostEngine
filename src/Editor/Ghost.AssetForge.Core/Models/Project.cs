@@ -12,6 +12,12 @@ public record Project
 
     public string CsprojPath { get; init; } = string.Empty;
 
+    public string RuntimeCsprojPath { get; init; } = string.Empty;
+
+    public string EditorCsprojPath { get; init; } = string.Empty;
+
+    public string LaunchProfileType { get; init; } = string.Empty;
+
     public string[] AssetDirectories { get; init; } = new[] { "Assets" };
 
     public string CacheDirectory { get; init; } = "obj/AssetCache";

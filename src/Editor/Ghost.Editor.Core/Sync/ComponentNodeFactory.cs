@@ -16,6 +16,17 @@ public static class ComponentNodeFactory
     private static IReadOnlyList<Type> s_cachedComponentTypes = Array.Empty<Type>();
 
     /// <summary>
+    /// Invalidates the cached component type list so newly loaded assemblies are discovered on the next query.
+    /// </summary>
+    public static void InvalidateCache()
+    {
+        lock (s_cacheLock)
+        {
+            s_cachedAssemblyCount = -1;
+        }
+    }
+
+    /// <summary>
     /// Discovers all editor-visible <see cref="IComponentData"/> and <see cref="ISharedComponent"/> structs across loaded assemblies.
     /// </summary>
     public static IReadOnlyList<Type> DiscoverComponentTypes()

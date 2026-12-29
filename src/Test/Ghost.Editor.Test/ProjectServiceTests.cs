@@ -62,7 +62,7 @@ public class ProjectServiceTests
 
         Assert.IsNotNull(service.CurrentProject);
         Assert.AreEqual("MyTestProject", service.CurrentProject.Name);
-        Assert.AreEqual(Path.Combine(_tempDir, "Asset"), service.AssetDirectories[0]);
+        Assert.AreEqual(Path.Combine(_tempDir, "Assets"), service.AssetDirectories[0]);
         Assert.AreEqual(Path.Combine(_tempDir, "obj", "AssetCache"), service.CacheDirectory);
         Assert.AreEqual(Path.Combine(_tempDir, "bin", "Assets"), service.BuildDirectory);
     }
@@ -102,24 +102,44 @@ public class ProjectServiceTests
         service.CreateProject(projectDir, "ScaffoldedGame");
 
         var ghostProjPath = Path.Combine(projectDir, "ScaffoldedGame.ghostproj");
-        var csprojPath = Path.Combine(projectDir, "ScaffoldedGame.csproj");
-        var programPath = Path.Combine(projectDir, "Program.cs");
-        var launchProfilePath = Path.Combine(projectDir, "LaunchProfile.cs");
+        var runtimeCsprojPath = Path.Combine(projectDir, "Runtime", "ScaffoldedGame.Runtime.csproj");
+        var editorCsprojPath = Path.Combine(projectDir, "Editor", "ScaffoldedGame.Editor.csproj");
+        var dirBuildPropsPath = Path.Combine(projectDir, "Directory.Build.props");
+        var dirBuildTargetsPath = Path.Combine(projectDir, "Directory.Build.targets");
+        var localEnginePropsPath = Path.Combine(projectDir, ProjectService.LOCAL_ENGINE_PROPS_FILE);
+        var appDir = Path.Combine(projectDir, "App");
+        var rootProgramPath = Path.Combine(projectDir, "Program.cs");
+        var rootLaunchProfilePath = Path.Combine(projectDir, "LaunchProfile.cs");
         var assetsDir = Path.Combine(projectDir, "Assets");
+        var gitignorePath = Path.Combine(projectDir, ".gitignore");
 
         Assert.IsTrue(File.Exists(ghostProjPath));
-        Assert.IsTrue(File.Exists(csprojPath));
-        Assert.IsTrue(File.Exists(programPath));
-        Assert.IsTrue(File.Exists(launchProfilePath));
+        Assert.IsTrue(File.Exists(runtimeCsprojPath));
+        Assert.IsTrue(File.Exists(editorCsprojPath));
+        Assert.IsTrue(File.Exists(dirBuildPropsPath));
+        Assert.IsTrue(File.Exists(dirBuildTargetsPath));
+        Assert.IsTrue(File.Exists(gitignorePath));
         Assert.IsTrue(Directory.Exists(assetsDir));
+        Assert.IsFalse(Directory.Exists(appDir));
+        Assert.IsFalse(File.Exists(rootProgramPath));
+        Assert.IsFalse(File.Exists(rootLaunchProfilePath));
         Assert.AreEqual(assetsDir, service.AssetDirectories[0]);
+
+        StringAssert.Contains(File.ReadAllText(runtimeCsprojPath), "<GhostProjectRole>Runtime</GhostProjectRole>");
+        StringAssert.Contains(File.ReadAllText(editorCsprojPath), "<GhostProjectRole>Editor</GhostProjectRole>");
+        StringAssert.DoesNotMatch(File.ReadAllText(runtimeCsprojPath), new System.Text.RegularExpressions.Regex("GhostEngineRoot"));
+        StringAssert.DoesNotMatch(File.ReadAllText(editorCsprojPath), new System.Text.RegularExpressions.Regex("GhostEngineRoot"));
+        StringAssert.Contains(File.ReadAllText(gitignorePath), ProjectService.LOCAL_ENGINE_PROPS_FILE);
+        Assert.IsTrue(File.Exists(localEnginePropsPath));
 
         var reopened = new ProjectService(registry);
         reopened.OpenProject(ghostProjPath);
 
         Assert.IsNotNull(reopened.CurrentProject);
         Assert.AreEqual("ScaffoldedGame", reopened.CurrentProject.Name);
-        Assert.AreEqual("ScaffoldedGame.csproj", reopened.CurrentProject.CsprojPath);
+        Assert.AreEqual(string.Empty, reopened.CurrentProject.CsprojPath);
+        Assert.AreEqual("Runtime/ScaffoldedGame.Runtime.csproj", reopened.CurrentProject.RuntimeCsprojPath);
+        Assert.AreEqual("Editor/ScaffoldedGame.Editor.csproj", reopened.CurrentProject.EditorCsprojPath);
         Assert.AreEqual(assetsDir, reopened.AssetDirectories[0]);
     }
 

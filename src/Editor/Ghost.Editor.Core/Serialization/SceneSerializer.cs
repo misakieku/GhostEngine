@@ -25,6 +25,18 @@ public static unsafe class SceneSerializer
     private static int s_cachedAssemblyCount = -1;
 
     /// <summary>
+    /// Invalidates the cached component type lookup table so newly loaded assemblies are resolved immediately.
+    /// </summary>
+    public static void InvalidateTypeCache()
+    {
+        lock (s_typeCacheLock)
+        {
+            s_componentTypeCache.Clear();
+            s_cachedAssemblyCount = -1;
+        }
+    }
+
+    /// <summary>
     /// Captures the current editor <paramref name="entities"/> as a <see cref="SceneAssetDocument"/>,
     /// storing standalone entities explicitly and prefab-linked groups by reference with sparse overrides.
     /// </summary>
