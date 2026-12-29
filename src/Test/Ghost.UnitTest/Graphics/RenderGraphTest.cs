@@ -140,7 +140,7 @@ public partial class RenderGraphTest
         var backBufferDesc = new TextureDesc();
 
         var sceneBuffer = _renderGraph.ImportBuffer(_resourceAllocator.CreateBuffer(in sceneDataDesc));
-        var backBuffer = _renderGraph.ImportTexture(_resourceAllocator.CreateTexture(in backBufferDesc));
+        var backBuffer = _renderGraph.ImportTexture(_resourceAllocator.CreateTexture(in backBufferDesc), hasSideEffects: true);
 
         using (var builder = _renderGraph.AddComputeRenderPass<CullingPassData>("Culling"))
         {
@@ -620,7 +620,7 @@ public partial class RenderGraphTest
     public void TestRenderGraphResourceExtraction()
     {
         var backBufferDesc = new TextureDesc();
-        var backBuffer = _renderGraph.ImportTexture(_resourceAllocator.CreateTexture(in backBufferDesc));
+        var backBuffer = _renderGraph.ImportTexture(_resourceAllocator.CreateTexture(in backBufferDesc), hasSideEffects: true);
 
         // Create a slot in the database for the extracted resource
         var dstSlot = _resourceDatabase.CreateEmpty().AsTexture();

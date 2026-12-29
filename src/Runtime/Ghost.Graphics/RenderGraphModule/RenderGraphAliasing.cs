@@ -276,7 +276,7 @@ internal static class RenderGraphAliasingBuilder
             for (var i = 0; i < registry.ResourceCount; i++)
             {
                 var resource = registry.GetResourceByIndex(i);
-                if (!resource.isImported && !resource.isExtracted)
+                if (!resource.isImported && !resource.isExtracted && ordering.HasUses(resource.index))
                 {
                     var size = GetResourceSize(resource, allocator);
                     var placed = new PlacedResource(allocationHandle)
@@ -307,7 +307,7 @@ internal static class RenderGraphAliasingBuilder
             var resource = registry.GetResourceByIndex(i);
 
             // Don't memory-alias imported, extracted, or upload resources
-            if (resource.CanBeAliased)
+            if (resource.CanBeAliased && ordering.HasUses(resource.index))
             {
                 var size = GetResourceSize(resource, allocator);
                 var allowAliasing = true;
