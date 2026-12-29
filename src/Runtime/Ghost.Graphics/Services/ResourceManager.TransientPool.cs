@@ -334,6 +334,7 @@ public partial class ResourceManager
     private void BeginFramePool()
     {
         _currentFrameSlot = (int)(_submittedFrame % _frameBufferCount);
+        Volatile.Write(ref _uploadBufferOffsets[_currentFrameSlot], 0ul);
     }
 
     private void EndFramePool(ulong completedFrame)

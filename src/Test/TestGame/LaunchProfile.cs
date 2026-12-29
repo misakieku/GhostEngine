@@ -30,14 +30,15 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
     private static readonly ShadowMode[] s_shadowModes = Enum.GetValues<ShadowMode>();
 
     // Swap between RenderingTestScene, PhysicsTestScene, AnimationTestScene, or any new ITestScene implementation here.
-    private readonly ITestScene _scene = new AnimationTestScene();
+    private readonly ITestScene _scene = new RenderingTestScene();
 
     private readonly GhostRenderPipelineSettings _renderPipelineSettings = new GhostRenderPipelineSettings
     {
         EnableRayTracing = true,
-        MaxVisibleMeshletsOnScreen = 2_097_152,
+        MaxVisibleMeshletsOnScreen = 2_097_152 * 2,
         MeshletLodErrorThreshold = 1.0f,
-        InstanceCullingThreshold = 2.0f,
+        InstanceCullingThreshold = 1.0f,
+        AnimationCullingThreshold = 1.0f,
         DirectionalShadowFilteringQuality = ShadowFilteringQuality.High,
         DebugMode = RenderPipelineDebugMode.None,
         ForceSoftwareRayTracing = true,
@@ -48,6 +49,8 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
 
     public EngineDesc GetEngineDesc()
     {
+        Logger.LogFilePath = "C:\\Users\\Misaki\\Downloads\\TestGame.log";
+
         return new EngineDesc
         {
             AllocationManagerDesc = AllocationManagerDesc.Default,
@@ -59,7 +62,7 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
             },
             JobSchedulerDesc = new JobSchedulerDesc
             {
-                ThreadCount = Environment.ProcessorCount - 2,
+                ThreadCount = 1,
                 ThreadPriority = ThreadPriority.Normal,
                 DependencyChainCapacity = 16384,
             }
@@ -70,7 +73,7 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
     {
         IGraphicsEngine graphicsEngine;
 #if DEBUG
-        var enableDebugLayer = true;
+        var enableDebugLayer = false;
 #else
         var enableDebugLayer = false;
 #endif
@@ -112,7 +115,8 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
         engine.InputManager.RelativeMouseMode = true;
 
         _volumeQueryId = QueryBuilder.New()
-            .WithAll<RenderVolume, RenderVolumeDataContainer>()
+            .WithAll<RenderVolume>()
+            .WithAllRW<RenderVolumeDataContainer>()
             .Build(_world);
 
         SyncCurrentShadowModeFromVolume();
@@ -230,5 +234,7 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
     {
         World.Destroy(_world);
         _scene.Dispose();
+
+        Logger.Impl.Flush();
     }
 }
