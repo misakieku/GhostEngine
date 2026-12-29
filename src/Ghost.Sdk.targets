@@ -10,11 +10,12 @@
     <ProjectReference Include="$(GhostEngineRoot)\src\Editor\Ghost.Studio.SDK\Ghost.Studio.SDK.csproj" />
   </ItemGroup>
 
-  <ItemGroup Condition="'$(GhostEngineMode)' == 'Source' and '$(GhostEngineRoot)' != '' and '$(GhostProjectRole)' == 'Player' and Exists('$(GhostEngineRoot)\src\Runtime\Ghost.Graphics.D3D12\Ghost.Graphics.D3D12.csproj')">
+  <ItemGroup Condition="'$(GhostEngineMode)' == 'Source' and '$(GhostEngineRoot)' != '' and '$(GhostProjectRole)' == 'Game' and Exists('$(GhostEngineRoot)\src\Runtime\Ghost.Graphics.D3D12\Ghost.Graphics.D3D12.csproj')">
+    <ProjectReference Include="$(GhostEngineRoot)\src\Runtime\Ghost.Engine\Ghost.Engine.csproj" />
     <ProjectReference Include="$(GhostEngineRoot)\src\Runtime\Ghost.Graphics.D3D12\Ghost.Graphics.D3D12.csproj" />
     <ProjectReference Include="$(GhostEngineRoot)\src\Runtime\Ghost.Generator\Ghost.Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
-  <Import Project="$(GhostEngineRoot)\src\GhostEngine.targets" Condition="'$(GhostProjectRole)' == 'Player' and '$(GhostEngineRoot)' != '' and Exists('$(GhostEngineRoot)\src\GhostEngine.targets')" />
+  <Import Project="$(GhostEngineRoot)\src\GhostEngine.targets" Condition="'$(GhostProjectRole)' == 'Game' and '$(GhostEngineRoot)' != '' and Exists('$(GhostEngineRoot)\src\GhostEngine.targets')" />
 
 </Project>

@@ -79,7 +79,7 @@ public class ProjectAssemblyLoadingTests
         Assert.IsTrue(File.Exists(programCs));
 
         var csprojText = File.ReadAllText(playerCsproj);
-        StringAssert.Contains(csprojText, "<GhostProjectRole>Player</GhostProjectRole>");
+        StringAssert.Contains(csprojText, "<GhostProjectRole>Game</GhostProjectRole>");
         StringAssert.Contains(csprojText, "PlayerGenGame.Runtime.csproj");
         StringAssert.Contains(csprojText, Path.Combine(projectDir, "obj", "AssetCache"));
         StringAssert.Contains(csprojText, "<IsGameProject>true</IsGameProject>");

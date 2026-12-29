@@ -67,7 +67,7 @@ public static class PlayerHostProjectGenerator
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <GhostProjectRole>Player</GhostProjectRole>
+    <GhostProjectRole>Game</GhostProjectRole>
     <OutputType>WinExe</OutputType>
     <PublishAot>true</PublishAot>
     <InvariantGlobalization>true</InvariantGlobalization>
