@@ -18,6 +18,12 @@
 #include "EngineResources/Shaders/Utilities/CullCommon.hlsl"
 #include "EngineResources/Shaders/MaterialPipeline/MaterialEncoding.hlsl"
 #include "EngineResources/Shaders/MaterialPipeline/VisibilityBufferEncoding.hlsl"
+#include "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl"
+
+cbuffer PassProperties : register(b3, space0)
+{
+    VisibilityShaderProperties g_Properties;
+};
 
 struct VisibilityPixelInput
 {
@@ -97,10 +103,10 @@ void MSMain(
     {
         ByteAddressBuffer matBuf = GET_BUFFER(g_FrameData.materialBuffer);
 
-        BYTE_ADDRESS_BUFFER visibleBufferIndex = g_PushConstantData.userData0;
-        BYTE_ADDRESS_BUFFER binOffsetsIndex = g_PushConstantData.userData2;
-        uint targetVariantIndex = g_PushConstantData.userData3 >> 1u;
-        uint passBit = (g_PushConstantData.userData3 & 1u) << 23u;
+        BYTE_ADDRESS_BUFFER visibleBufferIndex = g_Properties.visibleBufferIndex;
+        BYTE_ADDRESS_BUFFER binOffsetsIndex = g_Properties.binOffsetsIndex;
+        uint targetVariantIndex = g_Properties.packedBinAndPass >> 1u;
+        uint passBit = (g_Properties.packedBinAndPass & 1u) << 23u;
 
         ByteAddressBuffer binOffsetsBuffer = GET_BUFFER(binOffsetsIndex);
 
@@ -216,8 +222,8 @@ void MSMain(
 
 void PSMain(VisibilityPixelInput input, uint primitiveID : SV_PrimitiveID)
 {
-    uint visBufferIndex = g_PushConstantData.userData1;
-    uint targetVariantIndex = g_PushConstantData.userData3 >> 1u;
+    uint visBufferIndex = g_Properties.visBufferIndex;
+    uint targetVariantIndex = g_Properties.packedBinAndPass >> 1u;
     uint2 pixelCoord = (uint2)input.position.xy;
     uint64_t currentVal;
 

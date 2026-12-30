@@ -1159,7 +1159,13 @@ internal partial class GhostRenderPipeline
                 }
 
                 var bin = passData.depthPostpassBinOffset + (uint)variantIndex.Value;
-                rasterCtx.SetUserData(visibleSrv, binOffsetsSrv, bin, target: DataTarget.Graphics);
+                var props = new TransparentDepthPostpassShaderProperties
+                {
+                    visibleMeshletsBufferIndex = visibleSrv,
+                    binOffsetsBufferIndex = binOffsetsSrv,
+                    bin = bin,
+                };
+                rasterCtx.SetPassProperties(in props);
                 rasterCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, (ulong)bin * INDIRECT_ARGS_STRIDE);
             }
         });

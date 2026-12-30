@@ -151,6 +151,13 @@ internal sealed unsafe class RenderGraphContext : IUnsafeRenderContext, IDisposa
         _propertyAllocator.BeginFrame(frameSlotIndex, frameSlotCount, frameNumber);
     }
 
+    internal bool HasPendingPropertyUploads => _propertyAllocator.HasPendingUploads;
+
+    internal void RecordPropertyUploads(ICommandBuffer commandBuffer)
+    {
+        _propertyAllocator.RecordUploads(commandBuffer);
+    }
+
     internal void BeginNewFrame(ICommandBuffer commandBuffer)
     {
         _commandBuffer = commandBuffer;

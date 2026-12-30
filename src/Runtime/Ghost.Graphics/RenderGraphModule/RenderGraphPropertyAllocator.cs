@@ -5,9 +5,14 @@ using Misaki.HighPerformance.LowLevel.Utilities;
 namespace Ghost.Graphics.RenderGraphModule;
 
 /// <summary>
-/// Allocates shader property constant buffers from fence-synchronized per-frame-slot upload chunks
-/// at 256-byte aligned offsets for root CBV binding.
+/// Allocates shader property constant buffers from fence-synchronized per-frame-slot upload/default buffer pairs
+/// at 256-byte aligned offsets for GPU-resident root CBV binding.
 /// </summary>
+/// <remarks>
+/// Staging into a <see cref="HeapType.Default"/> buffer keeps CBV reads in GPU VRAM and prevents GPU drivers
+/// from performing CPU-side constant-buffer specialization against upload-heap contents, which can otherwise retain
+/// stale bindless descriptor indices across RenderGraph heap reallocations on indirect mesh-shader draws.
+/// </remarks>
 internal sealed unsafe class RenderGraphPropertyAllocator : IDisposable
 {
     public const uint DEFAULT_SLOT_BUFFER_SIZE = 256 * 1024;
@@ -15,10 +20,13 @@ internal sealed unsafe class RenderGraphPropertyAllocator : IDisposable
 
     private struct UploadChunk
     {
-        public Handle<GPUBuffer> buffer;
+        public Handle<GPUBuffer> uploadBuffer;
+        public Handle<GPUBuffer> gpuBuffer;
         public byte* pMappedBase;
         public uint offset;
+        public uint uploadedOffset;
         public uint capacity;
+        public bool initialized;
     }
 
     private sealed class FrameSlotPool
@@ -72,7 +80,61 @@ internal sealed unsafe class RenderGraphPropertyAllocator : IDisposable
         {
             var chunk = slot.chunks[i];
             chunk.offset = 0;
+            chunk.uploadedOffset = 0;
             slot.chunks[i] = chunk;
+        }
+    }
+
+    public bool HasPendingUploads
+    {
+        get
+        {
+            if (_disposed || _currentSlot == null)
+            {
+                return false;
+            }
+
+            var chunks = _currentSlot.chunks;
+            for (var i = 0; i < chunks.Count; i++)
+            {
+                if (chunks[i].offset > chunks[i].uploadedOffset)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    public void RecordUploads(ICommandBuffer cmd)
+    {
+        if (_disposed || _currentSlot == null)
+        {
+            return;
+        }
+
+        var chunks = _currentSlot.chunks;
+        for (var i = 0; i < chunks.Count; i++)
+        {
+            var chunk = chunks[i];
+            if (chunk.offset <= chunk.uploadedOffset)
+            {
+                continue;
+            }
+
+            var copyBytes = chunk.offset - chunk.uploadedOffset;
+            if (chunk.initialized)
+            {
+                cmd.Barrier(BarrierDesc.Buffer(chunk.gpuBuffer, BarrierSync.AllShading, BarrierSync.Copy, BarrierAccess.ConstantBuffer, BarrierAccess.CopyDest));
+            }
+
+            cmd.CopyBuffer(chunk.gpuBuffer, chunk.uploadBuffer, chunk.uploadedOffset, chunk.uploadedOffset, copyBytes);
+            cmd.Barrier(BarrierDesc.Buffer(chunk.gpuBuffer, BarrierSync.Copy, BarrierSync.AllShading, BarrierAccess.CopyDest, BarrierAccess.ConstantBuffer));
+
+            chunk.uploadedOffset = chunk.offset;
+            chunk.initialized = true;
+            chunks[i] = chunk;
         }
     }
 
@@ -99,7 +161,7 @@ internal sealed unsafe class RenderGraphPropertyAllocator : IDisposable
         if (slot.chunks.Count == 0)
         {
             var initialChunk = CreateChunk(Math.Max(DEFAULT_SLOT_BUFFER_SIZE, alignedSize), _slots.IndexOf(slot), 0);
-            if (!initialChunk.buffer.IsValid)
+            if (!initialChunk.gpuBuffer.IsValid)
             {
                 buffer = Handle<GPUBuffer>.Invalid;
                 return uint.MaxValue;
@@ -115,7 +177,7 @@ internal sealed unsafe class RenderGraphPropertyAllocator : IDisposable
             if (slot.activeChunkIndex == slot.chunks.Count)
             {
                 var overflowChunk = CreateChunk(Math.Max(DEFAULT_SLOT_BUFFER_SIZE, alignedSize), _slots.IndexOf(slot), slot.activeChunkIndex);
-                if (!overflowChunk.buffer.IsValid)
+                if (!overflowChunk.gpuBuffer.IsValid)
                 {
                     slot.activeChunkIndex--;
                     buffer = Handle<GPUBuffer>.Invalid;
@@ -138,13 +200,13 @@ internal sealed unsafe class RenderGraphPropertyAllocator : IDisposable
             MemoryUtility.MemCpy(chunk.pMappedBase + currentOffset, pProp, size);
         }
 
-        buffer = chunk.buffer;
+        buffer = chunk.gpuBuffer;
         return currentOffset;
     }
 
     private UploadChunk CreateChunk(uint capacity, int slotIndex, int chunkIndex)
     {
-        var desc = new BufferDesc
+        var uploadDesc = new BufferDesc
         {
             Size = capacity,
             Stride = ALIGNMENT,
@@ -152,25 +214,44 @@ internal sealed unsafe class RenderGraphPropertyAllocator : IDisposable
             HeapType = HeapType.Upload,
         };
 
-        var buffer = _allocator.CreateBuffer(in desc, $"RenderGraph_Properties_S{slotIndex}_C{chunkIndex}");
-        if (!buffer.IsValid)
+        var uploadBuffer = _allocator.CreateBuffer(in uploadDesc, $"RenderGraph_PropertiesUpload_S{slotIndex}_C{chunkIndex}");
+        if (!uploadBuffer.IsValid)
         {
             return default;
         }
 
-        var pMapped = (byte*)_database.MapResource(buffer.AsResource(), 0, null);
+        var gpuDesc = new BufferDesc
+        {
+            Size = capacity,
+            Stride = ALIGNMENT,
+            Usage = BufferUsage.None,
+            HeapType = HeapType.Default,
+        };
+
+        var gpuBuffer = _allocator.CreateBuffer(in gpuDesc, $"RenderGraph_Properties_S{slotIndex}_C{chunkIndex}");
+        if (!gpuBuffer.IsValid)
+        {
+            _database.ReleaseResource(uploadBuffer.AsResource());
+            return default;
+        }
+
+        var pMapped = (byte*)_database.MapResource(uploadBuffer.AsResource(), 0, null);
         if (pMapped == null)
         {
-            _database.ReleaseResource(buffer.AsResource());
+            _database.ReleaseResource(uploadBuffer.AsResource());
+            _database.ReleaseResource(gpuBuffer.AsResource());
             return default;
         }
 
         return new UploadChunk
         {
-            buffer = buffer,
+            uploadBuffer = uploadBuffer,
+            gpuBuffer = gpuBuffer,
             pMappedBase = pMapped,
             offset = 0,
+            uploadedOffset = 0,
             capacity = capacity,
+            initialized = false,
         };
     }
 
@@ -190,14 +271,19 @@ internal sealed unsafe class RenderGraphPropertyAllocator : IDisposable
             for (var c = 0; c < slot.chunks.Count; c++)
             {
                 var chunk = slot.chunks[c];
-                if (chunk.buffer.IsValid)
+                if (chunk.uploadBuffer.IsValid)
                 {
                     if (chunk.pMappedBase != null)
                     {
-                        _database.UnmapResource(chunk.buffer.AsResource(), 0, null);
+                        _database.UnmapResource(chunk.uploadBuffer.AsResource(), 0, null);
                     }
 
-                    _database.ReleaseResource(chunk.buffer.AsResource());
+                    _database.ReleaseResource(chunk.uploadBuffer.AsResource());
+                }
+
+                if (chunk.gpuBuffer.IsValid)
+                {
+                    _database.ReleaseResource(chunk.gpuBuffer.AsResource());
                 }
             }
 

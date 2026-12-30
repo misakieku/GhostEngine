@@ -6,6 +6,12 @@
 #include "EngineResources/Shaders/Utilities/CullCommon.hlsl"
 #include "EngineResources/Shaders/MaterialPipeline/MaterialEncoding.hlsl"
 #include "EngineResources/Shaders/Lighting/VsmCommon.hlsl"
+#include "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl"
+
+cbuffer PassProperties : register(b3, space0)
+{
+    ShadowRasterShaderProperties g_Properties;
+};
 
 struct VsmShadowPixelInput
 {
@@ -85,10 +91,10 @@ void MSMain(
 {
     if (groupThreadID == 0)
     {
-        STRUCT_BUFFER visibleBufferIndex = g_PushConstantData.userData0;
-        uint projBufferSrv = g_PushConstantData.userData1;
-        BYTE_ADDRESS_BUFFER binOffsetsIndex = g_PushConstantData.userData2;
-        uint targetVariantIndex = g_PushConstantData.userData3 & 0xFFu;
+        STRUCT_BUFFER visibleBufferIndex = g_Properties.visibleBufferIndex;
+        uint projBufferSrv = g_Properties.viewsBufferSrv;
+        BYTE_ADDRESS_BUFFER binOffsetsIndex = g_Properties.binOffsetsIndex;
+        uint targetVariantIndex = g_Properties.targetVariantIndex;
 
         uint binnedSlot = groupID;
         if (IS_VALID_BUFFER(binOffsetsIndex))
@@ -374,8 +380,8 @@ void MSMain(
 #if VSM_SHADOW_PIXEL_STAGE
 void PSMain(VsmShadowPixelInput input)
 {
-    uint physPoolUav = g_PushConstantData.userData3 >> 8u;
-    uint targetVariantIndex = g_PushConstantData.userData3 & 0xFFu;
+    uint physPoolUav = g_Properties.atlasUav;
+    uint targetVariantIndex = g_Properties.targetVariantIndex;
 
     int2 virtualPx = (int2)input.position.xy;
     ByteAddressBuffer pageTable = GET_BUFFER(input.pageTableSrv);

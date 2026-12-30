@@ -6,6 +6,12 @@
 #include "EngineResources/Shaders/Utilities/CullCommon.hlsl"
 #include "EngineResources/Shaders/MaterialPipeline/MaterialEncoding.hlsl"
 #include "EngineResources/Shaders/Generated/GPULightData.hlsl"
+#include "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl"
+
+cbuffer PassProperties : register(b3, space0)
+{
+    ShadowRasterShaderProperties g_Properties;
+};
 
 struct ShadowPixelInput
 {
@@ -59,10 +65,10 @@ void MSMain(
 {
     if (groupThreadID == 0)
     {
-        STRUCT_BUFFER visibleBufferIndex = g_PushConstantData.userData0;
-        uint shadowViewsBufferSrv = g_PushConstantData.userData1;
-        BYTE_ADDRESS_BUFFER binOffsetsIndex = g_PushConstantData.userData2;
-        uint targetVariantIndex = g_PushConstantData.userData3 & 0xFFu;
+        STRUCT_BUFFER visibleBufferIndex = g_Properties.visibleBufferIndex;
+        uint shadowViewsBufferSrv = g_Properties.viewsBufferSrv;
+        BYTE_ADDRESS_BUFFER binOffsetsIndex = g_Properties.binOffsetsIndex;
+        uint targetVariantIndex = g_Properties.targetVariantIndex;
 
         uint binnedSlot = groupID;
         if (IS_VALID_BUFFER(binOffsetsIndex))
@@ -189,8 +195,8 @@ void MSMain(
 #if SHADOW_PIXEL_STAGE
 void PSMain(ShadowPixelInput input)
 {
-    uint shadowAtlasUav = g_PushConstantData.userData3 >> 8u;
-    uint targetVariantIndex = g_PushConstantData.userData3 & 0xFFu;
+    uint shadowAtlasUav = g_Properties.atlasUav;
+    uint targetVariantIndex = g_Properties.targetVariantIndex;
 
     uint2 pixelPos = (uint2)input.position.xy;
     float depth = saturate(input.position.z);

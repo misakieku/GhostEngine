@@ -15,6 +15,7 @@ using Misaki.HighPerformance.LowLevel.Utilities;
 using Misaki.HighPerformance.Mathematics;
 using Misaki.HighPerformance.Mathematics.Geometry;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Ghost.Engine.RenderPipeline;
 
@@ -2419,6 +2420,21 @@ internal unsafe partial class GhostRenderPipeline
         renderGraph.Blackboard.Add(ref shadowMapData);
     }
 
+    // NOTE: Bindless descriptor indices are passed via PassProperties CBV (b3) rather than RootConstants (b0) to avoid NVIDIA driver root-constant specialization reading stale descriptors after RenderGraph heap reallocation.
+    [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl")]
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ShadowRasterShaderProperties
+    {
+        public uint visibleBufferIndex;
+        public uint viewsBufferSrv;
+        public uint binOffsetsIndex;
+        public uint atlasUav;
+        public uint targetVariantIndex;
+        public uint _pad0;
+        public uint _pad1;
+        public uint _pad2;
+    }
+
     private static void DispatchShadowGeometryBins(IUnsafeRenderContext unsafeCtx, ShaderVariantRegistry variantRegistry, ICommandSignature commandSignature, Handle<GPUBuffer> actualIndirectBuf, uint binnedMeshletsSrv, uint shadowViewsBufferSrv, uint binOffsetsSrv, uint shadowAtlasUav, PassSemantic passSemantic)
     {
         var variants = variantRegistry.GetVariants(passSemantic);
@@ -2439,7 +2455,15 @@ internal unsafe partial class GhostRenderPipeline
             ref readonly var opaqueVariant = ref variantRegistry.GetVariant(variantIndex);
             if (opaqueVariant.Shader.IsValid && unsafeCtx.TrySetActiveShaderPass(opaqueVariant.Shader, passSemantic))
             {
-                unsafeCtx.SetUserData(binnedMeshletsSrv, shadowViewsBufferSrv, binOffsetsSrv, shadowAtlasUav << 8);
+                var props = new ShadowRasterShaderProperties
+                {
+                    visibleBufferIndex = binnedMeshletsSrv,
+                    viewsBufferSrv = shadowViewsBufferSrv,
+                    binOffsetsIndex = binOffsetsSrv,
+                    atlasUav = shadowAtlasUav,
+                    targetVariantIndex = 0u,
+                };
+                unsafeCtx.SetPassProperties(in props);
                 unsafeCtx.ExecuteIndirect(commandSignature, 1, actualIndirectBuf, 0);
                 break;
             }
@@ -2458,7 +2482,15 @@ internal unsafe partial class GhostRenderPipeline
             if (variant.Shader.IsValid && unsafeCtx.TrySetActiveShaderPass(variant.Shader, passSemantic))
             {
                 var targetVariant = 2u + (uint)variantIndex.Value;
-                unsafeCtx.SetUserData(binnedMeshletsSrv, shadowViewsBufferSrv, binOffsetsSrv, (shadowAtlasUav << 8) | (targetVariant & 0xFFu));
+                var props = new ShadowRasterShaderProperties
+                {
+                    visibleBufferIndex = binnedMeshletsSrv,
+                    viewsBufferSrv = shadowViewsBufferSrv,
+                    binOffsetsIndex = binOffsetsSrv,
+                    atlasUav = shadowAtlasUav,
+                    targetVariantIndex = targetVariant,
+                };
+                unsafeCtx.SetPassProperties(in props);
                 unsafeCtx.ExecuteIndirect(commandSignature, 1, actualIndirectBuf, (ulong)targetVariant * INDIRECT_ARGS_STRIDE);
             }
         }

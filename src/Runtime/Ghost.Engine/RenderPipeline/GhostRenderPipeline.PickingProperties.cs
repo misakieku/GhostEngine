@@ -30,4 +30,14 @@ internal partial class GhostRenderPipeline
         public uint _pad1;
         public uint _pad2;
     }
+
+    [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl")]
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TransparentPickingShaderProperties
+    {
+        public uint visibleMeshletsBufferIndex;
+        public uint binOffsetsBufferIndex;
+        public uint bin;
+        public float alphaThreshold;
+    }
 }

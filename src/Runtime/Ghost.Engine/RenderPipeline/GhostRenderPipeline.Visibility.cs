@@ -6,7 +6,7 @@ using Ghost.Graphics;
 using Ghost.Graphics.Core;
 using Ghost.Graphics.RenderGraphModule;
 using Ghost.Graphics.RHI;
-using Misaki.HighPerformance.Mathematics;
+using System.Runtime.InteropServices;
 
 namespace Ghost.Engine.RenderPipeline;
 
@@ -16,6 +16,17 @@ internal partial class GhostRenderPipeline
     {
         public Identifier<RGTexture> visBuffer;
         public Handle<ComputeShader> shader;
+    }
+
+    // Bindless indices are passed via GPU-resident PassProperties CBV (b3) rather than RootConstants (b0) to prevent NVIDIA driver constant-specialization from baking stale descriptors across RenderGraph reallocations.
+    [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl")]
+    [StructLayout(LayoutKind.Sequential)]
+    private struct VisibilityShaderProperties
+    {
+        public uint visibleBufferIndex;
+        public uint visBufferIndex;
+        public uint binOffsetsIndex;
+        public uint packedBinAndPass;
     }
 
     private struct VisibilityPassData
@@ -167,7 +178,14 @@ internal partial class GhostRenderPipeline
                 ref readonly var opaqueVariant = ref passData.variantRegistry.GetVariant(variantIndex);
                 if (opaqueVariant.Shader.IsValid && unsafeCtx.TrySetActiveShaderPass(opaqueVariant.Shader, PassSemantic.Visibility))
                 {
-                    unsafeCtx.SetUserData(visibleBufferIndex, visBufferUav, binOffsetsIndex, passData.passIndex & 1u);
+                    var visProps = new VisibilityShaderProperties
+                    {
+                        visibleBufferIndex = visibleBufferIndex,
+                        visBufferIndex = visBufferUav,
+                        binOffsetsIndex = binOffsetsIndex,
+                        packedBinAndPass = passData.passIndex & 1u,
+                    };
+                    unsafeCtx.SetPassProperties(in visProps);
                     unsafeCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, passData.indirectArgsOffset);
                     break;
                 }
@@ -186,7 +204,14 @@ internal partial class GhostRenderPipeline
                 if (variant.Shader.IsValid && unsafeCtx.TrySetActiveShaderPass(variant.Shader, PassSemantic.Visibility))
                 {
                     var bin = 64u + (uint)variantIndex.Value;
-                    unsafeCtx.SetUserData(visibleBufferIndex, visBufferUav, binOffsetsIndex, (bin << 1) | (passData.passIndex & 1u));
+                    var visProps = new VisibilityShaderProperties
+                    {
+                        visibleBufferIndex = visibleBufferIndex,
+                        visBufferIndex = visBufferUav,
+                        binOffsetsIndex = binOffsetsIndex,
+                        packedBinAndPass = (bin << 1) | (passData.passIndex & 1u),
+                    };
+                    unsafeCtx.SetPassProperties(in visProps);
                     var variantIndirectOffset = passData.indirectArgsOffset + bin * 16UL;
                     unsafeCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, variantIndirectOffset);
                 }

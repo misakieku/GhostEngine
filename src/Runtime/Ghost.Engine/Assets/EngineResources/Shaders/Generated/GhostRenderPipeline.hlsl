@@ -220,6 +220,14 @@ struct TransparentShadowShaderProperties
     uint directionalTransmittanceDepthUav;
 };
 
+struct TransparentDepthPostpassShaderProperties
+{
+    uint visibleMeshletsBufferIndex;
+    uint binOffsetsBufferIndex;
+    uint bin;
+    uint _pad0;
+};
+
 
 struct PickingSeedShaderProperties
 {
@@ -243,6 +251,27 @@ struct PickingResolveShaderProperties
     uint _pad2;
 };
 
+struct TransparentPickingShaderProperties
+{
+    uint visibleMeshletsBufferIndex;
+    uint binOffsetsBufferIndex;
+    uint bin;
+    float alphaThreshold;
+};
+
+
+struct ShadowRasterShaderProperties
+{
+    uint visibleBufferIndex;
+    uint viewsBufferSrv;
+    uint binOffsetsIndex;
+    uint atlasUav;
+    uint targetVariantIndex;
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
+};
+
 
 struct UpdateInstanceData
 {
@@ -261,6 +290,15 @@ struct ActiveIndexPatchData
 {
     uint denseIndex;
     uint sparseId;
+};
+
+
+struct VisibilityShaderProperties
+{
+    uint visibleBufferIndex;
+    uint visBufferIndex;
+    uint binOffsetsIndex;
+    uint packedBinAndPass;
 };
 
 

@@ -534,7 +534,6 @@ internal sealed class RenderGraphResourceRegistry : IDisposable
 
     public Error AllocateBackingResources(ref AliasingPlan plan, RenderGraphCompilationCache cache, out bool reusedResourceHeap, in RenderGraphResourceOrdering ordering = default)
     {
-        // NOTE: Why force this to true cause crash in some cases?
         var reallocateHeap = plan.totalHeapSize > _lastHeapSize;
         reusedResourceHeap = !reallocateHeap && _resourceHeap.IsValid && plan.totalHeapSize > 0;
         if (_allocatedBackingResources.Count > 0 || _resourceHeap.IsValid)

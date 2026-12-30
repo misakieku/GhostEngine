@@ -277,7 +277,14 @@ internal unsafe partial class GhostRenderPipeline
                 }
 
                 var bin = (uint)variantIndex.Value;
-                rasterCtx.SetUserData(visibleSrv, binOffsetsSrv, bin, BitConverter.SingleToUInt32Bits(passData.alphaThreshold), DataTarget.Graphics);
+                var props = new TransparentPickingShaderProperties
+                {
+                    visibleMeshletsBufferIndex = visibleSrv,
+                    binOffsetsBufferIndex = binOffsetsSrv,
+                    bin = bin,
+                    alphaThreshold = passData.alphaThreshold,
+                };
+                rasterCtx.SetPassProperties(in props);
                 rasterCtx.ExecuteIndirect(passData.commandSignature, 1, actualIndirectBuf, (ulong)bin * INDIRECT_ARGS_STRIDE);
             }
         });

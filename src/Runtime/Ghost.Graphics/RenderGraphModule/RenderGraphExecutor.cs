@@ -280,7 +280,22 @@ internal sealed class RenderGraphExecutor : IDisposable
             context.EndFrame();
         }
 
-        return SubmitCommandBuffers(executionContext, out graphicsSubmission, out computeSubmission);
+        ICommandBuffer? propertyUploadCmd = null;
+        if (context.HasPendingPropertyUploads)
+        {
+            propertyUploadCmd = executionContext.FrameScheduler.GetPooledCommandBuffer(CommandBufferType.Graphics);
+            propertyUploadCmd.Begin(executionContext.GraphicsCommandAllocator);
+            context.RecordPropertyUploads(propertyUploadCmd);
+            var uploadEndError = EndCommandBuffer(propertyUploadCmd);
+            if (uploadEndError != Error.None)
+            {
+                executionContext.FrameScheduler.ReturnPooledCommandBuffer(propertyUploadCmd);
+                ReturnAcquiredCommandBuffers(executionContext.FrameScheduler);
+                return uploadEndError;
+            }
+        }
+
+        return SubmitCommandBuffers(executionContext, propertyUploadCmd, out graphicsSubmission, out computeSubmission);
     }
 
     private ICommandBuffer AcquireCommandBuffer(in RenderGraphExecutionContext executionContext, CommandQueueType requestedQueueType, ReadOnlySpan<int> producerCommandBufferIds, RGFlags flags)
@@ -356,7 +371,7 @@ internal sealed class RenderGraphExecutor : IDisposable
         return Error.InternalError;
     }
 
-    private Error SubmitCommandBuffers(in RenderGraphExecutionContext executionContext, out SubmissionHandle graphicsSubmission, out SubmissionHandle computeSubmission)
+    private Error SubmitCommandBuffers(in RenderGraphExecutionContext executionContext, ICommandBuffer? propertyUploadCmd, out SubmissionHandle graphicsSubmission, out SubmissionHandle computeSubmission)
     {
         graphicsSubmission = default;
         computeSubmission = default;
@@ -365,12 +380,23 @@ internal sealed class RenderGraphExecutor : IDisposable
         var hasPrevGraphics = _previousGraphicsSubmission.IsValid && _previousGraphicsSubmission.SchedulerId == scheduler.SchedulerId;
         var hasPrevCompute = _previousComputeSubmission.IsValid && _previousComputeSubmission.SchedulerId == scheduler.SchedulerId;
         var extraCrossFrameDeps = (hasPrevGraphics ? 1 : 0) + (hasPrevCompute ? 1 : 0);
+        var hasUploadCmd = propertyUploadCmd != null;
 
         try
         {
-            transaction = scheduler.BeginSubmissionTransaction(_commandBufferCount, _producerCommandBufferIdCount + extraCrossFrameDeps);
+            transaction = scheduler.BeginSubmissionTransaction(_commandBufferCount + (hasUploadCmd ? 1 : 0), _producerCommandBufferIdCount + extraCrossFrameDeps + (hasUploadCmd ? 1 : 0));
             var linkedPrevGraphicsToCompute = false;
             var linkedPrevComputeToGraphics = false;
+            SubmissionHandle uploadSubmission = default;
+
+            if (propertyUploadCmd != null)
+            {
+                uploadSubmission = scheduler.Submit(propertyUploadCmd);
+                propertyUploadCmd = null;
+                graphicsSubmission = uploadSubmission;
+            }
+
+            var linkedUploadToCompute = false;
 
             for (var i = 0; i < _commandBufferCount; i++)
             {
@@ -384,6 +410,12 @@ internal sealed class RenderGraphExecutor : IDisposable
                 if (!submission.IsValid || submission.QueueType != _commandBufferQueueTypes[i])
                 {
                     throw new InvalidOperationException("The frame scheduler returned an invalid submission handle.");
+                }
+
+                if (_commandBufferQueueTypes[i] == CommandQueueType.Compute && uploadSubmission.IsValid && !linkedUploadToCompute)
+                {
+                    scheduler.AddDependency(uploadSubmission, submission);
+                    linkedUploadToCompute = true;
                 }
 
                 // Wait on the previous frame's opposing queue before touching the shared transient heap or cross-queue resources.
@@ -457,6 +489,12 @@ internal sealed class RenderGraphExecutor : IDisposable
                 {
                     Logger.Error(rollbackException);
                 }
+            }
+
+            if (propertyUploadCmd != null)
+            {
+                scheduler.ReturnPooledCommandBuffer(propertyUploadCmd);
+                propertyUploadCmd = null;
             }
 
             ReturnAcquiredCommandBuffers(scheduler);
