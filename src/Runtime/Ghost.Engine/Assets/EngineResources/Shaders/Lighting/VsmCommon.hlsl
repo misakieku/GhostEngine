@@ -29,13 +29,13 @@
 #define VSM_META_FLAG_DYNAMIC     0x01u
 #define VSM_PAGE_HZB_TILE_SIZE    16u
 
-// Flag bits written to VSM_PageFlags per frame (extending VsmConstants.hlsl)
-#define VSM_FLAG_CACHE_HIT        0x80u
-#define VSM_FLAG_NEWLY_ALLOCATED  0x100u
-#define VSM_FLAG_DYNAMIC_HIT      0x200u
-#define VSM_FLAG_DYNAMIC_INVALID  0x400u
-#define VSM_FLAG_HZB_CULLED       0x800u
-#define VSM_REQ_FREE_DYNAMIC      0x20u
+// Flag bits written to VSM_PageFlags per frame (kept disjoint from VSM_REQ_* bits 0..4 in VsmConstants.hlsl)
+#define VSM_FLAG_CACHE_HIT        0x200u
+#define VSM_FLAG_NEWLY_ALLOCATED  0x400u
+#define VSM_FLAG_DYNAMIC_HIT      0x800u
+#define VSM_FLAG_DYNAMIC_INVALID  0x1000u
+#define VSM_FLAG_HZB_CULLED       0x2000u
+#define VSM_REQ_FREE_DYNAMIC      0x10u
 
 // StatsBuffer dword byte offsets (12 uints = 48 bytes)
 #define VSM_STAT_CLEAR_COUNT       0u
@@ -120,7 +120,8 @@ uint VsmComputeClipmapLevel(float3 positionRWS, uint clipmapCount, float firstLe
 
     float dist = max(length(positionRWS), 0.001f);
     float innerRadius = max(firstLevelExtent * 0.4f, 0.001f);
-    float rawLevel = log2(max(dist / innerRadius, 1.0f)) + lodBias;
+    // Apply lodBias before clamping so small positive biases shrink level 0 smoothly instead of eliminating it via ceil.
+    float rawLevel = log2(dist / innerRadius) + lodBias;
     uint level = (uint)clamp(ceil(rawLevel), 0.0f, (float)(clipmapCount - 1u));
 
     float minSafeExtent = dist * 2.5f;

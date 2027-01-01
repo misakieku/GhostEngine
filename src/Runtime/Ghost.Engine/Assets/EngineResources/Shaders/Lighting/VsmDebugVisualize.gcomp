@@ -14,7 +14,10 @@ compute "Lighting/VsmDebugVisualize"
         uint clipmapCount;
         float firstLevelExtent;
         float lodBias;
+        float dynamicLodBias;
+        float poolPressure;
         uint pad0;
+        uint pad1;
     }
 
     includes
@@ -144,11 +147,11 @@ compute "Lighting/VsmDebugVisualize"
             float3 composited = lerp(baseColor.rgb, overlayRgb, overlayAlpha);
 
             float2 pxPos = float2(pixelCoord) + 0.5f;
-            if (pxPos.x < 440.0f && pxPos.y < 168.0f)
+            if (pxPos.x < 472.0f && pxPos.y < 200.0f)
             {
                 ContextGather ui;
                 s2h_init(ui, pxPos);
-                s2h_drawRectangle(ui, float2(8.0f, 8.0f), float2(432.0f, 160.0f), float4(0.02f, 0.02f, 0.04f, 0.80f));
+                s2h_drawRectangle(ui, float2(8.0f, 8.0f), float2(464.0f, 192.0f), float4(0.02f, 0.02f, 0.04f, 0.80f));
 
                 s2h_setScale(ui, 2.0f);
                 ui.textColor = float4(0.96f, 0.96f, 0.96f, 1.0f);
@@ -211,6 +214,17 @@ compute "Lighting/VsmDebugVisualize"
                 s2h_printTxt(ui, 32, 79, 86, 70, 58);
                 ui.textColor = overflowCount > 0u ? float4(1.0f, 0.25f, 0.25f, 1.0f) : float4(0.4f, 1.0f, 0.5f, 1.0f);
                 s2h_printInt(ui, (int)overflowCount);
+
+                uint pressurePct = (uint)round(saturate(g_Properties.poolPressure) * 100.0f);
+                ui.textColor = float4(0.92f, 0.92f, 0.92f, 1.0f);
+                s2h_printLF(ui);
+                s2h_printTxt(ui, 66, 73, 65, 83, 58); // "BIAS:"
+                ui.textColor = g_Properties.dynamicLodBias > 0.0f ? float4(1.0f, 0.85f, 0.3f, 1.0f) : float4(0.4f, 1.0f, 0.5f, 1.0f);
+                s2h_printFloat(ui, g_Properties.dynamicLodBias);
+                ui.textColor = float4(0.92f, 0.92f, 0.92f, 1.0f);
+                s2h_printTxt(ui, 32, 80, 58); // " P:"
+                ui.textColor = pressurePct > 92u ? float4(1.0f, 0.25f, 0.25f, 1.0f) : (pressurePct > 75u ? float4(1.0f, 0.85f, 0.3f, 1.0f) : float4(0.4f, 1.0f, 0.5f, 1.0f));
+                s2h_printInt(ui, (int)pressurePct); s2h_printTxt(ui, 37); // "%"
 
                 composited = composited * (1.0f - ui.dstColor.a) + ui.dstColor.rgb;
             }

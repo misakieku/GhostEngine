@@ -296,7 +296,6 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         if (_streamedMeshesScratch.Count > 0)
         {
             _punctualShadowCache.OnMeshesStreamed(ctx.ResourceManager, CollectionsMarshal.AsSpan(_streamedMeshesScratch));
-            OnVsmMeshesStreamed(ctx.ResourceManager, CollectionsMarshal.AsSpan(_streamedMeshesScratch));
         }
 
         if (_hardwareFeatures.useRayTracing)
@@ -556,7 +555,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
                     };
 
                     var vsmResource = viewContext.GetOrCreateResource<VsmViewResource, VsmViewResource.Desc>(in vsmDesc);
-                    AddVsmPasses(renderGraph, ctx, in request, ghostPayload, vsmResource, depthTexture, shadowSettings, pcssJitterFrameIndex);
+                    AddVsmPasses(renderGraph, ctx, in request, ghostPayload, vsmResource, depthTexture, shadowSettings, pcssJitterFrameIndex, streamingRequests, streamingRequestsBitmask, residencyTouchBitmask);
                 }
 
                 screenSpaceDirectionalShadow = AddScreenSpaceDirectionalShadowPass(renderGraph, ghostPayload, depthTexture, hzbContext, request.viewId, enableColoredShadow);

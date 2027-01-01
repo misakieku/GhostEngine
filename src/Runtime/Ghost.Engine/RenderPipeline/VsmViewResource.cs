@@ -77,6 +77,9 @@ public sealed class VsmViewResource : IViewResource<VsmViewResource, VsmViewReso
     public bool NeedsFullReset { get; set; } = true;
     public uint CacheFrameIndex { get; set; }
     public float DynamicLodBias { get; set; }
+    public int DynamicLodBiasCooldownFrames { get; set; }
+    public int DynamicLodBiasLowPressureFrames { get; set; }
+    public float LastPoolPressure { get; set; }
     public float3 LastLightDir { get; set; }
     public float LastFirstLevelExtent { get; set; }
     public ClipmapHistoryState[] ClipmapStates { get; private set; } = Array.Empty<ClipmapHistoryState>();
@@ -264,6 +267,9 @@ public sealed class VsmViewResource : IViewResource<VsmViewResource, VsmViewReso
         }
         _statsReadbackCursor = 0u;
         DynamicLodBias = 0.0f;
+        DynamicLodBiasCooldownFrames = 0;
+        DynamicLodBiasLowPressureFrames = 0;
+        LastPoolPressure = 0.0f;
     }
 
     public unsafe Handle<GPUBuffer> ConsumeCompletedAndAcquireReadbackSlot(out bool hasCompleted, out uint overflowCount, out float poolPressure)
@@ -294,6 +300,7 @@ public sealed class VsmViewResource : IViewResource<VsmViewResource, VsmViewReso
                 var evictCursor = Math.Min(pData[15], evictCount);
                 var usedSlots = (MaxPhysicalPages - freeCount - evictCount) + freeCursor + evictCursor;
                 poolPressure = usedSlots / (float)MaxPhysicalPages;
+                LastPoolPressure = poolPressure;
                 _database.UnmapResource(buffer.AsResource(), 0, null);
                 hasCompleted = true;
             }
@@ -356,6 +363,9 @@ public sealed class VsmViewResource : IViewResource<VsmViewResource, VsmViewReso
         }
         _statsReadbackCursor = 0u;
         DynamicLodBias = 0.0f;
+        DynamicLodBiasCooldownFrames = 0;
+        DynamicLodBiasLowPressureFrames = 0;
+        LastPoolPressure = 0.0f;
 
         MaxPhysicalPages = 0u;
         PoolWidthPages = 0u;
