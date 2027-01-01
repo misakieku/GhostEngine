@@ -43,6 +43,9 @@ public sealed unsafe partial class GhostRenderPayload : IRenderPayload
     private readonly UnsafeParallelQueue<PunctualLightRequest>* _pPunctualLights;
     private readonly UnsafeParallelQueue<PunctualLightRequest>.ParallelProducer _punctualLightsProducer;
 
+    private readonly UnsafeParallelQueue<DecalRequest>* _pDecals;
+    private readonly UnsafeParallelQueue<DecalRequest>.ParallelProducer _decalsProducer;
+
     private readonly UnsafeParallelQueue<UpdateInstanceRequest>* _pUpdateRequest;
     private readonly UnsafeParallelQueue<RemoveInstanceRequest>* _pRemoveRequest;
 
@@ -62,6 +65,7 @@ public sealed unsafe partial class GhostRenderPayload : IRenderPayload
 
     public ReadOnlySpan<RenderRequest> RenderRequests => _renderRequests;
     public UnsafeParallelQueue<PunctualLightRequest>.ParallelConsumer PunctualLights => _pPunctualLights->AsParallelConsumer();
+    public UnsafeParallelQueue<DecalRequest>.ParallelConsumer Decals => _pDecals->AsParallelConsumer();
 
     public ReadOnlyView<GPUDirectionalLight> DirectionalLights => _directionalLights;
     public ReadOnlyView<DirectionalLightRequest> DirectionalLightRequests => _directionalLightRequests;
@@ -93,12 +97,16 @@ public sealed unsafe partial class GhostRenderPayload : IRenderPayload
         _pPunctualLights = (UnsafeParallelQueue<PunctualLightRequest>*)MemoryUtility.Malloc(MemoryUtility.SizeOf<UnsafeParallelQueue<PunctualLightRequest>>());
         *_pPunctualLights = new UnsafeParallelQueue<PunctualLightRequest>(1024, AllocationHandle.Persistent);
 
+        _pDecals = (UnsafeParallelQueue<DecalRequest>*)MemoryUtility.Malloc(MemoryUtility.SizeOf<UnsafeParallelQueue<DecalRequest>>());
+        *_pDecals = new UnsafeParallelQueue<DecalRequest>(1024, AllocationHandle.Persistent);
+
         _pUpdateRequest = (UnsafeParallelQueue<UpdateInstanceRequest>*)MemoryUtility.Malloc(MemoryUtility.SizeOf<UnsafeParallelQueue<UpdateInstanceRequest>>());
         _pRemoveRequest = (UnsafeParallelQueue<RemoveInstanceRequest>*)MemoryUtility.Malloc(MemoryUtility.SizeOf<UnsafeParallelQueue<RemoveInstanceRequest>>());
         *_pUpdateRequest = new UnsafeParallelQueue<UpdateInstanceRequest>(1024, AllocationHandle.Persistent);
         *_pRemoveRequest = new UnsafeParallelQueue<RemoveInstanceRequest>(1024, AllocationHandle.Persistent);
 
         _punctualLightsProducer = _pPunctualLights->AsParallelProducer();
+        _decalsProducer = _pDecals->AsParallelProducer();
         _updateRequestProducer = _pUpdateRequest->AsParallelProducer();
         _removeRequestProducer = _pRemoveRequest->AsParallelProducer();
 
@@ -113,6 +121,11 @@ public sealed unsafe partial class GhostRenderPayload : IRenderPayload
     public void AddPunctualLight(scoped in PunctualLightRequest request)
     {
         _punctualLightsProducer.Enqueue(request);
+    }
+
+    public void AddDecal(scoped in DecalRequest request)
+    {
+        _decalsProducer.Enqueue(request);
     }
 
     public uint AddDirectionalLight(scoped in DirectionalLightRequest request)
@@ -360,6 +373,7 @@ public sealed unsafe partial class GhostRenderPayload : IRenderPayload
         _directionalLightRequests.Clear();
         _primaryDirectionalLightIndex = -1;
         _pPunctualLights->Clear();
+        _pDecals->Clear();
         _pUpdateRequest->Clear();
         _pRemoveRequest->Clear();
 
@@ -400,6 +414,7 @@ public sealed unsafe partial class GhostRenderPayload : IRenderPayload
         _directionalLights.Dispose();
         _directionalLightRequests.Dispose();
         _pPunctualLights->Dispose();
+        _pDecals->Dispose();
         _pUpdateRequest->Dispose();
         _pRemoveRequest->Dispose();
 
@@ -408,6 +423,7 @@ public sealed unsafe partial class GhostRenderPayload : IRenderPayload
         _activeIndexPatches.Dispose();
 
         MemoryUtility.Free(_pPunctualLights);
+        MemoryUtility.Free(_pDecals);
         MemoryUtility.Free(_pUpdateRequest);
         MemoryUtility.Free(_pRemoveRequest);
         DisposeSkinning();

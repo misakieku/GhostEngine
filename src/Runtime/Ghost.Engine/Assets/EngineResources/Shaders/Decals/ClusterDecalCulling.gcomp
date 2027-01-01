@@ -1,0 +1,265 @@
+compute "Internal/ClusterDecalCulling"
+{
+    properties
+    {
+        uint clusterDecalGridUav;
+        uint clusterDecalIndexListUav;
+        uint clusterDecalCounterUav;
+        uint tilesX;
+        uint tilesY;
+        uint sliceCount;
+        uint maxClusterDecalIndices;
+        uint _pad0;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Utilities/SpaceTransforms.hlsl";
+        "EngineResources/Shaders/Lighting/LightGridCommon.hlsl";
+        "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl";
+        "EngineResources/Shaders/Generated/GPUDecalData.hlsl";
+    }
+
+    hlsl
+    {
+        #define CLUSTER_DECAL_CULL_THREADS 32u
+        #define MAX_TILE_COARSE_DECALS 128u
+
+        groupshared uint s_CoarseDecalIndices[MAX_TILE_COARSE_DECALS];
+        groupshared float4 s_CoarseSpheresVS[MAX_TILE_COARSE_DECALS];
+
+        bool SphereIntersectsAABB(float3 center, float radius, float3 boxMin, float3 boxMax)
+        {
+            float3 closest = clamp(center, boxMin, boxMax);
+            float3 delta = center - closest;
+            return dot(delta, delta) <= (radius * radius);
+        }
+
+        // Tests a decal OBB (recovered from worldToLocal rows) against a view-space cluster AABB.
+        bool DecalObbIntersectsAABBVS(uint decalIndex, float3 boxCenterVS, float3 boxExtentsVS)
+        {
+            GPUDecal decal = LoadData<GPUDecal>(g_FrameData.decalsBuffer, decalIndex);
+            float3 centerVS = TransformWorldToView(TransformAbsoluteWorldToCameraRelative(decal.positionWS));
+            float3 relCenterVS = boxCenterVS - centerVS;
+
+            // Project cluster AABB onto world-aligned AABB bounds first for quick rejection.
+            float3 row0WS = decal.worldToLocalRow0.xyz;
+            float3 row1WS = decal.worldToLocalRow1.xyz;
+            float3 row2WS = decal.worldToLocalRow2.xyz;
+
+            float invLen0 = rsqrt(max(dot(row0WS, row0WS), 1e-12f));
+            float invLen1 = rsqrt(max(dot(row1WS, row1WS), 1e-12f));
+            float invLen2 = rsqrt(max(dot(row2WS, row2WS), 1e-12f));
+
+            float3 axis0VS = TransformWorldToView(row0WS * invLen0);
+            float3 axis1VS = TransformWorldToView(row1WS * invLen1);
+            float3 axis2VS = TransformWorldToView(row2WS * invLen2);
+
+            float half0 = 0.5f * invLen0;
+            float half1 = 0.5f * invLen1;
+            float half2 = 0.5f * invLen2;
+
+            // Separating axis checks along the 3 decal local axes.
+            if (abs(dot(relCenterVS, axis0VS)) > half0 + dot(boxExtentsVS, abs(axis0VS)))
+            {
+                return false;
+            }
+            if (abs(dot(relCenterVS, axis1VS)) > half1 + dot(boxExtentsVS, abs(axis1VS)))
+            {
+                return false;
+            }
+            if (abs(dot(relCenterVS, axis2VS)) > half2 + dot(boxExtentsVS, abs(axis2VS)))
+            {
+                return false;
+            }
+
+            // Separating axis checks along the 3 view-space AABB axes.
+            float3 obbExtentVS = abs(axis0VS) * half0 + abs(axis1VS) * half1 + abs(axis2VS) * half2;
+            if (any(abs(relCenterVS) > boxExtentsVS + obbExtentVS))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        [numthreads(CLUSTER_DECAL_CULL_THREADS, 1, 1)]
+        void CSMain(uint3 groupID : SV_GroupID, uint groupIndex : SV_GroupIndex)
+        {
+            RWByteAddressBuffer clusterGrid = GET_BUFFER(g_Properties.clusterDecalGridUav);
+            uint sliceCount = min(g_Properties.sliceCount, 32u);
+
+            if (g_FrameData.decalCount == 0u || !IS_VALID_BUFFER(g_FrameData.decalsBuffer))
+            {
+                if (groupIndex < sliceCount)
+                {
+                    uint clusterIndex = GetClusterIndex(groupID.xy, groupIndex, g_Properties.tilesX, g_Properties.sliceCount);
+                    clusterGrid.Store2(clusterIndex * 8u, uint2(0u, 0u));
+                }
+                return;
+            }
+
+            uint coarseCount = 0u;
+
+            float2 tileMinPx = float2(groupID.xy * CLUSTER_TILE_SIZE);
+            float2 tileMaxPx = tileMinPx + float2(CLUSTER_TILE_SIZE, CLUSTER_TILE_SIZE);
+
+            float2 ndcMin = float2(
+                (tileMinPx.x * g_ViewData.screenSize.z) * 2.0f - 1.0f,
+                1.0f - (tileMaxPx.y * g_ViewData.screenSize.w) * 2.0f);
+            float2 ndcMax = float2(
+                (tileMaxPx.x * g_ViewData.screenSize.z) * 2.0f - 1.0f,
+                1.0f - (tileMinPx.y * g_ViewData.screenSize.w) * 2.0f);
+
+            float m00 = g_ViewData.projectionMatrix[0][0];
+            float m11 = g_ViewData.projectionMatrix[1][1];
+            float2 slopeMin = float2(ndcMin.x / m00, ndcMin.y / m11);
+            float2 slopeMax = float2(ndcMax.x / m00, ndcMax.y / m11);
+
+            float n = max(g_ViewData.nearClip, 1e-4f);
+            float f = max(g_ViewData.farClip, n + 1e-3f);
+
+            float3 planeL = normalize(float3(1.0f, 0.0f, -slopeMin.x));
+            float3 planeR = normalize(float3(-1.0f, 0.0f, slopeMax.x));
+            float3 planeB = normalize(float3(0.0f, 1.0f, -slopeMin.y));
+            float3 planeT = normalize(float3(0.0f, -1.0f, slopeMax.y));
+
+            uint totalDecals = g_FrameData.decalCount;
+            for (uint base = 0u; base < totalDecals; base += CLUSTER_DECAL_CULL_THREADS)
+            {
+                uint decalIndex = base + groupIndex;
+                bool passed = false;
+                float4 sphereVS = float4(0.0f, 0.0f, 0.0f, 0.0f);
+
+                if (decalIndex < totalDecals)
+                {
+                    GPUDecal decal = LoadData<GPUDecal>(g_FrameData.decalsBuffer, decalIndex);
+                    float3 posRWS = TransformAbsoluteWorldToCameraRelative(decal.positionWS);
+                    if (decal.fadeFactor > 0.0f && dot(posRWS, posRWS) < decal.fadeDistanceSq)
+                    {
+                        float3 c = TransformWorldToView(posRWS);
+                        float r = length(decal.boxHalfExtentsWS);
+                        if (c.z + r >= n && c.z - r <= f
+                            && dot(c, planeL) >= -r && dot(c, planeR) >= -r
+                            && dot(c, planeB) >= -r && dot(c, planeT) >= -r)
+                        {
+                            sphereVS = float4(c, r);
+                            passed = true;
+                        }
+                    }
+                }
+
+                uint hitCount = WaveActiveCountBits(passed);
+                if (hitCount > 0u)
+                {
+                    uint localRank = WavePrefixCountBits(passed);
+                    uint slot = coarseCount + localRank;
+                    if (passed && slot < MAX_TILE_COARSE_DECALS)
+                    {
+                        s_CoarseDecalIndices[slot] = decalIndex;
+                        s_CoarseSpheresVS[slot] = sphereVS;
+                    }
+                    coarseCount = min(coarseCount + hitCount, MAX_TILE_COARSE_DECALS);
+                }
+            }
+
+            GroupMemoryBarrierWithGroupSync();
+
+            if (coarseCount == 0u)
+            {
+                if (groupIndex < sliceCount)
+                {
+                    uint clusterIndex = GetClusterIndex(groupID.xy, groupIndex, g_Properties.tilesX, g_Properties.sliceCount);
+                    clusterGrid.Store2(clusterIndex * 8u, uint2(0u, 0u));
+                }
+                return;
+            }
+
+            uint4 matchMask = uint4(0u, 0u, 0u, 0u);
+            uint myCount = 0u;
+            bool isSliceLane = (groupIndex < sliceCount);
+            if (isSliceLane)
+            {
+                float logRatio = log2(f / n) / float(g_Properties.sliceCount);
+                float zNear = n * exp2(float(groupIndex) * logRatio);
+                float zFar = n * exp2(float(groupIndex + 1u) * logRatio);
+
+                float2 minAtNear = slopeMin * zNear;
+                float2 minAtFar = slopeMin * zFar;
+                float2 maxAtNear = slopeMax * zNear;
+                float2 maxAtFar = slopeMax * zFar;
+                float3 boxMin = float3(min(minAtNear, minAtFar), zNear);
+                float3 boxMax = float3(max(maxAtNear, maxAtFar), zFar);
+                float3 boxCenter = 0.5f * (boxMin + boxMax);
+                float3 boxExtents = 0.5f * (boxMax - boxMin);
+
+                for (uint cIdx = 0u; cIdx < coarseCount; cIdx++)
+                {
+                    float4 s = s_CoarseSpheresVS[cIdx];
+                    if (SphereIntersectsAABB(s.xyz, s.w, boxMin, boxMax))
+                    {
+                        uint decalIdx = s_CoarseDecalIndices[cIdx];
+                        if (DecalObbIntersectsAABBVS(decalIdx, boxCenter, boxExtents))
+                        {
+                            uint wordIdx = cIdx >> 5u;
+                            uint bitMask = 1u << (cIdx & 31u);
+                            if (wordIdx == 0u) matchMask.x |= bitMask;
+                            else if (wordIdx == 1u) matchMask.y |= bitMask;
+                            else if (wordIdx == 2u) matchMask.z |= bitMask;
+                            else matchMask.w |= bitMask;
+                            myCount++;
+                        }
+                    }
+                }
+            }
+
+            uint tileOffset = WavePrefixSum(myCount);
+            uint tileTotal = WaveActiveSum(myCount);
+            uint tileGlobalBase = 0u;
+            if (tileTotal > 0u)
+            {
+                if (WaveIsFirstLane())
+                {
+                    RWByteAddressBuffer counterBuf = GET_BUFFER(g_Properties.clusterDecalCounterUav);
+                    counterBuf.InterlockedAdd(0u, tileTotal, tileGlobalBase);
+                }
+                tileGlobalBase = WaveReadLaneFirst(tileGlobalBase);
+            }
+
+            if (isSliceLane)
+            {
+                uint clusterIndex = GetClusterIndex(groupID.xy, groupIndex, g_Properties.tilesX, g_Properties.sliceCount);
+                uint sliceBase = tileGlobalBase + tileOffset;
+                uint actualCount = 0u;
+                if (myCount > 0u && sliceBase < g_Properties.maxClusterDecalIndices)
+                {
+                    actualCount = min(myCount, g_Properties.maxClusterDecalIndices - sliceBase);
+                }
+
+                clusterGrid.Store2(clusterIndex * 8u, uint2(sliceBase, actualCount));
+
+                if (actualCount > 0u)
+                {
+                    RWByteAddressBuffer indexList = GET_BUFFER(g_Properties.clusterDecalIndexListUav);
+                    uint writeIdx = 0u;
+                    [unroll]
+                    for (uint w = 0u; w < 4u; w++)
+                    {
+                        uint m = (w == 0u) ? matchMask.x : ((w == 1u) ? matchMask.y : ((w == 2u) ? matchMask.z : matchMask.w));
+                        while (m != 0u && writeIdx < actualCount)
+                        {
+                            uint b = firstbitlow(m);
+                            m &= m - 1u;
+                            uint coarseIdx = (w << 5u) + b;
+                            indexList.Store((sliceBase + writeIdx) * 4u, s_CoarseDecalIndices[coarseIdx]);
+                            writeIdx++;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

@@ -35,6 +35,15 @@ internal partial class GhostRenderPipeline
         public uint sliceCount;
     }
 
+    private struct ClusterDecalData
+    {
+        public Identifier<RGBuffer> clusterDecalGrid;
+        public Identifier<RGBuffer> clusterDecalIndexList;
+        public uint tilesX;
+        public uint tilesY;
+        public uint sliceCount;
+    }
+
     private struct TileClassificationData
     {
         public Identifier<RGBuffer> tileListBuffer;

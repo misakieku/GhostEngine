@@ -17,6 +17,8 @@ struct InterpolatedAttributes
     float2 uv;
     float2 ddx_uv;
     float2 ddy_uv;
+    float3 ddx_positionRWS;
+    float3 ddy_positionRWS;
     float2 motionVectors;
     uint cbufferIndex;
     uint variantIndex;
@@ -140,6 +142,11 @@ InterpolatedAttributes EvaluateBarycentricsAndDerivatives(uint2 pixelCoord, floa
     float3 pw2 = mul(localToRWS, float4(v2.position, 1.0f)).xyz;
     float3 positionRWS = bary.x * pw0 + bary.y * pw1 + bary.z * pw2;
 
+    float3 dP_dx = dq_dx.x * pw0 + dq_dx.y * pw1 + dq_dx.z * pw2;
+    float3 dP_dy = dq_dy.x * pw0 + dq_dy.y * pw1 + dq_dy.z * pw2;
+    float3 ddx_positionRWS = (dP_dx - positionRWS * dD_dx) * invD;
+    float3 ddy_positionRWS = (dP_dy - positionRWS * dD_dy) * invD;
+
     float3 n0 = mul((float3x3)instanceData.localToWorld, v0.normal);
     float3 n1 = mul((float3x3)instanceData.localToWorld, v1.normal);
     float3 n2 = mul((float3x3)instanceData.localToWorld, v2.normal);
@@ -181,6 +188,8 @@ InterpolatedAttributes EvaluateBarycentricsAndDerivatives(uint2 pixelCoord, floa
     attrs.uv = uv;
     attrs.ddx_uv = ddx_uv;
     attrs.ddy_uv = ddy_uv;
+    attrs.ddx_positionRWS = ddx_positionRWS;
+    attrs.ddy_positionRWS = ddy_positionRWS;
     attrs.motionVectors = motionVectors;
     attrs.cbufferIndex = UnpackMaterialByteOffset(packedMaterial);
     attrs.variantIndex = UnpackMaterialVariantIndex(packedMaterial);

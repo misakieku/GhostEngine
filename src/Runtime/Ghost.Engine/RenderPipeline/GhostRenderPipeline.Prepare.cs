@@ -16,10 +16,12 @@ internal unsafe partial class GhostRenderPipeline
     {
         public Handle<GPUBuffer> frameBuffer;
         public UnsafeList<PunctualLightRequest> punctualLights;
+        public UnsafeList<DecalRequest> decals;
 
         public void Dispose()
         {
             punctualLights.Dispose();
+            decals.Dispose();
         }
     }
 
@@ -48,7 +50,9 @@ internal unsafe partial class GhostRenderPipeline
             vtMinMipBuffer = desc.vtMinMipBuffer,
             vtTouchedBitmaskUav = desc.vtTouchedBitmaskUav,
             skinInstanceBuffer = desc.skinInstanceBuffer,
-            bonePaletteBuffer = desc.bonePaletteBuffer
+            bonePaletteBuffer = desc.bonePaletteBuffer,
+            decalsBuffer = desc.decalsBuffer,
+            decalCount = desc.decalCount
         };
 
         var alignedSize = ((uint)sizeof(FrameBuffer) + 255u) & ~255u;
@@ -196,6 +200,7 @@ internal unsafe partial class GhostRenderPipeline
         var lights = UploadLights(ctx, payload,
             out var punctualLightsSrv, out var punctualLightCount, out var areaLightCount,
             out var directionalLightSrv, out var directionalLightCount, out var primaryDirectionalLightIndex);
+        var decals = UploadDecals(ctx, payload, out var decalsSrv, out var decalCount);
 
         var frameBufferDesc = new FrameBufferDesc
         {
@@ -218,13 +223,16 @@ internal unsafe partial class GhostRenderPipeline
             activeInstanceIndicesBuffer = _gpuScene.ActiveIndicesBufferSrvIndex,
             skinInstanceBuffer = _gpuSkinManager.SkinInstanceBufferSrvIndex,
             bonePaletteBuffer = _gpuSkinManager.BonePaletteBufferSrvIndex,
+            decalsBuffer = decalsSrv,
+            decalCount = decalCount,
         };
 
         var frameBuffer = CreateFrameBuffer(ctx, frameBufferDesc);
         return new FrameData
         {
             frameBuffer = frameBuffer,
-            punctualLights = lights
+            punctualLights = lights,
+            decals = decals
         };
     }
 }

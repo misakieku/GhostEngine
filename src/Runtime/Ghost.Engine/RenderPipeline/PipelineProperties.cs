@@ -31,6 +31,8 @@ public struct FrameBuffer
     public uint vtTouchedBitmaskUav;          // bindless UAV index into 1-bit-per-vtId touched anchor bitmask
     public uint skinInstanceBuffer;           // bindless index into SkinInstanceData structured buffer
     public uint bonePaletteBuffer;            // bindless index into global double-buffered float3x4 bone palette
+    public uint decalsBuffer;                 // bindless index into GPUDecal buffer
+    public uint decalCount;                   // number of active decals gathered this frame
 }
 
 [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.Properties.hlsl")]

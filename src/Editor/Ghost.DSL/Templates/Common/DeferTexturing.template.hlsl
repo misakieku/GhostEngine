@@ -18,6 +18,7 @@
 #include "EngineResources/Shaders/MaterialPipeline/ClassificationCommon.hlsl"
 #include "EngineResources/Shaders/MaterialPipeline/Barycentrics.hlsl"
 #include "EngineResources/Shaders/MaterialPipeline/GBufferPacking.hlsl"
+#include "EngineResources/Shaders/Decals/DecalEvaluation.hlsl"
 #include "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl"
 
 cbuffer PassProperties : register(b3, space0)
@@ -104,6 +105,16 @@ void CSMain(
     MaterialProperties matProps = LoadMaterialData<MaterialProperties>(attrs.cbufferIndex);
     DEFERREDTEXTURING_STRATEGY strategy = DEFERREDTEXTURING_STRATEGY::Create();
     SurfaceData surface = strategy.GetSurfaceData(ctx, matProps);
+
+#if defined(GHOST_TEMPLATE_LIT)
+    float unusedOpacity = 1.0f;
+    ApplyClusteredDecals(
+        pixelCoord, attrs.positionRWS, attrs.normalWS, attrs.ddx_positionRWS, attrs.ddy_positionRWS,
+        instanceData.renderingLayerMask, ctx.writeFeedback,
+        g_Properties.clusterDecalGridBufferIndex, g_Properties.clusterDecalIndexBufferIndex,
+        g_Properties.clusterTilesX, g_Properties.clusterSliceCount,
+        surface, unusedOpacity);
+#endif
 
     float3 srgbAlbedo = LinearToSRGB(surface.albedo);
 

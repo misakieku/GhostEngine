@@ -366,6 +366,7 @@ public class GhostRenderPipelineSettings : IRenderPipelineSettings
         renderSystemGroup.AddSystem(new UpdateGPUInstanceSystem(IncludeStaticTransforms));
         renderSystemGroup.AddSystem<AddGPUInstanceSystem>();
         renderSystemGroup.AddSystem<LightGatherSystem>();
+        renderSystemGroup.AddSystem<DecalGatherSystem>();
         renderSystemGroup.AddSystem<RemoveGPUViewSystem>();
         renderSystemGroup.AddSystem<AddGPUViewSystem>();
         renderSystemGroup.AddSystem<RenderVolumeSystem>();

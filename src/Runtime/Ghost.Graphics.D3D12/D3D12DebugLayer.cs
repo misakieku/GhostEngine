@@ -16,6 +16,8 @@ internal unsafe class D3D12DebugLayer
         ID3D12Debug6* pDebug = default;
         ThrowIfFailed(D3D12GetDebugInterface(__uuidof(pDebug), (void**)&pDebug));
         pDebug->EnableDebugLayer();
+        // pDebug->SetEnableGPUBasedValidation(TRUE);
+        // pDebug->SetEnableSynchronizedCommandQueueValidation(TRUE);
 
         IDXGIDebug1* pDxgiDebug = default;
         ThrowIfFailed(DXGIGetDebugInterface1(0u, __uuidof(pDxgiDebug), (void**)&pDxgiDebug));

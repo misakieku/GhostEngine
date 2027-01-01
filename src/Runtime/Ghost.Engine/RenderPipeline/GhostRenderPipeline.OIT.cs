@@ -125,6 +125,10 @@ internal partial class GhostRenderPipeline
         public Identifier<RGBuffer> binOffsetsBuffer;
         public Identifier<RGBuffer> indirectArgsBuffer;
         public Identifier<RGBuffer> depthWarpLut;
+        public Identifier<RGBuffer> clusterDecalGrid;
+        public Identifier<RGBuffer> clusterDecalIndexList;
+        public uint clusterTilesX;
+        public uint clusterSliceCount;
         public Identifier<RGTexture> scalarExtinction;
         public Identifier<RGTexture> rgbExtinction;
         public Identifier<RGTexture> scalarOverflowMin;
@@ -179,6 +183,8 @@ internal partial class GhostRenderPipeline
         public Identifier<RGBuffer> clusterLightIndexList;
         public uint clusterTilesX;
         public uint clusterSliceCount;
+        public Identifier<RGBuffer> clusterDecalGrid;
+        public Identifier<RGBuffer> clusterDecalIndexList;
         public Identifier<RGTexture> integralLut;
         public Identifier<RGBuffer> depthWarpLut;
         public Identifier<RGTexture> shadowAtlas;
@@ -622,12 +628,16 @@ internal partial class GhostRenderPipeline
 
     private void AddOitTransparentPrepass(RenderGraph rg, in TransparentVisibilityData transVis, in OitFrameResources resources, in OitFrameConfig config)
     {
+        ref readonly var clusterDecals = ref rg.Blackboard.Get<ClusterDecalData>();
+
         using var builder = rg.AddRasterRenderPass<OitTransparentPrepassData>("OitTransparentPrepass");
         builder.SetDepthAttachment(resources.oitDepth, AccessFlags.Read);
         builder.UseBuffer(transVis.visibleMeshlets, AccessFlags.Read);
         builder.UseBuffer(transVis.binOffsetsBuffer, AccessFlags.Read);
         builder.UseBuffer(transVis.indirectArgsBuffer, AccessFlags.Read);
         builder.UseBuffer(resources.depthWarpLut, AccessFlags.Read);
+        builder.UseBuffer(clusterDecals.clusterDecalGrid, AccessFlags.Read);
+        builder.UseBuffer(clusterDecals.clusterDecalIndexList, AccessFlags.Read);
         builder.UseRandomAccessTexture(resources.scalarExtinction);
         builder.UseRandomAccessTexture(resources.rgbExtinction);
         builder.UseRandomAccessTexture(resources.scalarOverflowMin);
@@ -639,6 +649,10 @@ internal partial class GhostRenderPipeline
             binOffsetsBuffer = transVis.binOffsetsBuffer,
             indirectArgsBuffer = transVis.indirectArgsBuffer,
             depthWarpLut = resources.depthWarpLut,
+            clusterDecalGrid = clusterDecals.clusterDecalGrid,
+            clusterDecalIndexList = clusterDecals.clusterDecalIndexList,
+            clusterTilesX = clusterDecals.tilesX,
+            clusterSliceCount = clusterDecals.sliceCount,
             scalarExtinction = resources.scalarExtinction,
             rgbExtinction = resources.rgbExtinction,
             scalarOverflowMin = resources.scalarOverflowMin,
@@ -660,6 +674,8 @@ internal partial class GhostRenderPipeline
             var visibleSrv = rasterCtx.GetActualBindlessIndex(passData.visibleMeshlets, BindlessAccess.ShaderResource);
             var binOffsetsSrv = rasterCtx.GetActualBindlessIndex(passData.binOffsetsBuffer, BindlessAccess.ShaderResource);
             var depthWarpSrv = rasterCtx.GetActualBindlessIndex(passData.depthWarpLut, BindlessAccess.ShaderResource);
+            var clusterDecalGridSrv = rasterCtx.GetActualBindlessIndex(passData.clusterDecalGrid, BindlessAccess.ShaderResource);
+            var clusterDecalIndexSrv = rasterCtx.GetActualBindlessIndex(passData.clusterDecalIndexList, BindlessAccess.ShaderResource);
             var scalarExtUav = rasterCtx.GetActualBindlessIndex(passData.scalarExtinction, BindlessAccess.UnorderedAccess);
             var rgbExtUav = rasterCtx.GetActualBindlessIndex(passData.rgbExtinction, BindlessAccess.UnorderedAccess);
             var scalarOverflowUav = rasterCtx.GetActualBindlessIndex(passData.scalarOverflowMin, BindlessAccess.UnorderedAccess);
@@ -679,7 +695,11 @@ internal partial class GhostRenderPipeline
                 oitPhysicalSliceCount = passData.config.physicalSliceCount,
                 oitVirtualSliceCount = passData.config.maxVirtualSliceCount,
                 oitLinearizationFactor = passData.config.linearizationFactor,
-                oitFarPlane = passData.config.farPlane
+                oitFarPlane = passData.config.farPlane,
+                clusterDecalGridBufferIndex = clusterDecalGridSrv,
+                clusterDecalIndexBufferIndex = clusterDecalIndexSrv,
+                clusterTilesX = passData.clusterTilesX,
+                clusterSliceCount = passData.clusterSliceCount
             };
             rasterCtx.SetPassProperties(in props);
 
@@ -835,6 +855,7 @@ internal partial class GhostRenderPipeline
     private void AddOitTransparentForwardPass(RenderGraph rg, GhostRenderPayload ghostPayload, in TransparentVisibilityData transVis, in ClusterLightData clusterLightData, in SkyContext skyContext,
         Identifier<RGBuffer> persistentViewStateBuffer, Identifier<RGTexture> sceneDepthTexture, HzbContext hzbContext, in OitFrameResources resources, in OitFrameConfig config)
     {
+        ref readonly var clusterDecals = ref rg.Blackboard.Get<ClusterDecalData>();
         ref readonly var shadowMap = ref rg.Blackboard.TryGet<ShadowMapPassData>(out var hasShadowMap);
         ref readonly var volumetricFog = ref rg.Blackboard.TryGet<VolumetricFogPassData>(out var hasVolumetricFog);
         ref readonly var litColorPyramid = ref rg.Blackboard.TryGet<LitColorPyramidData>(out var hasLitColorPyramid);
@@ -861,6 +882,8 @@ internal partial class GhostRenderPipeline
         builder.UseBuffer(transVis.indirectArgsBuffer, AccessFlags.Read);
         builder.UseBuffer(clusterLightData.clusterLightGrid, AccessFlags.Read);
         builder.UseBuffer(clusterLightData.clusterLightIndexList, AccessFlags.Read);
+        builder.UseBuffer(clusterDecals.clusterDecalGrid, AccessFlags.Read);
+        builder.UseBuffer(clusterDecals.clusterDecalIndexList, AccessFlags.Read);
         builder.UseBuffer(resources.depthWarpLut, AccessFlags.Read);
         builder.UseTexture(resources.integralLut, AccessFlags.Read);
         builder.UseTexture(sceneDepthTexture, AccessFlags.Read);
@@ -899,6 +922,8 @@ internal partial class GhostRenderPipeline
             clusterLightIndexList = clusterLightData.clusterLightIndexList,
             clusterTilesX = clusterLightData.tilesX,
             clusterSliceCount = clusterLightData.sliceCount,
+            clusterDecalGrid = clusterDecals.clusterDecalGrid,
+            clusterDecalIndexList = clusterDecals.clusterDecalIndexList,
             integralLut = resources.integralLut,
             depthWarpLut = resources.depthWarpLut,
             shadowAtlas = shadowAtlas,
@@ -965,6 +990,8 @@ internal partial class GhostRenderPipeline
             var depthSrv = rasterCtx.GetActualBindlessIndex(passData.sceneDepthTexture, BindlessAccess.ShaderResource);
             var lightGridSrv = rasterCtx.GetActualBindlessIndex(passData.clusterLightGrid, BindlessAccess.ShaderResource);
             var lightIndicesSrv = rasterCtx.GetActualBindlessIndex(passData.clusterLightIndexList, BindlessAccess.ShaderResource);
+            var decalGridSrv = rasterCtx.GetActualBindlessIndex(passData.clusterDecalGrid, BindlessAccess.ShaderResource);
+            var decalIndicesSrv = rasterCtx.GetActualBindlessIndex(passData.clusterDecalIndexList, BindlessAccess.ShaderResource);
             var integralLutSrv = rasterCtx.GetActualBindlessIndex(passData.integralLut, BindlessAccess.ShaderResource);
             var depthWarpLutSrv = rasterCtx.GetActualBindlessIndex(passData.depthWarpLut, BindlessAccess.ShaderResource);
 
@@ -1052,7 +1079,9 @@ internal partial class GhostRenderPipeline
                 dirPcssParams1 = passData.dirPcssParams1,
                 pcssBlockerSampleCount = passData.pcssBlockerSampleCount,
                 pcssFilterSampleCount = passData.pcssFilterSampleCount,
-                pcssJitterFrameIndex = passData.pcssJitterFrameIndex
+                pcssJitterFrameIndex = passData.pcssJitterFrameIndex,
+                clusterDecalGridBufferIndex = decalGridSrv,
+                clusterDecalIndexBufferIndex = decalIndicesSrv
             };
             rasterCtx.SetPassProperties(in props);
 

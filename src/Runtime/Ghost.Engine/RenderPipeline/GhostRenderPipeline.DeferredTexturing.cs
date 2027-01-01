@@ -29,6 +29,10 @@ internal partial class GhostRenderPipeline
         public uint gbuffer3Uav;
         public uint gbuffer4Uav;
         public uint motionVectorUav;
+        public uint clusterDecalGridBufferIndex;
+        public uint clusterDecalIndexBufferIndex;
+        public uint clusterTilesX;
+        public uint clusterSliceCount;
     }
 
     private readonly struct GBufferResources
@@ -78,6 +82,10 @@ internal partial class GhostRenderPipeline
         public Identifier<RGTexture> gbuffer3;
         public Identifier<RGTexture> gbuffer4;
         public Identifier<RGTexture> motionVectors;
+        public Identifier<RGBuffer> clusterDecalGrid;
+        public Identifier<RGBuffer> clusterDecalIndexList;
+        public uint clusterTilesX;
+        public uint clusterSliceCount;
         public ICommandSignature commandSignature;
         public ShaderVariantRegistry variantRegistry;
     }
@@ -100,6 +108,7 @@ internal partial class GhostRenderPipeline
     {
         ref readonly var vis = ref rg.Blackboard.Get<GeometryVisibilityData>();
         ref readonly var tile = ref rg.Blackboard.Get<TileClassificationData>();
+        ref readonly var clusterDecals = ref rg.Blackboard.Get<ClusterDecalData>();
         var visBuffer = vis.visBuffer;
         var visibleMeshlets0 = vis.visibleMeshlets0;
         var visibleMeshlets1 = vis.visibleMeshlets1;
@@ -158,6 +167,8 @@ internal partial class GhostRenderPipeline
         builder.UseBuffer(tileListBuffer, AccessFlags.Read);
         builder.UseBuffer(tileOffsetsBuffer, AccessFlags.Read);
         builder.UseBuffer(indirectArgsBuffer, AccessFlags.Read);
+        builder.UseBuffer(clusterDecals.clusterDecalGrid, AccessFlags.Read);
+        builder.UseBuffer(clusterDecals.clusterDecalIndexList, AccessFlags.Read);
 
         builder.UseTexture(gbuffer0, AccessFlags.Write);
         builder.UseTexture(gbuffer1, AccessFlags.Write);
@@ -180,6 +191,10 @@ internal partial class GhostRenderPipeline
             gbuffer3 = gbuffer3,
             gbuffer4 = gbuffer4,
             motionVectors = motionVector,
+            clusterDecalGrid = clusterDecals.clusterDecalGrid,
+            clusterDecalIndexList = clusterDecals.clusterDecalIndexList,
+            clusterTilesX = clusterDecals.tilesX,
+            clusterSliceCount = clusterDecals.sliceCount,
             commandSignature = _deferredTexturingCommandSignature,
             variantRegistry = _assetManager.ShaderVariants
         });
@@ -205,6 +220,8 @@ internal partial class GhostRenderPipeline
             var gb3Uav = computeCtx.GetActualBindlessIndex(passData.gbuffer3, BindlessAccess.UnorderedAccess);
             var gb4Uav = computeCtx.GetActualBindlessIndex(passData.gbuffer4, BindlessAccess.UnorderedAccess);
             var motionVectorUav = computeCtx.GetActualBindlessIndex(passData.motionVectors, BindlessAccess.UnorderedAccess);
+            var clusterDecalGridSrv = computeCtx.GetActualBindlessIndex(passData.clusterDecalGrid, BindlessAccess.ShaderResource);
+            var clusterDecalIndexSrv = computeCtx.GetActualBindlessIndex(passData.clusterDecalIndexList, BindlessAccess.ShaderResource);
 
             var props = new DeferredTexturingShaderProperties
             {
@@ -219,7 +236,11 @@ internal partial class GhostRenderPipeline
                 gbuffer2Uav = gb2Uav,
                 gbuffer3Uav = gb3Uav,
                 gbuffer4Uav = gb4Uav,
-                motionVectorUav = motionVectorUav
+                motionVectorUav = motionVectorUav,
+                clusterDecalGridBufferIndex = clusterDecalGridSrv,
+                clusterDecalIndexBufferIndex = clusterDecalIndexSrv,
+                clusterTilesX = passData.clusterTilesX,
+                clusterSliceCount = passData.clusterSliceCount
             };
             computeCtx.SetPassProperties(in props);
 

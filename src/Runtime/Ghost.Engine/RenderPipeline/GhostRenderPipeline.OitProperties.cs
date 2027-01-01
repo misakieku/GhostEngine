@@ -23,8 +23,11 @@ internal partial class GhostRenderPipeline
         public uint oitVirtualSliceCount;
         public float oitLinearizationFactor;
         public float oitFarPlane;
+        public uint clusterDecalGridBufferIndex;
+        public uint clusterDecalIndexBufferIndex;
+        public uint clusterTilesX;
+        public uint clusterSliceCount;
         public uint _pad0;
-        public uint _pad1;
     }
 
     [GenerateHLSL(PackingRules.Exact, "EngineResources/Shaders/Generated/GhostRenderPipeline.hlsl")]
@@ -101,6 +104,8 @@ internal partial class GhostRenderPipeline
         public uint pcssBlockerSampleCount;
         public uint pcssFilterSampleCount;
         public uint pcssJitterFrameIndex;
+        public uint clusterDecalGridBufferIndex;
+        public uint clusterDecalIndexBufferIndex;
         public uint _pcssPad0;
     }
 

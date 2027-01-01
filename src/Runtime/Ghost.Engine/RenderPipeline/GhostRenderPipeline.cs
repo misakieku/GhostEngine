@@ -24,6 +24,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         public const uint MAX_LIGHTS_PER_TILE = 63u;
         public const uint CLUSTER_SLICE_COUNT = 24u;
         public const uint MAX_CLUSTER_LIGHT_INDICES = 4u * 1024u * 1024u;
+        public const uint MAX_CLUSTER_DECAL_INDICES = 2u * 1024u * 1024u;
     }
 
     private struct HardwareFeatureSettings
@@ -53,6 +54,8 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
         public uint activeInstanceIndicesBuffer;
         public uint skinInstanceBuffer;
         public uint bonePaletteBuffer;
+        public uint decalsBuffer;
+        public uint decalCount;
     }
 
     private ref struct ViewBufferDesc
@@ -505,6 +508,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
 
             // Tile Classification & Deferred Texturing
             AddTileClassificationPass(renderGraph, viewPort.Size);
+            AddClusterDecalCullingPass(renderGraph, viewPort.Size);
             var gbuffer = AddDeferredTexturingPass(renderGraph);
             var tileLightList = AddTileLightCullingPass(renderGraph, depthTexture, viewPort.Size);
             AddClusterLightCullingPass(renderGraph, viewPort.Size);

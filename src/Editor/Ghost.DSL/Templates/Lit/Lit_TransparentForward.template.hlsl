@@ -19,6 +19,7 @@ cbuffer PassProperties : register(b3, space0)
 #include "EngineResources/Shaders/Material/Lit/LightLoop.hlsl"
 #include "EngineResources/Shaders/Lighting/VolumetricFogCommon.hlsl"
 #include "EngineResources/Shaders/Oit/OitCommon.hlsl"
+#include "EngineResources/Shaders/Decals/DecalEvaluation.hlsl"
 
 struct TransparentForwardPixelInput
 {
@@ -224,11 +225,25 @@ TransparentForwardOutput PSMain(TransparentForwardPixelInput input, bool isFront
 
     if (tData.opacity <= 0.001f)
     {
-        discard;
+        float decalOpacity = EvaluateClusteredDecalOpacity(
+            pixelCoord, input.positionRWS, normalWS, ddx_pos, ddy_pos, input.renderingLayerMask,
+            g_Properties.clusterDecalGridBufferIndex, g_Properties.clusterDecalIndexBufferIndex,
+            g_Properties.clusterTilesX, g_Properties.clusterSliceCount);
+        if (decalOpacity <= 0.001f)
+        {
+            discard;
+        }
+        tData.opacity = decalOpacity;
     }
 
     DEFERREDTEXTURING_STRATEGY texStrategy = DEFERREDTEXTURING_STRATEGY::Create();
     SurfaceData surface = texStrategy.GetSurfaceData(ctx, matProps);
+
+    ApplyClusteredDecals(
+        pixelCoord, input.positionRWS, normalWS, ddx_pos, ddy_pos, input.renderingLayerMask, ctx.writeFeedback,
+        g_Properties.clusterDecalGridBufferIndex, g_Properties.clusterDecalIndexBufferIndex,
+        g_Properties.clusterTilesX, g_Properties.clusterSliceCount,
+        surface, tData.opacity);
 
     DEFERREDLIGHTING_STRATEGY lightStrategy = DEFERREDLIGHTING_STRATEGY::Create();
     BSDFData bsdf = lightStrategy.GetBSDFData(input.positionRWS, tangentWS.xyz, surface);

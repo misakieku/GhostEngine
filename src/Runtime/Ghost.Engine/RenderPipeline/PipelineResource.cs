@@ -127,6 +127,9 @@ internal partial class LightingPipelineResource : IPipelineResource
     [ResolveAsset("EngineResources/Shaders/Lighting/ClusterLightCulling")]
     public Handle<ComputeShader> clusterLightCullingShader;
 
+    [ResolveAsset("EngineResources/Shaders/Decals/ClusterDecalCulling")]
+    public Handle<ComputeShader> clusterDecalCullingShader;
+
     [ResolveAsset("EngineResources/Shaders/Lighting/ClearShadowAtlas")]
     public Handle<ComputeShader> clearShadowAtlasShader;
 

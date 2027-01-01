@@ -27,6 +27,7 @@ cbuffer PassProperties : register(b3, space0)
 #include "EngineResources/Shaders/Utilities/SpaceTransforms.hlsl"
 #include "EngineResources/Shaders/MaterialPipeline/MaterialEncoding.hlsl"
 #include "EngineResources/Shaders/Oit/OitCommon.hlsl"
+#include "EngineResources/Shaders/Decals/DecalEvaluation.hlsl"
 
 struct TransparentPrepassPixelInput
 {
@@ -37,6 +38,7 @@ struct TransparentPrepassPixelInput
     nointerpolation uint instanceIndex : INSTANCE_ID;
     nointerpolation uint materialBufferIndex : CBUFFER_ID;
     nointerpolation uint chromatic : CHROMATIC_FLAG;
+    nointerpolation uint renderingLayerMask : RENDERING_LAYER_MASK;
 };
 
 struct TransparentPrepassPrimitiveOutput
@@ -65,6 +67,7 @@ struct SharedTransparentPrepassState
     uint instanceIndex;
     uint materialBufferIndex;
     uint chromatic;
+    uint renderingLayerMask;
     float doubleSided;
 };
 
@@ -127,6 +130,7 @@ void MSMain(
         s_Meshlet.instanceIndex = visible.instanceIndex;
         s_Meshlet.materialBufferIndex = materialBufferIndex;
         s_Meshlet.chromatic = chromatic;
+        s_Meshlet.renderingLayerMask = instanceData.renderingLayerMask;
         s_Meshlet.doubleSided = doubleSided;
     }
 
@@ -161,6 +165,7 @@ void MSMain(
         outVerts[groupThreadID].instanceIndex = s_Meshlet.instanceIndex;
         outVerts[groupThreadID].materialBufferIndex = s_Meshlet.materialBufferIndex;
         outVerts[groupThreadID].chromatic = s_Meshlet.chromatic;
+        outVerts[groupThreadID].renderingLayerMask = s_Meshlet.renderingLayerMask;
     }
 
     GroupMemoryBarrierWithGroupSync();
@@ -214,6 +219,15 @@ void PSMain(TransparentPrepassPixelInput input, bool isFrontFace : SV_IsFrontFac
     MaterialProperties matProps = LoadMaterialData<MaterialProperties>(input.materialBufferIndex);
     TRANSPARENCY_STRATEGY strategy = TRANSPARENCY_STRATEGY::Create();
     TransparencyData tData = strategy.GetTransparencyData(ctx, matProps);
+
+#if defined(GHOST_TEMPLATE_LIT)
+    uint2 fullResPixelCoord = (uint2)(((float2)oitCoord + 0.5f) * g_ViewData.screenSize.xy / float2(max(g_Properties.oitWidth, 1u), max(g_Properties.oitHeight, 1u)));
+    float decalOpacity = EvaluateClusteredDecalOpacity(
+        fullResPixelCoord, input.positionRWS, ctx.normalWS, ddx(input.positionRWS), ddy(input.positionRWS),
+        input.renderingLayerMask, g_Properties.clusterDecalGridBufferIndex, g_Properties.clusterDecalIndexBufferIndex,
+        g_Properties.clusterTilesX, g_Properties.clusterSliceCount);
+    tData.opacity = max(tData.opacity, decalOpacity);
+#endif
 
     if (tData.opacity <= 0.001f)
     {

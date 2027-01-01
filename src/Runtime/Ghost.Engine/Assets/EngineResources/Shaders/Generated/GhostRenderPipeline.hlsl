@@ -5,6 +5,7 @@
 #define MAX_LIGHTS_PER_TILE 63u
 #define CLUSTER_SLICE_COUNT 24u
 #define MAX_CLUSTER_LIGHT_INDICES 4u * 1024u * 1024u
+#define MAX_CLUSTER_DECAL_INDICES 2u * 1024u * 1024u
 
 struct DeferredTexturingShaderProperties
 {
@@ -20,6 +21,10 @@ struct DeferredTexturingShaderProperties
     uint gbuffer3Uav;
     uint gbuffer4Uav;
     uint motionVectorUav;
+    uint clusterDecalGridBufferIndex;
+    uint clusterDecalIndexBufferIndex;
+    uint clusterTilesX;
+    uint clusterSliceCount;
 };
 
 
@@ -130,8 +135,11 @@ struct TransparentPrepassShaderProperties
     uint oitVirtualSliceCount;
     float oitLinearizationFactor;
     float oitFarPlane;
+    uint clusterDecalGridBufferIndex;
+    uint clusterDecalIndexBufferIndex;
+    uint clusterTilesX;
+    uint clusterSliceCount;
     uint _pad0;
-    uint _pad1;
 };
 
 struct TransparentForwardShaderProperties
@@ -206,6 +214,8 @@ struct TransparentForwardShaderProperties
     uint pcssBlockerSampleCount;
     uint pcssFilterSampleCount;
     uint pcssJitterFrameIndex;
+    uint clusterDecalGridBufferIndex;
+    uint clusterDecalIndexBufferIndex;
     uint _pcssPad0;
 };
 

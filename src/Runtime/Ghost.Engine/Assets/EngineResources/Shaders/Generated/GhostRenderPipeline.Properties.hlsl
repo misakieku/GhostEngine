@@ -26,6 +26,8 @@ struct FrameBuffer
     uint vtTouchedBitmaskUav;
     uint skinInstanceBuffer;
     uint bonePaletteBuffer;
+    uint decalsBuffer;
+    uint decalCount;
 };
 
 struct ViewBuffer

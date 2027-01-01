@@ -20,8 +20,10 @@ internal sealed class RenderingTestScene : ITestScene
     private IAssetEntry? _prefab;
     private IAssetEntry? _floorPrefab;
     private IAssetEntry? _skyAsset;
+    private IAssetEntry? _decalAlbedoAsset;
+    private IAssetEntry? _decalNormalAsset;
 
-    public int EntityCapacity => 100_000;
+    public int EntityCapacity => 1_000;
 
     private static float RandomFloat(float min, float max)
     {
@@ -30,7 +32,7 @@ internal sealed class RenderingTestScene : ITestScene
 
     public void Setup(EngineCore engine, World world)
     {
-        const float size = 50.0f;
+        const float size = 10.0f;
         const float baseScale = 1.0f;
         const float lightSize = size * 1.0f;
         const int lightCount = 0;
@@ -61,7 +63,33 @@ internal sealed class RenderingTestScene : ITestScene
         _prefab = engine.AssetManager.ResolveAsset("Meshes/dragon");
         _floorPrefab = engine.AssetManager.ResolveAsset("Meshes/cube");
 
-        //PrefabUtility.Instantiate(world, _floorPrefab, new float3(0.0f, -3.0f, 0.0f), quaternion.identity, new float3(20.0f, 0.25f, 20.0f));
+        PrefabUtility.Instantiate(world, _floorPrefab, new float3(0.0f, -3.0f, 0.0f), quaternion.identity, new float3(20.0f, 0.25f, 20.0f));
+
+        // Project a textured decal straight down (+Z local) onto the floor cube top face.
+        _decalAlbedoAsset = engine.AssetManager.ResolveAsset("Textures/SurfaceImperfections003_2K-JPG_Color");
+        _decalNormalAsset = engine.AssetManager.ResolveAsset("Textures/SurfaceImperfections003_2K-JPG_NormalGL");
+        var decalAlbedoHandle = default(Handle<GPUTexture>);
+        var decalNormalHandle = default(Handle<GPUTexture>);
+        _decalAlbedoAsset.ReadAssetData(ref decalAlbedoHandle);
+        _decalNormalAsset.ReadAssetData(ref decalNormalHandle);
+
+        world.EntityManager.CreateEntity(
+            Decal.Default with
+            {
+                size = new float3(4.0f, 4.0f, 2.0f),
+                flags = DecalFlags.AffectAlbedo | DecalFlags.AffectNormal | DecalFlags.AffectRoughness | DecalFlags.AffectMetallic | DecalFlags.AffectTransparentOpacity,
+                baseColor = new float4(1.0f, 1.0f, 1.0f, 0.85f),
+                albedoMap = decalAlbedoHandle,
+                normalMap = decalNormalHandle,
+                normalScale = 1.5f,
+                roughnessScale = 0.25f,
+                metallicScale = 0.0f,
+                drawDistance = 200.0f,
+            },
+            new LocalToWorld
+            {
+                matrix = float4x4.TRS(new float3(0.0f, -2.875f, 0.0f), quaternion.EulerXYZ(math.radians(new float3(90.0f, 0.0f, 0.0f))), float3.one)
+            });
 
         var mat = engine.AssetManager.ResolveAsset("Meshes/cube#Materials/Material_0");
         Task.Run(async () =>
@@ -85,7 +113,7 @@ internal sealed class RenderingTestScene : ITestScene
                 roughness = 0.08f,
                 metallic = 0.0f,
                 opacity = 0.75f,
-                surfaceType = (uint)MaterialSurfaceType.Opaque,
+                surfaceType = (uint)MaterialSurfaceType.Transparent,
                 chromaticTransmittance = 1u,
                 transmittanceColor = new float3(0.92f, 0.12f, 0.12f),
             });
@@ -204,5 +232,7 @@ internal sealed class RenderingTestScene : ITestScene
         _prefab?.Release();
         _floorPrefab?.Release();
         _skyAsset?.Release();
+        _decalAlbedoAsset?.Release();
+        _decalNormalAsset?.Release();
     }
 }
