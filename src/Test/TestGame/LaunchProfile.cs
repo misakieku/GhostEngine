@@ -39,7 +39,7 @@ internal class LaunchProfile : IEngineLaunchProfile, IInputHandler
         MeshletLodErrorThreshold = 1.0f,
         InstanceCullingThreshold = 1.0f,
         AnimationCullingThreshold = 1.0f,
-        DirectionalShadowFilteringQuality = ShadowFilteringQuality.Low,
+        DirectionalShadowFilteringQuality = ShadowFilteringQuality.High,
         DebugMode = RenderPipelineDebugMode.None,
         ForceSoftwareRayTracing = true,
 #pragma warning disable Ghsot501 // Type is for evaluation purposes only and is subject to change or removal in future updates. Suppress this diagnostic to proceed.

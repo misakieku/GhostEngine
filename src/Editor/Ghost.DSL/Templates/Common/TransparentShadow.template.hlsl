@@ -213,27 +213,6 @@ void MSMain(
 
 float4 PSMain(TransparentShadowPixelInput input, bool isFrontFace : SV_IsFrontFace) : SV_Target0
 {
-    if (IS_VALID_TEXTURE(g_Properties.directionalShadowAtlasSrv) && g_Properties.opaqueAtlasResolution > 0u)
-    {
-        float fragDepth = saturate(input.position.z);
-        uint2 halfPx = (uint2)input.position.xy;
-        uint scale = max(1u, g_Properties.opaqueAtlasResolution / max(1u, g_Properties.transAtlasResolution));
-        uint2 fullBase = halfPx * scale;
-        uint2 fullMax = uint2(g_Properties.opaqueAtlasResolution - 1u, g_Properties.opaqueAtlasResolution - 1u);
-
-        Texture2D<float> opaqueAtlas = GET_TEXTURE2D(g_Properties.directionalShadowAtlasSrv);
-        float d00 = opaqueAtlas[min(fullBase + uint2(0u, 0u), fullMax)];
-        float d10 = opaqueAtlas[min(fullBase + uint2(1u, 0u), fullMax)];
-        float d01 = opaqueAtlas[min(fullBase + uint2(0u, 1u), fullMax)];
-        float d11 = opaqueAtlas[min(fullBase + uint2(1u, 1u), fullMax)];
-        float minOpaqueDepth = min(min(d00, d10), min(d01, d11));
-
-        if (fragDepth <= minOpaqueDepth)
-        {
-            discard;
-        }
-    }
-
     MaterialContext ctx = (MaterialContext)0;
     ctx.instanceIndex = input.instanceIndex;
     ctx.materialIndex = input.materialBufferIndex;
