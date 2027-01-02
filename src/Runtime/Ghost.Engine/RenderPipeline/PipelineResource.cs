@@ -202,6 +202,9 @@ internal partial class LightingPipelineResource : IPipelineResource
     [ResolveAsset("EngineResources/Shaders/Lighting/ScreenSpaceDirectionalShadow")]
     public Handle<ComputeShader> screenSpaceDirectionalShadowShader;
 
+    [ResolveAsset("EngineResources/Shaders/Lighting/VsmShadowFilter")]
+    public Handle<ComputeShader> vsmShadowFilterShader;
+
     [ResolveAsset("EngineResources/Shaders/Lighting/VisibilityBitmaskGTAO")]
     public Handle<ComputeShader> visibilityBitmaskGtaoShader;
 

@@ -533,10 +533,217 @@ bool VsmTryFindCoarserMappedClipmap(
     return false;
 }
 
-float SampleVsmDirectionalPCSS(
+struct VsmSmrtParams
+{
+    float sunHalfAngleTan;
+    float rayLengthScale;
+    float texelDitherScale;
+    float extrapolateMaxSlope;
+    uint rayCount;
+    uint samplesPerRay;
+    uint adaptiveRayCount;
+    uint jitterFrameIndex;
+    uint stbnTextureSrv;
+    uint2 pixelCoord;
+};
+
+struct VsmSmrtRayState
+{
+    float3 rayStartUVZ;
+    float3 rayStepUVZ;
+    float extrapolateSlope;
+    int2 quadCenterPage;
+    int2 quadStep;
+    VsmQuadPageCache quadCache;
+};
+
+struct VsmSmrtResult
+{
+    bool bValidHit;
+    float hitDepth;
+};
+
+float2 VsmUniformSampleDiskConcentric(float2 E)
+{
+    float2 p = 2.0f * E - 1.0f;
+    float2 radiusAndAngle;
+    if (all(p == 0.0f))
+    {
+        return float2(0.0f, 0.0f);
+    }
+    if (abs(p.x) > abs(p.y))
+    {
+        radiusAndAngle.x = p.x;
+        radiusAndAngle.y = 0.78539816339f * (p.y / p.x);
+    }
+    else
+    {
+        radiusAndAngle.x = p.y;
+        radiusAndAngle.y = 1.57079632679f - 0.78539816339f * (p.x / p.y);
+    }
+    return radiusAndAngle.x * float2(cos(radiusAndAngle.y), sin(radiusAndAngle.y));
+}
+
+float3 VsmGetRandomDirectionalRayDir(float3 lightDirToLight, float sunHalfAngleTan, float2 E)
+{
+    float2 diskUV = VsmUniformSampleDiskConcentric(E) * sunHalfAngleTan;
+    float3 n = lightDirToLight;
+    float3 dPdu = normalize(cross(n, (abs(n.x) > 1e-6f) ? float3(1.0f, 0.0f, 0.0f) : float3(0.0f, 1.0f, 0.0f)));
+    float3 dPdv = cross(dPdu, n);
+    return normalize(n + dPdu * diskUV.x + dPdv * diskUV.y);
+}
+
+// Converts world-space normal into shadow UV depth slope using the column-vector ortho view-projection matrix.
+float2 VsmComputeDepthSlopeUV(float3 normalWS, VSMProjectionData proj)
+{
+    float3 r0 = proj.worldToShadowViewProj[0].xyz;
+    float3 r1 = proj.worldToShadowViewProj[1].xyz;
+    float3 r2 = proj.worldToShadowViewProj[2].xyz;
+
+    float len0Sq = max(dot(r0, r0), 1e-12f);
+    float len1Sq = max(dot(r1, r1), 1e-12f);
+    float len2Sq = max(dot(r2, r2), 1e-12f);
+
+    float n0 = dot(r0, normalWS) / len0Sq;
+    float n1 = dot(r1, normalWS) / len1Sq;
+    float n2 = dot(r2, normalWS) / len2Sq;
+
+    if (abs(n2) < 1e-6f)
+    {
+        return float2(0.0f, 0.0f);
+    }
+
+    float invN2 = rcp(n2);
+    float2 depthSlopeUV = float2(-2.0f * n0 * invN2, 2.0f * n1 * invN2);
+    return clamp(depthSlopeUV, -0.05f, 0.05f);
+}
+
+bool VsmTrySampleCompositeClipmapDepth(
+    VsmQuadPageCache quadCache,
+    int2 quadCenterPage,
+    int2 quadStep,
+    ByteAddressBuffer staticPageTable,
+    uint dynamicPageTableSrv,
+    Texture2D<float> physPool,
+    VSMProjectionData proj,
+    float2 uv,
+    out float depth)
+{
+    depth = 0.0f;
+    if (any(uv < 0.0f) || any(uv >= 1.0f))
+    {
+        return false;
+    }
+
+    int2 virtualPx = (int2)(uv * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY);
+    uint2 vPage = (uint2)virtualPx >> VSM_LOG2_PAGE_SIZE;
+    int2 pageDiff = int2(vPage) - quadCenterPage;
+    bool inQuad = (pageDiff.x == 0 || pageDiff.x == quadStep.x) && (pageDiff.y == 0 || pageDiff.y == quadStep.y);
+    uint2 physPx;
+    if (inQuad && VsmQuadResolvePixel(quadCache, virtualPx, physPx))
+    {
+        depth = physPool.Load(int3(physPx, 0));
+        return true;
+    }
+
+    bool fromDynamic;
+    if (VsmTryResolveCompositePhysicalPixel(staticPageTable, dynamicPageTableSrv, proj.meta0.x, proj.cornerOffset.xy, virtualPx, physPx, fromDynamic))
+    {
+        depth = physPool.Load(int3(physPx, 0));
+        return true;
+    }
+
+    return false;
+}
+
+VsmSmrtResult VsmSmrtRayCast(
+    inout VsmSmrtRayState rayState,
+    ByteAddressBuffer staticPageTable,
+    uint dynamicPageTableSrv,
+    Texture2D<float> physPool,
+    VSMProjectionData proj,
+    uint numSteps,
+    float stepOffset)
+{
+    const float depthHistoryNotSet = -10000.0f;
+    float depthHistory = depthHistoryNotSet;
+    float depthHistoryTime = -1.0f;
+    float depthSlope = 0.0f;
+
+    float timeScale = -1.0f / (float)numSteps;
+    float timeBias = 1.0f + (1.0f - stepOffset) * timeScale;
+    float prevReferenceDepth = -1.0f;
+
+    // March light -> receiver with cubic spacing so 8 steps cover both ~3 cm contact shadows and distant occluders.
+    for (uint i = 0u; i <= numSteps; ++i)
+    {
+        float t = timeScale * (float)i + timeBias;
+        float sampleTime = (i == numSteps) ? 0.0f : (t * t * t);
+        float3 sampleUVZ = rayState.rayStartUVZ + rayState.rayStepUVZ * sampleTime;
+        float referenceDepth = sampleUVZ.z;
+
+        float sampleDepth;
+        if (!VsmTrySampleCompositeClipmapDepth(rayState.quadCache, rayState.quadCenterPage, rayState.quadStep, staticPageTable, dynamicPageTableSrv, physPool, proj, sampleUVZ.xy, sampleDepth))
+        {
+            continue;
+        }
+
+        if (depthHistory == depthHistoryNotSet)
+        {
+            depthHistory = sampleDepth;
+            depthHistoryTime = sampleTime;
+            if (sampleDepth > referenceDepth)
+            {
+                VsmSmrtResult hitResult;
+                hitResult.bValidHit = true;
+                hitResult.hitDepth = sampleDepth;
+                return hitResult;
+            }
+        }
+        else
+        {
+            float deltaReferenceDepth = referenceDepth - prevReferenceDepth;
+            float compareTolerance = abs(deltaReferenceDepth) * 1.05f;
+            bool bBehind = (sampleDepth - referenceDepth) > compareTolerance;
+            float depthForComparison = sampleDepth;
+            float deltaHistoryTime = sampleTime - depthHistoryTime;
+
+            if (bBehind)
+            {
+                depthForComparison = depthSlope * deltaHistoryTime + depthHistory;
+            }
+            else if (sampleDepth != depthHistory && abs(deltaHistoryTime) > 1e-6f)
+            {
+                float slopeClamp = rayState.extrapolateSlope;
+                depthSlope = clamp((sampleDepth - depthHistory) / deltaHistoryTime, -slopeClamp, slopeClamp);
+                depthHistory = sampleDepth;
+                depthHistoryTime = sampleTime;
+            }
+
+            float depthDiff = referenceDepth - depthForComparison;
+            float halfCompareTolerance = 0.5f * compareTolerance;
+            if (abs(depthDiff + halfCompareTolerance) < halfCompareTolerance)
+            {
+                VsmSmrtResult hitResult;
+                hitResult.bValidHit = true;
+                hitResult.hitDepth = depthForComparison;
+                return hitResult;
+            }
+        }
+
+        prevReferenceDepth = referenceDepth;
+    }
+
+    VsmSmrtResult missResult;
+    missResult.bValidHit = false;
+    missResult.hitDepth = -1.0f;
+    return missResult;
+}
+
+float SampleVsmDirectionalSMRT(
     float3 positionRWS,
     float3 N,
-    float clampedSlope,
+    float3 lightDirToLight,
     ByteAddressBuffer projBuffer,
     ByteAddressBuffer staticPageTable,
     uint dynamicPageTableSrv,
@@ -544,7 +751,7 @@ float SampleVsmDirectionalPCSS(
     uint clipmapCount,
     float firstLevelExtent,
     float lodBias,
-    DirectionalPcssParams pcssParams,
+    VsmSmrtParams smrtParams,
     out uint sampledLevel,
     out bool wasMapped,
     float normalBiasScale = 0.0f,
@@ -553,7 +760,7 @@ float SampleVsmDirectionalPCSS(
     sampledLevel = 0u;
     wasMapped = false;
 
-    if (clipmapCount == 0u)
+    if (clipmapCount == 0u || smrtParams.rayCount == 0u || smrtParams.samplesPerRay == 0u)
     {
         return 1.0f;
     }
@@ -572,176 +779,122 @@ float SampleVsmDirectionalPCSS(
         {
             return 1.0f;
         }
+        receiverNormalBias = VsmComputeReceiverNormalBias(positionRWS, proj.params0.y, normalBiasScale);
+        biasedPosRWS = positionRWS + N * receiverNormalBias;
     }
 
-    uint poolW, poolH;
-    physPool.GetDimensions(poolW, poolH);
-    float2 invPoolSize = float2(rcp((float)poolW), rcp((float)poolH));
-    SamplerState ptSamp = GET_SAMPLER(POINT_CLAMP_SAMPLER);
     float invRes = rcp((float)VSM_VIRTUAL_MAX_RESOLUTION_XY);
-    float2 centerPxF = uv * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY;
-    int2 centerPx = (int2)centerPxF;
+    int2 centerPx = (int2)(uv * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY);
+    float distanceFromViewOrigin = max(length(positionRWS), 0.001f);
+    // Floor rayLength so close-up cameras still capture distant occluder penumbras instead of collapsing the sun cone.
+    float rayLength = max(smrtParams.rayLengthScale * distanceFromViewOrigin, max(firstLevelExtent, 1.0f));
 
-    if (pcssParams.blockerSampleCount == 0u || pcssParams.filterSampleCount == 0u || pcssParams.params0.x <= 0.0f)
-    {
-        VsmQuadPageCache singleCache = VsmBuildQuadPageCache(staticPageTable, dynamicPageTableSrv, proj.meta0.x, proj.cornerOffset.xy, centerPx, 2);
-        if ((singleCache.mappedMask & 1u) == 0u && sampledLevel + 1u < clipmapCount)
-        {
-            if (VsmTryFindCoarserMappedClipmap(positionRWS, N, normalBiasScale, projBuffer, staticPageTable, dynamicPageTableSrv, sampledLevel, clipmapCount, sampledLevel, proj, clipPos, uv))
-            {
-                centerPxF = uv * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY;
-                centerPx = (int2)centerPxF;
-                singleCache = VsmBuildQuadPageCache(staticPageTable, dynamicPageTableSrv, proj.meta0.x, proj.cornerOffset.xy, centerPx, 2);
-            }
-        }
-        float worldTexelSize0 = proj.params0.x;
-        float ndcDepthScale0 = max(abs(proj.params0.w), 1e-6f);
-        float baseBias0 = max(8.0f / 16777216.0f, 1.5f * worldTexelSize0 * ndcDepthScale0);
-        float receiverDepth0 = clipPos.z + max(rayStartOffset * ndcDepthScale0, baseBias0 + (proj.params0.z * clampedSlope));
-        float lit;
-        wasMapped = VsmQuadCompareBilinear(singleCache, physPool, ptSamp, invPoolSize, centerPxF - 0.5f, receiverDepth0, lit);
-        return wasMapped ? lit : 1.0f;
-    }
+    float maxRayUv = (rayLength * smrtParams.sunHalfAngleTan) / max(proj.clipmapCenterAndExtent.w, 1e-4f);
+    int cacheRadiusPx = clamp((int)ceil(maxRayUv * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY) + 2, 2, 48);
 
-    // Reversed-Z float32 bias scaled to the clipmap's world texel size, superseded (never stacked) by the screen-space ray offset.
-    float worldTexelSize = proj.params0.x;
-    float ndcDepthScale = max(abs(proj.params0.w), 1e-6f);
-    float baseBias = max(8.0f / 16777216.0f, 1.5f * worldTexelSize * ndcDepthScale);
-    float receiverDepth = clipPos.z + max(rayStartOffset * ndcDepthScale, baseBias + (proj.params0.z * clampedSlope));
-
-    float shadowMapDepth2RadialScale = max(0.5f * abs(proj.lightDirAndProj11.w) / ndcDepthScale, 1e-6f);
-    float depth2RadialScale = pcssParams.params0.x * shadowMapDepth2RadialScale;
-    float maxSampleZDistance = pcssParams.params0.z * ndcDepthScale;
-    float maxPCSSOffset = pcssParams.params0.w * ndcDepthScale;
-    float minFilterRadius = invRes * pcssParams.params1.x;
-    float minFilterRadial2DepthScale = pcssParams.params1.y / shadowMapDepth2RadialScale;
-    float blockerRadial2DepthScale = pcssParams.params1.z / shadowMapDepth2RadialScale;
-    float blockerClumpSampleExponent = pcssParams.params1.w;
-
-    float sampleJitterAngle = InterleavedGradientNoise(pcssParams.pixelCoord, (int)pcssParams.jitterFrameIndex) * TWO_PI;
-    float2 sampleJitter = float2(sin(sampleJitterAngle), cos(sampleJitterAngle));
-
-    // Cap search radius to 48 texels (< 64 = half page) so the 2x2 page cache covers 100% of all taps with zero in-loop page-table loads.
-    float maxSearchUv = 48.0f * invRes;
-    float blockerSearchFilterSize = min(max(min(1.0f - receiverDepth, maxSampleZDistance) * depth2RadialScale, minFilterRadius), maxSearchUv);
-    float searchPx = blockerSearchFilterSize * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY;
-    int radiusPx = (int)ceil(searchPx) + 2;
-
-    VsmQuadPageCache pageCache = VsmBuildQuadPageCache(staticPageTable, dynamicPageTableSrv, proj.meta0.x, proj.cornerOffset.xy, centerPx, radiusPx);
-    if ((pageCache.mappedMask & 1u) == 0u && sampledLevel + 1u < clipmapCount)
+    VsmQuadPageCache quadCache = VsmBuildQuadPageCache(staticPageTable, dynamicPageTableSrv, proj.meta0.x, proj.cornerOffset.xy, centerPx, cacheRadiusPx);
+    if ((quadCache.mappedMask & 1u) == 0u && sampledLevel + 1u < clipmapCount)
     {
         if (VsmTryFindCoarserMappedClipmap(positionRWS, N, normalBiasScale, projBuffer, staticPageTable, dynamicPageTableSrv, sampledLevel, clipmapCount, sampledLevel, proj, clipPos, uv))
         {
-            worldTexelSize = proj.params0.x;
-            ndcDepthScale = max(abs(proj.params0.w), 1e-6f);
-            baseBias = max(8.0f / 16777216.0f, 1.5f * worldTexelSize * ndcDepthScale);
-            receiverDepth = clipPos.z + max(rayStartOffset * ndcDepthScale, baseBias + (proj.params0.z * clampedSlope));
-
-            shadowMapDepth2RadialScale = max(0.5f * abs(proj.lightDirAndProj11.w) / ndcDepthScale, 1e-6f);
-            depth2RadialScale = pcssParams.params0.x * shadowMapDepth2RadialScale;
-            maxSampleZDistance = pcssParams.params0.z * ndcDepthScale;
-            maxPCSSOffset = pcssParams.params0.w * ndcDepthScale;
-            minFilterRadial2DepthScale = pcssParams.params1.y / shadowMapDepth2RadialScale;
-            blockerRadial2DepthScale = pcssParams.params1.z / shadowMapDepth2RadialScale;
-            blockerSearchFilterSize = min(max(min(1.0f - receiverDepth, maxSampleZDistance) * depth2RadialScale, minFilterRadius), maxSearchUv);
-            searchPx = blockerSearchFilterSize * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY;
-            radiusPx = (int)ceil(searchPx) + 2;
-
-            centerPxF = uv * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY;
-            centerPx = (int2)centerPxF;
-            pageCache = VsmBuildQuadPageCache(staticPageTable, dynamicPageTableSrv, proj.meta0.x, proj.cornerOffset.xy, centerPx, radiusPx);
+            receiverNormalBias = VsmComputeReceiverNormalBias(positionRWS, proj.params0.y, normalBiasScale);
+            biasedPosRWS = positionRWS + N * receiverNormalBias;
+            centerPx = (int2)(uv * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY);
+            maxRayUv = (rayLength * smrtParams.sunHalfAngleTan) / max(proj.clipmapCenterAndExtent.w, 1e-4f);
+            cacheRadiusPx = clamp((int)ceil(maxRayUv * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY) + 2, 2, 48);
+            quadCache = VsmBuildQuadPageCache(staticPageTable, dynamicPageTableSrv, proj.meta0.x, proj.cornerOffset.xy, centerPx, cacheRadiusPx);
         }
     }
-    wasMapped = (pageCache.mappedMask != 0u);
+
+    wasMapped = (quadCache.mappedMask != 0u);
     if (!wasMapped)
     {
         return 1.0f;
     }
 
-    uint blockerCount = min(pcssParams.blockerSampleCount, (uint)PCSS_DISK_SAMPLE_COUNT);
-    float blockerCountInv = rcp((float)blockerCount);
-    float blockerSum = 0.0f;
-    float blockerHits = 0.0f;
+    int2 quadCenterPage = int2((int)(quadCache.packedCenterVPage & 0xFFFFu), (int)(quadCache.packedCenterVPage >> 16u));
+    int2 centerLocalPx = centerPx & (int)(VSM_PAGE_SIZE - 1u);
+    int2 quadStep = int2(
+        (centerLocalPx.x < (int)(VSM_PAGE_SIZE / 2u)) ? -1 : 1,
+        (centerLocalPx.y < (int)(VSM_PAGE_SIZE / 2u)) ? -1 : 1);
 
-    // 2-way batched blocker search keeps memory latency overlapped while keeping VGPRs low for high occupancy.
-    uint i = 0u;
-    for (; i + 1u < blockerCount; i += 2u)
+    float ndcDepthScale = max(abs(proj.params0.w), 1e-6f);
+    float2 depthSlopeUV = VsmComputeDepthSlopeUV(N, proj);
+    float extrapolateSlope = smrtParams.extrapolateMaxSlope * ndcDepthScale;
+    float ditherScale = 0.0f;
+    if (smrtParams.texelDitherScale > 0.0f)
     {
-        float d0n, d1n;
-        float2 o0 = ComputePcssSpiralSampleClumped(i + 0u, blockerCountInv, blockerClumpSampleExponent, d0n);
-        float2 o1 = ComputePcssSpiralSampleClumped(i + 1u, blockerCountInv, blockerClumpSampleExponent, d1n);
-        o0 = float2(o0.x * sampleJitter.y + o0.y * sampleJitter.x, o0.x * -sampleJitter.x + o0.y * sampleJitter.y) * searchPx;
-        o1 = float2(o1.x * sampleJitter.y + o1.y * sampleJitter.x, o1.x * -sampleJitter.x + o1.y * sampleJitter.y) * searchPx;
-
-        uint2 p0, p1;
-        bool v0 = VsmQuadResolvePixel(pageCache, (int2)(centerPxF + o0), p0);
-        bool v1 = VsmQuadResolvePixel(pageCache, (int2)(centerPxF + o1), p1);
-
-        float sd0 = v0 ? physPool.Load(int3(p0, 0)) : 0.0f;
-        float sd1 = v1 ? physPool.Load(int3(p1, 0)) : 0.0f;
-
-        float r0 = blockerSearchFilterSize * d0n;
-        float r1 = blockerSearchFilterSize * d1n;
-        float z0 = receiverDepth + r0 * (r0 < minFilterRadius ? minFilterRadial2DepthScale : blockerRadial2DepthScale);
-        float z1 = receiverDepth + r1 * (r1 < minFilterRadius ? minFilterRadial2DepthScale : blockerRadial2DepthScale);
-
-        if (v0 && sd0 > z0) { blockerSum += sd0; blockerHits += 1.0f; }
-        if (v1 && sd1 > z1) { blockerSum += sd1; blockerHits += 1.0f; }
+        float levelExtent = max(firstLevelExtent * exp2((float)sampledLevel - lodBias), 0.001f);
+        float ditherTexels = smrtParams.texelDitherScale * clamp((distanceFromViewOrigin * 2.5f) / levelExtent, 0.5f, 1.0f);
+        ditherScale = ditherTexels * invRes;
     }
-    if (i < blockerCount)
+
+    float stepOffset = SampleStbn1D(smrtParams.stbnTextureSrv, smrtParams.pixelCoord + uint2(11u, 53u), smrtParams.jitterFrameIndex);
+    float rayStartBiasAbs = abs(rayStartOffset * ndcDepthScale);
+    float minZeroOffsetBias = (rayStartOffset <= 0.0f) ? (8.0f / 16777216.0f) : 0.0f;
+
+    uint maxRayCount = smrtParams.rayCount;
+    uint missCount = 0u;
+    uint i = 0u;
+    const float2 r2 = float2(0.7548776662f, 0.5698402910f);
+    for (; i < maxRayCount; ++i)
     {
-        float sampleDistNorm;
-        float2 offset = ComputePcssSpiralSampleClumped(i, blockerCountInv, blockerClumpSampleExponent, sampleDistNorm);
-        offset = float2(offset.x * sampleJitter.y + offset.y * sampleJitter.x, offset.x * -sampleJitter.x + offset.y * sampleJitter.y) * searchPx;
-        uint2 p;
-        if (VsmQuadResolvePixel(pageCache, (int2)(centerPxF + offset), p))
+        // Keep all rays on the same STBN temporal slice using R2 spatial offsets (matching UE5) to preserve spatio-temporal blue-noise properties.
+        uint2 offset1 = uint2(frac(r2 * (float)i) * (float)STBN_SIZE);
+        uint2 offset2 = uint2(frac(r2 * (float)(i + maxRayCount)) * (float)STBN_SIZE);
+        float2 randDisk = SampleStbn2D(smrtParams.stbnTextureSrv, smrtParams.pixelCoord + offset1, smrtParams.jitterFrameIndex);
+        float2 randDither = SampleStbn2D(smrtParams.stbnTextureSrv, smrtParams.pixelCoord + offset2, smrtParams.jitterFrameIndex);
+
+        float3 rayDir = VsmGetRandomDirectionalRayDir(lightDirToLight, smrtParams.sunHalfAngleTan, randDisk);
+        float2 texelOffset = (randDither - 0.5f) * ditherScale;
+
+        float3 rayStart = biasedPosRWS + rayDir * rayStartOffset;
+        float3 rayVector = rayDir * rayLength;
+        float3 rayStartUVZ = mul(proj.worldToShadowViewProj, float4(rayStart, 1.0f)).xyz;
+        rayStartUVZ.xy = rayStartUVZ.xy * float2(0.5f, -0.5f) + 0.5f;
+        float3 rayStepUVZ = mul((float3x3)proj.worldToShadowViewProj, rayVector);
+        rayStepUVZ.xy *= float2(0.5f, -0.5f);
+
+        float optimalBias = 2.0f * max(0.0f, dot(depthSlopeUV, texelOffset));
+        optimalBias = max(minZeroOffsetBias, optimalBias - rayStartBiasAbs);
+        rayStartUVZ.xy += texelOffset;
+        rayStartUVZ.z += optimalBias;
+
+        VsmSmrtRayState rayState;
+        rayState.rayStartUVZ = rayStartUVZ;
+        rayState.rayStepUVZ = rayStepUVZ;
+        rayState.extrapolateSlope = extrapolateSlope;
+        rayState.quadCenterPage = quadCenterPage;
+        rayState.quadStep = quadStep;
+        rayState.quadCache = quadCache;
+
+        VsmSmrtResult smrtResult = VsmSmrtRayCast(rayState, staticPageTable, dynamicPageTableSrv, physPool, proj, smrtParams.samplesPerRay, stepOffset);
+        if (!smrtResult.bValidHit)
         {
-            float sd = physPool.Load(int3(p, 0));
-            float radialOffset = blockerSearchFilterSize * sampleDistNorm;
-            float zOffset = radialOffset * (radialOffset < minFilterRadius ? minFilterRadial2DepthScale : blockerRadial2DepthScale);
-            if (sd > receiverDepth + zOffset)
+            ++missCount;
+        }
+
+        if (smrtParams.adaptiveRayCount > 0u)
+        {
+            if (i == 0u)
             {
-                blockerSum += sd;
-                blockerHits += 1.0f;
+                if (WaveActiveAllTrue(!smrtResult.bValidHit))
+                {
+                    break;
+                }
+            }
+            else if (i >= smrtParams.adaptiveRayCount)
+            {
+                if (WaveActiveAllTrue(missCount == 0u))
+                {
+                    break;
+                }
             }
         }
     }
 
-    if (blockerHits <= 0.0f)
-    {
-        return 1.0f;
-    }
-
-    float averageBlocker = blockerSum / blockerHits;
-    float blockerDistance = min(abs(averageBlocker - receiverDepth) * 0.9f, maxSampleZDistance);
-    float filterSize = blockerDistance * depth2RadialScale;
-    float samplingFilterSize = min(max(filterSize, minFilterRadius), maxSearchUv);
-    float filterPx = samplingFilterSize * (float)VSM_VIRTUAL_MAX_RESOLUTION_XY;
-    maxPCSSOffset = min(maxPCSSOffset, blockerDistance * 0.25f);
-
-    uint filterCount = min(pcssParams.filterSampleCount, (uint)PCSS_DISK_SAMPLE_COUNT);
-    float filterCountInv = rcp((float)filterCount);
-    float filterCountBias = 0.5f * filterCountInv;
-    float litSum = 0.0f;
-    float totalSamples = 0.0f;
-
-    for (uint j = 0u; j < filterCount; ++j)
-    {
-        float sampleDistNorm;
-        float2 offset = ComputePcssSpiralSampleUniform(j, filterCountInv, filterCountBias, sampleDistNorm);
-        offset = float2(offset.x * sampleJitter.y + offset.y * sampleJitter.x, offset.x * -sampleJitter.x + offset.y * sampleJitter.y) * filterPx;
-
-        float zOffset = filterSize * sampleDistNorm * minFilterRadial2DepthScale;
-        float coordZ = receiverDepth + min(zOffset, maxPCSSOffset);
-        float sampleLit;
-        if (VsmQuadCompareBilinear(pageCache, physPool, ptSamp, invPoolSize, centerPxF + offset - 0.5f, coordZ, sampleLit))
-        {
-            litSum += sampleLit;
-            totalSamples += 1.0f;
-        }
-    }
-
-    return totalSamples > 0.0f ? (litSum / totalSamples) : 1.0f;
+    uint rayCount = min(i + 1u, maxRayCount);
+    return (float)missCount / (float)rayCount;
 }
 #endif
 

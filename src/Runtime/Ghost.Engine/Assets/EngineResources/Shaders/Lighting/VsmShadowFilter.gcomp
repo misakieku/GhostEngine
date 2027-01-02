@@ -1,0 +1,235 @@
+compute "Lighting/VsmShadowFilter"
+{
+    properties
+    {
+        uint shadowMaskSrv;
+        uint depthTextureSrv;
+        uint gbuffer1Srv;
+        uint motionVectorTextureSrv;
+        uint historyShadowSrv;
+        uint historyDepthSrv;
+        uint stbnTextureSrv;
+        uint filteredShadowUav;
+        uint outputDepthUav;
+        uint historyValid;
+        uint frameIndex;
+        float temporalBlend;
+    }
+
+    keywords
+    {
+        COLORED_SHADOW;
+    }
+
+    includes
+    {
+        "EngineResources/Shaders/Properties.hlsl";
+        "EngineResources/Shaders/Common.hlsl";
+        "EngineResources/Shaders/Utilities/SpaceTransforms.hlsl";
+        "EngineResources/Shaders/Utilities/Random.hlsl";
+    }
+
+    hlsl
+    {
+        [numthreads(8, 8, 1)]
+        void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
+        {
+            uint2 pixelCoord = dispatchThreadId.xy;
+            uint2 renderSize = uint2(g_ViewData.screenSize.xy);
+            if (pixelCoord.x >= renderSize.x || pixelCoord.y >= renderSize.y)
+            {
+                return;
+            }
+
+            Texture2D<float> depthTex = GET_TEXTURE2D(g_Properties.depthTextureSrv);
+            RWTexture2D<float> depthOut = GET_TEXTURE2D(g_Properties.outputDepthUav);
+            float centerDepth = depthTex[pixelCoord];
+
+#if defined(COLORED_SHADOW)
+            RWTexture2D<float4> filteredOut = GET_TEXTURE2D(g_Properties.filteredShadowUav);
+            if (centerDepth <= 0.0f)
+            {
+                filteredOut[pixelCoord] = float4(1.0f, 1.0f, 1.0f, 1.0f);
+                depthOut[pixelCoord] = 0.0f;
+                return;
+            }
+            Texture2D<float4> shadowTex = GET_TEXTURE2D(g_Properties.shadowMaskSrv);
+            float3 currentSample = shadowTex[pixelCoord].rgb;
+#else
+            RWTexture2D<float> filteredOut = GET_TEXTURE2D(g_Properties.filteredShadowUav);
+            if (centerDepth <= 0.0f)
+            {
+                filteredOut[pixelCoord] = 1.0f;
+                depthOut[pixelCoord] = 0.0f;
+                return;
+            }
+            Texture2D<float> shadowTex = GET_TEXTURE2D(g_Properties.shadowMaskSrv);
+            float currentSample = shadowTex[pixelCoord];
+#endif
+
+            float centerLinearZ;
+            float3 positionRWS = ReconstructPositionRWS(pixelCoord, centerDepth, centerLinearZ);
+            depthOut[pixelCoord] = centerLinearZ;
+
+            if (g_Properties.historyValid == 0u || g_Properties.temporalBlend <= 0.001f
+                || !IS_VALID_TEXTURE(g_Properties.historyShadowSrv) || !IS_VALID_TEXTURE(g_Properties.historyDepthSrv))
+            {
+#if defined(COLORED_SHADOW)
+                filteredOut[pixelCoord] = float4(currentSample, 1.0f);
+#else
+                filteredOut[pixelCoord] = currentSample;
+#endif
+                return;
+            }
+
+            // MotionVectors are unjittered: map current jittered UV -> unjittered prev UV -> prev jittered UV.
+            float2 currentUV = (float2(pixelCoord) + 0.5f) * g_ViewData.screenSize.zw;
+            float4 prevClip = mul(g_ViewData.preVPMatrix, float4(positionRWS, 1.0f));
+            float2 prevUV;
+            if (IS_VALID_TEXTURE(g_Properties.motionVectorTextureSrv))
+            {
+                Texture2D<float2> mvTex = GET_TEXTURE2D(g_Properties.motionVectorTextureSrv);
+                prevUV = (currentUV - g_ViewData.jitterParams.xy) - mvTex[pixelCoord] + g_ViewData.jitterParams.zw;
+            }
+            else if (prevClip.w > 1e-4f)
+            {
+                float invW = rcp(prevClip.w);
+                prevUV = float2(prevClip.x * invW * 0.5f + 0.5f, 1.0f - (prevClip.y * invW * 0.5f + 0.5f)) + g_ViewData.jitterParams.zw;
+            }
+            else
+            {
+#if defined(COLORED_SHADOW)
+                filteredOut[pixelCoord] = float4(currentSample, 1.0f);
+#else
+                filteredOut[pixelCoord] = currentSample;
+#endif
+                return;
+            }
+
+            if (prevClip.w <= 1e-4f || any(prevUV <= 0.0f) || any(prevUV >= 1.0f))
+            {
+#if defined(COLORED_SHADOW)
+                filteredOut[pixelCoord] = float4(currentSample, 1.0f);
+#else
+                filteredOut[pixelCoord] = currentSample;
+#endif
+                return;
+            }
+
+            Texture2D<float> histDepthTex = GET_TEXTURE2D(g_Properties.historyDepthSrv);
+#if defined(COLORED_SHADOW)
+            Texture2D<float4> histShadowTex = GET_TEXTURE2D(g_Properties.historyShadowSrv);
+#else
+            Texture2D<float> histShadowTex = GET_TEXTURE2D(g_Properties.historyShadowSrv);
+#endif
+
+            float2 prevPos = prevUV * float2(renderSize) - 0.5f;
+            int2 baseCoord = int2(floor(prevPos));
+            float2 fracPos = prevPos - float2(baseCoord);
+            int2 maxCoord = int2(renderSize) - 1;
+
+            float expectedPrevZ = prevClip.w;
+            float invExpectedPrevZ = rcp(max(expectedPrevZ, 1e-3f));
+
+#if defined(COLORED_SHADOW)
+            float3 histAccum = float3(0.0f, 0.0f, 0.0f);
+#else
+            float histAccum = 0.0f;
+#endif
+            float histWeight = 0.0f;
+
+            [unroll]
+            for (int y = 0; y <= 1; ++y)
+            {
+                [unroll]
+                for (int x = 0; x <= 1; ++x)
+                {
+                    int2 tap = clamp(baseCoord + int2(x, y), int2(0, 0), maxCoord);
+                    float tapZ = histDepthTex[tap];
+                    if (tapZ <= 0.0f)
+                    {
+                        continue;
+                    }
+
+                    float relZ = abs(tapZ - expectedPrevZ) * invExpectedPrevZ;
+                    if (relZ > 0.05f)
+                    {
+                        continue;
+                    }
+
+                    float bx = (x == 0) ? (1.0f - fracPos.x) : fracPos.x;
+                    float by = (y == 0) ? (1.0f - fracPos.y) : fracPos.y;
+                    float w = bx * by;
+#if defined(COLORED_SHADOW)
+                    histAccum += histShadowTex[tap].rgb * w;
+#else
+                    histAccum += histShadowTex[tap] * w;
+#endif
+                    histWeight += w;
+                }
+            }
+
+            if (histWeight <= 1e-4f)
+            {
+#if defined(COLORED_SHADOW)
+                filteredOut[pixelCoord] = float4(currentSample, 1.0f);
+#else
+                filteredOut[pixelCoord] = currentSample;
+#endif
+                return;
+            }
+
+            // Clamp history to the current 3x3 neighborhood so moving sharp edges snap immediately while noisy penumbras accumulate cleanly.
+#if defined(COLORED_SHADOW)
+            float3 nMin = currentSample;
+            float3 nMax = currentSample;
+#else
+            float nMin = currentSample;
+            float nMax = currentSample;
+#endif
+            [unroll]
+            for (int dy = -1; dy <= 1; ++dy)
+            {
+                [unroll]
+                for (int dx = -1; dx <= 1; ++dx)
+                {
+                    if (dx == 0 && dy == 0)
+                    {
+                        continue;
+                    }
+                    int2 tap = clamp(int2(pixelCoord) + int2(dx, dy), int2(0, 0), maxCoord);
+#if defined(COLORED_SHADOW)
+                    float3 s = shadowTex[tap].rgb;
+#else
+                    float s = shadowTex[tap];
+#endif
+                    nMin = min(nMin, s);
+                    nMax = max(nMax, s);
+                }
+            }
+
+#if defined(COLORED_SHADOW)
+            float3 historySample = clamp(histAccum / histWeight, nMin, nMax);
+            float3 result = saturate(lerp(currentSample, historySample, g_Properties.temporalBlend));
+            float luma = dot(result, float3(0.299f, 0.587f, 0.114f));
+            if (luma > 0.01f && luma < 0.99f)
+            {
+                float dither = (SampleStbn1D(g_Properties.stbnTextureSrv, pixelCoord, g_Properties.frameIndex) - 0.5f) * (1.0f / 31.0f);
+                result = saturate(result + dither);
+            }
+            filteredOut[pixelCoord] = float4(result, 1.0f);
+#else
+            float historySample = clamp(histAccum / histWeight, nMin, nMax);
+            float result = saturate(lerp(currentSample, historySample, g_Properties.temporalBlend));
+            if (result > 0.01f && result < 0.99f)
+            {
+                float dither = (SampleStbn1D(g_Properties.stbnTextureSrv, pixelCoord, g_Properties.frameIndex) - 0.5f) * (1.0f / 31.0f);
+                result = saturate(result + dither);
+            }
+            filteredOut[pixelCoord] = result;
+#endif
+        }
+    }
+
+    cs "hlsl_block" : "CSMain";
+}

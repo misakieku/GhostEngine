@@ -60,6 +60,11 @@ public sealed class VsmViewResource : IViewResource<VsmViewResource, VsmViewReso
     public Handle<GPUBuffer> DynamicCopyArgsBuffer { get; private set; }
     public Handle<GPUBuffer> HzbPagesBuffer { get; private set; }
     public Handle<GPUBuffer> HzbBuildArgsBuffer { get; private set; }
+    public Handle<GPUTexture> ShadowHistory { get; private set; }
+    public Handle<GPUTexture> ShadowHistoryDepth { get; private set; }
+    public uint2 ShadowHistorySize { get; private set; }
+    public TextureFormat ShadowHistoryFormat { get; private set; }
+    public bool HasShadowHistory { get; set; }
     private readonly Handle<GPUBuffer>[] _statsReadbackSlots = new Handle<GPUBuffer>[STATS_READBACK_SLOT_COUNT];
     private readonly bool[] _statsReadbackPending = new bool[STATS_READBACK_SLOT_COUNT];
     private uint _statsReadbackCursor;
@@ -310,9 +315,53 @@ public sealed class VsmViewResource : IViewResource<VsmViewResource, VsmViewReso
         return buffer;
     }
 
+    public void EnsureShadowHistory(uint2 renderSize, TextureFormat format)
+    {
+        if (renderSize.x == 0u || renderSize.y == 0u)
+        {
+            return;
+        }
+
+        if (ShadowHistory.IsValid && ShadowHistoryDepth.IsValid && math.all(ShadowHistorySize == renderSize) && ShadowHistoryFormat == format)
+        {
+            return;
+        }
+
+        ShadowHistory = ReleaseTexture(ShadowHistory);
+        ShadowHistoryDepth = ReleaseTexture(ShadowHistoryDepth);
+        ShadowHistorySize = renderSize;
+        ShadowHistoryFormat = format;
+        HasShadowHistory = false;
+
+        var shadowDesc = new TextureDesc
+        {
+            Dimension = TextureDimension.Texture2D,
+            Width = renderSize.x,
+            Height = renderSize.y,
+            Slice = 1,
+            MipLevels = 1,
+            Format = format,
+            Usage = TextureUsage.ShaderResource | TextureUsage.UnorderedAccess
+        };
+        ShadowHistory = _allocator.CreateTexture(in shadowDesc, "VSM_ShadowHistory");
+
+        var depthDesc = new TextureDesc
+        {
+            Dimension = TextureDimension.Texture2D,
+            Width = renderSize.x,
+            Height = renderSize.y,
+            Slice = 1,
+            MipLevels = 1,
+            Format = TextureFormat.R32_Float,
+            Usage = TextureUsage.ShaderResource | TextureUsage.UnorderedAccess
+        };
+        ShadowHistoryDepth = _allocator.CreateTexture(in depthDesc, "VSM_ShadowHistoryDepth");
+    }
+
     public void OnResize(uint2 newSize)
     {
-        // VSM resources are sized by virtual/physical page configuration rather than viewport dimensions.
+        // VSM page pools are sized by virtual/physical configuration; only screen-space shadow history invalidates on resize.
+        HasShadowHistory = false;
     }
 
     private Handle<GPUTexture> ReleaseTexture(Handle<GPUTexture> handle)
@@ -339,6 +388,11 @@ public sealed class VsmViewResource : IViewResource<VsmViewResource, VsmViewReso
     {
         PhysicalPagePool = ReleaseTexture(PhysicalPagePool);
         PageHzbPool = ReleaseTexture(PageHzbPool);
+        ShadowHistory = ReleaseTexture(ShadowHistory);
+        ShadowHistoryDepth = ReleaseTexture(ShadowHistoryDepth);
+        ShadowHistorySize = default;
+        ShadowHistoryFormat = default;
+        HasShadowHistory = false;
 
         PageTableBuffer = ReleaseBuffer(PageTableBuffer);
         DynamicPageTableBuffer = ReleaseBuffer(DynamicPageTableBuffer);

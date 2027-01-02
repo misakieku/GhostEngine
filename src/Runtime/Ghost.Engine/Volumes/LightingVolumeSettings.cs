@@ -87,6 +87,42 @@ public partial struct ShadowSettings
     public float? vsmScreenRayLength;
 
     /// <summary>
+    /// Number of stochastic directional SMRT rays traced per pixel for Virtual Shadow Maps.
+    /// </summary>
+    [Slider(1, 16)]
+    public uint? vsmSmrtRayCount;
+
+    /// <summary>
+    /// Number of quadratic depth march steps taken per SMRT ray.
+    /// </summary>
+    [Slider(2, 16)]
+    public uint? vsmSmrtSamplesPerRay;
+
+    /// <summary>
+    /// Ray index after which wave-coherent all-hit early-out triggers in deep umbra regions (0 disables adaptive early-out).
+    /// </summary>
+    [Slider(0, 8)]
+    public uint? vsmSmrtAdaptiveRayCount;
+
+    /// <summary>
+    /// SMRT ray length as a fraction of camera distance (matches UE5 r.Shadow.Virtual.SMRT.RayLengthScaleDirectional). Controls maximum penumbra span and contact stability.
+    /// </summary>
+    [Slider(0.05, 5.0)]
+    public float? vsmSmrtRayLengthScale;
+
+    /// <summary>
+    /// Per-ray UV texel dither scale used to soften VSM shadow texel aliasing across clipmap levels (matches UE5 r.Shadow.Virtual.SMRT.TexelDitherScaleDirectional).
+    /// </summary>
+    [Slider(0.0, 4.0)]
+    public float? vsmSmrtTexelDitherScale;
+
+    /// <summary>
+    /// Maximum depth slope (meters per unit ray time) used when extrapolating past foreground silhouettes to avoid SMRT fake hits (0.05m matches UE5's 5cm default).
+    /// </summary>
+    [Slider(0.0, 1.0)]
+    public float? vsmSmrtExtrapolateSlope;
+
+    /// <summary>
     /// Highest directional VSM clipmap level that tracks per-frame dynamic/animated casters. Coarser clipmaps treat dynamic/skinned casters as static and skip VSM skinning.
     /// </summary>
     [Hardcut]
@@ -106,6 +142,12 @@ public partial struct ShadowSettings
         vsmLodErrorScale = 0.5f,
         vsmNormalBiasScale = 1.5f,
         vsmScreenRayLength = 0.015f,
+        vsmSmrtRayCount = 8u,
+        vsmSmrtSamplesPerRay = 8u,
+        vsmSmrtAdaptiveRayCount = 1u,
+        vsmSmrtRayLengthScale = 1.5f,
+        vsmSmrtTexelDitherScale = 2.0f,
+        vsmSmrtExtrapolateSlope = 0.05f,
         vsmMaxDynamicClipmapLevel = 5u
     };
 }

@@ -548,6 +548,7 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
             else // FPTL
             {
                 AddShadowPasses(renderGraph, ctx, in request, in frustum, in projMatrix, ghostPayload, frameData.punctualLights, shadowSettings, depthTexture, viewPort.Size.y, enableColoredShadow, pcssJitterFrameIndex, streamingRequests, streamingRequestsBitmask, residencyTouchBitmask);
+                VsmViewResource? vsmResource = null;
                 if (shadowSettings.shadowMode == ShadowMode.VirtualShadowMap)
                 {
                     var vsmDesc = new VsmViewResource.Desc
@@ -558,11 +559,11 @@ internal unsafe partial class GhostRenderPipeline : IRenderPipeline
                         enableReceiverMask = _settings.VsmEnableReceiverMask
                     };
 
-                    var vsmResource = viewContext.GetOrCreateResource<VsmViewResource, VsmViewResource.Desc>(in vsmDesc);
+                    vsmResource = viewContext.GetOrCreateResource<VsmViewResource, VsmViewResource.Desc>(in vsmDesc);
                     AddVsmPasses(renderGraph, ctx, in request, ghostPayload, vsmResource, depthTexture, shadowSettings, pcssJitterFrameIndex, streamingRequests, streamingRequestsBitmask, residencyTouchBitmask);
                 }
 
-                screenSpaceDirectionalShadow = AddScreenSpaceDirectionalShadowPass(renderGraph, ghostPayload, depthTexture, hzbContext, request.viewId, enableColoredShadow);
+                screenSpaceDirectionalShadow = AddScreenSpaceDirectionalShadowPass(renderGraph, ghostPayload, depthTexture, hzbContext, request.viewId, enableColoredShadow, vsmResource, viewPort.Size, (uint)frameNumber);
             }
 
             // Sky, SSR & Lighting

@@ -463,10 +463,110 @@ internal unsafe partial class GhostRenderPipeline
         public float vsmLodBias;
         public float vsmNormalBiasScale;
         public float vsmScreenRayLength;
+        public uint vsmSmrtRayCount;
+        public uint vsmSmrtSamplesPerRay;
+        public uint vsmSmrtAdaptiveRayCount;
+        public float vsmSmrtRayLengthScale;
+        public float vsmSmrtTexelDitherScale;
+        public float vsmSmrtExtrapolateSlope;
+        public Identifier<RGTexture> stbnTexture;
+    }
+
+    private struct VsmShadowFilterPassData
+    {
+        public Handle<ComputeShader> shader;
+        public Identifier<RGTexture> shadowMask;
+        public Identifier<RGTexture> depthTexture;
+        public Identifier<RGTexture> gbuffer1;
+        public Identifier<RGTexture> motionVectors;
+        public Identifier<RGTexture> historyShadow;
+        public Identifier<RGTexture> historyDepth;
+        public Identifier<RGTexture> stbnTexture;
+        public Identifier<RGTexture> filteredShadow;
+        public Identifier<RGTexture> outputDepth;
+        public bool historyValid;
+        public uint frameIndex;
+        public float temporalBlend;
+    }
+
+    private Identifier<RGTexture> AddVsmShadowFilterPass(RenderGraph renderGraph, VsmViewResource vsmResource, Identifier<RGTexture> shadowMask, Identifier<RGTexture> depthTexture,
+        Identifier<RGTexture> gbuffer1, Identifier<RGTexture> motionVectors, TextureFormat maskFormat, uint2 renderSize, uint frameIndex)
+    {
+        vsmResource.EnsureShadowHistory(renderSize, maskFormat);
+        var historyValid = vsmResource.HasShadowHistory && vsmResource.ShadowHistory.IsValid && vsmResource.ShadowHistoryDepth.IsValid;
+        var historyShadow = vsmResource.ShadowHistory.IsValid
+            ? renderGraph.ImportTexture(vsmResource.ShadowHistory, ResourceBarrierData.Common, ResourceBarrierData.Common)
+            : Identifier<RGTexture>.Invalid;
+        var historyDepth = vsmResource.ShadowHistoryDepth.IsValid
+            ? renderGraph.ImportTexture(vsmResource.ShadowHistoryDepth, ResourceBarrierData.Common, ResourceBarrierData.Common)
+            : Identifier<RGTexture>.Invalid;
+        var stbnTexture = _lightingPipelineResource.stbnTexture.IsValid
+            ? renderGraph.ImportTexture(_lightingPipelineResource.stbnTexture, ResourceBarrierData.ShaderResource, ResourceBarrierData.ShaderResource)
+            : Identifier<RGTexture>.Invalid;
+
+        using var builder = renderGraph.AddComputeRenderPass<VsmShadowFilterPassData>("VsmShadowFilter");
+        var filteredShadow = builder.CreateTexture(shadowMask, "VsmShadowFiltered");
+        var depthHistDesc = RGTextureDesc.Relative(1.0f, TextureFormat.R32_Float, clearAtFirstUse: false, discardAtLastUse: true, usage: TextureUsage.ShaderResource | TextureUsage.UnorderedAccess);
+        var outputDepth = builder.CreateTexture(in depthHistDesc, "VsmShadowDepth");
+
+        builder.UseTexture(shadowMask, AccessFlags.Read);
+        builder.UseTexture(depthTexture, AccessFlags.Read);
+        builder.UseTexture(gbuffer1, AccessFlags.Read);
+        builder.UseTexture(motionVectors, AccessFlags.Read);
+        builder.UseTexture(historyShadow, AccessFlags.Read);
+        builder.UseTexture(historyDepth, AccessFlags.Read);
+        builder.UseTexture(stbnTexture, AccessFlags.Read);
+        builder.UseTexture(filteredShadow, AccessFlags.WriteAll);
+        builder.UseTexture(outputDepth, AccessFlags.WriteAll);
+        builder.QueueTextureExtraction(filteredShadow, vsmResource.ShadowHistory);
+        builder.QueueTextureExtraction(outputDepth, vsmResource.ShadowHistoryDepth);
+
+        builder.SetPassData(new VsmShadowFilterPassData
+        {
+            shader = _lightingPipelineResource.vsmShadowFilterShader,
+            shadowMask = shadowMask,
+            depthTexture = depthTexture,
+            gbuffer1 = gbuffer1,
+            motionVectors = motionVectors,
+            historyShadow = historyShadow,
+            historyDepth = historyDepth,
+            stbnTexture = stbnTexture,
+            filteredShadow = filteredShadow,
+            outputDepth = outputDepth,
+            historyValid = historyValid,
+            frameIndex = frameIndex,
+            temporalBlend = 0.85f
+        });
+
+        builder.SetRenderFunc<VsmShadowFilterPassData>(static (ref readonly passData, computeCtx) =>
+        {
+            var props = new LightingVsmShadowFilterShaderProperties
+            {
+                shadowMaskSrv = computeCtx.GetActualBindlessIndex(passData.shadowMask, BindlessAccess.ShaderResource),
+                depthTextureSrv = computeCtx.GetActualBindlessIndex(passData.depthTexture, BindlessAccess.ShaderResource),
+                gbuffer1Srv = computeCtx.GetActualBindlessIndex(passData.gbuffer1, BindlessAccess.ShaderResource),
+                motionVectorTextureSrv = computeCtx.GetActualBindlessIndex(passData.motionVectors, BindlessAccess.ShaderResource),
+                historyShadowSrv = computeCtx.GetActualBindlessIndex(passData.historyShadow, BindlessAccess.ShaderResource),
+                historyDepthSrv = computeCtx.GetActualBindlessIndex(passData.historyDepth, BindlessAccess.ShaderResource),
+                stbnTextureSrv = computeCtx.GetActualBindlessIndex(passData.stbnTexture, BindlessAccess.ShaderResource),
+                filteredShadowUav = computeCtx.GetActualBindlessIndex(passData.filteredShadow, BindlessAccess.UnorderedAccess),
+                outputDepthUav = computeCtx.GetActualBindlessIndex(passData.outputDepth, BindlessAccess.UnorderedAccess),
+                historyValid = passData.historyValid ? 1u : 0u,
+                frameIndex = passData.frameIndex,
+                temporalBlend = passData.temporalBlend
+            };
+
+            computeCtx.SetActiveCompute(passData.shader, 0);
+            computeCtx.SetPassProperties(in props);
+            computeCtx.DispatchCompute(((uint)computeCtx.ScreenSize.x + 7u) / 8u, ((uint)computeCtx.ScreenSize.y + 7u) / 8u, 1u);
+        });
+
+        vsmResource.HasShadowHistory = true;
+        return filteredShadow;
     }
 
     private Identifier<RGTexture> AddScreenSpaceDirectionalShadowPass(RenderGraph renderGraph, GhostRenderPayload payload, Identifier<RGTexture> depthTexture, HzbContext hzbContext,
-        uint viewId, bool enableColoredShadow)
+        uint viewId, bool enableColoredShadow, VsmViewResource? vsmResource, uint2 renderSize, uint frameIndex)
     {
         if (payload.PrimaryDirectionalLightIndex < 0 || !_lightingPipelineResource.screenSpaceDirectionalShadowShader.IsValid)
         {
@@ -491,130 +591,156 @@ internal unsafe partial class GhostRenderPipeline
         var maskFormat = useColored ? TextureFormat.R8G8B8A8_UNorm : TextureFormat.R8_UNorm;
         var shadowMask = renderGraph.CreateTexture(RGTextureDesc.Relative(1.0f, maskFormat, clearAtFirstUse: false, discardAtLastUse: true, usage: TextureUsage.UnorderedAccess | TextureUsage.ShaderResource), "ScreenSpaceDirectionalShadow");
 
-        using var builder = renderGraph.AddComputeRenderPass<ScreenSpaceDirectionalShadowPassData>("ScreenSpaceDirectionalShadow");
-        builder.UseTexture(depthTexture, AccessFlags.Read);
-        builder.UseTexture(gbufferData.gbuffer.GBuffer1, AccessFlags.Read);
-        builder.UseTexture(hzbContext.texture, AccessFlags.Read);
+        var stbnTexture = hasVsmDirectional && _lightingPipelineResource.stbnTexture.IsValid
+            ? renderGraph.ImportTexture(_lightingPipelineResource.stbnTexture, ResourceBarrierData.ShaderResource, ResourceBarrierData.ShaderResource)
+            : Identifier<RGTexture>.Invalid;
 
-        if (hasLegacyDirectional)
+        using (var builder = renderGraph.AddComputeRenderPass<ScreenSpaceDirectionalShadowPassData>("ScreenSpaceDirectionalShadow"))
         {
-            builder.UseTexture(shadowMap.directionalShadowAtlas, AccessFlags.Read);
-        }
-        if (useColored)
-        {
-            builder.UseTexture(shadowMap.directionalTransmittanceAtlas, AccessFlags.Read);
-            builder.UseTexture(shadowMap.directionalTransmittanceDepthAtlas, AccessFlags.Read);
-        }
+            builder.UseTexture(depthTexture, AccessFlags.Read);
+            builder.UseTexture(gbufferData.gbuffer.GBuffer1, AccessFlags.Read);
+            builder.UseTexture(hzbContext.texture, AccessFlags.Read);
 
-        if (hasVsmDirectional)
-        {
-            builder.UseTexture(vsmData.physicalPagePool, AccessFlags.Read);
-            builder.UseBuffer(vsmData.pageTable, AccessFlags.Read);
-            builder.UseBuffer(vsmData.dynamicPageTable, AccessFlags.Read);
-        }
-
-        builder.UseTexture(shadowMask, AccessFlags.Write);
-
-        builder.SetPassData(new ScreenSpaceDirectionalShadowPassData
-        {
-            shader = _lightingPipelineResource.screenSpaceDirectionalShadowShader,
-            depthTexture = depthTexture,
-            gbuffer1 = gbufferData.gbuffer.GBuffer1,
-            hzbContext = hzbContext,
-            shadowMask = shadowMask,
-            directionalShadowAtlas = hasLegacyDirectional ? shadowMap.directionalShadowAtlas : Identifier<RGTexture>.Invalid,
-            directionalTransmittanceAtlas = useColored ? shadowMap.directionalTransmittanceAtlas : Identifier<RGTexture>.Invalid,
-            directionalTransmittanceDepthAtlas = useColored ? shadowMap.directionalTransmittanceDepthAtlas : Identifier<RGTexture>.Invalid,
-            directionalShadowViewsBufferSrv = (hasLegacyDirectional || useColored) ? shadowMap.directionalShadowViewsBufferSrv : RHIUtility.INVALID_BINDLESS_INDEX,
-            cascadeCount = hasLegacyDirectional ? shadowMap.cascadeCount : 0u,
-            coloredShadowCascadeCount = useColored ? shadowMap.coloredShadowCascadeCount : 0u,
-            coloredShadowAtlasTexelSize = useColored ? shadowMap.coloredShadowAtlasTexelSize : 0.0f,
-            maxShadowDistance = (hasLegacyDirectional || useColored) ? shadowMap.maxShadowDistance : 0f,
-            shadowFadeRange = hasLegacyDirectional ? shadowMap.shadowFadeRange : 0f,
-            cascadeSplits = (hasLegacyDirectional || useColored) ? shadowMap.cascadeSplits : default,
-            cascadeBlends = hasLegacyDirectional ? shadowMap.cascadeBlends : default,
-            dirPcssParams0 = hasVsmDirectional ? vsmData.dirPcssParams0 : (hasLegacyDirectional ? shadowMap.dirPcssParams0 : default),
-            dirPcssParams1 = hasVsmDirectional ? vsmData.dirPcssParams1 : (hasLegacyDirectional ? shadowMap.dirPcssParams1 : default),
-            pcssBlockerSampleCount = hasVsmDirectional ? vsmData.pcssBlockerSampleCount : (hasLegacyDirectional ? shadowMap.pcssBlockerSampleCount : 0u),
-            pcssFilterSampleCount = hasVsmDirectional ? vsmData.pcssFilterSampleCount : (hasLegacyDirectional ? shadowMap.pcssFilterSampleCount : 0u),
-            pcssJitterFrameIndex = hasVsmDirectional ? vsmData.pcssJitterFrameIndex : (hasLegacyDirectional ? shadowMap.pcssJitterFrameIndex : 0u),
-            enableColoredShadow = useColored,
-            enableContactShadows = contactShadowSettings.enabled.GetValueOrDefault(),
-            contactShadowSteps = (uint)math.max(contactShadowSettings.steps.GetValueOrDefault(), 0),
-            contactShadowDistance = contactShadowSettings.maxDistance.GetValueOrDefault(),
-            contactShadowNearThickness = contactShadowSettings.nearThickness.GetValueOrDefault(),
-            contactShadowNearThicknessDistance = contactShadowSettings.nearThicknessDistance.GetValueOrDefault(),
-            contactShadowRelativeThickness = contactShadowSettings.relativeThickness.GetValueOrDefault(),
-            contactShadowMaxThickness = contactShadowSettings.maxThickness.GetValueOrDefault(),
-            vsmPhysicalPagePool = hasVsmDirectional ? vsmData.physicalPagePool : Identifier<RGTexture>.Invalid,
-            vsmPageTable = hasVsmDirectional ? vsmData.pageTable : Identifier<RGBuffer>.Invalid,
-            vsmDynamicPageTable = hasVsmDirectional ? vsmData.dynamicPageTable : Identifier<RGBuffer>.Invalid,
-            vsmProjectionBufferSrv = hasVsmDirectional ? vsmData.projectionDataBufferSrv : RHIUtility.INVALID_BINDLESS_INDEX,
-            vsmClipmapCount = hasVsmDirectional ? vsmData.clipmapCount : 0u,
-            vsmFirstLevelExtent = hasVsmDirectional ? vsmData.firstLevelExtent : 0.0f,
-            vsmLodBias = hasVsmDirectional ? vsmData.lodBias : 0.0f,
-            vsmNormalBiasScale = math.clamp(shadowSettings.vsmNormalBiasScale.GetValueOrDefault(shadowDefaults.vsmNormalBiasScale!.Value), 0.0f, 8.0f),
-            vsmScreenRayLength = math.clamp(shadowSettings.vsmScreenRayLength.GetValueOrDefault(shadowDefaults.vsmScreenRayLength!.Value), 0.0f, 0.25f)
-        });
-
-        builder.SetRenderFunc<ScreenSpaceDirectionalShadowPassData>(static (ref readonly passData, computeCtx) =>
-        {
-            var hzbSrv = computeCtx.GetActualBindlessIndex(passData.hzbContext.texture, BindlessAccess.ShaderResource);
-            var screenWidth = (uint)computeCtx.ScreenSize.x;
-            var screenHeight = (uint)computeCtx.ScreenSize.y;
-            var hzbUvFactor = (passData.hzbContext.size.x > 0 && passData.hzbContext.size.y > 0)
-                ? new float2(screenWidth * 0.5f / passData.hzbContext.size.x, screenHeight * 0.5f / passData.hzbContext.size.y)
-                : new float2(1.0f, 1.0f);
-            var dirTransAtlasSrv = computeCtx.GetActualBindlessIndex(passData.directionalTransmittanceAtlas, BindlessAccess.ShaderResource);
-            var dirTransDepthAtlasSrv = computeCtx.GetActualBindlessIndex(passData.directionalTransmittanceDepthAtlas, BindlessAccess.ShaderResource);
-
-            var props = new LightingScreenSpaceDirectionalShadowShaderProperties
+            if (hasLegacyDirectional)
             {
-                depthTextureSrv = computeCtx.GetActualBindlessIndex(passData.depthTexture, BindlessAccess.ShaderResource),
-                gbuffer1Srv = computeCtx.GetActualBindlessIndex(passData.gbuffer1, BindlessAccess.ShaderResource),
-                hzbTextureSrv = hzbSrv,
-                shadowMaskUav = computeCtx.GetActualBindlessIndex(passData.shadowMask, BindlessAccess.UnorderedAccess),
-                hzbMipCount = passData.hzbContext.mipCount,
-                hzbBaseSize = passData.hzbContext.size,
-                hzbUvFactor = hzbUvFactor,
-                directionalShadowAtlasSrv = computeCtx.GetActualBindlessIndex(passData.directionalShadowAtlas, BindlessAccess.ShaderResource),
-                directionalTransmittanceAtlasSrv = dirTransAtlasSrv,
-                directionalTransmittanceDepthAtlasSrv = dirTransDepthAtlasSrv,
-                directionalShadowViewsBufferSrv = passData.directionalShadowViewsBufferSrv,
-                cascadeCount = passData.cascadeCount,
-                coloredShadowCascadeCount = passData.coloredShadowCascadeCount,
-                coloredShadowAtlasTexelSize = passData.coloredShadowAtlasTexelSize,
-                maxShadowDistance = passData.maxShadowDistance,
-                shadowFadeRange = passData.shadowFadeRange,
-                cascadeSplits = passData.cascadeSplits,
-                cascadeBlends = passData.cascadeBlends,
-                enableContactShadows = passData.enableContactShadows ? 1u : 0u,
-                contactShadowSteps = passData.contactShadowSteps,
-                contactShadowDistance = passData.contactShadowDistance,
-                contactShadowNearThickness = passData.contactShadowNearThickness,
-                contactShadowNearThicknessDistance = passData.contactShadowNearThicknessDistance,
-                contactShadowRelativeThickness = passData.contactShadowRelativeThickness,
-                contactShadowMaxThickness = passData.contactShadowMaxThickness,
-                dirPcssParams0 = passData.dirPcssParams0,
-                dirPcssParams1 = passData.dirPcssParams1,
-                pcssBlockerSampleCount = passData.pcssBlockerSampleCount,
-                pcssFilterSampleCount = passData.pcssFilterSampleCount,
-                pcssJitterFrameIndex = passData.pcssJitterFrameIndex,
-                vsmPhysicalPagePoolSrv = computeCtx.GetActualBindlessIndex(passData.vsmPhysicalPagePool, BindlessAccess.ShaderResource),
-                vsmPageTableSrv = computeCtx.GetActualBindlessIndex(passData.vsmPageTable, BindlessAccess.ShaderResource),
-                vsmDynamicPageTableSrv = computeCtx.GetActualBindlessIndex(passData.vsmDynamicPageTable, BindlessAccess.ShaderResource),
-                vsmProjectionBufferSrv = passData.vsmProjectionBufferSrv,
-                vsmClipmapCount = passData.vsmClipmapCount,
-                vsmFirstLevelExtent = passData.vsmFirstLevelExtent,
-                vsmLodBias = passData.vsmLodBias,
-                vsmNormalBiasScale = passData.vsmNormalBiasScale,
-                vsmScreenRayLength = passData.vsmScreenRayLength
-            };
+                builder.UseTexture(shadowMap.directionalShadowAtlas, AccessFlags.Read);
+            }
+            if (useColored)
+            {
+                builder.UseTexture(shadowMap.directionalTransmittanceAtlas, AccessFlags.Read);
+                builder.UseTexture(shadowMap.directionalTransmittanceDepthAtlas, AccessFlags.Read);
+            }
 
-            computeCtx.SetActiveCompute(passData.shader, 0);
-            computeCtx.SetPassProperties(in props);
-            computeCtx.DispatchCompute((screenWidth + 7u) / 8u, (screenHeight + 7u) / 8u, 1u);
-        });
+            if (hasVsmDirectional)
+            {
+                builder.UseTexture(vsmData.physicalPagePool, AccessFlags.Read);
+                builder.UseBuffer(vsmData.pageTable, AccessFlags.Read);
+                builder.UseBuffer(vsmData.dynamicPageTable, AccessFlags.Read);
+                builder.UseTexture(stbnTexture, AccessFlags.Read);
+            }
+
+            builder.UseTexture(shadowMask, AccessFlags.WriteAll);
+
+            builder.SetPassData(new ScreenSpaceDirectionalShadowPassData
+            {
+                shader = _lightingPipelineResource.screenSpaceDirectionalShadowShader,
+                depthTexture = depthTexture,
+                gbuffer1 = gbufferData.gbuffer.GBuffer1,
+                hzbContext = hzbContext,
+                shadowMask = shadowMask,
+                directionalShadowAtlas = hasLegacyDirectional ? shadowMap.directionalShadowAtlas : Identifier<RGTexture>.Invalid,
+                directionalTransmittanceAtlas = useColored ? shadowMap.directionalTransmittanceAtlas : Identifier<RGTexture>.Invalid,
+                directionalTransmittanceDepthAtlas = useColored ? shadowMap.directionalTransmittanceDepthAtlas : Identifier<RGTexture>.Invalid,
+                directionalShadowViewsBufferSrv = (hasLegacyDirectional || useColored) ? shadowMap.directionalShadowViewsBufferSrv : RHIUtility.INVALID_BINDLESS_INDEX,
+                cascadeCount = hasLegacyDirectional ? shadowMap.cascadeCount : 0u,
+                coloredShadowCascadeCount = useColored ? shadowMap.coloredShadowCascadeCount : 0u,
+                coloredShadowAtlasTexelSize = useColored ? shadowMap.coloredShadowAtlasTexelSize : 0.0f,
+                maxShadowDistance = (hasLegacyDirectional || useColored) ? shadowMap.maxShadowDistance : 0f,
+                shadowFadeRange = hasLegacyDirectional ? shadowMap.shadowFadeRange : 0f,
+                cascadeSplits = (hasLegacyDirectional || useColored) ? shadowMap.cascadeSplits : default,
+                cascadeBlends = hasLegacyDirectional ? shadowMap.cascadeBlends : default,
+                dirPcssParams0 = hasVsmDirectional ? vsmData.dirPcssParams0 : (hasLegacyDirectional ? shadowMap.dirPcssParams0 : default),
+                dirPcssParams1 = hasVsmDirectional ? vsmData.dirPcssParams1 : (hasLegacyDirectional ? shadowMap.dirPcssParams1 : default),
+                pcssBlockerSampleCount = hasVsmDirectional ? vsmData.pcssBlockerSampleCount : (hasLegacyDirectional ? shadowMap.pcssBlockerSampleCount : 0u),
+                pcssFilterSampleCount = hasVsmDirectional ? vsmData.pcssFilterSampleCount : (hasLegacyDirectional ? shadowMap.pcssFilterSampleCount : 0u),
+                pcssJitterFrameIndex = hasVsmDirectional ? vsmData.pcssJitterFrameIndex : (hasLegacyDirectional ? shadowMap.pcssJitterFrameIndex : 0u),
+                enableColoredShadow = useColored,
+                enableContactShadows = contactShadowSettings.enabled.GetValueOrDefault(),
+                contactShadowSteps = (uint)math.max(contactShadowSettings.steps.GetValueOrDefault(), 0),
+                contactShadowDistance = contactShadowSettings.maxDistance.GetValueOrDefault(),
+                contactShadowNearThickness = contactShadowSettings.nearThickness.GetValueOrDefault(),
+                contactShadowNearThicknessDistance = contactShadowSettings.nearThicknessDistance.GetValueOrDefault(),
+                contactShadowRelativeThickness = contactShadowSettings.relativeThickness.GetValueOrDefault(),
+                contactShadowMaxThickness = contactShadowSettings.maxThickness.GetValueOrDefault(),
+                vsmPhysicalPagePool = hasVsmDirectional ? vsmData.physicalPagePool : Identifier<RGTexture>.Invalid,
+                vsmPageTable = hasVsmDirectional ? vsmData.pageTable : Identifier<RGBuffer>.Invalid,
+                vsmDynamicPageTable = hasVsmDirectional ? vsmData.dynamicPageTable : Identifier<RGBuffer>.Invalid,
+                vsmProjectionBufferSrv = hasVsmDirectional ? vsmData.projectionDataBufferSrv : RHIUtility.INVALID_BINDLESS_INDEX,
+                vsmClipmapCount = hasVsmDirectional ? vsmData.clipmapCount : 0u,
+                vsmFirstLevelExtent = hasVsmDirectional ? vsmData.firstLevelExtent : 0.0f,
+                vsmLodBias = hasVsmDirectional ? vsmData.lodBias : 0.0f,
+                vsmNormalBiasScale = math.clamp(shadowSettings.vsmNormalBiasScale.GetValueOrDefault(shadowDefaults.vsmNormalBiasScale!.Value), 0.0f, 8.0f),
+                vsmScreenRayLength = math.clamp(shadowSettings.vsmScreenRayLength.GetValueOrDefault(shadowDefaults.vsmScreenRayLength!.Value), 0.0f, 0.25f),
+                vsmSmrtRayCount = math.clamp(shadowSettings.vsmSmrtRayCount.GetValueOrDefault(shadowDefaults.vsmSmrtRayCount!.Value), 1u, 16u),
+                vsmSmrtSamplesPerRay = math.clamp(shadowSettings.vsmSmrtSamplesPerRay.GetValueOrDefault(shadowDefaults.vsmSmrtSamplesPerRay!.Value), 2u, 16u),
+                vsmSmrtAdaptiveRayCount = math.clamp(shadowSettings.vsmSmrtAdaptiveRayCount.GetValueOrDefault(shadowDefaults.vsmSmrtAdaptiveRayCount!.Value), 0u, 8u),
+                vsmSmrtRayLengthScale = math.clamp(shadowSettings.vsmSmrtRayLengthScale.GetValueOrDefault(shadowDefaults.vsmSmrtRayLengthScale!.Value), 0.05f, 5.0f),
+                vsmSmrtTexelDitherScale = math.clamp(shadowSettings.vsmSmrtTexelDitherScale.GetValueOrDefault(shadowDefaults.vsmSmrtTexelDitherScale!.Value), 0.0f, 4.0f),
+                vsmSmrtExtrapolateSlope = math.clamp(shadowSettings.vsmSmrtExtrapolateSlope.GetValueOrDefault(shadowDefaults.vsmSmrtExtrapolateSlope!.Value), 0.0f, 1.0f),
+                stbnTexture = stbnTexture
+            });
+
+            builder.SetRenderFunc<ScreenSpaceDirectionalShadowPassData>(static (ref readonly passData, computeCtx) =>
+            {
+                var hzbSrv = computeCtx.GetActualBindlessIndex(passData.hzbContext.texture, BindlessAccess.ShaderResource);
+                var screenWidth = (uint)computeCtx.ScreenSize.x;
+                var screenHeight = (uint)computeCtx.ScreenSize.y;
+                var hzbUvFactor = (passData.hzbContext.size.x > 0 && passData.hzbContext.size.y > 0)
+                    ? new float2(screenWidth * 0.5f / passData.hzbContext.size.x, screenHeight * 0.5f / passData.hzbContext.size.y)
+                    : new float2(1.0f, 1.0f);
+                var dirTransAtlasSrv = computeCtx.GetActualBindlessIndex(passData.directionalTransmittanceAtlas, BindlessAccess.ShaderResource);
+                var dirTransDepthAtlasSrv = computeCtx.GetActualBindlessIndex(passData.directionalTransmittanceDepthAtlas, BindlessAccess.ShaderResource);
+
+                var props = new LightingScreenSpaceDirectionalShadowShaderProperties
+                {
+                    depthTextureSrv = computeCtx.GetActualBindlessIndex(passData.depthTexture, BindlessAccess.ShaderResource),
+                    gbuffer1Srv = computeCtx.GetActualBindlessIndex(passData.gbuffer1, BindlessAccess.ShaderResource),
+                    hzbTextureSrv = hzbSrv,
+                    shadowMaskUav = computeCtx.GetActualBindlessIndex(passData.shadowMask, BindlessAccess.UnorderedAccess),
+                    hzbMipCount = passData.hzbContext.mipCount,
+                    hzbBaseSize = passData.hzbContext.size,
+                    hzbUvFactor = hzbUvFactor,
+                    directionalShadowAtlasSrv = computeCtx.GetActualBindlessIndex(passData.directionalShadowAtlas, BindlessAccess.ShaderResource),
+                    directionalTransmittanceAtlasSrv = dirTransAtlasSrv,
+                    directionalTransmittanceDepthAtlasSrv = dirTransDepthAtlasSrv,
+                    directionalShadowViewsBufferSrv = passData.directionalShadowViewsBufferSrv,
+                    cascadeCount = passData.cascadeCount,
+                    coloredShadowCascadeCount = passData.coloredShadowCascadeCount,
+                    coloredShadowAtlasTexelSize = passData.coloredShadowAtlasTexelSize,
+                    maxShadowDistance = passData.maxShadowDistance,
+                    shadowFadeRange = passData.shadowFadeRange,
+                    cascadeSplits = passData.cascadeSplits,
+                    cascadeBlends = passData.cascadeBlends,
+                    enableContactShadows = passData.enableContactShadows ? 1u : 0u,
+                    contactShadowSteps = passData.contactShadowSteps,
+                    contactShadowDistance = passData.contactShadowDistance,
+                    contactShadowNearThickness = passData.contactShadowNearThickness,
+                    contactShadowNearThicknessDistance = passData.contactShadowNearThicknessDistance,
+                    contactShadowRelativeThickness = passData.contactShadowRelativeThickness,
+                    contactShadowMaxThickness = passData.contactShadowMaxThickness,
+                    dirPcssParams0 = passData.dirPcssParams0,
+                    dirPcssParams1 = passData.dirPcssParams1,
+                    pcssBlockerSampleCount = passData.pcssBlockerSampleCount,
+                    pcssFilterSampleCount = passData.pcssFilterSampleCount,
+                    pcssJitterFrameIndex = passData.pcssJitterFrameIndex,
+                    vsmPhysicalPagePoolSrv = computeCtx.GetActualBindlessIndex(passData.vsmPhysicalPagePool, BindlessAccess.ShaderResource),
+                    vsmPageTableSrv = computeCtx.GetActualBindlessIndex(passData.vsmPageTable, BindlessAccess.ShaderResource),
+                    vsmDynamicPageTableSrv = computeCtx.GetActualBindlessIndex(passData.vsmDynamicPageTable, BindlessAccess.ShaderResource),
+                    vsmProjectionBufferSrv = passData.vsmProjectionBufferSrv,
+                    vsmClipmapCount = passData.vsmClipmapCount,
+                    vsmFirstLevelExtent = passData.vsmFirstLevelExtent,
+                    vsmLodBias = passData.vsmLodBias,
+                    vsmNormalBiasScale = passData.vsmNormalBiasScale,
+                    vsmScreenRayLength = passData.vsmScreenRayLength,
+                    vsmSmrtRayCount = passData.vsmSmrtRayCount,
+                    vsmSmrtSamplesPerRay = passData.vsmSmrtSamplesPerRay,
+                    vsmSmrtAdaptiveRayCount = passData.vsmSmrtAdaptiveRayCount,
+                    vsmSmrtRayLengthScale = passData.vsmSmrtRayLengthScale,
+                    vsmSmrtTexelDitherScale = passData.vsmSmrtTexelDitherScale,
+                    vsmSmrtExtrapolateSlope = passData.vsmSmrtExtrapolateSlope,
+                    stbnTextureSrv = computeCtx.GetActualBindlessIndex(passData.stbnTexture, BindlessAccess.ShaderResource)
+                };
+
+                computeCtx.SetActiveCompute(passData.shader, 0);
+                computeCtx.SetPassProperties(in props);
+                computeCtx.DispatchCompute((screenWidth + 7u) / 8u, (screenHeight + 7u) / 8u, 1u);
+            });
+        }
+
+        if (hasVsmDirectional && vsmResource != null && _lightingPipelineResource.vsmShadowFilterShader.IsValid)
+        {
+            return AddVsmShadowFilterPass(renderGraph, vsmResource, shadowMask, depthTexture, gbufferData.gbuffer.GBuffer1, gbufferData.gbuffer.MotionVectors, maskFormat, renderSize, frameIndex);
+        }
 
         return shadowMask;
     }
