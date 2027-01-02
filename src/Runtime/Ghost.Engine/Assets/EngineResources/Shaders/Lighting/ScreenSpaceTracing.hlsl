@@ -16,6 +16,20 @@ float ComputeContactShadowThickness(float hitSceneDepth, float rayTravelDist, fl
     return lerp(farThickness, max(nearThickness, farThickness), nearWeight);
 }
 
+// Lifts the contact shadow ray origin off the receiver by the screen-pixel footprint so distant curved surfaces do not self-shadow.
+float3 ComputeContactShadowRayOrigin(float3 positionRWS, float3 normalWS, float centerDepth, float NdotL)
+{
+    float n = g_ViewData.nearClip;
+    float f = g_ViewData.farClip;
+    float startViewZ = (n * f) * rcp(max((f - n) * centerDepth + n, 1e-6f));
+    float m00 = max(abs(g_ViewData.projectionMatrix[0][0]), 1e-5f);
+    float m11 = max(abs(g_ViewData.projectionMatrix[1][1]), 1e-5f);
+    float halfPixelSize = max((g_ViewData.screenSize.z / m00) * startViewZ, (g_ViewData.screenSize.w / m11) * startViewZ);
+    float texelNormalBias = halfPixelSize * (1.0f + 2.0f * (1.0f - saturate(NdotL)));
+    float minNormalBias = 0.002f + 0.004f * (1.0f - saturate(NdotL));
+    return positionRWS + normalWS * max(texelNormalBias, minNormalBias);
+}
+
 // Marches a micro-contact ray through the full-resolution depth buffer.
 // Bridges the geometric gap between full-res rendered geometry and shadow maps/proxy BLAS.
 bool TraceScreenContactShadow(float3 positionRWS, float3 normalWS, uint2 pixelCoord, TEXTURE2D depthTextureIndex, float3 rayDirWS, float maxDistance, uint maxSteps, float nearThickness, float nearThicknessDistance, float relativeThickness, float maxThickness, out float hitDistance, out float traversedDistance)
@@ -34,12 +48,17 @@ bool TraceScreenContactShadow(float3 positionRWS, float3 normalWS, uint2 pixelCo
         return false;
     }
 
+    Texture2D<float> depthTex = GET_TEXTURE2D(depthTextureIndex);
+    float startDepth = depthTex[pixelCoord];
+    if (startDepth <= 0.0f)
+    {
+        return false;
+    }
+
     float contactDist = maxDistance;
     float clippedDist = contactDist;
 
-    // Dynamic normal bias: small bias to lift the origin off the receiver surface
-    float normalBias = 0.001f + 0.002f * (1.0f - saturate(NdotL));
-    float3 rayOriginWS = positionRWS + normalWS * normalBias;
+    float3 rayOriginWS = ComputeContactShadowRayOrigin(positionRWS, normalWS, startDepth, NdotL);
     float3 rayEndWS = rayOriginWS + rayDirWS * contactDist;
 
     // Project start and end positions into homogeneous clip space
@@ -86,10 +105,6 @@ bool TraceScreenContactShadow(float3 positionRWS, float3 normalWS, uint2 pixelCo
     float fMinusN = f - n;
     float invRayEndW = rcp(max(rayEndClip.w, 1e-5f));
 
-    // Exact starting depth from depth buffer at pixelCoord
-    Texture2D<float> depthTex = GET_TEXTURE2D(depthTextureIndex);
-    float startDepth = depthTex[pixelCoord];
-
     // Low-discrepancy dither
     float dither = ConstructFloat(JenkinsHash(pixelCoord));
     float sampleTime = minStepTime + (dither * 0.5f) * step;
@@ -119,7 +134,8 @@ bool TraceScreenContactShadow(float3 positionRWS, float3 normalWS, uint2 pixelCo
             float raySceneDepth = nf * rcp(max(fMinusN * samplePos.z + n, 1e-6f));
             float depthDiff = raySceneDepth - hitSceneDepth;
 
-            if (depthDiff > 0.0f)
+            float minDepthDiff = max(0.0005f, hitSceneDepth * 0.00025f);
+            if (depthDiff > minDepthDiff)
             {
                 float rayTravelDist = saturate(sampleTime * raySceneDepth * invRayEndW) * clippedDist;
                 float thickness = ComputeContactShadowThickness(hitSceneDepth, rayTravelDist, nearThickness, nearThicknessDistance, relativeThickness, maxThickness);
@@ -277,16 +293,7 @@ bool TraceScreenContactShadowHZB(float3 positionRWS, float3 normalWS, uint2 pixe
         return false;
     }
 
-    // ApplyScreenSpaceRayBias: project half-texel corner onto normal to prevent point-filtered depth texels from sticking out of slopes/floors.
-    float startViewZ = nf * rcp(fMinusN * centerDepth + n);
-    float2 cornerNdc = float2(
-        ((float(pixelCoord.x) + 1.0f) * g_ViewData.screenSize.z) * 2.0f - 1.0f,
-        1.0f - ((float(pixelCoord.y) + 1.0f) * g_ViewData.screenSize.w) * 2.0f);
-    float3 cornerVS = float3((cornerNdc.x / g_ViewData.projectionMatrix[0][0]) * startViewZ, (cornerNdc.y / g_ViewData.projectionMatrix[1][1]) * startViewZ, startViewZ);
-    float3 cornerRWS = TransformViewToWorld(cornerVS);
-    float texelNormalBias = abs(dot(cornerRWS - positionRWS, normalWS)) * 2.0f;
-    float minNormalBias = 0.002f + 0.004f * (1.0f - NdotL);
-    float3 rayOriginRWS = positionRWS + normalWS * max(texelNormalBias, minNormalBias);
+    float3 rayOriginRWS = ComputeContactShadowRayOrigin(positionRWS, normalWS, centerDepth, NdotL);
 
     float originViewZ = TransformWorldToView(rayOriginRWS).z;
     if (originViewZ <= n)
@@ -429,7 +436,8 @@ bool TraceScreenContactShadowHZB(float3 positionRWS, float3 normalWS, uint2 pixe
             float hitSceneDepth = nf * rcp(max(fMinusN * hitTileZ + n, 1e-6f));
             float raySceneDepth = nf * rcp(max(fMinusN * rayScreenUV.z + n, 1e-6f));
             float depthDiff = raySceneDepth - hitSceneDepth;
-            if (depthDiff > 0.0f)
+            float minDepthDiff = max(0.0005f, hitSceneDepth * 0.00025f);
+            if (depthDiff > minDepthDiff)
             {
                 float3 hitRWS = ReconstructRWSFromHzbUVZ(rayScreenUV.xy, rayScreenUV.z, invHzbUvFactor, nf, fMinusN, n);
                 float rayTravelDist = clamp(length(hitRWS - rayOriginRWS), 0.0f, maxDistance);
